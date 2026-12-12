@@ -36,6 +36,24 @@ function Wait-FlowResult([scriptblock]$condition){
         Start-Sleep -Milliseconds 90
     }
 }
+function Measure-FlowTransport([string]$name,[scriptblock]$request){
+    # Time the complete client round trip including PowerShell response decoding.
+    for($round=1;$round -le 3;$round++){
+        $samples=[System.Collections.Generic.List[double]]::new()
+        $timer=[System.Diagnostics.Stopwatch]::new()
+        for($i=0;$i -lt 220;$i++){
+            $timer.Restart()
+            $answer=& $request
+            $timer.Stop()
+            if($answer.result.isError -ne $false -or $answer.result.structuredContent.count -ne 1){
+                throw "$name query mismatch, round $round"
+            }
+            if($i -ge 20){$samples.Add($timer.Elapsed.TotalMilliseconds)}
+        }
+        $samples.Sort()
+        Write-Output ("{0} round {1}, n=200, P50={2:F2} ms, P95={3:F2} ms, P99={4:F2} ms" -f $name,$round,$samples[99],$samples[189],$samples[197])
+    }
+}
 function Test-FlowMcp([IntPtr]$settings){
     $probe=[System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,0)
     $probe.Start()
@@ -89,6 +107,17 @@ function Test-FlowMcp([IntPtr]$settings){
         if($init.result.serverInfo.name -ne 'flowGo'){throw 'initialize failed'}
         $call=Invoke-FlowRpc $relay $message
         if($call.result.structuredContent.count -ne 1){throw 'stdio count mismatch'}
+        if($MeasureMcp){
+            Measure-FlowTransport 'HTTP' {
+                $message.id=1000*$round+$i
+                $payload=$message|ConvertTo-Json -Compress -Depth 8
+                Invoke-RestMethod -Method Post -Uri $endpoint -ContentType 'application/json' -Headers $headers -Body $payload -NoProxy -TimeoutSec 5
+            }
+            Measure-FlowTransport 'stdio' {
+                $message.id=1000*$round+$i
+                Invoke-FlowRpc $relay $message
+            }
+        }
         $message.id=3
         $message.params=@{name='read_file';arguments=@{path=(Join-Path $root 'Project/src/main.rs')}}
         $denied=Invoke-FlowRpc $relay $message

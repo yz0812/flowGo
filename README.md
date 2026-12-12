@@ -53,4 +53,6 @@ cargo run --locked -p flowgo-ui --example screens
 ./scripts/test-desktop.ps1 -Release -Mcp
 ```
 
+使用 `./scripts/test-desktop.ps1 -Release -MeasureMcp` 可在同一授权和索引下测量两种传输的往返耗时。脚本向四条目录项的本地样本发出 `count` 查询，条件为 `ext:rs`。每种传输测三轮，每轮预热 20 次、采样 200 次，校验每次结果，输出 P50、P95、P99。计时包含 PowerShell 客户端的序列化、传输和响应解析。样本只用于观察小目录的端到端耗时。
+
 本项目仍在开发。真实多显示器、输入法组合输入、增强卷索引、大规模性能和各第三方 MCP 客户端的兼容性仍需分别验证。

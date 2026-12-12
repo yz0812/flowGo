@@ -1,7 +1,8 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([switch]$Files,[switch]$Mcp,[switch]$Release)
+param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp)
+if($MeasureMcp){$Mcp=$true}
 if($Mcp){$Files=$true}
 $ErrorActionPreference="Stop"
 Add-Type @"
