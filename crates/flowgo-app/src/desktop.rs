@@ -653,8 +653,27 @@ impl Desktop {
             damaged: self.damaged,
             level: self.log.detail_level(),
             programs: &self.programs,
+            applications: &self.applications,
+            scanning: self.scanning,
         };
         match self.settings.show(ui, status) {
+            Some(SettingEvent::Rescan) => self.rescan(),
+            Some(SettingEvent::Approve(id)) => {
+                let valid = self.applications.iter().any(|app| {
+                    app.target.id == id
+                        && app.state(&self.prefs) == AppState::Review
+                        && flowgo_providers::verify(&app.target).is_ok()
+                });
+                if valid {
+                    let mut next = self.prefs.clone();
+                    next.approved_apps.insert(id);
+                    self.settings.error = self.commit(next).err();
+                    self.settings.saved = self.settings.error.is_none();
+                } else {
+                    self.settings.error = Some("应用已改变，请刷新后重新核对。".into());
+                    self.rescan();
+                }
+            }
             Some(SettingEvent::Save) => match self.commit(self.settings.draft.clone()) {
                 Ok(()) => {
                     self.settings.saved = true;

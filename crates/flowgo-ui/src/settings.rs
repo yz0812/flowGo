@@ -5,6 +5,7 @@ use flowgo_core::{Appearance, Discovery, Home, Preferences, Shortcut};
 use std::{path::PathBuf, time::Duration};
 
 mod guide;
+mod manager;
 mod recovery;
 pub use guide::Guide;
 const HOTKEYS: [(Shortcut, &str); 4] = [
@@ -18,7 +19,7 @@ const HOMES: [(Home, &str, &str); 3] = [
     (Home::List, "命令列表", "单列展示应用、命令和最近项目"),
     (Home::Minimal, "极简空框", "只显示搜索框，输入后展开结果"),
 ];
-const PAGES: [(&str, &str, &str); 5] = [
+const PAGES: [(&str, &str, &str); 6] = [
     (
         "常规",
         "管理开机启动、唤醒快捷键与窗口行为",
@@ -44,10 +45,17 @@ const PAGES: [(&str, &str, &str); 5] = [
         "控制本地记录、历史和排障日志",
         "log 日志 隐私 诊断 清空数据 历史 详细 备份 bfen 导出 恢复上一版 只读 安全模式",
     ),
+    (
+        "应用管理",
+        "查看来源、确认新应用或修复失效绑定",
+        "待确认 失效 修复 已隐藏 已收录 刷新 程序",
+    ),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingEvent {
+    Rescan,
+    Approve(String),
     Save,
     Guide,
     OpenLogs,
@@ -76,6 +84,8 @@ pub struct Status<'a> {
     pub damaged: bool,
     pub level: Option<Level>,
     pub programs: &'a [(String, String)],
+    pub applications: &'a [flowgo_core::applications::Application],
+    pub scanning: bool,
 }
 
 #[derive(Default)]
@@ -90,6 +100,7 @@ pub struct Settings {
     alias: String,
     target: String,
     pending: Option<PathBuf>,
+    manager: manager::Manager,
 }
 fn brand(ui: &mut Ui<'_>, name: &str, size: i32) {
     let t = ui.theme();
@@ -203,7 +214,7 @@ impl Settings {
         }
         ui.row().fill().bg(t.background).children(|ui| {
             ui.column()
-                .w(239)
+                .w(if self.page == 5 { 220 } else { 239 })
                 .h_fill()
                 .px(14)
                 .py(20)
@@ -269,6 +280,15 @@ impl Settings {
                         });
                 });
             ui.column().w(1).h_fill().bg(t.border).children(|_| {});
+            if self.page == 5 {
+                ui.column().fill().children(|ui| {
+                    if let Some(problem) = &self.error {
+                        ui.text(problem).w_fill().text_color(t.danger).line_clamp(2);
+                    }
+                    event = self.manager.show(ui, &status, &mut self.draft, self.saved);
+                });
+                return;
+            }
             ui.column().fill().children(|ui| {
                 let (name, description, _) = PAGES.get(self.page).copied().unwrap_or((
                     "搜索设置",
@@ -339,6 +359,8 @@ impl Settings {
                                                     favorites: self.draft.favorites.clone(),
                                                     aliases: self.draft.aliases.clone(),
                                                     arguments: self.draft.arguments.clone(),
+                                                    hidden_apps: self.draft.hidden_apps.clone(),
+                                                    approved_apps: self.draft.approved_apps.clone(),
                                                     history: self.draft.history.clone(),
                                                     ..Default::default()
                                                 };
@@ -638,14 +660,7 @@ impl Settings {
                         .w(200)
                         .aria_label("目标应用");
                     let alias = self.alias.trim().to_lowercase();
-                    let invalid = alias.is_empty()
-                        || alias.contains(char::is_whitespace)
-                        || self.target.is_empty()
-                        || [
-                            "app", "d", "f", "set", "s", "es", "clip", "p", "bm", "tab", "w", "wf",
-                        ]
-                        .contains(&alias.as_str())
-                        || alias.starts_with(['@', '>', '?', ':', '=']);
+                    let invalid = !manager::valid_alias(&alias) || self.target.is_empty();
                     let exists = self.draft.aliases.contains_key(&alias);
                     if ui
                         .button(if exists { "追加并优先" } else { "添加" })

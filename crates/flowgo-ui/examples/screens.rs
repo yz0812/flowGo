@@ -1,5 +1,6 @@
 //! Deterministic UI fixtures, no system enumeration, hotkeys or action dispatch.
 use cpui::{App, Context, Offscreen, Shortcut, Ui};
+use flowgo_core::applications::{Application, Health, Source};
 use flowgo_core::{Destination as D, Glyph as G, Preferences, Target};
 use flowgo_ui::settings::{Guide, Settings, Status};
 use flowgo_ui::{
@@ -89,6 +90,61 @@ struct PreferencesScreen {
     guide: Guide,
     settings: Settings,
     wizard: bool,
+    applications: Vec<Application>,
+}
+fn applications() -> Vec<Application> {
+    [
+        "合成终端 SynthTerm",
+        "记事本 NovaPad",
+        "轻剪贴板 ClipBox",
+        "画板 PaintBox",
+        "科学计算器 CalcPro",
+        "阅读器 Reader",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, title)| {
+        let root = PathBuf::from(if i == 0 {
+            r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs"
+        } else {
+            r"D:\便携工具"
+        });
+        let path = root.join(if i == 0 {
+            "SynthTerm.lnk".to_string()
+        } else {
+            format!("{title}.exe")
+        });
+        let program = if i == 0 {
+            PathBuf::from(r"C:\Program Files\SynthTerm\sterm.exe")
+        } else {
+            path.clone()
+        };
+        let dest = if i == 0 {
+            D::Link(path.clone())
+        } else {
+            D::Program(path.clone())
+        };
+        Application {
+            target: Target::new(format!("app:{i}"), *title, G::Application, dest, ""),
+            program,
+            sources: vec![Source { root, path }],
+            arguments: if i == 0 {
+                "--profile=default --reuse-tab".into()
+            } else {
+                String::new()
+            },
+            elevated: false,
+            working_dir: PathBuf::new(),
+            changed: i == 3,
+            health: if i == 4 {
+                Health::Missing
+            } else {
+                Health::Available
+            },
+            recommended: true,
+        }
+    })
+    .collect()
 }
 impl App for PreferencesScreen {
     fn ui(&mut self, ui: &mut Ui<'_>) {
@@ -107,6 +163,8 @@ impl App for PreferencesScreen {
                     damaged: false,
                     level: None,
                     programs: &[("notepad".to_owned(), "记事本".to_owned())],
+                    applications: &self.applications,
+                    scanning: false,
                 },
             );
         }
@@ -151,13 +209,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for wizard in [true, false] {
-        for i in 0..5 {
+        for i in 0..if wizard { 5 } else { 6 } {
             for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
                 let mut app = PreferencesScreen {
                     guide: Guide::new(&Preferences::default()),
                     settings: Settings::default(),
                     wizard,
+                    applications: applications(),
                 };
+                if i == 5 {
+                    app.settings.draft.hidden_apps.insert("app:5".into());
+                    for (n, a) in ["term", "np", "clip"].iter().enumerate() {
+                        app.settings
+                            .draft
+                            .aliases
+                            .insert(a.to_string(), vec![format!("app:{n}")]);
+                    }
+                }
+                if i == 5 {
+                    app.settings
+                        .draft
+                        .aliases
+                        .get_mut("term")
+                        .unwrap()
+                        .push("terminal".into());
+                }
                 app.guide.step = i;
                 app.settings.page = i;
                 let mut ctx = Context::new(palette(dark));
