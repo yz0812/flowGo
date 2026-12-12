@@ -367,6 +367,7 @@ fn file_screens() -> Result<(), Box<dyn std::error::Error>> {
         path: root.path.join(name),
         root: root.identity.clone(),
         entry: Entry {
+            number: None,
             directory: false,
             size: 1234 + 820 * i as u64,
             modified: Some(UNIX_EPOCH + Duration::from_secs(1797066000 - 3600 * i as u64)),

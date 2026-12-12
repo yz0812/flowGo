@@ -1,6 +1,60 @@
 use super::*;
 use crate::{Grant, tests_support::Fixture};
 use std::fs;
+
+#[test]
+fn history_checks_current_objects_and_hides_old_names() {
+    use flowgo_files::{Controller, Phase};
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+    let mut f = Fixture::new();
+    f.config.history = true;
+    let dir = &f.config.roots[0].path;
+    let engine = Controller::start(dir.join("state"), || {}).unwrap();
+    engine.configure(f.config.clone(), false).unwrap();
+    let sync = |name: &str| {
+        let begin = Instant::now();
+        loop {
+            if let Some(view) = engine.take()
+                && view.coverage.iter().all(|c| c.phase == Phase::Ready)
+                && view.coverage[0].entries.contains_key(Path::new(name))
+            {
+                f.registry.publish(&f.config, &view);
+                break;
+            }
+            assert!(begin.elapsed() < Duration::from_secs(6));
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    sync("说明.txt");
+    let (id, _) = f
+        .registry
+        .create(Grant {
+            history: true,
+            ..f.grant()
+        })
+        .unwrap();
+    let query = |kind: &str| invoke(&f, id, "index_changes", json!({"action":kind})).unwrap();
+    fs::rename(dir.join("说明.txt"), dir.join("new.txt")).unwrap();
+    sync("new.txt");
+    let changed = query("renamed");
+    assert_eq!(changed["count"], 1);
+    assert!(!changed.to_string().contains("说明"));
+    let next = dir.join("src").join("new.txt");
+    fs::rename(dir.join("new.txt"), &next).unwrap();
+    sync(r"src\new.txt");
+    assert_eq!(query("renamed")["count"], 0);
+    assert_eq!(query("moved")["events"][0]["path"], json!(next));
+    fs::rename(&next, dir.join("old.txt")).unwrap();
+    fs::write(&next, "different object").unwrap();
+    assert_eq!(query("moved")["count"], 0);
+    assert_eq!(
+        invoke(&f, id, "index_changes", json!({"action":"deleted"})),
+        Err("HISTORY_UNAVAILABLE")
+    );
+}
 fn invoke(f: &Fixture, id: Client, tool: &str, args: Value) -> Result<Value> {
     f.registry.call(id, "1", tool, &args).map(|r| r.data)
 }

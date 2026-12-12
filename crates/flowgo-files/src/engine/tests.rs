@@ -56,7 +56,9 @@ fn local_scopes_pause_restart_changes_and_revocation() -> io::Result<()> {
     let changed = wait(&engine, |v| {
         v.coverage[0].entries.contains_key(Path::new("b.txt"))
     });
-    assert_eq!(changed.changes.len(), 2);
+    assert_eq!(changed.changes.len(), 1);
+    assert_eq!(changed.changes[0].kind, ChangeKind::Renamed);
+    assert_eq!(changed.changes[0].path, Path::new("b.txt"));
     assert!(initial.coverage[0].entries.contains_key(Path::new("a.txt")));
     engine.configure(scope.clone(), true)?;
     let paused = wait(&engine, |v| v.coverage[0].phase == Phase::Paused);
@@ -65,14 +67,14 @@ fn local_scopes_pause_restart_changes_and_revocation() -> io::Result<()> {
     engine.configure(scope.clone(), false)?;
     let resumed = wait(&engine, |v| v.count() == 2);
     assert!(resumed.gap);
-    assert_eq!(resumed.changes.len(), 3);
+    assert_eq!(resumed.changes.len(), 2);
     drop(engine);
     fs::remove_file(&a)?;
     let engine = Controller::start(private.clone(), || {})?;
     engine.configure(scope.clone(), false)?;
     let reopened = wait(&engine, |v| v.count() == 1);
     assert!(reopened.gap);
-    assert_eq!(reopened.changes.len(), 4);
+    assert_eq!(reopened.changes.len(), 3);
     drop(engine);
     fs::write(private.join(CACHE), b"damaged")?;
     let engine = Controller::start(private.clone(), || {})?;
@@ -94,7 +96,7 @@ fn local_scopes_pause_restart_changes_and_revocation() -> io::Result<()> {
 #[test]
 fn cannot_publish_a_cancelled_walk_or_an_invalid_relative_path() {
     assert_eq!(
-        walk(&std::env::temp_dir(), |_| false, |_| false)
+        walk(&std::env::temp_dir(), false, |_| false, |_| false)
             .unwrap_err()
             .kind(),
         io::ErrorKind::Interrupted

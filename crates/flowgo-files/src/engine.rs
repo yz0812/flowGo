@@ -10,7 +10,7 @@ use flowgo_platform::windows::directory_identity;
 use flowgo_storage::atomic_write;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
@@ -96,10 +96,14 @@ pub enum ChangeKind {
     Added,
     Removed,
     Modified,
+    Renamed,
+    Moved,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Change {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object: Option<(std::num::NonZeroU64, std::time::SystemTime)>,
     pub sequence: u64,
     pub observed: u64,
     pub root: String,
@@ -131,9 +135,10 @@ impl FileView {
         if previous.updated == 0 {
             return;
         }
-        let mut append = |path: &Path, kind| {
+        let mut append = |path: &Path, kind, entry: &crate::Entry| {
             self.sequence = self.sequence.saturating_add(1);
             events.push_front(Change {
+                object: entry.number.zip(entry.created),
                 sequence: self.sequence,
                 observed: stamp,
                 root: previous.root.identity.clone(),
@@ -145,16 +150,50 @@ impl FileView {
                 self.gap = true;
             }
         };
+        // Pair only unambiguous identities, independently for each verified root.
+        // Never publish an old path alongside the new name.
+        let unique = |snapshot: &Snapshot, other: &Snapshot| {
+            let mut objects = HashMap::new();
+            for (path, e) in snapshot {
+                if let Some(key) = e.number.zip(e.created)
+                    && !other.contains_key(path)
+                {
+                    objects
+                        .entry(key)
+                        .and_modify(|p| *p = None)
+                        .or_insert_with(|| Some(path.clone()));
+                }
+            }
+            objects
+        };
+        let removed = unique(&previous.entries, current);
+        let added = unique(current, &previous.entries);
         for (path, old) in previous.entries.iter() {
             match current.get(path) {
-                None => append(path, ChangeKind::Removed),
-                Some(new) if old != new => append(path, ChangeKind::Modified),
+                None => {
+                    if !old.number.zip(old.created).is_some_and(|k| {
+                        matches!(added.get(&k), Some(Some(_)))
+                            && matches!(removed.get(&k), Some(Some(_)))
+                    }) {
+                        append(path, ChangeKind::Removed, old);
+                    }
+                }
+                Some(new) if old != new => append(path, ChangeKind::Modified, new),
                 _ => (),
             }
         }
-        for path in current.keys() {
+        for (path, new) in current {
             if !previous.entries.contains_key(path) {
-                append(path, ChangeKind::Added);
+                let old = new.number.zip(new.created).and_then(|key| {
+                    added.get(&key)?.as_ref()?;
+                    removed.get(&key)?.as_ref()
+                });
+                let kind = match old {
+                    Some(old) if old.parent() == path.parent() => ChangeKind::Renamed,
+                    Some(_) => ChangeKind::Moved,
+                    None => ChangeKind::Added,
+                };
+                append(path, kind, new);
             }
         }
     }
@@ -407,6 +446,7 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                 publish(&ticket, &view);
                 let result = walk(
                     &root.path,
+                    config.history,
                     |p| covered(p, &private) || config.excludes(p),
                     |n| {
                         if n >= view.coverage[i].visited + 2048 {

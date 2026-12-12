@@ -193,7 +193,7 @@ impl Editor {
                                 if s.files.gap {ui.text("监听中断或记录已截断，历史可能不完整。").text_color(t.danger).text_size(12);}
                                 if s.files.changes.is_empty() {ui.text("尚无变更记录").muted().text_size(12);}
                                 for change in s.files.changes.iter().take(12){
-                                    let kind=match change.kind {ChangeKind::Added=>"新增",ChangeKind::Removed=>"移除",ChangeKind::Modified=>"修改"};
+                                    let kind=match change.kind {ChangeKind::Added=>"新增",ChangeKind::Removed=>"移除",ChangeKind::Modified=>"修改",ChangeKind::Renamed=>"重命名",ChangeKind::Moved=>"移动"};
                                     ui.text(format!("#{:<4} {kind}   {}",change.sequence,change.path.display())).text_size(12).w_fill().truncate();
                                 }
                             });

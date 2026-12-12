@@ -17,6 +17,8 @@ use std::{
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Entry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<std::num::NonZeroU64>,
     pub directory: bool,
     pub size: u64,
     pub modified: Option<SystemTime>,
@@ -29,11 +31,12 @@ pub type Snapshot = BTreeMap<PathBuf, Entry>;
 /// Ordinary access fallback. Never publish a half-walk as a new generation.
 /// Directory reparse points (including junctions) must not expand the scope.
 pub fn scan(root: &Path) -> io::Result<Snapshot> {
-    walk(root, |_| false, |_| true)
+    walk(root, false, |_| false, |_| true)
 }
 
 fn walk(
     root: &Path,
+    history: bool,
     excluded: impl Fn(&Path) -> bool,
     mut progress: impl FnMut(usize) -> bool,
 ) -> io::Result<Snapshot> {
@@ -66,6 +69,11 @@ fn walk(
             result.insert(
                 path.strip_prefix(root).map_err(io::Error::other)?.into(),
                 Entry {
+                    number: if history {
+                        flowgo_platform::windows::history_number(&path)
+                    } else {
+                        None
+                    },
                     directory: meta.is_dir(),
                     size: if meta.is_dir() { 0 } else { meta.len() },
                     modified: meta.modified().ok(),

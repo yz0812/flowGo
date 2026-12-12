@@ -382,7 +382,7 @@ impl Call {
         let mut budget = PATH_BYTES;
         let mut truncated = false;
         let action = string(a, "action");
-        if matches!(action, "renamed" | "moved" | "deleted") {
+        if action == "deleted" {
             return Err("HISTORY_UNAVAILABLE");
         }
         for change in self.view.changes.iter() {
@@ -390,6 +390,8 @@ impl Call {
             let kind = match change.kind {
                 ChangeKind::Added => "created",
                 ChangeKind::Modified => "modified",
+                ChangeKind::Renamed => "renamed",
+                ChangeKind::Moved => "moved",
                 ChangeKind::Removed => continue,
             };
             if !matches!(action, "" | "any") && action != kind {
@@ -410,15 +412,19 @@ impl Call {
                 continue;
             };
             let p = c.root.path.join(&change.path);
+            let Some((number, created)) = change.object else {
+                continue;
+            };
             if filter.is_some_and(|f| !p.starts_with(f))
                 || !self.allowed(&c.root, &p)
                 || !p
                     .file_name()
                     .is_some_and(|n| n.to_string_lossy().to_lowercase().contains(&name))
-                || !c
-                    .entries
-                    .get(&change.path)
-                    .is_some_and(|e| visible(&p, &c.root, e))
+                || !c.entries.get(&change.path).is_some_and(|e| {
+                    e.number.zip(e.created) == change.object && visible(&p, &c.root, e)
+                })
+                || flowgo_platform::windows::history_number(&p) != Some(number)
+                || std::fs::symlink_metadata(&p).and_then(|m| m.created()).ok() != Some(created)
             {
                 continue;
             }
@@ -434,7 +440,7 @@ impl Call {
         }
         Ok(
             json!({"count":items.len(),"truncated":truncated,"events":items,
-            "partial":true,"coverage":"currently_visible_created_modified"})
+            "partial":true,"coverage":"currently_visible_objects","removed_paths_hidden":true})
             .into(),
         )
     }

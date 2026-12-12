@@ -28,6 +28,7 @@ fn fixture() -> FileView {
             entries.insert(
                 path.into(),
                 Entry {
+                    number: None,
                     directory: false,
                     size: 1024 << i,
                     modified: Some(UNIX_EPOCH + Duration::from_secs(1_750_000_000)),
