@@ -94,6 +94,7 @@ pub struct Preferences {
     /// Individual files explicitly re-located by the owner, never directory grants.
     pub manual_apps: BTreeMap<String, PathBuf>,
     pub files: index::IndexSettings,
+    pub saved_searches: Vec<index::Request>,
 }
 
 impl Default for Preferences {
@@ -127,6 +128,7 @@ impl Default for Preferences {
             approved_apps: BTreeSet::new(),
             manual_apps: BTreeMap::new(),
             files: Default::default(),
+            saved_searches: vec![],
         }
     }
 }

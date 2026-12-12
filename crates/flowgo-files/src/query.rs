@@ -9,108 +9,35 @@ use std::{
 
 mod syntax;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Category {
-    #[default]
-    All,
-    Files,
-    Folders,
-    Code,
-    Document,
-    Archive,
-    Program,
-    Audio,
-    Video,
-    Image,
-}
-impl Category {
-    pub fn includes(self, name: &str, e: &Entry) -> bool {
-        if self == Self::All {
-            return true;
-        }
-        if e.directory {
-            return self == Self::Folders;
-        }
-        if self == Self::Files {
-            return true;
-        }
-        let ext = Path::new(name)
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let values = match self {
-            Self::Code => {
-                "rs toml json yaml yml md ini js ts jsx tsx vue go c cpp h cs java py html css sql"
-            }
-            Self::Document => "txt doc docx pdf md xls xlsx ppt pptx odt csv rtf",
-            Self::Archive => "zip rar gz tar 7z bz2 xz",
-            Self::Image => "jpg jpeg gif bmp webp png svg avif ico",
-            Self::Video => "mp4 mov mkv avi webm m4v",
-            Self::Audio => "mp3 wav flac m4a aac ogg",
-            Self::Program => "exe com lnk msi",
-            _ => return false,
-        };
-        values.split_whitespace().any(|x| x == ext)
-    }
-}
+use flowgo_core::index::Category::*;
+pub use flowgo_core::index::{Category, Request, Sort};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Sort {
-    #[default]
-    Name,
-    Path,
-    Size,
-    Modified,
-    Created,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Request {
-    pub input: String,
-    pub category: Category,
-    pub root: Option<String>,
-    pub sort: Sort,
-    pub reverse: bool,
-    pub offset: usize,
-    pub limit: usize,
-}
-impl Default for Request {
-    fn default() -> Self {
-        Self {
-            input: String::new(),
-            category: Category::All,
-            root: None,
-            sort: Sort::Name,
-            reverse: false,
-            offset: 0,
-            limit: 250,
-        }
+fn includes(category: Category, name: &str, e: &Entry) -> bool {
+    if category == All {
+        return true;
     }
-}
-impl Request {
-    /// Explicit launcher syntax keeps application lookups independent of the index.
-    pub fn shortcut(input: &str) -> Option<Self> {
-        let text = input.trim_start();
-        let (category, input) = if text.starts_with('@') {
-            (Category::All, text)
-        } else {
-            let (kind, rest) = text.split_once(' ')?;
-            let filter = match kind.to_ascii_lowercase().as_str() {
-                "f" => Category::Files,
-                "d" => Category::Folders,
-                "es" => Category::All,
-                _ => return None,
-            };
-            (filter, rest)
-        };
-        Some(Self {
-            input: input.into(),
-            category,
-            limit: 8,
-            ..Default::default()
-        })
+    if e.directory {
+        return category == Folders;
     }
+    if category == Files {
+        return true;
+    }
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let values = match category {
+        Code => "rs toml json yaml yml md ini js ts jsx tsx vue go c cpp h cs java py html css sql",
+        Document => "txt doc docx pdf md xls xlsx ppt pptx odt csv rtf",
+        Archive => "zip rar gz tar 7z bz2 xz",
+        Image => "jpg jpeg gif bmp webp png svg avif ico",
+        Video => "mp4 mov mkv avi webm m4v",
+        Audio => "mp3 wav flac m4a aac ogg",
+        Program => "exe com lnk msi",
+        _ => return false,
+    };
+    values.split_whitespace().any(|x| x == ext)
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hit {
@@ -199,6 +126,7 @@ impl FileView {
             return Err(Error::Limit);
         }
         let (alias, expr) = syntax::parse(&request.input, clock)?;
+        let today = chrono::DateTime::<chrono::Local>::from(clock).date_naive();
         let absolute = expr.needs_path();
         let mut hits = vec![];
         let mut roots = 0;
@@ -225,12 +153,25 @@ impl FileView {
                 if !ticket.current() {
                     return Err(Error::Cancelled);
                 }
+                if entry.size < request.min_bytes {
+                    continue;
+                }
+                if request.modified_days != 0
+                    && !entry.modified.is_some_and(|t| {
+                        let days = (today
+                            - chrono::DateTime::<chrono::Local>::from(t).date_naive())
+                        .num_days();
+                        (0..i64::from(request.modified_days)).contains(&days)
+                    })
+                {
+                    continue;
+                }
                 let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
                     partial = true;
                     continue;
                 };
                 let full = absolute.then(|| range.root.path.join(path));
-                if request.category.includes(name, entry)
+                if includes(request.category, name, entry)
                     && expr.test(name, full.as_deref().unwrap_or(path), entry)
                 {
                     hits.push(Match {

@@ -56,6 +56,9 @@ fn parse(bytes: &[u8]) -> io::Result<Document> {
     }
     let p = &doc.preferences;
     if !p.files.valid()
+        || p.saved_searches
+            .iter()
+            .any(|r| r.limit != 250 || r.offset != 0 || r.input.len() > 4096)
         || p.folders.iter().any(|x| !x.is_absolute())
         || p.manual_apps.values().any(|path| {
             !path.is_absolute()
@@ -206,6 +209,7 @@ impl Store {
                     prior.preferences.hidden_apps.clear();
                     prior.preferences.manual_apps.clear();
                     prior.preferences.files = Default::default();
+                    prior.preferences.saved_searches.clear();
                     atomic_write(
                         &self.path.with_extension("previous"),
                         &serde_json::to_vec_pretty(&prior)?,

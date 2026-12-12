@@ -78,6 +78,82 @@ impl IndexSettings {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Category {
+    #[default]
+    All,
+    Files,
+    Folders,
+    Code,
+    Document,
+    Archive,
+    Program,
+    Audio,
+    Video,
+    Image,
+}
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sort {
+    #[default]
+    Name,
+    Path,
+    Size,
+    Modified,
+    Created,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    pub input: String,
+    pub category: Category,
+    pub root: Option<String>,
+    pub sort: Sort,
+    pub reverse: bool,
+    pub min_bytes: u64,
+    pub modified_days: u32,
+    pub offset: usize,
+    pub limit: usize,
+}
+impl Default for Request {
+    fn default() -> Self {
+        Self {
+            input: String::new(),
+            category: Category::All,
+            root: None,
+            sort: Sort::Name,
+            reverse: false,
+            min_bytes: 0,
+            modified_days: 0,
+            offset: 0,
+            limit: 250,
+        }
+    }
+}
+impl Request {
+    /// Explicit launcher syntax keeps application lookups independent of the index.
+    pub fn shortcut(input: &str) -> Option<Self> {
+        let text = input.trim_start();
+        let (category, input) = if text.starts_with('@') {
+            (Category::All, text)
+        } else {
+            let (kind, rest) = text.split_once(' ')?;
+            let filter = match kind.to_ascii_lowercase().as_str() {
+                "f" => Category::Files,
+                "d" => Category::Folders,
+                "es" => Category::All,
+                _ => return None,
+            };
+            (filter, rest)
+        };
+        Some(Self {
+            input: input.into(),
+            category,
+            limit: 8,
+            ..Default::default()
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

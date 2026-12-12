@@ -39,7 +39,7 @@ impl Expr {
                 .replace('/', r"\")
                 .to_lowercase()
                 .starts_with(dir),
-            Self::Kind(k) => k.includes(name, entry),
+            Self::Kind(k) => super::includes(*k, name, entry),
             Self::Extension(list) => {
                 !entry.directory
                     && path
