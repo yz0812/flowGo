@@ -156,6 +156,36 @@ pub(super) fn result_row(
         .when(!active, |c| c.hover(|s| s.bg(t.muted)))
         .children_with_response(|ui| {
             badge(ui, item.glyph, true);
+            if item.id.starts_with("temporary:file:") {
+                ui.column().w_fill().gap(2).children(|ui| {
+                    ui.text(&item.title)
+                        .text_size(14)
+                        .font_semibold()
+                        .truncate()
+                        .w_fill();
+                    if active && let Some(parent) = item.destination.path().and_then(|p| p.parent())
+                    {
+                        ui.text(parent.display())
+                            .text_size(12)
+                            .muted()
+                            .truncate()
+                            .w_fill()
+                            .tooltip(parent.display());
+                    }
+                });
+                let kind = item
+                    .destination
+                    .path()
+                    .filter(|_| matches!(item.destination, Destination::Document(_)))
+                    .and_then(|p| p.extension())
+                    .and_then(|e| e.to_str())
+                    .map(|e| format!("{} 文件", e.to_uppercase()));
+                ui.text(kind.as_deref().unwrap_or_else(|| item.destination.label()))
+                    .text_size(12)
+                    .muted()
+                    .truncate();
+                return;
+            }
             let path = item.destination.path().filter(|_| search);
             ui.row()
                 .w_fill()
@@ -216,7 +246,8 @@ pub(super) fn footer(
     notice: Option<&str>,
     enabled: bool,
     action: &str,
-) -> (bool, bool) {
+    files: bool,
+) -> (bool, bool, bool) {
     let t = ui.theme();
     ui.column()
         .w_fill()
@@ -249,7 +280,7 @@ pub(super) fn footer(
                         }
                     });
                     if !enabled {
-                        return (false, false);
+                        return (false, false, false);
                     }
                     let mut hint = |label: &str, key: &str| {
                         ui.row()
@@ -262,7 +293,9 @@ pub(super) fn footer(
                             .1
                             .clicked()
                     };
-                    (hint(action, "Enter"), hint("操作", "Ctrl K"))
+                    let open = hint(action, "Enter");
+                    let more = files && hint("查看全部", "Ctrl F");
+                    (open, hint("操作", "Ctrl K"), more)
                 })
         })
 }

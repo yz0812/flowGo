@@ -1,5 +1,6 @@
 //! 无边框窗口的布局与交互；技术验证入口在 examples 下。
 #![forbid(unsafe_code)]
+pub mod files;
 pub mod launcher;
 pub mod settings;
 

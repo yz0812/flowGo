@@ -16,6 +16,8 @@ pub use flowgo_actions::Action;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Intent {
+    Files,
+    FileSettings,
     Hide,
     Pin,
     Settings,
@@ -61,7 +63,17 @@ impl Launcher {
         if self.filter == 0 {
             Cow::Borrowed(&self.query)
         } else {
-            Cow::Owned(format!("{}{}", FILTERS[self.filter].1, self.query))
+            let rest = self
+                .query
+                .split_once(' ')
+                .filter(|(key, _)| {
+                    matches!(
+                        key.to_ascii_lowercase().as_str(),
+                        "f" | "d" | "es" | "app" | "set"
+                    )
+                })
+                .map_or(self.query.as_str(), |(_, q)| q);
+            Cow::Owned(format!("{}{}", FILTERS[self.filter].1, rest))
         }
     }
     pub fn prefill(&mut self, q: String) {
@@ -168,7 +180,13 @@ impl Launcher {
             if tiles > 0 {
                 h += 16;
             }
-            if home {
+            if home
+                || self
+                    .results
+                    .items
+                    .first()
+                    .is_some_and(|t| t.id.starts_with("temporary:file:"))
+            {
                 h += 24;
             }
             h += 52 * rows - 4;
@@ -257,6 +275,9 @@ impl Launcher {
             }
             if ui.shortcut_pressed(Shortcut::command(',')) {
                 return Some(Intent::Settings);
+            }
+            if !menu_at_start && ui.shortcut_pressed(Shortcut::command('f')) {
+                return Some(Intent::Files);
             }
             if ui.shortcut_pressed(Shortcut::command('p')) {
                 return Some(Intent::Pin);
@@ -395,6 +416,8 @@ impl Launcher {
                 }
                 let mut pick = None;
                 let home = self.home();
+                let files =
+                    flowgo_files::query::Request::shortcut(&self.effective_query()).is_some();
                 let tiles = self.results.tiles.min(self.results.items.len());
                 let n = self.results.items.len();
                 let scroll = std::mem::take(&mut self.scroll);
@@ -424,12 +447,22 @@ impl Launcher {
                             ui.icon(if home { Icon::Star } else { Icon::Search })
                                 .size(24)
                                 .text_color(theme.muted_foreground);
-                            ui.text(if home {
-                                "暂无收藏，搜索后按 Ctrl+D 添加"
+                            if files && (!p.files.enabled || p.files.roots.is_empty()) {
+                                if ui.button("前往文件索引设置").primary().clicked() {
+                                    intent = Some(Intent::FileSettings);
+                                }
+                            } else if files && self.results.warning.is_some() {
+                                if ui.button("查看全部 · Ctrl F").outline().clicked() {
+                                    intent = Some(Intent::Files);
+                                }
                             } else {
-                                "没有找到匹配的结果"
-                            })
-                            .muted();
+                                ui.text(if home {
+                                    "暂无收藏，搜索后按 Ctrl+D 添加"
+                                } else {
+                                    "没有找到匹配的结果"
+                                })
+                                .muted();
+                            }
                         });
                         return;
                     }
@@ -489,6 +522,9 @@ impl Launcher {
                     }
                     if tiles < n {
                         ui.column().fill().gap(8).children(|ui| {
+                            if files {
+                                heading(ui, "快捷文件与目录结果");
+                            }
                             if home {
                                 heading(
                                     ui,
@@ -541,7 +577,11 @@ impl Launcher {
                 } else {
                     "打开"
                 };
-                let (open, menu) = footer(ui, p.private, self.notice.as_deref(), n > 0, action);
+                let (open, menu, more) =
+                    footer(ui, p.private, self.notice.as_deref(), n > 0, action, files);
+                if !gated && more {
+                    intent = Some(Intent::Files);
+                }
                 if !gated && open {
                     intent = Some(Intent::Act(Action::Open, self.selected));
                 }

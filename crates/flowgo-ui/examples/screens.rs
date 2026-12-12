@@ -175,6 +175,7 @@ impl App for PreferencesScreen {
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all("target/screens")?;
+    file_screens()?;
     for (name, query) in [
         ("home", ""),
         ("search", "记"),
@@ -303,6 +304,135 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+struct FilesScreen {
+    browser: flowgo_ui::files::Browser,
+    prefs: Preferences,
+    view: flowgo_files::FileView,
+}
+impl App for FilesScreen {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.browser.show(ui, &self.prefs, &self.view, false);
+    }
+}
+fn file_screens() -> Result<(), Box<dyn std::error::Error>> {
+    use flowgo_files::{
+        Coverage, Entry, Phase,
+        query::{Hit, Page},
+    };
+    use std::{
+        sync::Arc,
+        time::{Duration, UNIX_EPOCH},
+    };
+    let root = flowgo_core::index::Root {
+        path: r"D:\工作区\项目甲".into(),
+        identity: "dir:test".into(),
+        alias: "demo".into(),
+    };
+    let items = [
+        "Cargo.toml",
+        "flowgo.toml",
+        r"src\indexer.rs",
+        r"src\lib.rs",
+        r"src\main.rs",
+        r"crates\mcp_host.rs",
+        r"src\query.rs",
+        r"src\view.rs",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, name)| Hit {
+        path: root.path.join(name),
+        root: root.identity.clone(),
+        entry: Entry {
+            directory: false,
+            size: 1234 + 820 * i as u64,
+            modified: Some(UNIX_EPOCH + Duration::from_secs(1797066000 - 3600 * i as u64)),
+            created: Some(UNIX_EPOCH + Duration::from_secs(1794060000)),
+            attributes: 0,
+        },
+    })
+    .collect::<Vec<_>>();
+    for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
+        let mut launcher = Screens::new("es ext:rs;toml");
+        launcher.launcher.replace(
+            Results {
+                items: items.iter().map(Hit::as_target).collect(),
+                ..Default::default()
+            },
+            false,
+        );
+        launcher.prefs.files.enabled = true;
+        launcher.prefs.files.roots.push(root.clone());
+        let mut ctx = Context::new(palette(dark));
+        let mut surface = Offscreen::new(
+            720.,
+            launcher.launcher.height(&launcher.prefs) as f32,
+            scale,
+        )?;
+        for _ in 0..4 {
+            ctx.frame(&mut surface, &mut launcher);
+        }
+        save(&surface, &format!("quick-files-{}", scale * 100.))?;
+        for (name, w, h, enabled) in [
+            ("files", 1160., 780., true),
+            ("files-off", 1160., 780., false),
+            ("files-narrow", 820., 490., true),
+        ] {
+            let mut ctx = Context::new(palette(dark));
+            let mut surface = Offscreen::new(w, h, scale)?;
+            let mut screen = FilesScreen {
+                browser: Default::default(),
+                prefs: Default::default(),
+                view: Default::default(),
+            };
+            screen.browser.request.input = "ext:rs;toml".into();
+            if enabled {
+                screen.prefs = launcher.prefs.clone();
+                screen.prefs.saved_searches = ["@demo ext:rs", "dm:last7days"]
+                    .into_iter()
+                    .map(|input| flowgo_files::query::Request {
+                        input: input.into(),
+                        ..Default::default()
+                    })
+                    .collect();
+                screen.view.coverage.push(Coverage {
+                    root: root.clone(),
+                    phase: Phase::Ready,
+                    watching: true,
+                    verified: true,
+                    updated: 1,
+                    visited: items.len(),
+                    entries: Arc::new(
+                        items
+                            .iter()
+                            .map(|h| {
+                                (
+                                    h.path.strip_prefix(&root.path).unwrap().to_owned(),
+                                    h.entry.clone(),
+                                )
+                            })
+                            .collect(),
+                    ),
+                });
+                screen.browser.accept(Ok(Page {
+                    items: items.clone(),
+                    total: items.len(),
+                    partial: false,
+                    elapsed_ms: 4,
+                    revision: 2,
+                }));
+                screen.browser.selected = Some(4);
+                screen.browser.text=Some("use std::path::Path;\n\nfn main() {\n    let p = Path::new(\"src\");\n    println!(\"{}\", p.display());\n}".into());
+            }
+            for _ in 0..4 {
+                ctx.frame(&mut surface, &mut screen);
+            }
+            save(&surface, &format!("{name}-{}", scale * 100.))?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,6 +446,23 @@ mod tests {
             ctx.frame(&mut surface, &mut app);
         }
         (ctx, surface, app)
+    }
+    #[test]
+    fn shortcut_preserves_file_scope_and_ime_blocks_open() {
+        let (mut ctx, mut surface, mut app) = setup();
+        app.launcher.prefill("f @demo ext:rs".into());
+        ctx.input.preedit = "ji".into();
+        ctx.input.shortcuts.push(Shortcut::command('f'));
+        ctx.frame(&mut surface, &mut app);
+        assert_eq!(app.intent, None);
+        ctx.input.preedit.clear();
+        ctx.frame(&mut surface, &mut app);
+        ctx.input.shortcuts.push(Shortcut::command('f'));
+        ctx.frame(&mut surface, &mut app);
+        assert_eq!(app.intent, Some(Intent::Files));
+        let q = flowgo_files::query::Request::shortcut(&app.launcher.effective_query()).unwrap();
+        assert_eq!(q.input, "@demo ext:rs");
+        assert_eq!(q.category, flowgo_files::query::Category::Files);
     }
     #[test]
     fn no_accidental_launch_on_ime_commit_and_escape_unwinds() {

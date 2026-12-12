@@ -8,6 +8,7 @@ publish.workspace = true
 cpui.workspace = true
 flowgo-core.workspace = true
 flowgo-files.workspace = true
+chrono = "0.4"
 flowgo-actions.workspace = true
 flowgo-platform.workspace = true
 
