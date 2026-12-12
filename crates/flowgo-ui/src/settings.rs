@@ -7,6 +7,7 @@ use std::{path::PathBuf, time::Duration};
 mod guide;
 mod manager;
 mod recovery;
+mod repair;
 pub use guide::Guide;
 const HOTKEYS: [(Shortcut, &str); 4] = [
     (Shortcut::AltSpace, "Alt + Space"),
@@ -54,6 +55,14 @@ const PAGES: [(&str, &str, &str); 6] = [
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingEvent {
+    LocateApp(PathBuf),
+    Rebind {
+        old: String,
+        candidate: String,
+        manual: Option<PathBuf>,
+        arguments: String,
+    },
+    CancelRepair,
     Rescan,
     Approve(String),
     Save,
@@ -101,6 +110,7 @@ pub struct Settings {
     target: String,
     pending: Option<PathBuf>,
     manager: manager::Manager,
+    repair: Option<repair::Repair>,
 }
 fn brand(ui: &mut Ui<'_>, name: &str, size: i32) {
     let t = ui.theme();
@@ -193,6 +203,14 @@ impl Settings {
         }
     }
     pub fn show(&mut self, ui: &mut Ui<'_>, status: Status<'_>) -> Option<SettingEvent> {
+        if let Some(repair) = &mut self.repair {
+            let event = repair.show(ui, &status, &self.draft);
+            if event == Some(SettingEvent::CancelRepair) {
+                self.repair = None;
+                return None;
+            }
+            return event;
+        }
         let mut event = None;
         if let Some(path) = ui
             .file_dialog_result("export")
@@ -286,6 +304,9 @@ impl Settings {
                         ui.text(problem).w_fill().text_color(t.danger).line_clamp(2);
                     }
                     event = self.manager.show(ui, &status, &mut self.draft, self.saved);
+                    if let Some(id) = self.manager.repair.take() {
+                        self.start_repair(&id);
+                    }
                 });
                 return;
             }
@@ -575,6 +596,22 @@ impl Settings {
             );
         });
         group(ui, "手动索引目录", |ui| {
+            let mut forget = None;
+            for (id, path) in &self.draft.manual_apps {
+                row(
+                    ui,
+                    &path.to_string_lossy(),
+                    "已重新定位的单个程序",
+                    |ui| {
+                        if ui.button("移除单项").outline().clicked() {
+                            forget = Some(id.clone());
+                        }
+                    },
+                );
+            }
+            if let Some(id) = forget {
+                self.draft.manual_apps.remove(&id);
+            }
             let mut remove = None;
             for (i, path) in self.draft.folders.iter().enumerate() {
                 row(ui, &path.to_string_lossy(), "", |ui| {

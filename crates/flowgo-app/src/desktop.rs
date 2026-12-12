@@ -358,6 +358,7 @@ impl Desktop {
             app.hide_window(Window::MAIN);
         }
         if !app.windows().contains(&settings_window()) {
+            self.settings.reset_app_editor();
             self.settings.draft = self.prefs.clone();
             self.settings.saved = false;
         }
@@ -644,6 +645,56 @@ impl Desktop {
             ui.set_window_size(width, height);
         }
     }
+    fn rebind(
+        &mut self,
+        old: &str,
+        id: &str,
+        manual: Option<PathBuf>,
+        text: &str,
+    ) -> Result<(), String> {
+        let prior = self
+            .applications
+            .iter()
+            .find(|a| a.target.id == old && a.state(&self.prefs) == AppState::Broken)
+            .ok_or("应用状态已改变，请刷新后重试")?;
+        let candidate = if let Some(path) = &manual {
+            flowgo_providers::inspect_program(path).map_err(|_| "无法核实该文件")?
+        } else {
+            self.applications
+                .iter()
+                .find(|a| a.target.id == id)
+                .cloned()
+                .ok_or("该候选已失效")?
+        };
+        if candidate.target.id != id || flowgo_providers::verify(&candidate.target).is_err() {
+            return Err("目标已经改变，请重新定位。".into());
+        }
+        let mut next = self.prefs.clone();
+        let params = arguments(text).map_err(|_| "请检查启动参数")?;
+        if params.is_empty() {
+            next.arguments.remove(old);
+        } else {
+            if !matches!(
+                candidate.target.destination,
+                flowgo_core::Destination::Program(_)
+            ) {
+                return Err("快捷方式已包含自己的参数，请清除旧参数。".into());
+            }
+            next.arguments.insert(old.into(), params);
+        }
+        if !next.rebind(prior, &candidate) {
+            return Err("文件身份不一致，或新目标已有独立启动参数。原绑定未改变。".into());
+        }
+        if let Some(path) = manual {
+            next.manual_apps.insert(id.into(), path);
+        }
+        let refresh = self.prefs.manual_apps == next.manual_apps;
+        self.commit(next)?;
+        if refresh {
+            self.rescan();
+        }
+        Ok(())
+    }
     fn settings(&mut self, ui: &mut Ui<'_>) {
         let (failed, dropped) = self.log.status();
         let status = Status {
@@ -660,6 +711,22 @@ impl Desktop {
             scanning: self.scanning,
         };
         match self.settings.show(ui, status) {
+            Some(SettingEvent::LocateApp(path)) => {
+                self.settings.located(
+                    flowgo_providers::inspect_program(&path)
+                        .map_err(|_| "请选择可访问的本机程序文件。".into()),
+                );
+            }
+            Some(SettingEvent::Rebind {
+                old,
+                candidate,
+                manual,
+                arguments,
+            }) => {
+                let result = self.rebind(&old, &candidate, manual, &arguments);
+                self.settings.finish_repair(result);
+            }
+            Some(SettingEvent::CancelRepair) => (),
             Some(SettingEvent::Rescan) => self.rescan(),
             Some(SettingEvent::Approve(id)) => {
                 let valid = self.applications.iter().any(|app| {
@@ -816,5 +883,62 @@ impl Drop for Desktop {
         self.key = None;
         self.tray = None;
         let _ = std::fs::remove_file(self.root.join("desktop.endpoint"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    #[test]
+    fn relocation_rechecks_the_file_and_only_persists_a_confirmed_match() -> io::Result<()> {
+        let root = std::env::temp_dir().join(Operation::begin().id());
+        fs::create_dir(&root)?;
+        let old = root.join("fixture.exe");
+        let moved = root.join("moved.exe");
+        fs::write(&old, b"application identity fixture")?;
+        let mut entry = flowgo_providers::inspect_program(&old)?;
+        let id = entry.target.id.clone();
+        fs::rename(&old, &moved)?;
+        entry.health = flowgo_core::applications::Health::Missing;
+        let mut prefs = Preferences {
+            shortcuts: false,
+            ..Default::default()
+        };
+        prefs.aliases.insert("fix".into(), vec![id.clone()]);
+        prefs.favorites.push(id.clone());
+        let mut desktop = Desktop::new(
+            root.clone(),
+            Log::open(root.join("logs")),
+            Store::new(&root),
+            prefs.clone(),
+            None,
+            None,
+        );
+        desktop.applications.push(entry);
+        fs::write(&old, b"same name, different file")?;
+        let other = flowgo_providers::inspect_program(&old)?;
+        for wrong in [&id, &other.target.id] {
+            assert!(desktop.rebind(&id, wrong, Some(old.clone()), "").is_err());
+            assert_eq!(desktop.prefs, prefs);
+        }
+        desktop
+            .rebind(&id, &id, Some(moved.clone()), r#"--flag "带 空格""#)
+            .unwrap();
+        let saved = Store::new(&root).load()?;
+        assert_eq!(saved.aliases, prefs.aliases);
+        assert_eq!(saved.favorites, prefs.favorites);
+        assert_eq!(saved.arguments[&id], ["--flag", "带 空格"]);
+        assert_eq!(saved.manual_apps[&id], moved);
+        assert!(saved.history.is_empty() && saved.folders.is_empty());
+        drop(desktop);
+        fs::remove_file(old)?;
+        fs::remove_file(moved)?;
+        fs::remove_file(root.join("config/settings.json"))?;
+        fs::remove_dir(root.join("config"))?;
+        if root.join("logs").exists() {
+            fs::remove_dir(root.join("logs"))?;
+        }
+        fs::remove_dir(root)
     }
 }

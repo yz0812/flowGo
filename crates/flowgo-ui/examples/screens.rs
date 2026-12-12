@@ -210,7 +210,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for wizard in [true, false] {
-        for i in 0..if wizard { 5 } else { 6 } {
+        for i in 0..if wizard { 5 } else { 8 } {
             for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
                 let mut app = PreferencesScreen {
                     guide: Guide::new(&Preferences::default()),
@@ -237,9 +237,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 app.guide.step = i;
                 app.settings.page = i;
+                if i >= 6 {
+                    app.settings.page = 5;
+                    app.settings
+                        .draft
+                        .aliases
+                        .insert("calc".into(), vec!["app:4".into()]);
+                    app.settings.draft.arguments.insert(
+                        "app:4".into(),
+                        vec!["--precision=high".into(), "--stay-open".into()],
+                    );
+                    app.settings.start_repair("app:4");
+                    let mut moved = app.applications[4].clone();
+                    moved.health = Health::Available;
+                    moved.program = PathBuf::from(r"D:\Tools\项目甲\CalcPro\calcpro.exe");
+                    moved.target.destination = D::Program(moved.program.clone());
+                    let mut other = moved.clone();
+                    other.program = PathBuf::from(r"D:\Downloads\CalcPro_v4\calcpro_new.exe");
+                    other.target.destination = D::Program(other.program.clone());
+                    other.target.id = "app:other".into();
+                    other.program_id = Some("app:other".into());
+                    if i == 6 {
+                        app.settings.located(Ok(moved));
+                        app.applications.push(other);
+                    } else {
+                        app.settings.located(Ok(other));
+                    }
+                }
                 let mut ctx = Context::new(palette(dark));
                 let (name, w, h) = if wizard {
                     ("guide", 720., 494.)
+                } else if i >= 6 {
+                    ("repair", 860., 726.)
                 } else {
                     ("settings", 1000., 720.)
                 };

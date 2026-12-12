@@ -15,6 +15,7 @@ const TABS: [(AppState, &str); 4] = [
 
 #[derive(Default)]
 pub(super) struct Manager {
+    pub(super) repair: Option<String>,
     tab: usize,
     filter: String,
     root: String,
@@ -73,7 +74,7 @@ fn conflict(p: &Preferences, id: &str) -> Option<(String, String)> {
         .find(|a| !p.aliases.contains_key(a))?;
     Some((name.to_owned(), alternate))
 }
-fn badge(ui: &mut Ui<'_>, name: &str, size: i32) {
+pub(super) fn badge(ui: &mut Ui<'_>, name: &str, size: i32) {
     let t = ui.theme();
     let initials = name
         .chars()
@@ -469,6 +470,26 @@ impl Manager {
                         self.problem = None;
                     }
                 });
+        }
+        if state == AppState::Broken {
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                ui.text(if app.program_id.is_some() {
+                    "请确认新位置和启动参数"
+                } else {
+                    "没有可核对的原始文件标识"
+                })
+                .text_size(12)
+                .text_color(t.danger)
+                .w_fill();
+                if ui
+                    .button("修复绑定")
+                    .outline()
+                    .disabled(s.read_only || app.program_id.is_none())
+                    .clicked()
+                {
+                    self.repair = Some(id.clone());
+                }
+            });
         }
         if state == AppState::Review {
             card(ui, "确认应用来源", |ui| {
