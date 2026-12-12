@@ -1,5 +1,7 @@
 //! 由桌面实例持有的单写者文件快照；不依赖外部搜索服务。
 #![forbid(unsafe_code)]
+mod engine;
+pub use engine::{Change, ChangeKind, Controller, Coverage, FileView, Phase, authorize};
 
 use flowgo_platform::windows::ChangeSignal;
 use std::{
@@ -10,11 +12,13 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Entry {
     pub directory: bool,
     pub size: u64,
     pub modified: Option<SystemTime>,
+    pub created: Option<SystemTime>,
+    pub attributes: u32,
 }
 
 pub type Snapshot = BTreeMap<PathBuf, Entry>;
@@ -22,20 +26,37 @@ pub type Snapshot = BTreeMap<PathBuf, Entry>;
 /// Ordinary access fallback. Never publish a half-walk as a new generation.
 /// Directory reparse points (including junctions) must not expand the scope.
 pub fn scan(root: &Path) -> io::Result<Snapshot> {
+    walk(root, |_| false, |_| true)
+}
+
+fn walk(
+    root: &Path,
+    excluded: impl Fn(&Path) -> bool,
+    mut progress: impl FnMut(usize) -> bool,
+) -> io::Result<Snapshot> {
     const REPARSE: u32 = 0x400;
     let mut pending = vec![root.to_owned()];
     let mut result = Snapshot::new();
     while let Some(parent) = pending.pop() {
+        if !progress(result.len()) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         if fs::symlink_metadata(&parent)?.file_attributes() & REPARSE != 0 {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         for child in fs::read_dir(&parent)? {
+            if !progress(result.len()) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             let child = child?;
+            let path = child.path();
+            if excluded(&path) {
+                continue;
+            }
             let meta = child.metadata()?;
             if meta.file_attributes() & REPARSE != 0 {
                 continue;
             }
-            let path = child.path();
             if meta.is_dir() {
                 pending.push(path.clone());
             }
@@ -45,6 +66,8 @@ pub fn scan(root: &Path) -> io::Result<Snapshot> {
                     directory: meta.is_dir(),
                     size: if meta.is_dir() { 0 } else { meta.len() },
                     modified: meta.modified().ok(),
+                    created: meta.created().ok(),
+                    attributes: meta.file_attributes(),
                 },
             );
         }

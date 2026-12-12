@@ -6,3 +6,10 @@ publish.workspace = true
 
 [dependencies]
 flowgo-platform.workspace = true
+flowgo-core.workspace = true
+flowgo-storage.workspace = true
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true
+regex = "1"
+chrono = "0.4"
+pinyin = "0.11"

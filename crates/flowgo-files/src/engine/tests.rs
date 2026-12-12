@@ -1,0 +1,96 @@
+use super::*;
+fn wait(controller: &Controller, matches: impl Fn(&FileView) -> bool) -> FileView {
+    let timer = Instant::now();
+    while timer.elapsed() < Duration::from_secs(6) {
+        if let Some(view) = controller.take()
+            && matches(&view)
+        {
+            return view;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!("index failed to publish requested state");
+}
+#[test]
+fn local_scopes_pause_restart_changes_and_revocation() -> io::Result<()> {
+    let parent = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+    let private = parent.join("flowGo");
+    let dir = parent.join("项目甲");
+    let omitted = dir.join("target");
+    fs::create_dir_all(&private)?;
+    fs::create_dir_all(&omitted)?;
+    fs::write(omitted.join("main.rs"), "excluded")?;
+    let a = dir.join("a.txt");
+    let b = dir.join("b.txt");
+    fs::write(&a, "test")?;
+    let mut scope = IndexSettings {
+        enabled: true,
+        history: true,
+        ..Default::default()
+    };
+    let approved = authorize(&dir, "demo", &scope, &private)?;
+    scope.roots.push(approved.clone());
+    assert!(authorize(&omitted, "nested", &scope, &private).is_err());
+    scope.excluded.push(omitted.clone());
+    let engine = Controller::start(private.clone(), || {})?;
+    engine.configure(scope.clone(), false)?;
+    let initial = wait(&engine, |v| v.count() == 1);
+    assert!(initial.changes.is_empty() && !initial.cache_failed);
+    assert!(initial.coverage[0].entries.contains_key(Path::new("a.txt")));
+    fs::rename(&a, &b)?;
+    let changed = wait(&engine, |v| {
+        v.coverage[0].entries.contains_key(Path::new("b.txt"))
+    });
+    assert_eq!(changed.changes.len(), 2);
+    assert!(initial.coverage[0].entries.contains_key(Path::new("a.txt")));
+    engine.configure(scope.clone(), true)?;
+    let paused = wait(&engine, |v| v.coverage[0].phase == Phase::Paused);
+    assert_eq!(paused.count(), 1);
+    fs::write(&a, "while paused")?;
+    engine.configure(scope.clone(), false)?;
+    let resumed = wait(&engine, |v| v.count() == 2);
+    assert!(resumed.gap);
+    assert_eq!(resumed.changes.len(), 3);
+    drop(engine);
+    fs::remove_file(&a)?;
+    let engine = Controller::start(private.clone(), || {})?;
+    engine.configure(scope.clone(), false)?;
+    let reopened = wait(&engine, |v| v.count() == 1);
+    assert!(reopened.gap);
+    assert_eq!(reopened.changes.len(), 4);
+    drop(engine);
+    fs::write(private.join(CACHE), b"damaged")?;
+    let engine = Controller::start(private.clone(), || {})?;
+    engine.configure(scope.clone(), false)?;
+    let rebuilt = wait(&engine, |v| v.count() == 1);
+    assert!(rebuilt.gap && rebuilt.changes.is_empty());
+    scope.revoke(&approved.identity);
+    engine.configure(scope, false)?;
+    let removed = wait(&engine, |v| v.coverage.is_empty());
+    assert!(removed.changes.is_empty() && !private.join(CACHE).exists());
+    drop(engine);
+    fs::remove_file(b)?;
+    fs::remove_file(omitted.join("main.rs"))?;
+    fs::remove_dir(omitted)?;
+    fs::remove_dir(dir)?;
+    fs::remove_dir(private)?;
+    fs::remove_dir(parent)
+}
+#[test]
+fn cannot_publish_a_cancelled_walk_or_an_invalid_relative_path() {
+    assert_eq!(
+        walk(&std::env::temp_dir(), |_| false, |_| false)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Interrupted
+    );
+    for path in [
+        "",
+        r"..\example",
+        r"C:\file",
+        r"\\server\share",
+        r"name:stream",
+    ] {
+        assert!(!relative(Path::new(path)));
+    }
+}

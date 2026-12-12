@@ -19,6 +19,7 @@ flowgo-storage = { path = "crates/flowgo-storage" }
 flowgo-providers = { path = "crates/flowgo-providers" }
 flowgo-search = { path = "crates/flowgo-search" }
 flowgo-actions = { path = "crates/flowgo-actions" }
+flowgo-files = { path = "crates/flowgo-files" }
 
 [profile.dev]
 debug = 1

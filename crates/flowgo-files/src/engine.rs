@@ -1,0 +1,484 @@
+//! The desktop holds a single worker. Notification handles and all writes stay
+//! on this thread. Readers see immutable generations and never scan on demand.
+use super::{ChangeSignal, Snapshot, walk};
+use flowgo_core::{
+    Generation, Ticket,
+    index::{IndexSettings, Root, covered},
+    now,
+};
+use flowgo_platform::windows::directory_identity;
+use flowgo_storage::atomic_write;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::VecDeque,
+    fs,
+    io::{self, Read},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, Sender},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+const CACHE: &str = "file-index-v1.cache";
+const CACHE_LIMIT: u64 = 128 * 1024 * 1024;
+const HISTORY_LIMIT: usize = 4096;
+
+pub fn authorize(
+    path: &Path,
+    alias: &str,
+    settings: &IndexSettings,
+    private: &Path,
+) -> io::Result<Root> {
+    if covered(path, private) || path.parent().is_none() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let root = Root {
+        path: path.into(),
+        identity: directory_identity(path)?,
+        alias: alias.trim().to_lowercase(),
+    };
+    let mut check = settings.clone();
+    check.roots.push(root.clone());
+    if !check.valid() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    fs::read_dir(path)?;
+    Ok(root)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Phase {
+    #[default]
+    Waiting,
+    Building,
+    Ready,
+    Paused,
+    Offline,
+    Failed,
+}
+impl Phase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Waiting => "待索引",
+            Self::Building => "正在索引",
+            Self::Ready => "已就绪",
+            Self::Paused => "已暂停",
+            Self::Offline => "离线或身份变更",
+            Self::Failed => "无法完整读取",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Coverage {
+    pub root: Root,
+    pub phase: Phase,
+    pub watching: bool,
+    #[serde(skip)]
+    pub verified: bool,
+    pub visited: usize,
+    pub updated: u64,
+    pub entries: Arc<Snapshot>,
+}
+impl Coverage {
+    pub fn visible(&self) -> bool {
+        self.verified
+            && self.updated != 0
+            && matches!(self.phase, Phase::Ready | Phase::Paused | Phase::Building)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChangeKind {
+    Added,
+    Removed,
+    Modified,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Change {
+    pub sequence: u64,
+    pub observed: u64,
+    pub root: String,
+    pub path: PathBuf,
+    pub kind: ChangeKind,
+}
+
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+pub struct FileView {
+    pub revision: u64,
+    pub coverage: Vec<Coverage>,
+    pub changes: Arc<VecDeque<Change>>,
+    pub gap: bool,
+    pub cache_failed: bool,
+    sequence: u64,
+}
+impl FileView {
+    pub fn count(&self) -> usize {
+        self.coverage
+            .iter()
+            .filter(|c| c.visible())
+            .map(|c| c.entries.len())
+            .sum()
+    }
+    fn diff(&mut self, idx: usize, current: &Snapshot, stamp: u64) {
+        let previous = &self.coverage[idx];
+        let events = Arc::make_mut(&mut self.changes);
+        events.retain(|e| stamp.saturating_sub(e.observed) < 7 * 86400);
+        if previous.updated == 0 {
+            return;
+        }
+        let mut append = |path: &Path, kind| {
+            self.sequence = self.sequence.saturating_add(1);
+            events.push_front(Change {
+                sequence: self.sequence,
+                observed: stamp,
+                root: previous.root.identity.clone(),
+                path: path.to_owned(),
+                kind,
+            });
+            if events.len() > HISTORY_LIMIT {
+                events.pop_back();
+                self.gap = true;
+            }
+        };
+        for (path, old) in previous.entries.iter() {
+            match current.get(path) {
+                None => append(path, ChangeKind::Removed),
+                Some(new) if old != new => append(path, ChangeKind::Modified),
+                _ => (),
+            }
+        }
+        for path in current.keys() {
+            if !previous.entries.contains_key(path) {
+                append(path, ChangeKind::Added);
+            }
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Stored {
+    version: u32,
+    scope: IndexSettings,
+    view: FileView,
+}
+fn read_cache(path: &Path, scope: &IndexSettings) -> io::Result<Option<FileView>> {
+    let file = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if file.metadata()?.len() > CACHE_LIMIT {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    let mut data = Vec::new();
+    file.take(CACHE_LIMIT + 1).read_to_end(&mut data)?;
+    let mut state: Stored =
+        serde_json::from_slice(&data).map_err(|_| io::ErrorKind::InvalidData)?;
+    if state.version != 1 || state.scope != *scope || state.view.coverage.len() != scope.roots.len()
+    {
+        return Ok(None);
+    }
+    for (row, root) in state.view.coverage.iter_mut().zip(&scope.roots) {
+        if row.root != *root
+            || row
+                .entries
+                .keys()
+                .any(|p| !relative(p) || scope.excludes(&root.path.join(p)))
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        // History comparison only. Do not expose cached entries before a fresh walk.
+        row.phase = Phase::Waiting;
+        row.watching = false;
+    }
+    state.view.gap = true;
+    let stamp = now();
+    Arc::make_mut(&mut state.view.changes).retain(|e| {
+        scope.history
+            && relative(&e.path)
+            && stamp.saturating_sub(e.observed) < 7 * 86400
+            && scope
+                .roots
+                .iter()
+                .any(|root| root.identity == e.root && !scope.excludes(&root.path.join(&e.path)))
+    });
+    Ok(Some(state.view))
+}
+
+fn relative(path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && path.components().all(|c| {
+            matches!(c,std::path::Component::Normal(name)
+        if name.to_str().is_some_and(|s|!s.contains([':', '\0']) && !s.ends_with([' ','.'])))
+        })
+}
+
+fn save_cache(path: &Path, scope: &IndexSettings, view: &FileView) -> io::Result<()> {
+    let bytes = serde_json::to_vec(&Stored {
+        version: 1,
+        scope: scope.clone(),
+        view: view.clone(),
+    })?;
+    if bytes.len() as u64 > CACHE_LIMIT {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    atomic_write(path, &bytes)
+}
+fn clear(path: &Path) -> bool {
+    match fs::remove_file(path) {
+        Ok(()) => true,
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
+    }
+}
+
+struct Request {
+    scope: IndexSettings,
+    paused: bool,
+    ticket: Ticket,
+}
+type Latest = Arc<Mutex<Option<(Ticket, FileView)>>>;
+pub struct Controller {
+    generation: Generation,
+    tx: Option<Sender<Request>>,
+    latest: Latest,
+    worker: Option<JoinHandle<()>>,
+}
+impl Controller {
+    pub fn start(private: PathBuf, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
+        let (tx, rx) = mpsc::channel();
+        let latest = Latest::default();
+        let out = latest.clone();
+        let worker = thread::Builder::new()
+            .name("flowgo-file-index".into())
+            .spawn(move || {
+                let publish = |ticket: &Ticket, view: &FileView| {
+                    if ticket.current() {
+                        *out.lock().unwrap() = Some((ticket.clone(), view.clone()));
+                        wake();
+                    }
+                };
+                run(private, &rx, publish);
+            })?;
+        Ok(Self {
+            generation: Generation::default(),
+            tx: Some(tx),
+            latest,
+            worker: Some(worker),
+        })
+    }
+    pub fn configure(&self, scope: IndexSettings, paused: bool) -> io::Result<()> {
+        if !scope.valid() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let ticket = self.generation.begin();
+        self.tx
+            .as_ref()
+            .unwrap()
+            .send(Request {
+                scope,
+                paused,
+                ticket,
+            })
+            .map_err(|_| io::ErrorKind::BrokenPipe.into())
+    }
+    pub fn take(&self) -> Option<FileView> {
+        let (ticket, view) = self.latest.lock().unwrap().take()?;
+        ticket.current().then_some(view)
+    }
+}
+impl Drop for Controller {
+    fn drop(&mut self) {
+        self.generation.cancel();
+        self.tx.take();
+        if let Some(thread) = self.worker.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+fn current(root: &Root) -> bool {
+    directory_identity(&root.path).is_ok_and(|id| id == root.identity)
+}
+fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &FileView)) {
+    let path = private.join(CACHE);
+    let mut scope = None;
+    let mut view = FileView::default();
+    while let Ok(request) = rx.recv() {
+        let Request {
+            scope: config,
+            paused,
+            ticket,
+        } = request;
+        if !config.enabled || config.roots.is_empty() {
+            scope = None;
+            view = FileView {
+                cache_failed: !clear(&path),
+                ..Default::default()
+            };
+            publish(&ticket, &view);
+            continue;
+        }
+        if !ticket.current() {
+            continue;
+        }
+        if scope.as_ref() != Some(&config) {
+            let initial = read_cache(&path, &config);
+            let cache_error = initial.is_err();
+            view = initial.ok().flatten().unwrap_or_else(|| FileView {
+                coverage: config
+                    .roots
+                    .iter()
+                    .map(|r| Coverage {
+                        root: r.clone(),
+                        phase: Phase::Waiting,
+                        watching: false,
+                        verified: false,
+                        visited: 0,
+                        updated: 0,
+                        entries: Arc::default(),
+                    })
+                    .collect(),
+                cache_failed: !clear(&path),
+                gap: cache_error,
+                ..Default::default()
+            });
+            scope = Some(config.clone());
+        }
+        if paused {
+            for c in &mut view.coverage {
+                c.watching = false;
+                c.phase = if current(&c.root) {
+                    Phase::Paused
+                } else {
+                    Phase::Offline
+                };
+            }
+            view.gap = true;
+            publish(&ticket, &view);
+            continue;
+        }
+        let mut signals: Vec<_> = config
+            .roots
+            .iter()
+            .map(|r| {
+                if !covered(&r.path, &private) && current(r) {
+                    ChangeSignal::watch(&r.path).ok()
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let mut dirty = vec![true; signals.len()];
+        let mut last_check = Instant::now();
+        let mut last_sweep = Instant::now();
+        while ticket.current() {
+            let mut changed = false;
+            for (i, root) in config.roots.iter().enumerate() {
+                if !ticket.current() {
+                    break;
+                }
+                if !std::mem::take(&mut dirty[i]) {
+                    continue;
+                }
+                let row = &mut view.coverage[i];
+                if covered(&root.path, &private) || !current(root) {
+                    signals[i] = None;
+                    row.phase = Phase::Offline;
+                    row.watching = false;
+                    row.verified = false;
+                    view.gap = true;
+                    changed = true;
+                    continue;
+                }
+                if signals[i].is_none() {
+                    signals[i] = ChangeSignal::watch(&root.path).ok();
+                }
+                row.watching = signals[i].is_some();
+                row.phase = Phase::Building;
+                row.visited = 0;
+                publish(&ticket, &view);
+                let result = walk(
+                    &root.path,
+                    |p| covered(p, &private) || config.excludes(p),
+                    |n| {
+                        if n >= view.coverage[i].visited + 2048 {
+                            view.coverage[i].visited = n;
+                            publish(&ticket, &view);
+                        }
+                        ticket.current()
+                    },
+                );
+                if !ticket.current() {
+                    break;
+                }
+                if let Ok(entries) = result
+                    && current(root)
+                {
+                    let stamp = now();
+                    if config.history {
+                        view.diff(i, &entries, stamp);
+                    }
+                    let row = &mut view.coverage[i];
+                    row.phase = Phase::Ready;
+                    row.verified = true;
+                    row.updated = stamp;
+                    row.visited = entries.len();
+                    row.entries = Arc::new(entries);
+                } else {
+                    let row = &mut view.coverage[i];
+                    row.phase = Phase::Failed;
+                    row.verified = false;
+                    view.gap = true;
+                }
+                changed = true;
+            }
+            if !ticket.current() {
+                break;
+            }
+            if changed {
+                view.revision = view.revision.wrapping_add(1);
+                view.cache_failed = false;
+                if view.coverage.iter().all(|r| r.phase == Phase::Ready) {
+                    view.cache_failed = save_cache(&path, &config, &view).is_err();
+                }
+                publish(&ticket, &view);
+            }
+            while !dirty.iter().any(|v| *v) && ticket.current() {
+                thread::sleep(Duration::from_millis(180));
+                let retry = last_check.elapsed() >= Duration::from_secs(5);
+                let sweep = last_sweep.elapsed() >= Duration::from_secs(15 * 60);
+                if retry {
+                    last_check = Instant::now();
+                }
+                if sweep {
+                    last_sweep = Instant::now();
+                }
+                for (i, signal) in signals.iter_mut().enumerate() {
+                    let row = &view.coverage[i];
+                    if sweep || (retry && (row.phase != Phase::Ready || !current(&row.root))) {
+                        dirty[i] = true;
+                    }
+                    if let Some(watcher) = signal {
+                        match watcher.changed(Duration::ZERO) {
+                            Ok(true) => dirty[i] = true,
+                            Ok(false) => (),
+                            Err(_) => {
+                                *signal = None;
+                                dirty[i] = true;
+                                view.gap = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
