@@ -7,3 +7,4 @@ publish.workspace = true
 [dependencies]
 flowgo-platform.workspace = true
 flowgo-core.workspace = true
+sha2 = "0.10.9"

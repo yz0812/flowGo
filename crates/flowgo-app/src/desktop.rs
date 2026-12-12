@@ -1,12 +1,14 @@
 use cpui::{App, AppControl, Options, Ui, Waker, Window};
 use flowgo_actions::{Action, Outcome, arguments, perform};
 use flowgo_app::logging::Log;
+use flowgo_core::applications::{AppState, Application};
 use flowgo_core::{
     Appearance, Generation, Preferences, Shortcut, Target, Ticket, diagnostics::*, now,
 };
 use flowgo_platform::windows::{self, DesktopEvent, Hotkey, Tray, WorkArea};
 use flowgo_providers::{Batch, builtin};
 use flowgo_search::Catalog;
+use flowgo_storage::applications::AppCache;
 use flowgo_storage::{Store, atomic_write};
 use flowgo_ui::{
     WIDTH,
@@ -62,6 +64,9 @@ pub struct Desktop {
     port: Option<Port>,
     inbox: Option<Receiver<Message>>,
     scan: Generation,
+    scanning: bool,
+    applications: Vec<Application>,
+    app_cache: AppCache,
     catalog: Catalog,
     programs: Vec<(String, String)>,
     source_warning: Option<String>,
@@ -126,6 +131,15 @@ impl Desktop {
         let read_only = warning.is_some();
         settings.error = warning;
         let guide = Guide::new(&prefs);
+        let app_cache = AppCache::load(&root).unwrap_or_else(|e| {
+            log.writer().record(Event::failure(
+                Module::Provider,
+                Stage::Start,
+                Code::LoadFailed,
+                e.raw_os_error(),
+            ));
+            AppCache::default()
+        });
         let mut app = Self {
             root,
             log,
@@ -140,6 +154,9 @@ impl Desktop {
             port: None,
             inbox: None,
             scan: Generation::default(),
+            scanning: false,
+            applications: vec![],
+            app_cache,
             catalog: Catalog::default(),
             programs: vec![],
             source_warning: None,
@@ -152,7 +169,7 @@ impl Desktop {
             was_focused: false,
             pin_applied: false,
         };
-        app.publish(Batch::default());
+        app.rebuild();
         app
     }
     pub fn options(&self) -> Options {
@@ -180,7 +197,8 @@ impl Desktop {
         self.log.writer().record(e);
         format!("{hint} · {code:?} · {}", e.operation.id())
     }
-    fn publish(&mut self, batch: Batch) {
+    fn publish(&mut self, mut batch: Batch) {
+        self.scanning = false;
         if batch.failed > 0 {
             self.source_warning = Some(self.failure(
                 Module::Provider,
@@ -192,7 +210,32 @@ impl Desktop {
         } else {
             self.source_warning = None;
         }
-        let all: Vec<_> = builtin().into_iter().chain(batch.targets).collect();
+        self.app_cache.reconcile(
+            &mut batch.apps,
+            &flowgo_providers::roots(&self.prefs),
+            &batch.unavailable,
+        );
+        if !self.read_only
+            && let Err(e) = self.app_cache.save(&self.root)
+        {
+            self.source_warning = Some(self.failure(
+                Module::Provider,
+                Stage::Commit,
+                Code::SaveFailed,
+                &e,
+                "无法保存本机应用缓存",
+            ));
+        }
+        self.applications = batch.apps;
+        self.rebuild();
+    }
+    fn rebuild(&mut self) {
+        let apps = self
+            .applications
+            .iter()
+            .filter(|a| a.state(&self.prefs) == AppState::Included)
+            .map(|a| a.target.clone());
+        let all: Vec<_> = builtin().into_iter().chain(apps).collect();
         self.programs = all
             .iter()
             .map(|t| (t.id.clone(), t.title.clone()))
@@ -214,15 +257,25 @@ impl Desktop {
         let Some(port) = self.port.clone() else {
             return;
         };
-        let p = self.prefs.clone();
+        self.scanning = true;
+        let p = Preferences {
+            folders: self.prefs.folders.clone(),
+            shortcuts: self.prefs.shortcuts,
+            ..Default::default()
+        };
         let result = thread::Builder::new()
             .name("flowgo-discovery".into())
             .spawn(move || {
-                if let Some(batch) = flowgo_providers::scan(&flowgo_providers::roots(&p), &ticket) {
-                    port.send(Message::Batch(ticket, batch));
-                }
+                flowgo_providers::monitor(&p, &ticket, |batch| {
+                    if port.tx.send(Message::Batch(ticket.clone(), batch)).is_err() {
+                        return false;
+                    }
+                    port.wake.wake();
+                    true
+                });
             });
         if let Err(e) = result {
+            self.scanning = false;
             self.source_warning = Some(self.failure(
                 Module::Provider,
                 Stage::Start,
@@ -403,12 +456,18 @@ impl Desktop {
             self.key = Some(h);
         }
         let sources = self.prefs.folders != next.folders || self.prefs.shortcuts != next.shortcuts;
+        let rules = self.prefs.discovery != next.discovery
+            || self.prefs.hidden_apps != next.hidden_apps
+            || self.prefs.approved_apps != next.approved_apps;
         self.prefs = next;
         self.log.configure(self.prefs.errors, self.prefs.private);
         self.settings.draft = self.prefs.clone();
         if sources {
-            self.publish(Batch::default());
+            self.applications.clear();
+            self.rebuild();
             self.rescan();
+        } else if rules {
+            self.rebuild();
         } else {
             self.refresh(true);
         }
