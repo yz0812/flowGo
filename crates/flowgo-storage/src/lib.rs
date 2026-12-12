@@ -55,7 +55,8 @@ fn parse(bytes: &[u8]) -> io::Result<Document> {
         _ => return Err(io::ErrorKind::Unsupported.into()),
     }
     let p = &doc.preferences;
-    if p.folders.iter().any(|x| !x.is_absolute())
+    if !p.files.valid()
+        || p.folders.iter().any(|x| !x.is_absolute())
         || p.manual_apps.values().any(|path| {
             !path.is_absolute()
                 || !path
@@ -204,6 +205,7 @@ impl Store {
                     prior.preferences.approved_apps.clear();
                     prior.preferences.hidden_apps.clear();
                     prior.preferences.manual_apps.clear();
+                    prior.preferences.files = Default::default();
                     atomic_write(
                         &self.path.with_extension("previous"),
                         &serde_json::to_vec_pretty(&prior)?,

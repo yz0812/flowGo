@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 pub mod applications;
 pub mod diagnostics;
+pub mod index;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -92,6 +93,7 @@ pub struct Preferences {
     pub approved_apps: BTreeSet<String>,
     /// Individual files explicitly re-located by the owner, never directory grants.
     pub manual_apps: BTreeMap<String, PathBuf>,
+    pub files: index::IndexSettings,
 }
 
 impl Default for Preferences {
@@ -124,6 +126,7 @@ impl Default for Preferences {
             hidden_apps: BTreeSet::new(),
             approved_apps: BTreeSet::new(),
             manual_apps: BTreeMap::new(),
+            files: Default::default(),
         }
     }
 }
