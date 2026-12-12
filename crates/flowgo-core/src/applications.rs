@@ -1,0 +1,177 @@
+//! Presentation-independent discovery and user decisions. Only available entries may launch.
+use crate::{Destination, Discovery, Preferences, Target};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    pub root: PathBuf,
+    pub path: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Health {
+    Available,
+    Missing,
+    Unavailable,
+    Unsupported,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppState {
+    Included,
+    Review,
+    Broken,
+    Hidden,
+}
+
+#[derive(Clone)]
+pub struct Application {
+    pub target: Target,
+    pub program: PathBuf,
+    pub arguments: String,
+    pub working_dir: PathBuf,
+    pub elevated: bool,
+    pub sources: Vec<Source>,
+    pub health: Health,
+    pub recommended: bool,
+}
+
+impl Application {
+    pub fn state(&self, p: &Preferences) -> AppState {
+        let id = &self.target.id;
+        if p.hidden_apps.contains(id) {
+            AppState::Hidden
+        } else if self.health != Health::Available {
+            AppState::Broken
+        } else if !p.approved_apps.contains(id)
+            && (self.elevated
+                || p.discovery == Discovery::Review
+                || (p.discovery == Discovery::Smart && !self.recommended))
+        {
+            AppState::Review
+        } else {
+            AppState::Included
+        }
+    }
+}
+
+impl Preferences {
+    pub fn bound(&self, id: &str) -> bool {
+        self.favorite(id)
+            || self.hidden_apps.contains(id)
+            || self.approved_apps.contains(id)
+            || self.arguments.contains_key(id)
+            || self.aliases.values().any(|ids| ids.iter().any(|s| s == id))
+            || self.history.iter().any(|row| row.id == id)
+    }
+
+    /// Reassign explicit bindings only after the coordinator has checked both identities.
+    /// Keep usage under the original id: the new program has not yet been launched.
+    pub fn rebind(&mut self, old: &str, next: &Application) -> bool {
+        let new = &next.target.id;
+        if next.health != Health::Available
+            || old == new
+            || self.hidden_apps.contains(new)
+            || (self.arguments.contains_key(old)
+                && (self.arguments.contains_key(new)
+                    || !matches!(next.target.destination, Destination::Program(_))))
+        {
+            return false;
+        }
+        for ids in self
+            .aliases
+            .values_mut()
+            .chain(std::iter::once(&mut self.favorites))
+        {
+            if ids.iter().any(|s| s == old) {
+                ids.retain(|s| s != new);
+                if let Some(slot) = ids.iter_mut().find(|s| *s == old) {
+                    *slot = new.clone();
+                }
+            }
+        }
+        if let Some(args) = self.arguments.remove(old) {
+            self.arguments.insert(new.clone(), args);
+        }
+        self.approved_apps.remove(old);
+        self.approved_apps.insert(new.clone());
+        self.hidden_apps.insert(old.into());
+        true
+    }
+
+    pub fn aliases_for<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
+        self.aliases
+            .iter()
+            .filter(move |(_, ids)| ids.iter().any(|s| s == id))
+            .map(|(name, _)| name.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Glyph;
+
+    fn example() -> Application {
+        let program = PathBuf::from(r"C:\Apps\test.exe");
+        Application {
+            target: Target::new(
+                "app:new",
+                "例子",
+                Glyph::Application,
+                Destination::Program(program.clone()),
+                "",
+            ),
+            program,
+            arguments: String::new(),
+            working_dir: PathBuf::new(),
+            elevated: false,
+            sources: vec![],
+            health: Health::Available,
+            recommended: false,
+        }
+    }
+
+    #[test]
+    fn approved_items_still_need_a_current_source_and_can_be_hidden() {
+        let mut app = example();
+        let mut p = Preferences::default();
+        assert_eq!(app.state(&p), AppState::Included);
+        p.discovery = Discovery::Smart;
+        assert_eq!(app.state(&p), AppState::Review);
+        app.recommended = true;
+        assert_eq!(app.state(&p), AppState::Included);
+        p.discovery = Discovery::Review;
+        assert_eq!(app.state(&p), AppState::Review);
+        p.approved_apps.insert("app:new".into());
+        assert_eq!(app.state(&p), AppState::Included);
+        app.health = Health::Missing;
+        assert_eq!(app.state(&p), AppState::Broken);
+        p.hidden_apps.insert("app:new".into());
+        assert_eq!(app.state(&p), AppState::Hidden);
+    }
+
+    #[test]
+    fn repair_preserves_order_and_never_overwrites_an_existing_profile() {
+        let mut p = Preferences::default();
+        let app = example();
+        p.aliases.insert(
+            "wx".into(),
+            vec!["old".into(), "other".into(), "app:new".into()],
+        );
+        p.favorites.push("old".into());
+        p.arguments.insert("old".into(), vec!["--old".into()]);
+        p.arguments.insert("app:new".into(), vec!["--new".into()]);
+        p.record_success("old", 1);
+        let before = p.clone();
+        assert!(!p.rebind("old", &app));
+        assert_eq!(p, before);
+        p.arguments.remove("app:new");
+        assert!(p.rebind("old", &app));
+        assert_eq!(p.aliases["wx"], ["app:new", "other"]);
+        assert_eq!(p.arguments["app:new"], ["--old"]);
+        assert!(p.favorite("app:new") && p.hidden_apps.contains("old"));
+        assert_eq!(p.history[0].id, "old");
+    }
+}

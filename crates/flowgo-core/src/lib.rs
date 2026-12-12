@@ -1,9 +1,10 @@
 //! Domain types shared by the native desktop and local providers.
 #![forbid(unsafe_code)]
+pub mod applications;
 pub mod diagnostics;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{
         Arc,
@@ -87,6 +88,8 @@ pub struct Preferences {
     /// Ordered target ids. The first binding has priority for exact matches.
     pub aliases: BTreeMap<String, Vec<String>>,
     pub arguments: BTreeMap<String, Vec<String>>,
+    pub hidden_apps: BTreeSet<String>,
+    pub approved_apps: BTreeSet<String>,
 }
 
 impl Default for Preferences {
@@ -116,6 +119,8 @@ impl Default for Preferences {
             history: vec![],
             aliases: BTreeMap::new(),
             arguments: BTreeMap::new(),
+            hidden_apps: BTreeSet::new(),
+            approved_apps: BTreeSet::new(),
         }
     }
 }
