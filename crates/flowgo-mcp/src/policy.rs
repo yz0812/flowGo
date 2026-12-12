@@ -206,6 +206,17 @@ impl Registry {
     pub fn stats(&self) -> Stats {
         self.lock().stats.clone()
     }
+    pub(crate) fn grant(&self, id: Client) -> Option<Grant> {
+        self.lock().accounts.get(&id).map(|a| a.grant.clone())
+    }
+    pub(crate) fn cancel_channel(&self, id: Client, prefix: &str) {
+        for ((client, request), task) in self.lock().running.iter_mut() {
+            if id == *client && request.starts_with(prefix) {
+                task.generation.cancel();
+                task.review = None;
+            }
+        }
+    }
     pub fn clients(&self) -> Vec<(Client, Grant)> {
         self.lock()
             .accounts
