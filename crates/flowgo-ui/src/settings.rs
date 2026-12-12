@@ -175,13 +175,14 @@ impl Settings {
         let mut event = None;
         let t = ui.theme();
         let before = self.draft.clone();
-        if ui.input().preedit.is_empty() && ui.take_key(Key::Escape) {
-            if self.confirm.take().is_none() {
-                if self.filter.is_empty() {
-                    ui.close_window();
-                } else {
-                    self.filter.clear();
-                }
+        if ui.input().preedit.is_empty()
+            && ui.take_key(Key::Escape)
+            && self.confirm.take().is_none()
+        {
+            if self.filter.is_empty() {
+                ui.close_window();
+            } else {
+                self.filter.clear();
             }
         }
         ui.row().fill().bg(t.background).children(|ui| {

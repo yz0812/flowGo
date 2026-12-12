@@ -779,8 +779,14 @@ dependencies = [
 name = "flowgo-app"
 version = "0.1.0"
 dependencies = [
+ "cpui",
+ "flowgo-actions",
  "flowgo-core",
+ "flowgo-platform",
+ "flowgo-providers",
+ "flowgo-search",
  "flowgo-storage",
+ "flowgo-ui",
  "serde_json",
 ]
 

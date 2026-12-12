@@ -436,10 +436,9 @@ impl Launcher {
             });
         if let Some(m) = &mut self.menu
             && let Some(item) = self.results.items.get(self.selected)
+            && let Some(output) = action_menu(ui, m, item, self.selected, p, &keys)
         {
-            if let Some(output) = action_menu(ui, m, item, self.selected, p, &keys) {
-                intent = Some(output);
-            }
+            intent = Some(output);
         }
         if matches!(intent, Some(Intent::Act(..))) && self.results.items.is_empty() {
             intent = None;
