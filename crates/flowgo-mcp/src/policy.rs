@@ -160,6 +160,7 @@ struct Task {
 }
 #[derive(Default)]
 struct State {
+    review_waker: Option<Arc<dyn Fn() + Send + Sync>>,
     accounts: BTreeMap<Client, Account>,
     running: BTreeMap<(Client, String), Task>,
     stats: Stats,
@@ -205,6 +206,9 @@ impl Registry {
     }
     pub fn stats(&self) -> Stats {
         self.lock().stats.clone()
+    }
+    pub fn on_review(&self, wake: impl Fn() + Send + Sync + 'static) {
+        self.lock().review_waker = Some(Arc::new(wake));
     }
     pub(crate) fn grant(&self, id: Client) -> Option<Grant> {
         self.lock().accounts.get(&id).map(|a| a.grant.clone())
@@ -439,11 +443,15 @@ impl Call {
             until,
         };
         let (response, rx) = mpsc::sync_channel(1);
-        {
+        let wake = {
             let mut s = self.registry.lock();
             self.status()?;
             s.running.get_mut(&self.key).ok_or("CANCELLED")?.review =
                 Some(Pending { info, response });
+            s.review_waker.clone()
+        };
+        if let Some(notify) = wake {
+            notify();
         }
         loop {
             self.status()?;

@@ -9,7 +9,7 @@ pub(super) struct Editor {
     confirm: Option<String>,
 }
 
-fn section(
+pub(super) fn section(
     ui: &mut Ui<'_>,
     name: &str,
     action: impl FnOnce(&mut Ui<'_>),

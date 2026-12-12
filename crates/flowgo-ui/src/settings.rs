@@ -7,6 +7,8 @@ use std::{path::PathBuf, time::Duration};
 mod guide;
 mod index;
 mod manager;
+mod mcp;
+pub use mcp::McpPage;
 mod recovery;
 mod repair;
 pub use guide::Guide;
@@ -21,7 +23,7 @@ const HOMES: [(Home, &str, &str); 3] = [
     (Home::List, "命令列表", "单列展示应用、命令和最近项目"),
     (Home::Minimal, "极简空框", "只显示搜索框，输入后展开结果"),
 ];
-const PAGES: [(&str, &str, &str); 7] = [
+const PAGES: [(&str, &str, &str); 8] = [
     (
         "常规",
         "管理开机启动、唤醒快捷键与窗口行为",
@@ -57,10 +59,20 @@ const PAGES: [(&str, &str, &str); 7] = [
         "按目录建立本机文件索引",
         "索引范围 暂停 排除项 变更历史 index",
     ),
+    (
+        "只读 MCP 服务",
+        "连接本机客户端与管理授权",
+        "mcp http stdio 授权 客户端 端口 凭据 只读服务",
+    ),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingEvent {
+    McpStart {
+        port: Option<u16>,
+        stdio: bool,
+    },
+    McpStop,
     IndexRoot(PathBuf, String),
     IndexExclude(PathBuf),
     IndexRun(bool),
@@ -93,6 +105,9 @@ enum Confirm {
 }
 
 pub struct Status<'a> {
+    pub mcp: &'a flowgo_mcp::Registry,
+    pub server: Option<&'a flowgo_mcp::Server>,
+    pub index_error: Option<&'a str>,
     pub files: &'a flowgo_files::FileView,
     pub paused: bool,
     pub count: usize,
@@ -123,6 +138,7 @@ pub struct Settings {
     manager: manager::Manager,
     repair: Option<repair::Repair>,
     index: index::Editor,
+    mcp: mcp::Editor,
 }
 fn brand(ui: &mut Ui<'_>, name: &str, size: i32) {
     let t = ui.theme();
@@ -164,12 +180,21 @@ fn group(ui: &mut Ui<'_>, name: &str, body: impl FnOnce(&mut Ui<'_>)) {
     });
 }
 fn row(ui: &mut Ui<'_>, label: &str, desc: &str, body: impl FnOnce(&mut Ui<'_>)) {
+    settings_row(ui, label, desc, 67, body);
+}
+fn settings_row(
+    ui: &mut Ui<'_>,
+    label: &str,
+    desc: &str,
+    height: i32,
+    body: impl FnOnce(&mut Ui<'_>),
+) {
     ui.row()
         .w_fill()
-        .min_h(67)
+        .min_h(height)
         .items_center()
         .px(16)
-        .py(10)
+        .py(if height < 60 { 6 } else { 10 })
         .gap(12)
         .children(|ui| {
             ui.column().w_fill().gap(3).children(|ui| {
@@ -215,6 +240,10 @@ impl Settings {
         }
     }
     pub fn show(&mut self, ui: &mut Ui<'_>, status: Status<'_>) -> Option<SettingEvent> {
+        if self.page == 7 && self.mcp.page == McpPage::Authorization {
+            self.mcp.authorize(ui, &status, &self.draft.files);
+            return None;
+        }
         if let Some(repair) = &mut self.repair {
             let event = repair.show(ui, &status, &self.draft);
             if event == Some(SettingEvent::CancelRepair) {
@@ -272,25 +301,27 @@ impl Settings {
                         self.page = find_page(&self.filter).unwrap_or(PAGES.len());
                         self.confirm = None;
                     }
-                    ui.column().w_fill().gap(4).children(|ui| {
-                        for (i, (name, _, _)) in PAGES.iter().enumerate() {
-                            let active = i == self.page;
-                            let (clicked, response) = ui
-                                .row()
-                                .w_fill()
-                                .h(39)
-                                .rounded(10)
-                                .when(active, |c| c.bg(t.secondary).border(1, t.border))
-                                .items_center()
-                                .children_with_response(|ui| ui.button(name).ghost().clicked());
-                            if clicked || response.clicked() {
-                                self.page = i;
-                                self.filter.clear();
-                                self.confirm = None;
+                    ui.scroll().fill().children(|ui| {
+                        ui.column().w_fill().gap(4).children(|ui| {
+                            for (i, (name, _, _)) in PAGES.iter().enumerate() {
+                                let active = i == self.page;
+                                let (clicked, response) = ui
+                                    .row()
+                                    .w_fill()
+                                    .h(39)
+                                    .rounded(10)
+                                    .when(active, |c| c.bg(t.secondary).border(1, t.border))
+                                    .items_center()
+                                    .children_with_response(|ui| ui.button(name).ghost().clicked());
+                                if clicked || response.clicked() {
+                                    self.page = i;
+                                    self.mcp.reset();
+                                    self.filter.clear();
+                                    self.confirm = None;
+                                }
                             }
-                        }
+                        });
                     });
-                    ui.spacer();
                     ui.column()
                         .w_fill()
                         .p(10)
@@ -310,10 +341,17 @@ impl Settings {
                         });
                 });
             ui.column().w(1).h_fill().bg(t.border).children(|_| {});
+            if self.page == 7 {
+                event = self.mcp.show(ui, &status);
+                return;
+            }
             if self.page == 6 {
-                event = self
-                    .index
-                    .show(ui, &status, &mut self.draft, self.error.as_deref());
+                event = self.index.show(
+                    ui,
+                    &status,
+                    &mut self.draft,
+                    self.error.as_deref().or(status.index_error),
+                );
                 return;
             }
             if self.page == 5 {

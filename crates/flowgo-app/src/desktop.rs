@@ -37,6 +37,7 @@ fn guide_window() -> Window {
 }
 
 enum Message {
+    McpReview,
     File(Ticket, files::Answer),
     Event(DesktopEvent),
     Hotkey,
@@ -75,6 +76,9 @@ pub struct Desktop {
     index: Option<Controller>,
     file_ops: FileOps,
     files: FileView,
+    mcp: flowgo_mcp::Registry,
+    server: Option<flowgo_mcp::Server>,
+    index_error: Option<String>,
     index_paused: bool,
     catalog: Catalog,
     programs: Vec<(String, String)>,
@@ -153,6 +157,9 @@ impl Desktop {
             AppCache::default()
         });
         let mut app = Self {
+            mcp: flowgo_mcp::Registry::new(root.clone()),
+            server: None,
+            index_error: None,
             root,
             log,
             store,
@@ -186,6 +193,7 @@ impl Desktop {
             pin_applied: false,
         };
         app.rebuild();
+        app.publish_mcp();
         app
     }
     pub fn options(&self) -> Options {
@@ -320,6 +328,8 @@ impl Desktop {
             wake: app.waker(),
         };
         self.port = Some(port.clone());
+        let review = port.clone();
+        self.mcp.on_review(move || review.send(Message::McpReview));
         self.inbox = Some(rx);
         let key = Operation::begin().id();
         let events = port.clone();
@@ -433,7 +443,13 @@ impl Desktop {
             DesktopEvent::Files(q) => self.show_file_query(app, q),
         }
     }
+    fn publish_mcp(&self) {
+        let mut scope = self.prefs.files.clone();
+        scope.history &= !self.prefs.private;
+        self.mcp.publish(&scope, &self.files);
+    }
     fn configure_index(&mut self, paused: bool) {
+        self.index_error = None;
         let Some(port) = self.port.as_ref() else {
             return;
         };
@@ -452,7 +468,7 @@ impl Desktop {
         })();
         if let Err(e) = start {
             self.files = FileView::default();
-            self.settings.error = Some(self.failure(
+            self.index_error = Some(self.failure(
                 Module::Index,
                 Stage::Start,
                 Code::IndexFallback,
@@ -553,6 +569,7 @@ impl Desktop {
         self.settings.draft = self.prefs.clone();
         if index_changed {
             self.files = FileView::default();
+            self.publish_mcp();
             self.configure_index(self.index_paused);
             self.reload_files(true);
         }
@@ -814,6 +831,9 @@ impl Desktop {
     fn settings(&mut self, ui: &mut Ui<'_>) {
         let (failed, dropped) = self.log.status();
         let status = Status {
+            mcp: &self.mcp,
+            server: self.server.as_ref(),
+            index_error: self.index_error.as_deref(),
             files: &self.files,
             paused: self.index_paused,
             count: self.catalog.len(),
@@ -829,6 +849,46 @@ impl Desktop {
             scanning: self.scanning,
         };
         match self.settings.show(ui, status) {
+            Some(SettingEvent::McpStart { port, stdio })
+                if !self.read_only && self.server.is_none() =>
+            {
+                self.publish_mcp();
+                match flowgo_mcp::Server::start(
+                    &self.mcp,
+                    port,
+                    stdio.then_some(self.root.as_path()),
+                ) {
+                    Ok(service) => {
+                        self.server = Some(service);
+                        self.settings.mcp_notice(
+                            "服务已启动。停服或退出时将撤销本次会话的所有授权。".into(),
+                        );
+                    }
+                    Err(e) => {
+                        let message = match e.kind() {
+                            io::ErrorKind::AddrInUse => "端口已被占用，请更换端口",
+                            io::ErrorKind::PermissionDenied => {
+                                "请使用普通用户权限，并检查端口或管道是否可用"
+                            }
+                            _ => "无法启动本机服务，请检查端口与传输方式",
+                        };
+                        let error = self.failure(
+                            Module::Mcp,
+                            Stage::Start,
+                            Code::SourceUnavailable,
+                            &e,
+                            message,
+                        );
+                        self.settings.mcp_notice(error);
+                    }
+                }
+            }
+            Some(SettingEvent::McpStart { .. }) => (),
+            Some(SettingEvent::McpStop) => {
+                self.server = None;
+                self.settings
+                    .mcp_notice("服务已停止，全部会话授权已撤销。".into());
+            }
             Some(SettingEvent::IndexRoot(path, alias)) => {
                 self.settings.error = self.add_file_root(path, alias).err();
                 self.settings.saved = self.settings.error.is_none();
@@ -899,6 +959,11 @@ impl Desktop {
             Some(SettingEvent::Detail(level)) => self.log.detail(level),
             Some(SettingEvent::ReadOnly(locked)) if !self.damaged => {
                 self.read_only = locked;
+                if locked {
+                    self.server = None;
+                    self.mcp.clear();
+                    self.settings.clear_mcp();
+                }
                 self.settings.draft = self.prefs.clone();
                 self.settings.feedback = None;
                 self.settings.error = None;
@@ -980,12 +1045,17 @@ impl App for Desktop {
                     .zip(&files.coverage)
                     .any(|(a, b)| a.phase != b.phase);
             self.files = files;
+            self.publish_mcp();
             if changed {
                 self.reload_files(false);
             }
         }
         while let Some(msg) = self.inbox.as_ref().and_then(|rx| rx.try_recv().ok()) {
             match msg {
+                Message::McpReview if self.server.is_some() && self.mcp.pending().is_some() => {
+                    self.settings.open_mcp(flowgo_ui::settings::McpPage::Manage);
+                    self.open_settings(app);
+                }
                 Message::File(ticket, result) if ticket.current() => self.file_answer(result),
                 Message::Batch(ticket, batch) if ticket.current() => self.publish(batch),
                 Message::Event(event) => self.event(app, event),
@@ -1023,6 +1093,9 @@ impl App for Desktop {
         }
     }
     fn close_requested(&mut self, window: Window) -> bool {
+        if window == settings_window() {
+            self.settings.clear_mcp();
+        }
         if window == file_window() {
             self.file_ops.close();
         }
@@ -1038,6 +1111,8 @@ impl App for Desktop {
 }
 impl Drop for Desktop {
     fn drop(&mut self) {
+        self.server = None;
+        self.mcp.clear();
         self.scan.cancel();
         self.key = None;
         self.tray = None;

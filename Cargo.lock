@@ -944,7 +944,9 @@ dependencies = [
  "flowgo-actions",
  "flowgo-core",
  "flowgo-files",
+ "flowgo-mcp",
  "flowgo-platform",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,0 +1,497 @@
+//! Management, one-time credentials and local diagnostics share the desktop registry.
+use super::{Key, SettingEvent, Settings, Status, Ui, divider, index::section};
+use flowgo_core::index::IndexSettings;
+use flowgo_mcp::{Client, Global, Grant, NAMES, Registry, Stats, VERSION};
+use std::time::{Duration, Instant};
+mod auth;
+mod diagnostics;
+
+fn row(ui: &mut Ui<'_>, label: &str, desc: &str, content: impl FnOnce(&mut Ui<'_>)) {
+    super::settings_row(ui, label, desc, 55, content);
+}
+fn toggle(ui: &mut Ui<'_>, label: &str, desc: &str, value: &mut bool) {
+    row(ui, label, desc, |ui| {
+        ui.switch(value, "").aria_label(label);
+    });
+}
+
+#[derive(Default, PartialEq, Eq, Clone, Copy)]
+pub enum McpPage {
+    #[default]
+    Manage,
+    Authorization,
+    Diagnostics,
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Transport {
+    Http,
+    Stdio,
+    Both,
+}
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Confirm {
+    Stop,
+    Clear,
+    Revoke(Client),
+    Rotate(Client),
+}
+
+pub(super) struct Editor {
+    pub page: McpPage,
+    mode: Transport,
+    port: String,
+    grant: Grant,
+    notice: String,
+    key: Option<(String, Instant)>,
+    confirm: Option<Confirm>,
+    template: usize,
+    stdio: bool,
+}
+impl Default for Editor {
+    fn default() -> Self {
+        Self {
+            page: McpPage::Manage,
+            mode: Transport::Http,
+            port: "8286".into(),
+            grant: Grant::default(),
+            notice: String::new(),
+            key: None,
+            confirm: None,
+            template: 0,
+            stdio: false,
+        }
+    }
+}
+impl Settings {
+    pub fn open_mcp(&mut self, page: McpPage) {
+        self.page = 7;
+        self.mcp.reset();
+        self.mcp.page = page;
+    }
+    pub fn mcp_notice(&mut self, message: String) {
+        self.mcp.notice = message;
+    }
+    pub fn clear_mcp(&mut self) {
+        self.mcp.reset();
+    }
+}
+
+fn metrics(ui: &mut Ui<'_>, items: &[(&str, String)]) {
+    let t = ui.theme();
+    ui.row().w_fill().gap(10).children(|ui| {
+        for (name, value) in items {
+            ui.column()
+                .w_fill()
+                .px(14)
+                .py(11)
+                .bg(t.surface)
+                .rounded(12)
+                .border(1, t.border)
+                .gap(3)
+                .children(|ui| {
+                    ui.text(value)
+                        .mono()
+                        .font_bold()
+                        .text_color(t.accent)
+                        .text_size(16)
+                        .w_fill()
+                        .truncate();
+                    ui.text(name).text_size(12).muted().w_fill().truncate();
+                });
+        }
+    });
+}
+fn tools(ui: &mut Ui<'_>, stats: Option<&Stats>) {
+    let t = ui.theme();
+    let labels = [
+        "名称",
+        "名称",
+        "名称",
+        "全局名称",
+        "变更历史",
+        "正文",
+        "名称和正文",
+        "诊断",
+    ];
+    section(
+        ui,
+        "八项只读工具",
+        |ui| {
+            ui.text(if stats.is_some() {
+                "本次会话调用次数"
+            } else {
+                "按客户端单独授权"
+            })
+            .muted()
+            .text_size(12);
+        },
+        |ui| {
+            ui.column().w_fill().p(12).gap(7).children(|ui| {
+                for pair in (0..8).step_by(2) {
+                    ui.row().w_fill().gap(10).children(|ui| {
+                        for i in pair..pair + 2 {
+                            ui.row()
+                                .w_fill()
+                                .px(10)
+                                .h(34)
+                                .rounded(7)
+                                .bg(t.background)
+                                .border(1, t.border)
+                                .items_center()
+                                .children(|ui| {
+                                    ui.text(NAMES[i])
+                                        .mono()
+                                        .text_size(12)
+                                        .w_fill()
+                                        .truncate()
+                                        .tooltip(NAMES[i]);
+                                    let label = stats.map_or_else(
+                                        || labels[i].to_owned(),
+                                        |s| format!("{} 次", s.by_tool[i]),
+                                    );
+                                    ui.text(label).text_size(11).text_color(t.accent);
+                                });
+                        }
+                    });
+                }
+            });
+        },
+    );
+}
+
+impl Editor {
+    pub fn reset(&mut self) {
+        self.page = McpPage::Manage;
+        self.grant = Grant::default();
+        self.key = None;
+        self.confirm = None;
+        self.notice.clear();
+    }
+    fn address(&self) -> String {
+        format!("http://127.0.0.1:{}/mcp", self.port)
+    }
+    fn start(&mut self) -> Option<SettingEvent> {
+        let port = if self.mode == Transport::Stdio {
+            None
+        } else if let Ok(n @ 1..=65535) = self.port.parse::<u16>() {
+            self.port = n.to_string();
+            Some(n)
+        } else {
+            self.notice = "请输入 1 到 65535 之间的本机端口。".into();
+            return None;
+        };
+        Some(SettingEvent::McpStart {
+            port,
+            stdio: self.mode != Transport::Http,
+        })
+    }
+    pub fn show(&mut self, ui: &mut Ui<'_>, s: &Status<'_>) -> Option<SettingEvent> {
+        let t = ui.theme();
+        let mut event = None;
+        let running = s.server.is_some();
+        let diagnostic = self.page == McpPage::Diagnostics;
+        if running {
+            ui.request_repaint_after(Duration::from_millis(400));
+        }
+        ui.column().fill().children(|ui| {
+            ui.row()
+                .w_fill()
+                .h(78)
+                .px(26)
+                .items_center()
+                .gap(10)
+                .children(|ui| {
+                    ui.column().w_fill().gap(4).children(|ui| {
+                        ui.text(if diagnostic {
+                            "MCP 本机连接与诊断"
+                        } else {
+                            "只读 MCP 服务"
+                        })
+                        .font_bold()
+                        .text_size(20);
+                        ui.text(if diagnostic {
+                            "复制配置模板，查看工具状态与脱敏统计"
+                        } else {
+                            "仅限本机和已授权目录。停服或退出时撤销全部授权。"
+                        })
+                        .text_size(12)
+                        .muted()
+                        .w_fill()
+                        .line_clamp(2);
+                    });
+                    if diagnostic {
+                        if ui.button("返回服务管理").outline().clicked() {
+                            self.reset();
+                        }
+                    } else {
+                        ui.text(if running { "运行中" } else { "已停止" })
+                            .text_size(12)
+                            .text_color(if running {
+                                t.accent
+                            } else {
+                                t.muted_foreground
+                            });
+                        if running {
+                            if ui.button("停止服务").outline().clicked() {
+                                self.confirm = Some(Confirm::Stop);
+                            }
+                        } else if ui
+                            .button("启动只读服务")
+                            .primary()
+                            .disabled(s.read_only)
+                            .clicked()
+                        {
+                            event = self.start();
+                        }
+                    }
+                });
+            divider(ui);
+            if let Some(action) = self.confirm {
+                event = self.confirm(ui, s.mcp, action);
+            }
+            ui.scroll().fill().children(|ui| {
+                ui.column().w_fill().px(26).py(16).gap(14).children(|ui| {
+                    self.review(ui, s.mcp);
+                    if s.read_only {
+                        ui.text("只读模式下不能启动服务或新增授权。")
+                            .text_color(t.danger);
+                    }
+                    if !self.notice.is_empty() {
+                        ui.text(&self.notice).w_fill().text_size(12).line_clamp(3);
+                    }
+                    if diagnostic {
+                        self.diagnostics(ui, s);
+                    } else {
+                        self.management(ui, s);
+                    }
+                });
+            });
+        });
+        event
+    }
+    fn management(&mut self, ui: &mut Ui<'_>, s: &Status<'_>) {
+        let stats = s.mcp.stats();
+        let clients = s.mcp.clients();
+        let running = s.server.is_some();
+        metrics(
+            ui,
+            &[
+                ("本次只读调用", stats.calls.to_string()),
+                ("策略拒绝次数", stats.denied.to_string()),
+                ("已授权客户端", clients.len().to_string()),
+            ],
+        );
+        let mut diagnostics = false;
+        section(
+            ui,
+            "传输方式、回环端口与配置诊断",
+            |ui| {
+                ui.text(if running {
+                    "服务已启动"
+                } else {
+                    "服务未启动"
+                })
+                .text_size(12)
+                .muted();
+            },
+            |ui| {
+                row(
+                    ui,
+                    "传输协议",
+                    "仅允许本机普通用户访问",
+                    |ui| {
+                        if running {
+                            ui.text(match self.mode {
+                                Transport::Http => "HTTP 回环",
+                                Transport::Stdio => "stdio 管道",
+                                Transport::Both => "HTTP 回环 + stdio 管道",
+                            })
+                            .text_size(13);
+                        } else {
+                            ui.segmented(&mut self.mode).small().children(|g| {
+                                g.item(Transport::Http, "HTTP 回环");
+                                g.item(Transport::Stdio, "stdio 管道");
+                                g.item(Transport::Both, "两者");
+                            });
+                        }
+                    },
+                );
+                divider(ui);
+                if self.mode != Transport::Stdio {
+                    let address = self.address();
+                    row(ui, "本机回环端点", &address, |ui| {
+                        if !running {
+                            ui.text_input(&mut self.port)
+                                .w(72)
+                                .max_length(5)
+                                .aria_label("本机端口");
+                        }
+                        if ui.button("复制地址").ghost().clicked() {
+                            ui.copy_text(&address);
+                        }
+                        if ui.button("运行配置诊断").outline().clicked() {
+                            diagnostics = true;
+                        }
+                    });
+                } else {
+                    row(
+                        ui,
+                        "本机标准输入输出",
+                        "flowgo.exe --mcp-stdio",
+                        |ui| {
+                            if ui.button("运行配置诊断").outline().clicked() {
+                                diagnostics = true;
+                            }
+                        },
+                    );
+                }
+                divider(ui);
+                ui.row()
+                    .w_fill()
+                    .px(16)
+                    .h(36)
+                    .items_center()
+                    .children(|ui| {
+                        ui.text(format!(
+                            "协议 {VERSION}  ·  {} 个目录就绪  ·  配置模板不含凭据",
+                            s.files.coverage.iter().filter(|c| c.visible()).count()
+                        ))
+                        .text_size(12)
+                        .muted()
+                        .w_fill()
+                        .truncate();
+                    });
+            },
+        );
+        if diagnostics {
+            self.page = McpPage::Diagnostics;
+            self.stdio = self.mode == Transport::Stdio;
+            self.notice.clear();
+        }
+        let mut create = false;
+        section(
+            ui,
+            "已授权客户端",
+            |ui| {
+                if ui
+                    .button("创建授权")
+                    .primary()
+                    .disabled(s.read_only)
+                    .clicked()
+                {
+                    create = true;
+                }
+            },
+            |ui| {
+                if clients.is_empty() {
+                    ui.column().p(16).children(|ui| {
+                        ui.text("还没有授权客户端。选定目录和工具后可生成本次会话的凭据。")
+                            .text_size(12)
+                            .muted()
+                            .w_fill();
+                    });
+                }
+                for (i, (id, g)) in clients.iter().enumerate() {
+                    if i > 0 {
+                        divider(ui);
+                    }
+                    let mut rights = vec![];
+                    if g.names {
+                        rights.push("名称");
+                    }
+                    if g.content {
+                        rights.push("正文");
+                    }
+                    if g.history {
+                        rights.push("历史");
+                    }
+                    let global = match g.global {
+                        Global::Deny => "拒绝",
+                        Global::Ask => "逐次审核",
+                        Global::Allow => "允许",
+                    };
+                    let hint = format!(
+                        "{} 个目录 · {} · 全局名称{}",
+                        g.roots.len(),
+                        rights.join("、"),
+                        global
+                    );
+                    row(
+                        ui,
+                        &format!("{}   ·   {}", g.name, id.label()),
+                        &hint,
+                        |ui| {
+                            if ui.button("详情").outline().clicked() {
+                                self.notice = format!(
+                                    "{} 的授权目录为 {}。工具为 {}",
+                                    g.name,
+                                    g.roots
+                                        .iter()
+                                        .map(|r| r.path.display().to_string())
+                                        .collect::<Vec<_>>()
+                                        .join("、"),
+                                    NAMES
+                                        .iter()
+                                        .copied()
+                                        .filter(|n| g.enabled(n))
+                                        .collect::<Vec<_>>()
+                                        .join("、")
+                                );
+                            }
+                            if ui.button("轮换凭据").outline().clicked() {
+                                self.confirm = Some(Confirm::Rotate(*id));
+                            }
+                            if ui.button("撤权").outline().clicked() {
+                                self.confirm = Some(Confirm::Revoke(*id));
+                            }
+                        },
+                    );
+                }
+            },
+        );
+        if create {
+            self.reset();
+            self.page = McpPage::Authorization;
+        }
+        tools(ui, None);
+    }
+    fn confirm(&mut self, ui: &mut Ui<'_>, r: &Registry, action: Confirm) -> Option<SettingEvent> {
+        let mut event = None;
+        let t = ui.theme();
+        let label = match action {
+            Confirm::Clear => "撤销所有客户端凭据并取消正在执行的请求？",
+            Confirm::Stop => "停止服务并撤销全部授权？",
+            Confirm::Revoke(_) => "撤销该客户端并取消其正在执行的请求？",
+            Confirm::Rotate(_) => "生成新凭据？旧凭据和进行中的请求将立即失效。",
+        };
+        ui.row()
+            .w_fill()
+            .p(12)
+            .rounded(10)
+            .bg(t.muted)
+            .gap(8)
+            .items_center()
+            .children(|ui| {
+                ui.text(label).w_fill().text_size(13);
+                if ui.button("取消").outline().clicked() {
+                    self.confirm = None;
+                }
+                if ui.button("确认").primary().clicked() {
+                    self.confirm = None;
+                    self.notice.clear();
+                    match action {
+                        Confirm::Clear => r.clear(),
+                        Confirm::Stop => event = Some(SettingEvent::McpStop),
+                        Confirm::Revoke(id) => r.revoke(id),
+                        Confirm::Rotate(id) => {
+                            if let Ok(key) = r.rotate(id) {
+                                self.reveal(key);
+                            }
+                        }
+                    }
+                }
+            });
+        event
+    }
+}
