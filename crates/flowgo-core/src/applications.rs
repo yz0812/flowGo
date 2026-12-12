@@ -35,6 +35,7 @@ pub struct Application {
     pub sources: Vec<Source>,
     pub health: Health,
     pub recommended: bool,
+    pub changed: bool,
 }
 
 impl Application {
@@ -45,7 +46,8 @@ impl Application {
         } else if self.health != Health::Available {
             AppState::Broken
         } else if !p.approved_apps.contains(id)
-            && (self.elevated
+            && (self.changed
+                || self.elevated
                 || p.discovery == Discovery::Review
                 || (p.discovery == Discovery::Smart && !self.recommended))
         {
@@ -130,6 +132,7 @@ mod tests {
             sources: vec![],
             health: Health::Available,
             recommended: false,
+            changed: false,
         }
     }
 

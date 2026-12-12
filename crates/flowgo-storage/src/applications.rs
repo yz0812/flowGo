@@ -1,0 +1,185 @@
+//! Local repair metadata. A snapshot is never a source of executable targets.
+use super::{MAX_BYTES, atomic_write, invalid, read};
+use flowgo_core::{
+    Destination, Glyph, Target,
+    applications::{Application, Health, Source},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    path::{Path, PathBuf},
+};
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+struct Known {
+    id: String,
+    name: String,
+    program: PathBuf,
+    sources: Vec<Source>,
+    changed: bool,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct AppCache {
+    items: Vec<Known>,
+}
+
+impl AppCache {
+    pub fn load(root: &Path) -> io::Result<Self> {
+        match read(&root.join("applications-v1.cache")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| invalid()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn save(&self, root: &Path) -> io::Result<()> {
+        let path = root.join("applications-v1.cache");
+        let bytes = serde_json::to_vec(self)?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err(invalid());
+        }
+        if read(&path).is_ok_and(|old| old == bytes) {
+            return Ok(());
+        }
+        atomic_write(&path, &bytes)
+    }
+
+    pub fn reconcile(
+        &mut self,
+        live: &mut Vec<Application>,
+        roots: &[(PathBuf, usize)],
+        unavailable: &HashSet<PathBuf>,
+    ) {
+        for known in &mut self.items {
+            known.sources.retain(|s| {
+                roots.iter().any(|(root, depth)| {
+                    root == &s.root
+                        && s.path
+                            .strip_prefix(root)
+                            .is_ok_and(|rest| rest.components().count() <= depth + 1)
+                })
+            });
+        }
+        self.items
+            .retain(|i| !i.sources.is_empty() && i.id.starts_with("app:"));
+        let by_id: HashMap<_, _> = self.items.iter().map(|i| (&i.id, i)).collect();
+        let by_path: HashMap<_, _> = self
+            .items
+            .iter()
+            .flat_map(|i| i.sources.iter().map(move |s| (&s.path, &i.id)))
+            .collect();
+        let mut current = HashSet::new();
+        for app in live.iter_mut() {
+            let id = &app.target.id;
+            current.insert(id.clone());
+            app.changed = by_id.get(id).map_or_else(
+                || {
+                    app.sources
+                        .iter()
+                        .any(|s| by_path.get(&s.path).is_some_and(|old| *old != id))
+                },
+                |i| i.changed,
+            );
+        }
+        for known in &self.items {
+            if current.contains(&known.id) {
+                continue;
+            }
+            let entry = known.sources[0].path.clone();
+            let dest = if entry
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
+            {
+                Destination::Link(entry)
+            } else {
+                Destination::Program(entry)
+            };
+            let offline = known.sources.iter().any(|s| unavailable.contains(&s.root));
+            live.push(Application {
+                target: Target::new(&known.id, &known.name, Glyph::Application, dest, ""),
+                program: known.program.clone(),
+                sources: known.sources.clone(),
+                arguments: String::new(),
+                working_dir: PathBuf::new(),
+                elevated: false,
+                health: if offline {
+                    Health::Unavailable
+                } else {
+                    Health::Missing
+                },
+                recommended: false,
+                changed: known.changed,
+            });
+        }
+        self.items = live
+            .iter()
+            .filter(|app| app.health != Health::Unsupported)
+            .map(|app| Known {
+                id: app.target.id.clone(),
+                name: app.target.title.clone(),
+                program: app.program.clone(),
+                sources: app.sources.clone(),
+                changed: app.changed,
+            })
+            .collect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flowgo_core::{Preferences, applications::AppState};
+
+    fn example(dir: &Path, id: &str) -> Application {
+        let path = dir.join("demo.exe");
+        Application {
+            target: Target::new(
+                id,
+                "测试",
+                Glyph::Application,
+                Destination::Program(path.clone()),
+                "",
+            ),
+            program: path.clone(),
+            arguments: "do-not-store".into(),
+            sources: vec![Source {
+                root: dir.to_owned(),
+                path,
+            }],
+            working_dir: PathBuf::new(),
+            elevated: false,
+            recommended: true,
+            changed: false,
+            health: Health::Available,
+        }
+    }
+
+    #[test]
+    fn restart_replacement_offline_and_scope_revocation() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir)?;
+        let roots = [(dir.clone(), 1)];
+        let mut cache = AppCache::load(&dir)?;
+        cache.reconcile(&mut vec![example(&dir, "app:old")], &roots, &HashSet::new());
+        cache.save(&dir)?;
+        let path = dir.join("applications-v1.cache");
+        assert!(!std::fs::read_to_string(&path)?.contains("do-not-store"));
+        let mut cache = AppCache::load(&dir)?;
+        let mut live = vec![example(&dir, "app:new")];
+        cache.reconcile(&mut live, &roots, &HashSet::new());
+        assert_eq!(live[0].state(&Preferences::default()), AppState::Review);
+        assert_eq!(live[1].health, Health::Missing);
+        let mut offline = vec![];
+        cache.reconcile(&mut offline, &roots, &HashSet::from([dir.clone()]));
+        assert_eq!(offline.len(), 2);
+        assert!(offline.iter().all(|i| i.health == Health::Unavailable));
+        let mut revoked = vec![];
+        cache.reconcile(&mut revoked, &[], &HashSet::new());
+        cache.save(&dir)?;
+        assert!(revoked.is_empty() && AppCache::load(&dir)?.items.is_empty());
+        std::fs::remove_file(path)?;
+        std::fs::remove_dir(dir)
+    }
+}

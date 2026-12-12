@@ -1,5 +1,6 @@
 //! Single writer and replace-on-commit preferences in the current user's data directory.
 #![forbid(unsafe_code)]
+pub mod applications;
 use flowgo_core::Preferences;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -194,6 +195,8 @@ impl Store {
                 if prior.preferences != next {
                     prior.preferences.folders.clear();
                     prior.preferences.arguments.clear();
+                    prior.preferences.approved_apps.clear();
+                    prior.preferences.hidden_apps.clear();
                     atomic_write(
                         &self.path.with_extension("previous"),
                         &serde_json::to_vec_pretty(&prior)?,
