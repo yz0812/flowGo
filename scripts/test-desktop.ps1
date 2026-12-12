@@ -38,6 +38,7 @@ $root=Join-Path (Resolve-Path 'target').Path ('smoke-'+[guid]::NewGuid().ToStrin
 New-Item -ItemType Directory -Path $root | Out-Null
 Write-Output $root
 New-Item -ItemType Directory -Path "$root/Desktop" | Out-Null
+New-Item -ItemType Directory -Path "$root/Microsoft/Windows/Start Menu/Programs" | Out-Null
 rustc --crate-name flowgo_fixture scripts/fixture.rs -o "$root/Desktop/微信.exe"
 if($LASTEXITCODE -ne 0){throw 'fixture build failed'}
 $envTest=@{LOCALAPPDATA=$root;APPDATA=$root;ProgramData=$root;PUBLIC=$root;USERPROFILE=$root;CPUI_TRACE='1';FLOWGO_FIXTURE=$root}
@@ -123,6 +124,14 @@ try{
     $settings=Find-FlowWindow 'flowGo 设置'
     Save-FlowWindow $settings 'settings'
     if([FlowSmoke]::IsWindowVisible($launcher)){throw "launcher remains after blur"}
+    Invoke-FlowButton $settings '应用管理'
+    Invoke-FlowButton $settings '手动刷新'
+    Save-FlowWindow $settings 'manager'
+    Invoke-FlowButton $settings '隐藏'
+    $saved=(Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json).preferences
+    if($saved.hidden_apps.Count -ne 1 -or $saved.hidden_apps[0] -ne $state.history[0].id){throw 'wrong hidden application'}
+    Write-Output 'application refresh, verified target and hide passed'
+    Invoke-FlowButton $settings '常规'
     Invoke-FlowButton $settings '彻底退出 flowGo'
     if(!$app.WaitForExit(2200)){throw "did not quit"}
     if($app.ExitCode -ne 0 -or (Test-Path "$root/flowGo/desktop.endpoint")){throw 'incomplete shutdown'}
