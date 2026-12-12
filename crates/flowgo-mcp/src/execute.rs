@@ -16,8 +16,6 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-#[cfg(test)]
-mod tests;
 mod text;
 
 #[derive(Debug)]

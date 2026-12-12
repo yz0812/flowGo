@@ -129,6 +129,20 @@ fn both_transports_share_the_ten_cases_and_shutdown_releases_endpoints() {
     });
     let mut relay = connect(&f.base, &key).unwrap();
     contract(&f.base, |v| exchange(&mut relay, v));
+    let mut index = f.config.clone();
+    index.enabled = false;
+    registry.publish(&index, &f.view);
+    let count = json!({"id":20,"jsonrpc":"2.0","method":"tools/call",
+        "params":{"name":"count","arguments":{"folder":index.roots[0].path}}});
+    assert_eq!(
+        post(port, &auth, &count).1["result"]["structuredContent"]["code"],
+        "INDEX_DISABLED"
+    );
+    registry.publish(&f.config, &f.view);
+    assert_eq!(
+        post(port, &auth, &count).1["result"]["structuredContent"]["count"],
+        6
+    );
     drop(server);
     assert!(relay.wait(100, || true).is_err());
     drop(relay);

@@ -8,6 +8,7 @@ mod wire;
 pub use execute::Output;
 pub use server::{Server, forward_stdio};
 #[cfg(test)]
+#[path = "../tests/common/mod.rs"]
 mod tests_support;
 pub use policy::{Client, Global, Grant, Registry, Review, Stats};
 use serde_json::{Value, json};

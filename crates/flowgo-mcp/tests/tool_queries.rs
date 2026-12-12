@@ -1,6 +1,8 @@
-use super::*;
-use crate::{Grant, tests_support::Fixture};
-use std::fs;
+mod common;
+use common::Fixture;
+use flowgo_mcp::{Client, Global, Grant, LINE_CHARS, Registry, Result};
+use serde_json::{Value, json};
+use std::{fs, path::Path};
 
 #[test]
 fn history_checks_current_objects_and_hides_old_names() {
@@ -108,7 +110,7 @@ fn filtered_counts_pages_and_aliases_agree_on_both_sides_of_a_grant() {
         json!({"pattern":"ok","max_results":2001}),
         json!({"pattern":"ok","extra":true}),
     ] {
-        assert_eq!(run("search_everywhere", bad), Err(INVALID));
+        assert_eq!(run("search_everywhere", bad), Err("INVALID_PARAMS"));
     }
     let global = run(
         "search_everywhere",
@@ -141,11 +143,11 @@ fn text_windows_are_bounded_and_never_open_sensitive_or_linked_files() {
     );
     assert_eq!(
         read(json!({"path":path,"start_line":1,"tail_lines":1})).unwrap_err(),
-        INVALID
+        "INVALID_PARAMS"
     );
     fs::write(&path, format!("{}\nnext", "甲".repeat(20000))).unwrap();
     let clipped = read(json!({"path":path,"max_lines":1})).unwrap();
-    assert_eq!(clipped.body.unwrap().chars().count(), crate::LINE_CHARS);
+    assert_eq!(clipped.body.unwrap().chars().count(), LINE_CHARS);
     assert_eq!(clipped.data["clipped_lines"], 1);
     assert_eq!(clipped.data["next_start_line"], 2);
     fs::write(&path, [0, 1, 255]).unwrap();
