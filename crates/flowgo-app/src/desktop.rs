@@ -1,10 +1,13 @@
 use cpui::{App, AppControl, Options, Ui, Waker, Window};
+mod files;
+use files::{FileOps, file_window};
 use flowgo_actions::{Action, Outcome, arguments, perform};
 use flowgo_app::logging::Log;
 use flowgo_core::applications::{AppState, Application};
 use flowgo_core::{
     Appearance, Generation, Preferences, Shortcut, Target, Ticket, diagnostics::*, now,
 };
+use flowgo_files::query::Request;
 use flowgo_files::{Controller, FileView};
 use flowgo_platform::windows::{self, DesktopEvent, Hotkey, Tray, WorkArea};
 use flowgo_providers::{Batch, builtin};
@@ -34,6 +37,7 @@ fn guide_window() -> Window {
 }
 
 enum Message {
+    File(Ticket, files::Answer),
     Event(DesktopEvent),
     Hotkey,
     Batch(Ticket, Batch),
@@ -69,6 +73,7 @@ pub struct Desktop {
     applications: Vec<Application>,
     app_cache: AppCache,
     index: Option<Controller>,
+    file_ops: FileOps,
     files: FileView,
     index_paused: bool,
     catalog: Catalog,
@@ -97,6 +102,9 @@ fn window(title: &str, w: i32, h: i32, p: &Preferences) -> Options {
         .appearance(appearance(p))
 }
 fn view(catalog: &Catalog, q: &str, p: &Preferences, problem: &Option<String>) -> Results {
+    if Request::shortcut(q).is_some() {
+        return files::loading(p);
+    }
     let m = catalog.query(q, p, now());
     Results {
         items: m.items,
@@ -162,6 +170,7 @@ impl Desktop {
             applications: vec![],
             app_cache,
             index: None,
+            file_ops: Default::default(),
             files: FileView::default(),
             index_paused: false,
             catalog: Catalog::default(),
@@ -251,6 +260,14 @@ impl Desktop {
         self.refresh(true);
     }
     fn refresh(&mut self, preserve: bool) {
+        self.file_ops.previous = self
+            .launcher
+            .results
+            .items
+            .get(self.launcher.selected)
+            .filter(|t| preserve && t.id.starts_with("temporary:file:"))
+            .and_then(|t| t.destination.path())
+            .map(PathBuf::from);
         let results = view(
             &self.catalog,
             &self.launcher.effective_query(),
@@ -258,6 +275,9 @@ impl Desktop {
             &self.source_warning,
         );
         self.launcher.replace(results, preserve);
+        if self.active {
+            self.query_files(true);
+        }
     }
     fn rescan(&mut self) {
         let ticket = self.scan.begin();
@@ -392,6 +412,7 @@ impl Desktop {
         app.focus_window(Window::MAIN);
     }
     fn hide(&mut self, restore: bool) {
+        self.file_ops.hide();
         self.active = false;
         self.was_focused = false;
         self.launcher
@@ -532,6 +553,7 @@ impl Desktop {
         if index_changed {
             self.files = FileView::default();
             self.configure_index(self.index_paused);
+            self.reload_files(true);
         }
         if sources {
             self.applications.clear();
@@ -551,6 +573,21 @@ impl Desktop {
         action: Action,
         manual: Option<(String, bool)>,
     ) -> Result<(), String> {
+        if item.id.starts_with("temporary:file:") {
+            let hit = self
+                .file_ops
+                .quick
+                .as_ref()
+                .and_then(|p| {
+                    p.items
+                        .iter()
+                        .find(|h| Some(h.path.as_path()) == item.destination.path())
+                })
+                .ok_or("当前文件结果已过期")?;
+            self.files
+                .verify_hit(hit)
+                .map_err(|_| "文件状态已改变，请更新索引")?;
+        }
         let mut p = self.prefs.clone();
         let (params, save) = manual.unwrap_or_else(|| {
             let text = self
@@ -631,10 +668,21 @@ impl Desktop {
             ui.hide_window();
             return;
         }
+        let mut changed = false;
         let event = self.launcher.show(ui, &self.prefs, |q| {
+            changed = true;
             view(&self.catalog, q, &self.prefs, &self.source_warning)
         });
+        if changed {
+            self.file_ops.previous = None;
+            self.query_files(true);
+        }
         match event {
+            Some(Intent::Files) => {
+                self.open_files(ui);
+                return;
+            }
+            Some(Intent::FileSettings) => self.index_settings(),
             Some(Intent::Hide) => {
                 self.hide(false);
                 ui.hide_window();
@@ -922,10 +970,22 @@ impl App for Desktop {
                     None,
                 ));
             }
+            let changed = self.files.revision != files.revision
+                || self.files.coverage.len() != files.coverage.len()
+                || self
+                    .files
+                    .coverage
+                    .iter()
+                    .zip(&files.coverage)
+                    .any(|(a, b)| a.phase != b.phase);
             self.files = files;
+            if changed {
+                self.reload_files(false);
+            }
         }
         while let Some(msg) = self.inbox.as_ref().and_then(|rx| rx.try_recv().ok()) {
             match msg {
+                Message::File(ticket, result) if ticket.current() => self.file_answer(result),
                 Message::Batch(ticket, batch) if ticket.current() => self.publish(batch),
                 Message::Event(event) => self.event(app, event),
                 Message::Hotkey if !self.paused => self.event(app, DesktopEvent::Toggle),
@@ -941,6 +1001,8 @@ impl App for Desktop {
         ui.set_appearance(appearance(&self.prefs));
         if ui.window() == Window::MAIN {
             self.launcher(ui);
+        } else if ui.window() == file_window() {
+            self.file_ui(ui);
         } else if ui.window() == settings_window() {
             self.settings(ui);
         } else if ui.window() == guide_window()
@@ -960,6 +1022,9 @@ impl App for Desktop {
         }
     }
     fn close_requested(&mut self, window: Window) -> bool {
+        if window == file_window() {
+            self.file_ops.close();
+        }
         if window == Window::MAIN {
             if let Some(ref p) = self.port {
                 p.send(Message::Hide);
