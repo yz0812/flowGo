@@ -11,7 +11,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub fn now() -> u64 {
@@ -249,12 +249,14 @@ pub struct Generation(Arc<AtomicU64>);
 #[derive(Clone)]
 pub struct Ticket {
     generation: Arc<AtomicU64>,
+    deadline: Option<Instant>,
     pub id: u64,
 }
 impl Generation {
     pub fn begin(&self) -> Ticket {
         Ticket {
             generation: self.0.clone(),
+            deadline: None,
             id: self.0.fetch_add(1, Ordering::AcqRel).wrapping_add(1),
         }
     }
@@ -263,8 +265,13 @@ impl Generation {
     }
 }
 impl Ticket {
+    pub fn until(mut self, deadline: Instant) -> Self {
+        self.deadline = Some(self.deadline.map_or(deadline, |d| d.min(deadline)));
+        self
+    }
     pub fn current(&self) -> bool {
         self.generation.load(Ordering::Acquire) == self.id
+            && self.deadline.is_none_or(|end| Instant::now() < end)
     }
 }
 
@@ -276,6 +283,7 @@ mod tests {
         let g = Generation::default();
         let slow = g.begin();
         let fast = g.begin();
+        assert!(!fast.clone().until(Instant::now()).current());
         assert!(!slow.current() && fast.current());
         g.cancel();
         assert!(!fast.current());
