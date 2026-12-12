@@ -16,6 +16,7 @@ serde = { version = "1", features = ["derive"] }
 uuid = { version = "1", features = ["v4"] }
 flowgo-core = { path = "crates/flowgo-core" }
 flowgo-storage = { path = "crates/flowgo-storage" }
+flowgo-providers = { path = "crates/flowgo-providers" }
 
 [profile.dev]
 debug = 1

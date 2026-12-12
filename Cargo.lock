@@ -805,6 +805,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowgo-providers"
+version = "0.1.0"
+dependencies = [
+ "flowgo-core",
+ "flowgo-platform",
+]
+
+[[package]]
 name = "flowgo-storage"
 version = "0.1.0"
 dependencies = [
