@@ -1,9 +1,11 @@
 //! Native settings and first-run wizard. Changes are applied by the desktop coordinator.
 use cpui::{Color, FileDialog, IconName as Icon, Key, Ui};
+use flowgo_core::diagnostics::Level;
 use flowgo_core::{Appearance, Discovery, Home, Preferences, Shortcut};
 use std::{path::PathBuf, time::Duration};
 
 mod guide;
+mod recovery;
 pub use guide::Guide;
 const HOTKEYS: [(Shortcut, &str); 4] = [
     (Shortcut::AltSpace, "Alt + Space"),
@@ -40,21 +42,25 @@ const PAGES: [(&str, &str, &str); 5] = [
     (
         "隐私与诊断",
         "控制本地记录、历史和排障日志",
-        "log 日志 隐私 诊断 清空数据 历史 详细",
+        "log 日志 隐私 诊断 清空数据 历史 详细 备份 bfen 导出 恢复上一版 只读 安全模式",
     ),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingEvent {
     Save,
     Guide,
     OpenLogs,
     ClearLogs,
-    Detail,
+    Detail(Option<Level>),
+    Export(PathBuf),
+    Restore,
+    ReadOnly(bool),
     Quit,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Confirm {
+    Restore,
     Reset,
     History,
     Logs,
@@ -66,6 +72,9 @@ pub struct Status<'a> {
     pub log_failed: bool,
     pub dropped: u64,
     pub hotkey_ok: bool,
+    pub read_only: bool,
+    pub damaged: bool,
+    pub level: Option<Level>,
     pub programs: &'a [(String, String)],
 }
 
@@ -76,6 +85,7 @@ pub struct Settings {
     pub filter: String,
     pub page: usize,
     pub saved: bool,
+    pub feedback: Option<String>,
     confirm: Option<Confirm>,
     alias: String,
     target: String,
@@ -173,6 +183,12 @@ impl Settings {
     }
     pub fn show(&mut self, ui: &mut Ui<'_>, status: Status<'_>) -> Option<SettingEvent> {
         let mut event = None;
+        if let Some(path) = ui
+            .file_dialog_result("export")
+            .and_then(|items| items.first())
+        {
+            event = Some(SettingEvent::Export(path.clone()));
+        }
         let t = ui.theme();
         let before = self.draft.clone();
         if ui.input().preedit.is_empty()
@@ -279,6 +295,7 @@ impl Settings {
                             } else {
                                 "保存更改"
                             })
+                            .disabled(status.read_only)
                             .primary()
                             .clicked()
                         {
@@ -292,8 +309,18 @@ impl Settings {
                             if let Some(err) = &self.error {
                                 ui.text(err).text_color(t.danger).w_fill();
                             }
+                            if let Some(note) = &self.feedback {
+                                ui.text(note).text_color(t.accent).w_fill();
+                            }
+                            if status.read_only {
+                                ui.text("只读安全模式已开启，配置与历史暂停写入。")
+                                    .text_color(t.danger);
+                            }
                             if let Some(confirm) = self.confirm {
                                 let msg = match confirm {
+                                    Confirm::Restore => {
+                                        "恢复上一版布局、热键、收藏和别名？当前配置会保留为恢复点。"
+                                    }
                                     Confirm::Reset => "恢复默认设置？保留收藏、别名和历史。",
                                     Confirm::History => "清空本地使用历史？收藏不会被删除。",
                                     Confirm::Logs => "仅清空 flowGo 诊断日志？",
@@ -305,6 +332,7 @@ impl Settings {
                                     }
                                     if ui.button("确认").danger().clicked() {
                                         match confirm {
+                                            Confirm::Restore => event = Some(SettingEvent::Restore),
                                             Confirm::Reset => {
                                                 self.draft = Preferences {
                                                     onboarded: true,
@@ -410,6 +438,7 @@ impl Settings {
                                 }),
                                 3 => self.sources(ui, &status),
                                 4 => {
+                                    self.recovery(ui, &status, &mut event);
                                     group(ui, "历史与隐私", |ui| {
                                         toggle(
                                             ui,
@@ -450,18 +479,27 @@ impl Settings {
                                         if remaining > 0 {
                                             ui.request_repaint_after(Duration::from_secs(1));
                                         }
-                                        row(ui, "临时详细", &label, |ui| {
-                                            if ui
-                                                .button(if remaining > 0 {
-                                                    "停止"
-                                                } else {
-                                                    "开启 15 分钟"
-                                                })
-                                                .disabled(self.draft.private)
-                                                .outline()
-                                                .clicked()
-                                            {
-                                                event = Some(SettingEvent::Detail);
+                                        row(ui, "临时日志级别", &label, |ui| {
+                                            for (level, name) in [
+                                                (Level::Warn, "WARN"),
+                                                (Level::Info, "INFO"),
+                                                (Level::Debug, "DEBUG"),
+                                            ] {
+                                                let active = status.level == Some(level);
+                                                if ui
+                                                    .button(name)
+                                                    .small()
+                                                    .when(active, |b| b.primary())
+                                                    .when(!active, |b| b.outline())
+                                                    .disabled(
+                                                        self.draft.private || status.read_only,
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    event = Some(SettingEvent::Detail(
+                                                        (!active).then_some(level),
+                                                    ));
+                                                }
                                             }
                                         });
                                         divider(ui);
@@ -494,7 +532,12 @@ impl Settings {
             });
         });
         if self.draft != before {
+            if status.read_only {
+                self.draft = before;
+                return None;
+            }
             self.saved = false;
+            self.feedback = None;
             event = Some(SettingEvent::Save);
         }
         event

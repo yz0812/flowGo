@@ -103,6 +103,9 @@ impl App for PreferencesScreen {
                     log_failed: false,
                     dropped: 0,
                     hotkey_ok: true,
+                    read_only: false,
+                    damaged: false,
+                    level: None,
                     programs: &[("notepad".to_owned(), "记事本".to_owned())],
                 },
             );

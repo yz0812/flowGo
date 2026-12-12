@@ -159,7 +159,7 @@ impl Log {
     }
     pub fn configure(&self, errors: bool, private: bool) {
         let mut p = self.policy.lock().unwrap();
-        if private || !errors {
+        if private || (p.errors && !errors) {
             p.until = None;
             self.state.epoch.fetch_add(1, Relaxed);
         }
@@ -179,6 +179,14 @@ impl Log {
             .until
             .map(|(t, _)| t.saturating_duration_since(Instant::now()))
             .unwrap_or_default()
+    }
+    pub fn detail_level(&self) -> Option<Level> {
+        self.policy
+            .lock()
+            .unwrap()
+            .until
+            .filter(|(end, _)| *end > Instant::now())
+            .map(|(_, level)| level)
     }
     pub fn status(&self) -> (bool, u64) {
         (

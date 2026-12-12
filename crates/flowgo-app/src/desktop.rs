@@ -55,6 +55,7 @@ pub struct Desktop {
     prefs: Preferences,
     initial: Option<DesktopEvent>,
     read_only: bool,
+    damaged: bool,
     tray: Option<Tray>,
     key: Option<Hotkey>,
     paused: bool,
@@ -132,6 +133,7 @@ impl Desktop {
             prefs,
             initial,
             read_only,
+            damaged: read_only,
             tray: None,
             key: None,
             paused: false,
@@ -469,7 +471,7 @@ impl Desktop {
                 if let Outcome::Copy(value) = outcome {
                     ui.copy_text(value);
                 }
-                if action == Action::Open && item.persistent() && !p.private {
+                if action == Action::Open && item.persistent() && !p.private && !self.read_only {
                     p.record_success(&item.id, now());
                     if let Err(e) = self.commit(p) {
                         self.launcher.notice = Some(e);
@@ -588,6 +590,9 @@ impl Desktop {
             log_failed: failed,
             dropped,
             hotkey_ok: self.key.is_some(),
+            read_only: self.read_only,
+            damaged: self.damaged,
+            level: self.log.detail_level(),
             programs: &self.programs,
         };
         match self.settings.show(ui, status) {
@@ -612,9 +617,52 @@ impl Desktop {
                         .transparent(true),
                 );
             }
-            Some(SettingEvent::Detail) => self
-                .log
-                .detail(self.log.remaining().is_zero().then_some(Level::Debug)),
+            Some(SettingEvent::Detail(level)) => self.log.detail(level),
+            Some(SettingEvent::ReadOnly(locked)) if !self.damaged => {
+                self.read_only = locked;
+                self.settings.draft = self.prefs.clone();
+                self.settings.feedback = None;
+                self.settings.error = None;
+                self.log.detail(None);
+            }
+            Some(SettingEvent::ReadOnly(_)) => (),
+            Some(SettingEvent::Export(path)) => {
+                self.settings.feedback = None;
+                match flowgo_storage::export_settings(&self.prefs, &path) {
+                    Ok(()) => {
+                        self.settings.error = None;
+                        self.settings.feedback = Some("已导出本地配置快照".into());
+                    }
+                    Err(e) => {
+                        self.settings.error = Some(self.failure(
+                            Module::Settings,
+                            Stage::Commit,
+                            Code::SaveFailed,
+                            &e,
+                            if e.kind() == io::ErrorKind::AlreadyExists {
+                                "文件已存在，请换一个文件名"
+                            } else {
+                                "导出失败，请检查文件名和权限"
+                            },
+                        ))
+                    }
+                }
+            }
+            Some(SettingEvent::Restore) => {
+                self.settings.feedback = None;
+                match self
+                    .store
+                    .restore_candidate(&self.prefs)
+                    .map_err(|_| "没有可用的上一版配置".to_owned())
+                    .and_then(|candidate| self.commit(candidate))
+                {
+                    Ok(()) => {
+                        self.settings.error = None;
+                        self.settings.feedback = Some("已恢复上一版，原配置已保留".into());
+                    }
+                    Err(e) => self.settings.error = Some(e),
+                }
+            }
             Some(SettingEvent::ClearLogs) => {
                 if !self.log.clear() {
                     self.settings.error = Some("日志队列繁忙，请稍后重试".into());
