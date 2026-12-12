@@ -1,5 +1,6 @@
 //! Session-only grants. The UI owns the registry and explicitly supplies each snapshot.
 use crate::{Access, NAMES, Result, access};
+use flowgo_core::diagnostics::{Code, Diagnostics, Event, Level, Module, Operation, Stage};
 use flowgo_core::{
     Generation, Ticket,
     index::{IndexSettings, Root, covered},
@@ -101,6 +102,7 @@ pub struct Stats {
     pub succeeded: u64,
     pub bytes: u64,
     pub last_error: Option<&'static str>,
+    pub last_failure: Option<(&'static str, Operation)>,
     pub by_tool: [u64; 8],
     elapsed: u64,
     recent: VecDeque<u64>,
@@ -160,6 +162,7 @@ struct Task {
 }
 #[derive(Default)]
 struct State {
+    diagnostics: Option<Arc<dyn Diagnostics>>,
     review_waker: Option<Arc<dyn Fn() + Send + Sync>>,
     accounts: BTreeMap<Client, Account>,
     running: BTreeMap<(Client, String), Task>,
@@ -206,6 +209,55 @@ impl Registry {
     }
     pub fn stats(&self) -> Stats {
         self.lock().stats.clone()
+    }
+    pub fn set_diagnostics(&self, writer: impl Diagnostics + 'static) {
+        self.lock().diagnostics = Some(Arc::new(writer));
+    }
+    pub(crate) fn report(
+        &self,
+        id: Client,
+        operation: Operation,
+        start: Instant,
+        error: Option<&'static str>,
+    ) {
+        let mut state = self.lock();
+        let (stage, level, code) = match error {
+            Some("CANCELLED" | "TIMEOUT" | "INVALID_PARAMS" | "UNKNOWN_TOOL" | "BUSY") => return,
+            Some(kind) => {
+                state.stats.last_failure = Some((kind, operation));
+                if let Some(account) = state.accounts.get_mut(&id) {
+                    account.stats.last_failure = Some((kind, operation));
+                }
+                if matches!(
+                    kind,
+                    "GLOBAL_SEARCH_DISABLED"
+                        | "TOOL_DISABLED"
+                        | "PATH_DENIED"
+                        | "REVIEW_DENIED"
+                        | "HISTORY_DISABLED"
+                        | "UNAUTHORIZED"
+                ) {
+                    (Stage::Authorize, Level::Error, Some(Code::AccessDenied))
+                } else {
+                    (Stage::Query, Level::Error, Some(Code::SearchFailed))
+                }
+            }
+            None if state.stats.succeeded % 64 == 1 => (Stage::Finish, Level::Info, None),
+            None => return,
+        };
+        let writer = state.diagnostics.clone();
+        drop(state);
+        if let Some(writer) = writer {
+            writer.record(Event {
+                operation,
+                module: Module::Mcp,
+                level,
+                stage,
+                code,
+                elapsed_ms: start.elapsed().as_millis() as u64,
+                os_error: None,
+            });
+        }
     }
     pub fn on_review(&self, wake: impl Fn() + Send + Sync + 'static) {
         self.lock().review_waker = Some(Arc::new(wake));

@@ -75,6 +75,8 @@ function Test-FlowMcp([IntPtr]$settings){
         $message.params=@{name='read_file';arguments=@{path=(Join-Path $root 'Project/src/main.rs')}}
         $denied=Invoke-FlowRpc $relay $message
         if($denied.result.structuredContent.code -ne 'TOOL_DISABLED'){throw 'unexpected content access'}
+        $operation=$denied.result.structuredContent.operation
+        if($operation -cnotmatch '^[a-f0-9]{32}$'){throw 'missing diagnostic reference'}
         Invoke-FlowButton $settings '运行配置诊断'
         Invoke-FlowButton $settings '返回服务管理'
         Invoke-FlowButton $settings '撤权'
@@ -91,6 +93,13 @@ function Test-FlowMcp([IntPtr]$settings){
         foreach($file in (Get-ChildItem -LiteralPath "$root/flowGo" -File -Recurse)){
             if([System.IO.File]::ReadAllText($file.FullName).Contains($key)){throw 'credential persisted'}
         }
+        $events=Get-ChildItem -LiteralPath "$root/flowGo/logs" -Filter '*.jsonl' -File |
+            ForEach-Object {Get-Content -LiteralPath $_.FullName} | ForEach-Object {
+                if($_.Contains('main.rs') -or $_.Contains('ext:rs') -or $_.Contains('smoke-')){throw 'raw request in diagnostic log'}
+                $_ | ConvertFrom-Json
+            }
+        $match=@($events | Where-Object { $_.operation -eq $operation -and $_.event -eq 'AccessDenied' -and $_.stage -eq 'Authorize' })
+        if($match.Count -ne 1){throw 'diagnostic reference mismatch'}
         Write-Output 'MCP desktop HTTP, stdio, tool scope, revoke, no stored credential and shutdown passed'
     }finally{
         if(!$relay.HasExited){$relay.Kill()}

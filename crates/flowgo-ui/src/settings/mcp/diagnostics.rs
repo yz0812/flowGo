@@ -174,9 +174,9 @@ impl Editor {
                     ))
                     .text_size(12)
                     .w_fill();
-                    ui.text(format!(
-                        "最近错误类别  {}",
-                        stats.last_error.unwrap_or("无")
+                    ui.text(stats.last_failure.map_or_else(
+                        || format!("最近错误类别  {}", stats.last_error.unwrap_or("无")),
+                        |(code, id)| format!("最近调用失败  {code}  ·  {}", id.id()),
                     ))
                     .text_size(12)
                     .muted()

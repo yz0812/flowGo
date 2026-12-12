@@ -58,13 +58,16 @@ impl Registry {
                 };
                 let empty = json!({});
                 let arguments = params.get("arguments").unwrap_or(&empty);
-                let (data, body, is_error) =
-                    match self.call(client, &format!("{prefix}{id}"), name, arguments) {
-                        Ok(out) => (out.data, out.body, false),
-                        Err("INVALID_PARAMS" | "UNKNOWN_TOOL") => return Some(invalid()),
-                        Err("CANCELLED") => return Some(error(id, -32800, "CANCELLED")),
-                        Err(code) => (json!({"code":code}), None, true),
-                    };
+                let operation = flowgo_core::diagnostics::Operation::begin();
+                let start = std::time::Instant::now();
+                let outcome = self.call(client, &format!("{prefix}{id}"), name, arguments);
+                self.report(client, operation, start, outcome.as_ref().err().copied());
+                let (data, body, is_error) = match outcome {
+                    Ok(out) => (out.data, out.body, false),
+                    Err("INVALID_PARAMS" | "UNKNOWN_TOOL") => return Some(invalid()),
+                    Err("CANCELLED") => return Some(error(id, -32800, "CANCELLED")),
+                    Err(code) => (json!({"code":code,"operation":operation.id()}), None, true),
+                };
                 let mut blocks = vec![json!({"type":"text","text":data.to_string()})];
                 if let Some(text) = body {
                     blocks.push(json!({"type":"text","text":text}));

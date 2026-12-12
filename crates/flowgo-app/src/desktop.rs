@@ -193,6 +193,7 @@ impl Desktop {
             pin_applied: false,
         };
         app.rebuild();
+        app.mcp.set_diagnostics(app.log.writer());
         app.publish_mcp();
         app
     }
