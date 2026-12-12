@@ -118,11 +118,22 @@ impl FileView {
         clock: SystemTime,
         ticket: &Ticket,
     ) -> Result<Page, Error> {
+        self.search_filtered(request, clock, ticket, |_, _, _| Ok(true))
+    }
+
+    /// Additional caller policy is evaluated before aggregation, ordering and pagination.
+    pub fn search_filtered(
+        &self,
+        request: &Request,
+        clock: SystemTime,
+        ticket: &Ticket,
+        mut allow: impl FnMut(&Root, &Path, &Entry) -> Result<bool, Error>,
+    ) -> Result<Page, Error> {
         let start = Instant::now();
         if !ticket.current() {
             return Err(Error::Cancelled);
         }
-        if !(1..=1000).contains(&request.limit) {
+        if !(1..=2000).contains(&request.limit) {
             return Err(Error::Limit);
         }
         let (alias, expr) = syntax::parse(&request.input, clock)?;
@@ -173,6 +184,7 @@ impl FileView {
                 let full = absolute.then(|| range.root.path.join(path));
                 if includes(request.category, name, entry)
                     && expr.test(name, full.as_deref().unwrap_or(path), entry)
+                    && allow(&range.root, path, entry)?
                 {
                     hits.push(Match {
                         root: &range.root,
@@ -241,6 +253,22 @@ impl FileView {
             revision: self.revision,
             elapsed_ms: start.elapsed().as_millis(),
         })
+    }
+}
+
+pub struct NameFilter(syntax::Expr);
+impl NameFilter {
+    pub fn parse(text: &str, clock: SystemTime) -> Result<Self, Error> {
+        let (alias, expression) = syntax::parse(text, clock)?;
+        if alias.is_some() {
+            return Err(Error::UnknownRoot);
+        }
+        Ok(Self(expression))
+    }
+    pub fn matches(&self, path: &Path, entry: &Entry) -> bool {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| self.0.test(name, path, entry))
     }
 }
 

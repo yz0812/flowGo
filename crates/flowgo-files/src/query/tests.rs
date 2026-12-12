@@ -128,6 +128,26 @@ fn syntax_or_scope_errors_never_widen_the_query() {
     assert!(rest.partial);
 }
 #[test]
+fn denied_entries_never_change_counts_or_page_boundaries() {
+    let view = fixture();
+    let req = Request {
+        offset: 1,
+        limit: 1,
+        ..Default::default()
+    };
+    let page = view
+        .search_filtered(
+            &req,
+            SystemTime::now(),
+            &Generation::default().begin(),
+            |root, path, _| Ok(root.alias == "demo" && path.starts_with("src")),
+        )
+        .unwrap();
+    assert_eq!(page.total, 2);
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].name(), "main.toml");
+}
+#[test]
 fn paging_is_a_stable_slice_and_cancelled_requests_stop() {
     let v = fixture();
     let generation = Generation::default();
