@@ -1,0 +1,283 @@
+//! Domain types shared by the native desktop and local providers.
+#![forbid(unsafe_code)]
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+#[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Home {
+    #[default]
+    Grid,
+    List,
+    Minimal,
+}
+#[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+#[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Discovery {
+    #[default]
+    Basic,
+    Smart,
+    Review,
+    Custom,
+}
+#[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Shortcut {
+    #[default]
+    AltSpace,
+    CtrlSpace,
+    CtrlShiftSpace,
+    AltQ,
+}
+
+impl Shortcut {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AltSpace => "Alt + Space",
+            Self::CtrlSpace => "Ctrl + Space",
+            Self::CtrlShiftSpace => "Ctrl + Shift + Space",
+            Self::AltQ => "Alt + Q",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Usage {
+    pub id: String,
+    pub last: u64,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Preferences {
+    pub onboarded: bool,
+    pub shortcut: Shortcut,
+    pub appearance: Appearance,
+    pub home: Home,
+    pub discovery: Discovery,
+    pub autostart: bool,
+    pub hide_on_blur: bool,
+    pub private: bool,
+    pub errors: bool,
+    pub shortcuts: bool,
+    pub folders: Vec<PathBuf>,
+    pub favorites: Vec<String>,
+    pub history: Vec<Usage>,
+    /// Ordered target ids. The first binding has priority for exact matches.
+    pub aliases: BTreeMap<String, Vec<String>>,
+    pub arguments: BTreeMap<String, Vec<String>>,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            onboarded: false,
+            shortcut: Shortcut::default(),
+            appearance: Appearance::System,
+            home: Home::Grid,
+            discovery: Discovery::Basic,
+            autostart: false,
+            hide_on_blur: true,
+            private: false,
+            errors: true,
+            shortcuts: true,
+            folders: vec![],
+            favorites: [
+                "explorer",
+                "terminal",
+                "notepad",
+                "calculator",
+                "paint",
+                "settings",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            history: vec![],
+            aliases: BTreeMap::new(),
+            arguments: BTreeMap::new(),
+        }
+    }
+}
+impl Preferences {
+    pub fn favorite(&self, id: &str) -> bool {
+        self.favorites.iter().any(|x| x == id)
+    }
+    pub fn toggle_favorite(&mut self, id: &str) {
+        if self.favorite(id) {
+            self.favorites.retain(|x| x != id)
+        } else {
+            self.favorites.push(id.to_owned())
+        }
+    }
+    pub fn record_success(&mut self, id: &str, at: u64) {
+        if self.private {
+            return;
+        }
+        self.history
+            .retain(|x| at.saturating_sub(x.last) < 30 * 86400);
+        let count = self
+            .history
+            .iter()
+            .find(|u| u.id == id)
+            .map_or(1, |u| u.count.saturating_add(1));
+        self.history.retain(|x| x.id != id);
+        self.history.insert(
+            0,
+            Usage {
+                id: id.to_owned(),
+                last: at,
+                count,
+            },
+        );
+        self.history.truncate(200);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Glyph {
+    Folder,
+    Terminal,
+    Pen,
+    Calculator,
+    Palette,
+    Settings,
+    File,
+    Application,
+    Search,
+    Download,
+    Scissors,
+    Globe,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Destination {
+    Settings,
+    Program(PathBuf),
+    Link(PathBuf),
+    Folder(PathBuf),
+    Document(PathBuf),
+    Website(String),
+    Copy(String),
+}
+impl Destination {
+    pub fn path(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::Program(p) | Self::Link(p) | Self::Folder(p) | Self::Document(p) => Some(p),
+            _ => None,
+        }
+    }
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Settings => "设置",
+            Self::Program(_) | Self::Link(_) => "应用",
+            Self::Folder(_) => "文件夹",
+            Self::Document(_) => "文件",
+            Self::Website(_) => "网页",
+            Self::Copy(_) => "计算结果",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub id: String,
+    pub title: String,
+    pub glyph: Glyph,
+    pub destination: Destination,
+    pub keywords: String,
+}
+impl Target {
+    pub fn new(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        glyph: Glyph,
+        destination: Destination,
+        keywords: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            glyph,
+            destination,
+            keywords: keywords.into(),
+        }
+    }
+    pub fn persistent(&self) -> bool {
+        !matches!(
+            self.destination,
+            Destination::Copy(_) | Destination::Website(_)
+        ) && !self.id.starts_with("temporary:")
+    }
+}
+
+#[derive(Default)]
+pub struct Generation(Arc<AtomicU64>);
+#[derive(Clone)]
+pub struct Ticket {
+    generation: Arc<AtomicU64>,
+    pub id: u64,
+}
+impl Generation {
+    pub fn begin(&self) -> Ticket {
+        Ticket {
+            generation: self.0.clone(),
+            id: self.0.fetch_add(1, Ordering::AcqRel).wrapping_add(1),
+        }
+    }
+    pub fn cancel(&self) {
+        self.0.fetch_add(1, Ordering::AcqRel);
+    }
+}
+impl Ticket {
+    pub fn current(&self) -> bool {
+        self.generation.load(Ordering::Acquire) == self.id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn late_results_cannot_replace_new_queries() {
+        let g = Generation::default();
+        let slow = g.begin();
+        let fast = g.begin();
+        assert!(!slow.current() && fast.current());
+        g.cancel();
+        assert!(!fast.current());
+    }
+    #[test]
+    fn history_is_bounded_and_private() {
+        let mut p = Preferences::default();
+        p.record_success("one", 0);
+        p.record_success("one", 1);
+        assert_eq!(p.history[0].count, 2);
+        p.private = true;
+        p.record_success("private", 2);
+        assert_eq!(p.history.len(), 1);
+        p.private = false;
+        p.record_success("two", 30 * 86400 + 1);
+        assert_eq!(p.history.len(), 1);
+        assert_eq!(p.history[0].id, "two");
+    }
+}
