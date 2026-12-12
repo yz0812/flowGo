@@ -3,6 +3,7 @@
 mod engine;
 pub mod query;
 mod read;
+pub mod text;
 pub use engine::{Change, ChangeKind, Controller, Coverage, FileView, Phase, authorize};
 
 use flowgo_platform::windows::ChangeSignal;

@@ -65,7 +65,7 @@ impl FileView {
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if hit.entry.directory || !"txt md rs toml json js ts jsx tsx vue html css go py cpp h c csv ini log xml yaml yml sql java"
+        if hit.entry.directory || crate::text::sensitive(&hit.path) || !"txt md rs toml json js ts jsx tsx vue html css go py cpp h c csv ini log xml yaml yml sql java"
             .split_whitespace().any(|t|t==ext) {
             return Err(io::ErrorKind::Unsupported.into());
         }
