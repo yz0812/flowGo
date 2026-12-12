@@ -201,7 +201,7 @@ impl Desktop {
     fn refresh(&mut self, preserve: bool) {
         let results = view(
             &self.catalog,
-            &self.launcher.query,
+            &self.launcher.effective_query(),
             &self.prefs,
             &self.source_warning,
         );
@@ -317,7 +317,7 @@ impl Desktop {
         self.launcher.resume(Instant::now());
         if !input.is_empty() {
             self.launcher.notice = None;
-            self.launcher.query = input;
+            self.launcher.prefill(input);
         }
         self.refresh(false);
         app.focus_window(Window::MAIN);

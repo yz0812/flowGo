@@ -1,7 +1,16 @@
 //! UI02–04. Only the desktop coordinator can dispatch an intent to the OS.
 use cpui::{Color, IconName as Icon, Key, Place, Response, Shortcut, Ui};
 use flowgo_core::{Destination, Glyph, Home, Preferences, Target};
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
+
+const FILTERS: [(&str, &str); 5] = [
+    ("全部", ""),
+    ("应用", "app "),
+    ("文件夹", "d "),
+    ("文件", "f "),
+    ("设置", "set "),
+];
 
 pub use flowgo_actions::Action;
 
@@ -42,9 +51,40 @@ pub struct Launcher {
     hidden: Option<Instant>,
     scroll: bool,
     pointer: Option<(f32, f32)>,
+    filter: usize,
+    page: usize,
+    first_row: usize,
 }
 
 impl Launcher {
+    pub fn effective_query(&self) -> Cow<'_, str> {
+        if self.filter == 0 {
+            Cow::Borrowed(&self.query)
+        } else {
+            Cow::Owned(format!("{}{}", FILTERS[self.filter].1, self.query))
+        }
+    }
+    pub fn prefill(&mut self, q: String) {
+        self.filter = 0;
+        self.query = q;
+        self.focus = true;
+        self.select_all = true;
+        self.close_menu();
+    }
+    fn home(&self) -> bool {
+        self.filter == 0 && self.query.is_empty()
+    }
+    fn visible_index(&self, slot: usize) -> Option<usize> {
+        let tiles = self.results.tiles;
+        let start = self.page * 6;
+        let shown = tiles.saturating_sub(start).min(6);
+        let i = if slot < shown {
+            start + slot
+        } else {
+            tiles + self.first_row + slot - shown
+        };
+        (i < self.results.items.len() && slot < shown + 8).then_some(i)
+    }
     pub fn replace(&mut self, results: Results, preserve: bool) {
         let selected = self.results.items.get(self.selected);
         let stable = selected
@@ -54,6 +94,14 @@ impl Launcher {
             self.close_menu();
         }
         self.selected = stable.unwrap_or(0);
+        if self.selected < results.tiles {
+            self.page = self.selected / 6;
+        } else {
+            self.page = self.page.min(results.tiles.saturating_sub(1) / 6);
+        }
+        if !preserve {
+            self.first_row = 0;
+        }
         self.results = results;
         self.scroll = true;
     }
@@ -78,6 +126,8 @@ impl Launcher {
     pub fn suspend(&mut self, at: Instant, restore: bool) {
         self.close_menu();
         self.pinned = false;
+        self.filter = 0;
+        self.page = 0;
         self.notice = None;
         self.composing = false;
         self.results = Results::default();
@@ -106,13 +156,13 @@ impl Launcher {
         let n = self.results.items.len();
         let tiles = self.results.tiles.min(n);
         let rows = (n - tiles).min(8) as i32;
-        let home = self.query.is_empty();
+        let home = self.home();
         if home && p.home == Home::Minimal && self.notice.is_none() {
             return 66;
         }
         let mut h = 106 + 32;
         if tiles > 0 {
-            h += 24 + 96 * (tiles.div_ceil(6) as i32) - 8;
+            h += if tiles > 6 { 124 } else { 112 };
         }
         if rows > 0 {
             if tiles > 0 {
@@ -140,6 +190,9 @@ impl Launcher {
             .selected
             .saturating_add_signed(by)
             .min(self.results.items.len().saturating_sub(1));
+        if self.selected < self.results.tiles {
+            self.page = self.selected / 6;
+        }
         self.scroll = true;
     }
 
@@ -159,6 +212,25 @@ impl Launcher {
         let mut changed = false;
         let mut selected_text = false;
         if !gated {
+            if !menu_at_start && ui.take_key(Key::Tab) {
+                self.filter = (self.filter
+                    + if ui.input().shift {
+                        FILTERS.len() - 1
+                    } else {
+                        1
+                    })
+                    % FILTERS.len();
+                self.focus = true;
+                changed = true;
+            }
+            if self.filter != 0
+                && !menu_at_start
+                && self.query.is_empty()
+                && ui.take_key(Key::Backspace)
+            {
+                self.filter = 0;
+                changed = true;
+            }
             if keys.escape && ui.input().shift {
                 return Some(Intent::Hide);
             }
@@ -174,8 +246,9 @@ impl Launcher {
                 } else if menu_at_start {
                     self.close_menu()
                 } else if self.notice.take().is_some() {
-                } else if !self.query.is_empty() {
+                } else if !self.home() {
                     self.query.clear();
+                    self.filter = 0;
                     changed = true;
                     self.focus = true;
                 } else {
@@ -234,6 +307,11 @@ impl Launcher {
                             .text_selection(&input)
                             .is_some_and(|s| !s.range().is_empty());
                         changed |= input.changed();
+                        if !self.home() && self.menu.is_none() {
+                            let before = self.filter;
+                            filter_bar(ui, &mut self.filter);
+                            changed |= self.filter != before;
+                        }
                         ui.row().gap(4).items_center().children(|ui| {
                             if tool_button(
                                 ui,
@@ -254,9 +332,9 @@ impl Launcher {
                     });
                 if changed {
                     self.notice = None;
-                    self.replace(refresh(&self.query), false);
+                    self.replace(refresh(&self.effective_query()), false);
                 }
-                if self.query.is_empty() && p.home == Home::Minimal && self.notice.is_none() {
+                if self.home() && p.home == Home::Minimal && self.notice.is_none() {
                     return;
                 }
                 let blocked = menu_at_start || self.menu.is_some() || changed || gated;
@@ -298,11 +376,10 @@ impl Launcher {
                         ));
                     }
                     for i in 1..=9 {
-                        if ui.shortcut_pressed(Shortcut::new(char::from(b'0' + i)).alt()) {
-                            let index = (i - 1) as usize;
-                            if index < self.results.items.len() {
-                                intent = Some(Intent::Act(Action::Open, index));
-                            }
+                        if ui.shortcut_pressed(Shortcut::new(char::from(b'0' + i)).alt())
+                            && let Some(index) = self.visible_index((i - 1) as usize)
+                        {
+                            intent = Some(Intent::Act(Action::Open, index));
                         }
                     }
                 }
@@ -317,7 +394,7 @@ impl Launcher {
                     }
                 }
                 let mut pick = None;
-                let home = self.query.is_empty();
+                let home = self.home();
                 let tiles = self.results.tiles.min(self.results.items.len());
                 let n = self.results.items.len();
                 let scroll = std::mem::take(&mut self.scroll);
@@ -358,16 +435,56 @@ impl Launcher {
                     }
                     if tiles > 0 {
                         ui.column().w_fill().gap(8).children(|ui| {
-                            heading(ui, "固定收藏");
-                            for start in (0..tiles).step_by(6) {
-                                ui.grid_cols(6).w_fill().gap(8).h(88).children(|ui| {
-                                    for i in start..(start + 6).min(tiles) {
-                                        let item = &self.results.items[i];
-                                        let r = tile(ui, item, self.selected == i);
-                                        respond(i, r);
-                                    }
-                                });
+                            if tiles <= 6 {
+                                heading(ui, "固定收藏");
+                            } else {
+                                let pages = tiles.div_ceil(6);
+                                ui.row()
+                                    .w_fill()
+                                    .h(28)
+                                    .gap(6)
+                                    .items_center()
+                                    .children(|ui| {
+                                        heading(
+                                            ui,
+                                            &format!(
+                                                "固定收藏（第 {}/{} 页）",
+                                                self.page + 1,
+                                                pages
+                                            ),
+                                        );
+                                        ui.spacer();
+                                        let prev = ui
+                                            .button("上一页")
+                                            .small()
+                                            .outline()
+                                            .disabled(self.page == 0)
+                                            .clicked();
+                                        let next = ui
+                                            .button("下一页")
+                                            .small()
+                                            .outline()
+                                            .disabled(self.page + 1 >= pages)
+                                            .clicked();
+                                        if !blocked && (prev || next) {
+                                            self.page = if prev {
+                                                self.page.saturating_sub(1)
+                                            } else {
+                                                (self.page + 1).min(pages - 1)
+                                            };
+                                            self.selected = self.page * 6;
+                                            self.focus = true;
+                                        }
+                                    });
                             }
+                            let start = self.page * 6;
+                            ui.grid_cols(6).w_fill().gap(8).h(88).children(|ui| {
+                                for i in start..(start + 6).min(tiles) {
+                                    let item = &self.results.items[i];
+                                    let r = tile(ui, item, self.selected == i);
+                                    respond(i, r);
+                                }
+                            });
                         });
                     }
                     if tiles < n {
@@ -397,6 +514,8 @@ impl Launcher {
                             if scroll && self.selected >= tiles {
                                 ui.scroll_to_row(&list, self.selected - tiles);
                             }
+                            self.first_row =
+                                (ui.scroll_offset(&list) / 52.).floor().max(0.) as usize;
                         });
                     }
                 });

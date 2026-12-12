@@ -1,5 +1,46 @@
 use super::*;
 
+pub(super) fn filter_bar(ui: &mut Ui<'_>, active: &mut usize) {
+    let t = ui.theme();
+    if ui.window_size().0 < 660. {
+        ui.select(
+            active,
+            &[
+                (0, "全部"),
+                (1, "应用"),
+                (2, "文件夹"),
+                (3, "文件"),
+                (4, "设置"),
+            ],
+        )
+        .w(96)
+        .aria_label("筛选结果");
+    } else {
+        ui.row().gap(3).items_center().children(|ui| {
+            for (i, (title, _)) in FILTERS.iter().enumerate() {
+                let picked = *active == i;
+                let (_, r) = ui
+                    .row()
+                    .h(26)
+                    .px(9)
+                    .items_center()
+                    .rounded(13)
+                    .when(picked, |c| c.bg(t.secondary).border(1, t.border))
+                    .when(!picked, |c| c.hover(|s| s.bg(t.muted)))
+                    .children_with_response(|ui| {
+                        ui.text(title)
+                            .font_semibold()
+                            .text_size(12)
+                            .text_color(if picked { t.accent } else { t.muted_foreground });
+                    });
+                if r.clicked() {
+                    *active = i;
+                }
+            }
+        });
+    }
+}
+
 pub(super) fn tool_button(ui: &mut Ui<'_>, icon: Icon, title: &str, active: bool) -> bool {
     let t = ui.theme();
     ui.column()

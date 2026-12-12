@@ -222,6 +222,28 @@ mod tests {
         assert_eq!(a.intent, Some(Intent::Hide));
     }
     #[test]
+    fn tab_filters_and_escape_restores_unfiltered_home() {
+        let (mut c, mut s, mut a) = setup();
+        c.input.push_key(Key::Tab);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.launcher.effective_query(), "app ");
+        c.input.push_key(Key::Escape);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.launcher.effective_query(), "");
+        assert_eq!(a.intent, None);
+    }
+    #[test]
+    fn second_page_shortcuts_address_the_visible_favorite() {
+        let (mut c, mut s, mut a) = setup();
+        a.launcher.results.tiles = 9;
+        c.input.push_key(Key::Down);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.launcher.selected, 6);
+        c.input.shortcuts.push(Shortcut::new('2').alt());
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.intent, Some(Intent::Act(Action::Open, 7)));
+    }
+    #[test]
     fn grid_and_keyboard_actions() {
         let (mut c, mut s, mut a) = setup();
         c.input.push_key(Key::Right);
