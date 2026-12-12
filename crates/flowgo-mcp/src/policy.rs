@@ -1,0 +1,521 @@
+//! Session-only grants. The UI owns the registry and explicitly supplies each snapshot.
+use crate::{Access, NAMES, Result, access};
+use flowgo_core::{
+    Generation, Ticket,
+    index::{IndexSettings, Root, covered},
+};
+use flowgo_files::{FileView, text::sensitive};
+use flowgo_platform::windows::directory_identity;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, mpsc},
+    time::{Duration, Instant},
+};
+use subtle::ConstantTimeEq;
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Global {
+    #[default]
+    Deny,
+    Ask,
+    Allow,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Grant {
+    pub name: String,
+    pub roots: Vec<Root>,
+    pub names: bool,
+    pub content: bool,
+    pub history: bool,
+    pub global: Global,
+    pub tools: [bool; 8],
+}
+impl Default for Grant {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            roots: vec![],
+            names: true,
+            content: false,
+            history: false,
+            global: Global::Deny,
+            tools: [true, true, true, false, false, false, false, true],
+        }
+    }
+}
+impl Grant {
+    pub fn enabled(&self, tool: &str) -> bool {
+        NAMES
+            .iter()
+            .position(|n| *n == tool)
+            .is_some_and(|i| self.tools[i])
+    }
+    fn permits(&self, tool: &str, body: bool) -> Result<()> {
+        let category = access(tool).ok_or("UNKNOWN_TOOL")?;
+        if !self.enabled(tool) {
+            return Err("TOOL_DISABLED");
+        }
+        match category {
+            Access::GlobalNames if !self.names || self.global == Global::Deny => {
+                return Err("GLOBAL_SEARCH_DISABLED");
+            }
+            Access::GlobalNames if body => return Err("INVALID_PARAMS"),
+            Access::History if !self.history => return Err("HISTORY_DISABLED"),
+            Access::Names if !self.names => return Err("PATH_DENIED"),
+            Access::Content if !self.content => return Err("PATH_DENIED"),
+            _ => (),
+        }
+        if (body && !self.content) || (tool == "grep" && !self.names) {
+            return Err("PATH_DENIED");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Client(Uuid);
+impl Client {
+    pub fn label(self) -> String {
+        self.0.simple().to_string()[..8].to_owned()
+    }
+}
+struct Account {
+    digest: [u8; 32],
+    grant: Grant,
+    stats: Stats,
+}
+fn issue() -> (String, [u8; 32]) {
+    let key = format!("fg_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let digest = Sha256::digest(key.as_bytes()).into();
+    (key, digest)
+}
+
+#[derive(Clone, Default)]
+pub struct Stats {
+    pub calls: u64,
+    pub denied: u64,
+    pub succeeded: u64,
+    pub bytes: u64,
+    pub last_error: Option<&'static str>,
+    pub by_tool: [u64; 8],
+    elapsed: u64,
+    recent: VecDeque<u64>,
+}
+impl Stats {
+    pub fn average_ms(&self) -> u64 {
+        self.elapsed / self.calls.max(1)
+    }
+    pub fn p95_ms(&self) -> u64 {
+        let mut v = Vec::from(self.recent.clone());
+        v.sort_unstable();
+        v.get((v.len() * 95).div_ceil(100).saturating_sub(1))
+            .copied()
+            .unwrap_or(0)
+    }
+    fn record(&mut self, tool: &str, error: Option<&'static str>, bytes: usize, ms: u64) {
+        self.calls += 1;
+        self.succeeded += u64::from(error.is_none());
+        if let Some(e) = error {
+            self.last_error = Some(e);
+            self.denied += u64::from(matches!(
+                e,
+                "PATH_DENIED"
+                    | "GLOBAL_SEARCH_DISABLED"
+                    | "TOOL_DISABLED"
+                    | "HISTORY_DISABLED"
+                    | "REVIEW_DENIED"
+            ));
+        }
+        if let Some(i) = NAMES.iter().position(|n| *n == tool) {
+            self.by_tool[i] += 1;
+        }
+        self.bytes += bytes as u64;
+        self.elapsed += ms;
+        if self.recent.len() == 256 {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(ms);
+    }
+}
+#[derive(Clone)]
+pub struct Review {
+    pub id: Uuid,
+    pub client: String,
+    pub pattern: String,
+    pub roots: Vec<PathBuf>,
+    pub until: Instant,
+}
+struct Pending {
+    info: Review,
+    response: mpsc::SyncSender<bool>,
+}
+struct Task {
+    generation: Generation,
+    content: bool,
+    review: Option<Pending>,
+}
+#[derive(Default)]
+struct State {
+    accounts: BTreeMap<Client, Account>,
+    running: BTreeMap<(Client, String), Task>,
+    stats: Stats,
+    index: IndexSettings,
+    view: FileView,
+    private: PathBuf,
+}
+impl State {
+    fn cancel(&mut self, client: Option<Client>) {
+        for ((id, _), task) in self.running.iter_mut() {
+            if client.is_none_or(|target| target == *id) {
+                task.generation.cancel();
+                task.review = None;
+            }
+        }
+    }
+    fn record(
+        &mut self,
+        id: Client,
+        tool: &str,
+        error: Option<&'static str>,
+        bytes: usize,
+        ms: u64,
+    ) {
+        self.stats.record(tool, error, bytes, ms);
+        if let Some(ac) = self.accounts.get_mut(&id) {
+            ac.stats.record(tool, error, bytes, ms);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Registry(Arc<Mutex<State>>);
+impl Registry {
+    pub fn new(private: PathBuf) -> Self {
+        Self(Arc::new(Mutex::new(State {
+            private,
+            ..Default::default()
+        })))
+    }
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.0.lock().expect("MCP policy lock")
+    }
+    pub fn stats(&self) -> Stats {
+        self.lock().stats.clone()
+    }
+    pub fn clients(&self) -> Vec<(Client, Grant)> {
+        self.lock()
+            .accounts
+            .iter()
+            .map(|(id, a)| (*id, a.grant.clone()))
+            .collect()
+    }
+    pub fn running(&self) -> usize {
+        self.lock().running.len()
+    }
+    pub fn publish(&self, index: &IndexSettings, view: &FileView) {
+        let mut s = self.lock();
+        let next = if index.valid() {
+            index.clone()
+        } else {
+            IndexSettings::default()
+        };
+        if s.index != next {
+            s.cancel(None);
+            s.accounts
+                .retain(|_, a| a.grant.roots.iter().all(|r| next.roots.contains(r)));
+            s.index = next;
+        }
+        s.view = if s.index.enabled {
+            view.clone()
+        } else {
+            FileView::default()
+        };
+    }
+    pub fn create(&self, mut grant: Grant) -> Result<(Client, String)> {
+        grant.name = grant.name.trim().to_owned();
+        let mut s = self.lock();
+        if grant.name.is_empty()
+            || grant.name.chars().count() > 48
+            || grant.name.chars().any(char::is_control)
+            || s.accounts.len() >= 32
+            || s.accounts
+                .values()
+                .any(|a| a.grant.name.eq_ignore_ascii_case(&grant.name))
+            || !grant.tools.iter().any(|v| *v)
+            || grant.roots.is_empty()
+            || grant.roots.iter().enumerate().any(|(i, r)| {
+                !s.index.roots.contains(r)
+                    || grant.roots[..i].contains(r)
+                    || covered(&r.path, &s.private)
+                    || sensitive(&r.path)
+                    || directory_identity(&r.path).ok().as_ref() != Some(&r.identity)
+            })
+        {
+            return Err("INVALID_GRANT");
+        }
+        let id = Client(Uuid::new_v4());
+        let (key, digest) = issue();
+        s.accounts.insert(
+            id,
+            Account {
+                digest,
+                grant,
+                stats: Stats::default(),
+            },
+        );
+        Ok((id, key))
+    }
+    pub fn rotate(&self, id: Client) -> Result<String> {
+        let mut s = self.lock();
+        let mut account = s.accounts.remove(&id).ok_or("UNAUTHORIZED")?;
+        s.cancel(Some(id));
+        let (key, digest) = issue();
+        account.digest = digest;
+        s.accounts.insert(Client(Uuid::new_v4()), account);
+        Ok(key)
+    }
+    pub fn revoke(&self, id: Client) {
+        let mut s = self.lock();
+        s.cancel(Some(id));
+        s.accounts.remove(&id);
+    }
+    pub fn clear(&self) {
+        let mut s = self.lock();
+        s.cancel(None);
+        s.accounts.clear();
+    }
+    pub fn authenticate(&self, key: &str) -> Result<Client> {
+        if key.len() != 67 || !key.starts_with("fg_") {
+            return Err("UNAUTHORIZED");
+        }
+        let digest: [u8; 32] = Sha256::digest(key.as_bytes()).into();
+        let mut found = None;
+        for (id, a) in &self.lock().accounts {
+            if bool::from(a.digest.ct_eq(&digest)) {
+                found = Some(*id);
+            }
+        }
+        found.ok_or("UNAUTHORIZED")
+    }
+    pub fn pending(&self) -> Option<Review> {
+        self.lock()
+            .running
+            .values()
+            .filter_map(|task| task.review.as_ref())
+            .filter(|p| p.info.until > Instant::now())
+            .min_by_key(|p| p.info.until)
+            .map(|p| p.info.clone())
+    }
+    pub fn answer(&self, id: Uuid, allow: bool) {
+        for task in self.lock().running.values_mut() {
+            if task.review.as_ref().is_some_and(|p| p.info.id == id) {
+                if let Some(p) = task.review.take() {
+                    let _ = p.response.try_send(allow && p.info.until > Instant::now());
+                }
+                break;
+            }
+        }
+    }
+    pub fn cancel(&self, id: Client, request: &str) {
+        if let Some(t) = self.lock().running.get_mut(&(id, request.into())) {
+            t.generation.cancel();
+            t.review = None;
+        }
+    }
+    pub fn begin(
+        &self,
+        id: Client,
+        request: &str,
+        tool: &str,
+        body: bool,
+        timeout_ms: u64,
+    ) -> Result<Call> {
+        let mut s = self.lock();
+        let account = s.accounts.get(&id).ok_or("UNAUTHORIZED")?;
+        if let Err(e) = account.grant.permits(tool, body) {
+            s.record(id, tool, Some(e), 0, 0);
+            return Err(e);
+        }
+        let grant = account.grant.clone();
+        if request.len() > 512 || !(1..=300_000).contains(&timeout_ms) {
+            return Err("INVALID_PARAMS");
+        }
+        let key = (id, request.to_owned());
+        let content = body || access(tool) == Some(Access::Content);
+        if s.running.contains_key(&key)
+            || s.running.len() >= 16
+            || s.running
+                .iter()
+                .filter(|((i, _), t)| *i == id && (!content || t.content))
+                .count()
+                >= if content { 2 } else { 4 }
+        {
+            return Err("BUSY");
+        }
+        let started = Instant::now();
+        let end = started + Duration::from_millis(timeout_ms);
+        let generation = Generation::default();
+        let ticket = generation.begin().until(end);
+        let mut view = s.view.clone();
+        view.coverage.retain(|c| grant.roots.contains(&c.root));
+        s.running.insert(
+            key.clone(),
+            Task {
+                generation,
+                content,
+                review: None,
+            },
+        );
+        Ok(Call {
+            registry: self.clone(),
+            key,
+            tool: tool.into(),
+            grant,
+            view,
+            index: s.index.clone(),
+            private: s.private.clone(),
+            started,
+            end,
+            ticket,
+            recorded: false,
+        })
+    }
+}
+
+pub struct Call {
+    registry: Registry,
+    key: (Client, String),
+    tool: String,
+    pub(crate) grant: Grant,
+    pub(crate) view: FileView,
+    pub(crate) index: IndexSettings,
+    private: PathBuf,
+    started: Instant,
+    end: Instant,
+    pub(crate) ticket: Ticket,
+    recorded: bool,
+}
+impl Call {
+    pub fn status(&self) -> Result<()> {
+        if Instant::now() >= self.end {
+            Err("TIMEOUT")
+        } else if self.ticket.current() {
+            Ok(())
+        } else {
+            Err("CANCELLED")
+        }
+    }
+    pub fn check_global(&self, pattern: &str) -> Result<()> {
+        self.status()?;
+        if self.tool != "search_everywhere" {
+            return Err("PATH_DENIED");
+        }
+        match self.grant.global {
+            Global::Allow => return Ok(()),
+            Global::Deny => return Err("GLOBAL_SEARCH_DISABLED"),
+            Global::Ask => (),
+        }
+        let until = self.end.min(Instant::now() + Duration::from_secs(30));
+        let info = Review {
+            id: Uuid::new_v4(),
+            client: self.grant.name.clone(),
+            pattern: pattern.into(),
+            roots: self.grant.roots.iter().map(|r| r.path.clone()).collect(),
+            until,
+        };
+        let (response, rx) = mpsc::sync_channel(1);
+        {
+            let mut s = self.registry.lock();
+            self.status()?;
+            s.running.get_mut(&self.key).ok_or("CANCELLED")?.review =
+                Some(Pending { info, response });
+        }
+        loop {
+            self.status()?;
+            let now = Instant::now();
+            if now >= until {
+                return Err("REVIEW_DENIED");
+            }
+            match rx.recv_timeout((until - now).min(Duration::from_millis(40))) {
+                Ok(true) if Instant::now() < until => return self.status(),
+                Err(mpsc::RecvTimeoutError::Timeout) => (),
+                _ => {
+                    self.status()?;
+                    return Err("REVIEW_DENIED");
+                }
+            }
+        }
+    }
+    pub fn allowed(&self, root: &Root, path: &Path) -> bool {
+        path.starts_with(&root.path)
+            && self.grant.roots.contains(root)
+            && !covered(path, &self.private)
+            && !self.index.excludes(path)
+            && !sensitive(path)
+            && path.to_str().is_some_and(|p| {
+                !p.chars().any(char::is_control)
+                    && !p
+                        .split(['\\', '/'])
+                        .any(|part| matches!(part, "." | "..") || part.ends_with([' ', '.']))
+            })
+            && path.strip_prefix(&root.path).is_ok_and(|rel| {
+                rel.to_str()
+                    .is_some_and(|p| !p.contains([':', '*', '?', '"', '<', '>', '|']))
+            })
+    }
+    pub fn root(&self, path: &Path) -> Result<&Root> {
+        let r = self
+            .grant
+            .roots
+            .iter()
+            .find(|r| self.allowed(r, path))
+            .ok_or("PATH_DENIED")?;
+        if directory_identity(&r.path).ok().as_ref() != Some(&r.identity) {
+            return Err("PATH_DENIED");
+        }
+        Ok(r)
+    }
+    pub fn coverage_count(&self) -> usize {
+        self.view.coverage.iter().filter(|c| c.visible()).count()
+    }
+    pub fn stats(&self) -> Result<Stats> {
+        self.registry
+            .lock()
+            .accounts
+            .get(&self.key.0)
+            .map(|a| a.stats.clone())
+            .ok_or("UNAUTHORIZED")
+    }
+    pub fn finish(mut self, error: Option<&'static str>, bytes: usize) -> Result<()> {
+        let mut s = self.registry.lock();
+        let status = self.status();
+        s.record(
+            self.key.0,
+            &self.tool,
+            status.err().or(error),
+            bytes,
+            self.started.elapsed().as_millis() as u64,
+        );
+        self.recorded = true;
+        status
+    }
+}
+impl Drop for Call {
+    fn drop(&mut self) {
+        let mut s = self.registry.lock();
+        s.running.remove(&self.key);
+        if !self.recorded {
+            s.record(
+                self.key.0,
+                &self.tool,
+                Some("CANCELLED"),
+                0,
+                self.started.elapsed().as_millis() as u64,
+            );
+        }
+    }
+}

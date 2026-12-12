@@ -6,3 +6,9 @@ publish.workspace = true
 
 [dependencies]
 serde_json.workspace = true
+flowgo-core.workspace = true
+flowgo-files.workspace = true
+flowgo-platform.workspace = true
+uuid.workspace = true
+sha2 = "0.10.9"
+subtle = "2.6"

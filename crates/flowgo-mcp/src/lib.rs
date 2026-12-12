@@ -1,7 +1,24 @@
-//! Read-only wire contract. No transport, filesystem, or launcher handles.
+//! Desktop-owned, read-only tools. No action, launch or settings-write API.
 #![forbid(unsafe_code)]
 
+mod policy;
+#[cfg(test)]
+mod tests_support;
+pub use policy::{Client, Global, Grant, Registry, Review, Stats};
 use serde_json::{Value, json};
+
+pub const NAMES: [&str; 8] = [
+    "search_in_folder",
+    "list_folder",
+    "count",
+    "search_everywhere",
+    "index_changes",
+    "read_file",
+    "grep",
+    "server_diagnostics",
+];
+pub const VERSION: &str = "2025-11-25";
+pub type Result<T> = std::result::Result<T, &'static str>;
 
 pub const PATH_BYTES: usize = 512 * 1024;
 pub const TEXT_BYTES: usize = 128 * 1024;
