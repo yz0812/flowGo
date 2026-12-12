@@ -1,0 +1,7 @@
+/target/
+/.agents/
+/docs/design/
+*.log
+*.dmp
+/.flowgo/
+/diagnostics/
