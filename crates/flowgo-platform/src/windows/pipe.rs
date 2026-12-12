@@ -144,6 +144,27 @@ fn name(tag: &str) -> io::Result<String> {
     Ok(format!(r"\\.\pipe\flowGo-{tag}"))
 }
 
+/// A nonblocking pipe read with no bytes and an EOF may both be reported as zero.
+/// Peek first so that EOF and an idle peer stay distinct.
+pub fn local_pipe_ready(pipe: &File) -> io::Result<bool> {
+    let mut available = 0;
+    // SAFETY: no bytes are copied. The handle and availability output remain live.
+    if unsafe {
+        PeekNamedPipe(
+            pipe.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            &mut available,
+            null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(available != 0)
+}
+
 pub fn connect_local(tag: &str) -> io::Result<File> {
     let pipe = File::options()
         .read(true)
@@ -226,11 +247,15 @@ fn only_one_desktop_owns_the_local_name_and_can_release_it() {
     }
     let mut relay = connect_local(&tag).unwrap();
     let mut desktop = listener.accept().unwrap().unwrap();
+    assert!(!local_pipe_ready(&desktop).unwrap());
     relay.write_all(b"test").unwrap();
+    assert!(local_pipe_ready(&desktop).unwrap());
     let mut result = [0u8; 4];
     desktop.read_exact(&mut result).unwrap();
     assert_eq!(result, *b"test");
-    drop((desktop, relay, listener));
+    drop(desktop);
+    assert!(local_pipe_ready(&relay).is_err());
+    drop((relay, listener));
     assert!(connect_local(&tag).is_err());
     assert!(LocalListener::bind(&tag).is_ok());
 }
