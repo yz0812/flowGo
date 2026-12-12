@@ -1,0 +1,478 @@
+//! UI02–04. Only the desktop coordinator can dispatch an intent to the OS.
+use cpui::{Color, IconName as Icon, Key, Place, Response, Shortcut, Ui};
+use flowgo_core::{Destination, Glyph, Home, Preferences, Target};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Open,
+    Locate,
+    Copy,
+    Favorite,
+    Arguments,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Intent {
+    Hide,
+    Pin,
+    Settings,
+    Act(Action, usize),
+    Run(usize, String, bool),
+}
+#[derive(Default)]
+pub struct Results {
+    pub items: Vec<Target>,
+    pub tiles: usize,
+    pub warning: Option<String>,
+}
+
+#[derive(Default)]
+struct Menu {
+    query: String,
+    index: usize,
+    args: Option<String>,
+    focus: bool,
+}
+
+#[derive(Default)]
+pub struct Launcher {
+    pub query: String,
+    pub selected: usize,
+    pub pinned: bool,
+    pub results: Results,
+    pub notice: Option<String>,
+    menu: Option<Menu>,
+    composing: bool,
+    focus: bool,
+    select_all: bool,
+    hidden: Option<Instant>,
+    scroll: bool,
+    pointer: Option<(f32, f32)>,
+}
+
+impl Launcher {
+    pub fn replace(&mut self, results: Results, preserve: bool) {
+        let selected = self.results.items.get(self.selected);
+        let stable = selected
+            .filter(|_| preserve)
+            .and_then(|old| results.items.iter().position(|x| x.id == old.id));
+        if stable.is_none() {
+            self.close_menu();
+        }
+        self.selected = stable.unwrap_or(0);
+        self.results = results;
+        self.scroll = true;
+    }
+    pub fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+    pub fn composing(&self) -> bool {
+        self.composing
+    }
+    pub fn close_menu(&mut self) {
+        self.menu = None;
+        self.focus = true;
+    }
+    fn open_menu(&mut self) {
+        if self.results.items.get(self.selected).is_some() {
+            self.menu = Some(Menu {
+                focus: true,
+                ..Default::default()
+            });
+        }
+    }
+    pub fn suspend(&mut self, at: Instant, restore: bool) {
+        self.close_menu();
+        self.pinned = false;
+        self.notice = None;
+        self.composing = false;
+        self.results = Results::default();
+        self.hidden = Some(at);
+        if !restore
+            || self.query.contains(" -- ")
+            || self.query.starts_with(['>', '?', '='])
+            || self.query.contains("://")
+            || self.query.contains(['\\', '/', '@', '\n'])
+        {
+            self.query.clear();
+        }
+    }
+    pub fn resume(&mut self, at: Instant) {
+        if self
+            .hidden
+            .take()
+            .is_some_and(|t| at.saturating_duration_since(t) > Duration::from_secs(30))
+        {
+            self.query.clear();
+        }
+        self.focus = true;
+        self.select_all = !self.query.is_empty();
+    }
+    pub fn height(&self, p: &Preferences) -> i32 {
+        let n = self.results.items.len();
+        let tiles = self.results.tiles.min(n);
+        let rows = (n - tiles).min(8) as i32;
+        let home = self.query.is_empty();
+        if home && p.home == Home::Minimal && self.notice.is_none() {
+            return 66;
+        }
+        let mut h = 106 + 32;
+        if tiles > 0 {
+            h += 24 + 96 * (tiles.div_ceil(6) as i32) - 8;
+        }
+        if rows > 0 {
+            if tiles > 0 {
+                h += 16;
+            }
+            if home {
+                h += 24;
+            }
+            h += 52 * rows - 4;
+        }
+        if n == 0 {
+            h += 96;
+        }
+        if self.results.warning.is_some() {
+            h += 32;
+        }
+        if self.menu.is_some() {
+            h = h.max(358);
+        }
+        h
+    }
+
+    fn move_by(&mut self, by: isize) {
+        self.selected = self
+            .selected
+            .saturating_add_signed(by)
+            .min(self.results.items.len().saturating_sub(1));
+        self.scroll = true;
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui<'_>,
+        p: &Preferences,
+        refresh: impl FnOnce(&str) -> Results,
+    ) -> Option<Intent> {
+        let theme = ui.theme();
+        let mut intent = None;
+        let preedit = !ui.input().preedit.is_empty();
+        let gated = self.composing || preedit || !ui.input().text.is_empty();
+        self.composing = preedit;
+        let keys = Keys::read(ui, gated);
+        let menu_at_start = self.menu.is_some();
+        let mut changed = false;
+        let mut selected_text = false;
+        if !gated {
+            if keys.escape && ui.input().shift {
+                return Some(Intent::Hide);
+            }
+            if keys.menu {
+                if menu_at_start {
+                    self.close_menu()
+                } else {
+                    self.open_menu()
+                }
+            } else if keys.escape {
+                if self.menu.as_mut().is_some_and(|m| m.args.take().is_some()) {
+                    self.menu.as_mut().unwrap().focus = true;
+                } else if menu_at_start {
+                    self.close_menu()
+                } else if self.notice.take().is_some() {
+                } else if !self.query.is_empty() {
+                    self.query.clear();
+                    changed = true;
+                    self.focus = true;
+                } else {
+                    return Some(Intent::Hide);
+                }
+            }
+            if ui.shortcut_pressed(Shortcut::command(',')) {
+                return Some(Intent::Settings);
+            }
+            if ui.shortcut_pressed(Shortcut::command('p')) {
+                return Some(Intent::Pin);
+            }
+        }
+        let pointer_moved = self.pointer.is_some() && self.pointer != ui.input().pointer;
+        self.pointer = ui.input().pointer;
+        ui.column()
+            .fill()
+            .bg(theme.background)
+            .rounded(20)
+            .border(1, theme.border)
+            .p(1)
+            .overflow_hidden()
+            .children(|ui| {
+                ui.row()
+                    .w_fill()
+                    .h(64)
+                    .gap(12)
+                    .px(16)
+                    .bg(theme.surface)
+                    .rounded_t(19)
+                    .items_center()
+                    .children(|ui| {
+                        ui.icon(Icon::Search).size(22).text_color(theme.accent);
+                        let mut search_theme = theme;
+                        search_theme.font_size = 18.;
+                        let input = ui.with_theme(search_theme, |ui| {
+                            ui.text_input(&mut self.query)
+                                .placeholder("搜索应用、文件或命令")
+                                .w_fill()
+                                .large()
+                                .unframed()
+                                .when(self.menu.is_some(), |input| input.read_only())
+                                .autofocus()
+                                .max_length(1024)
+                                .response()
+                        });
+                        if self.focus && self.menu.is_none() {
+                            ui.focus(&input);
+                            if self.select_all {
+                                ui.select_text(&input, 0..self.query.len());
+                            }
+                            self.select_all = false;
+                            self.focus = false;
+                        }
+                        selected_text = ui
+                            .text_selection(&input)
+                            .is_some_and(|s| !s.range().is_empty());
+                        changed |= input.changed();
+                        ui.row().gap(4).items_center().children(|ui| {
+                            if tool_button(
+                                ui,
+                                Icon::Pin,
+                                if self.pinned {
+                                    "取消固定"
+                                } else {
+                                    "固定窗口"
+                                },
+                                self.pinned,
+                            ) {
+                                intent = Some(Intent::Pin);
+                            }
+                            if tool_button(ui, Icon::Gear, "设置", false) {
+                                intent = Some(Intent::Settings);
+                            }
+                        });
+                    });
+                if changed {
+                    self.notice = None;
+                    self.replace(refresh(&self.query), false);
+                }
+                if self.query.is_empty() && p.home == Home::Minimal && self.notice.is_none() {
+                    return;
+                }
+                let blocked = menu_at_start || self.menu.is_some() || changed || gated;
+                if !blocked {
+                    let tiles = self.results.tiles;
+                    let grid = tiles > 0 && self.selected < tiles;
+                    if keys.down {
+                        self.move_by(if grid { 6 } else { 1 });
+                    }
+                    if keys.up {
+                        self.move_by(if (grid || self.selected == tiles) && tiles > 0 {
+                            -6
+                        } else {
+                            -1
+                        });
+                    }
+                    if self.query.is_empty() && grid {
+                        if ui.take_key(Key::Left) {
+                            self.move_by(-1)
+                        }
+                        if ui.take_key(Key::Right) {
+                            self.move_by(1)
+                        }
+                    }
+                    if ui.take_key(Key::PageDown) {
+                        self.move_by(8)
+                    }
+                    if ui.take_key(Key::PageUp) {
+                        self.move_by(-8)
+                    }
+                    if keys.enter {
+                        intent = Some(Intent::Act(
+                            if ui.input().command {
+                                Action::Locate
+                            } else {
+                                Action::Open
+                            },
+                            self.selected,
+                        ));
+                    }
+                    for i in 1..=9 {
+                        if ui.shortcut_pressed(Shortcut::new(char::from(b'0' + i)).alt()) {
+                            let index = (i - 1) as usize;
+                            if index < self.results.items.len() {
+                                intent = Some(Intent::Act(Action::Open, index));
+                            }
+                        }
+                    }
+                }
+                if !gated && !changed {
+                    if ui.shortcut_pressed(Shortcut::command('d')) {
+                        intent = Some(Intent::Act(Action::Favorite, self.selected));
+                    }
+                    if ui.shortcut_pressed(Shortcut::command('c').shift())
+                        || (!selected_text && self.menu.is_none() && ui.take_key(Key::Copy))
+                    {
+                        intent = Some(Intent::Act(Action::Copy, self.selected));
+                    }
+                }
+                let mut pick = None;
+                let home = self.query.is_empty();
+                let tiles = self.results.tiles.min(self.results.items.len());
+                let n = self.results.items.len();
+                let scroll = std::mem::take(&mut self.scroll);
+                let mut hover = None;
+                let mut respond = |index: usize, r: Response| {
+                    if blocked {
+                        return;
+                    }
+                    if r.secondary_clicked() {
+                        pick = Some((index, true));
+                    } else if r.clicked() {
+                        pick = Some((index, false));
+                    } else if pointer_moved && r.hovered() {
+                        hover = Some(index);
+                    }
+                };
+                ui.column().fill().p(16).gap(16).children(|ui| {
+                    if let Some(warning) = &self.results.warning {
+                        ui.text(warning)
+                            .text_size(12)
+                            .text_color(theme.danger)
+                            .truncate()
+                            .w_fill();
+                    }
+                    if n == 0 {
+                        ui.column().fill().center().gap(8).children(|ui| {
+                            ui.icon(if home { Icon::Star } else { Icon::Search })
+                                .size(24)
+                                .text_color(theme.muted_foreground);
+                            ui.text(if home {
+                                "暂无收藏，搜索后按 Ctrl+D 添加"
+                            } else {
+                                "没有找到匹配的结果"
+                            })
+                            .muted();
+                        });
+                        return;
+                    }
+                    if tiles > 0 {
+                        ui.column().w_fill().gap(8).children(|ui| {
+                            heading(ui, "固定收藏");
+                            for start in (0..tiles).step_by(6) {
+                                ui.grid_cols(6).w_fill().gap(8).h(88).children(|ui| {
+                                    for i in start..(start + 6).min(tiles) {
+                                        let item = &self.results.items[i];
+                                        let r = tile(ui, item, self.selected == i);
+                                        respond(i, r);
+                                    }
+                                });
+                            }
+                        });
+                    }
+                    if tiles < n {
+                        ui.column().fill().gap(8).children(|ui| {
+                            if home {
+                                heading(
+                                    ui,
+                                    if p.home == Home::List {
+                                        "命令列表"
+                                    } else {
+                                        "智能推荐"
+                                    },
+                                );
+                            }
+                            let list = ui
+                                .list(n - tiles)
+                                .fill()
+                                .row_height(52)
+                                .row_key(|i| &self.results.items[tiles + i].id)
+                                .show(|ui, i| {
+                                    let index = tiles + i;
+                                    let item = &self.results.items[index];
+                                    let r =
+                                        result_row(ui, item, self.selected == index, !home, i == 0);
+                                    respond(index, r);
+                                });
+                            if scroll && self.selected >= tiles {
+                                ui.scroll_to_row(&list, self.selected - tiles);
+                            }
+                        });
+                    }
+                });
+                if let Some(i) = hover {
+                    self.selected = i;
+                    ui.request_repaint();
+                }
+                if let Some((i, menu)) = pick {
+                    self.selected = i;
+                    if menu {
+                        self.open_menu()
+                    } else {
+                        intent = Some(Intent::Act(Action::Open, i));
+                    }
+                }
+                let action = if self
+                    .results
+                    .items
+                    .get(self.selected)
+                    .is_some_and(|t| matches!(t.destination, Destination::Copy(_)))
+                {
+                    "复制"
+                } else {
+                    "打开"
+                };
+                let (open, menu) = footer(ui, p.private, self.notice.as_deref(), n > 0, action);
+                if !gated && open {
+                    intent = Some(Intent::Act(Action::Open, self.selected));
+                }
+                if !gated && menu {
+                    if self.menu.is_some() {
+                        self.close_menu()
+                    } else {
+                        self.open_menu()
+                    }
+                }
+            });
+        if let Some(m) = &mut self.menu
+            && let Some(item) = self.results.items.get(self.selected)
+        {
+            if let Some(output) = action_menu(ui, m, item, self.selected, p, &keys) {
+                intent = Some(output);
+            }
+        }
+        if matches!(intent, Some(Intent::Act(..))) && self.results.items.is_empty() {
+            intent = None;
+        }
+        intent
+    }
+}
+
+struct Keys {
+    down: bool,
+    up: bool,
+    enter: bool,
+    escape: bool,
+    menu: bool,
+}
+impl Keys {
+    fn read(ui: &mut Ui<'_>, gated: bool) -> Self {
+        Self {
+            down: !gated && ui.take_key(Key::Down),
+            up: !gated && ui.take_key(Key::Up),
+            enter: !gated && ui.take_key(Key::Enter),
+            escape: !gated && ui.take_key(Key::Escape),
+            menu: !gated && ui.shortcut_pressed(Shortcut::command('k')),
+        }
+    }
+}
+
+mod parts;
+use parts::*;

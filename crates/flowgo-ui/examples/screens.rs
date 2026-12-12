@@ -1,0 +1,208 @@
+//! Deterministic UI fixtures, no system enumeration, hotkeys or action dispatch.
+use cpui::{App, Context, Offscreen, Shortcut, Ui};
+use flowgo_core::{Destination as D, Glyph as G, Preferences, Target};
+use flowgo_ui::{
+    launcher::{Intent, Launcher, Results},
+    palette,
+};
+use std::{fs, io, path::PathBuf, time::Instant};
+
+fn fixture(query: &str) -> Results {
+    let names = [
+        ("explorer", "资源管理器", G::Folder),
+        ("terminal", "终端", G::Terminal),
+        ("notepad", "记事本", G::Pen),
+        ("calculator", "计算器", G::Calculator),
+        ("paint", "画图", G::Palette),
+        ("settings", "设置", G::Settings),
+        ("downloads", "下载", G::Download),
+        ("plan", "项目计划.txt", G::File),
+        ("snip", "截图工具", G::Scissors),
+        ("notes", "便笺", G::Pen),
+        ("work", "工作笔记.txt", G::File),
+        ("meet", "会议记录", G::Folder),
+    ];
+    let items = names
+        .into_iter()
+        .take(if query.is_empty() { 9 } else { 12 })
+        .filter(|(_, s, _)| {
+            query.is_empty() || s.contains(query) || (*s == "便笺" && query == "记")
+        })
+        .map(|(id, title, glyph)| {
+            let path = PathBuf::from(r"D:\Workspace").join(title);
+            let dest = match glyph {
+                G::Folder | G::Download => D::Folder(path),
+                G::File => D::Document(path),
+                G::Settings => D::Settings,
+                _ => D::Program(PathBuf::from(format!(r"C:\Windows\System32\{id}.exe"))),
+            };
+            Target::new(id, title, glyph, dest, "")
+        })
+        .collect();
+    Results {
+        items,
+        tiles: if query.is_empty() { 6 } else { 0 },
+        warning: None,
+    }
+}
+#[derive(Default)]
+struct Screens {
+    launcher: Launcher,
+    prefs: Preferences,
+    intent: Option<Intent>,
+}
+impl Screens {
+    fn new(query: &str) -> Self {
+        let mut app = Self::default();
+        app.launcher.query = query.to_owned();
+        app.launcher.resume(Instant::now());
+        app.launcher.replace(fixture(query), false);
+        app
+    }
+}
+impl App for Screens {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        // A settling layout pass may follow the input pass in the same frame.
+        if let Some(intent) = self.launcher.show(ui, &self.prefs, fixture) {
+            self.intent = Some(intent);
+        }
+    }
+}
+
+fn save(surface: &Offscreen, name: &str) -> io::Result<()> {
+    let img = surface.snapshot();
+    let pixels: Vec<_> = img
+        .pixels
+        .iter()
+        .flat_map(|p| {
+            let [b, g, r, _] = p.to_le_bytes();
+            [r, g, b, 255]
+        })
+        .collect();
+    fs::write(
+        format!("target/screens/{name}.png"),
+        cpui_render::png::encode(img.width, img.height, &pixels),
+    )
+}
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    fs::create_dir_all("target/screens")?;
+    for (name, query) in [
+        ("home", ""),
+        ("search", "记"),
+        ("actions", "记"),
+        ("empty", "无匹配"),
+    ] {
+        for (dark, scale) in [
+            (false, 1.0),
+            (true, 1.0),
+            (false, 1.25),
+            (true, 1.5),
+            (false, 2.0),
+        ] {
+            let mut app = Screens::new(query);
+            let mut ctx = Context::new(palette(dark));
+            let mut surface = Offscreen::new(720., app.launcher.height(&app.prefs) as f32, scale)?;
+            for _ in 0..4 {
+                ctx.frame(&mut surface, &mut app);
+            }
+            if name == "actions" {
+                ctx.input.shortcuts.push(Shortcut::command('k'));
+                for _ in 0..4 {
+                    ctx.frame(&mut surface, &mut app);
+                }
+                assert!(app.launcher.menu_open());
+            }
+            save(
+                &surface,
+                &format!(
+                    "{name}-{}-{}",
+                    if dark { "dark" } else { "light" },
+                    scale * 100.
+                ),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpui::Key;
+    use flowgo_ui::launcher::Action;
+    fn setup() -> (Context, Offscreen, Screens) {
+        let mut ctx = Context::new(palette(false));
+        let mut surface = Offscreen::new(720., 442., 1.).unwrap();
+        let mut app = Screens::new("");
+        for _ in 0..4 {
+            ctx.frame(&mut surface, &mut app);
+        }
+        (ctx, surface, app)
+    }
+    #[test]
+    fn no_accidental_launch_on_ime_commit_and_escape_unwinds() {
+        let (mut c, mut s, mut a) = setup();
+        c.input.preedit = "ji".into();
+        c.input.push_key(Key::Enter);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.intent, None);
+        c.input.preedit.clear();
+        c.input.text = "记".into();
+        c.input.push_key(Key::Enter);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.intent, None);
+        assert_eq!(a.launcher.results.items.len(), 4);
+        c.input.push_key(Key::Down);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.launcher.selected, 1);
+        c.input.shortcuts.push(Shortcut::command('k'));
+        c.frame(&mut s, &mut a);
+        assert!(a.launcher.menu_open());
+        c.input.push_key(Key::Escape);
+        c.frame(&mut s, &mut a);
+        assert!(!a.launcher.menu_open());
+        assert_eq!(a.launcher.selected, 1);
+        c.input.push_key(Key::Enter);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.intent, Some(Intent::Act(Action::Open, 1)));
+        c.input.push_key(Key::Escape);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.launcher.query, "");
+        c.input.push_key(Key::Escape);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.intent, Some(Intent::Hide));
+    }
+    #[test]
+    fn grid_and_keyboard_actions() {
+        let (mut c, mut s, mut a) = setup();
+        c.input.push_key(Key::Right);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.launcher.selected, 1);
+        c.input.push_key(Key::Down);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.launcher.selected, 7);
+        c.input.shortcuts.push(Shortcut::command('k'));
+        c.frame(&mut s, &mut a);
+        c.input.push_key(Key::Down);
+        c.frame(&mut s, &mut a);
+        c.input.push_key(Key::Enter);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.intent, Some(Intent::Act(Action::Locate, 7)));
+    }
+    #[test]
+    fn resume_only_ordinary_text_within_30_seconds() {
+        use std::time::Duration;
+        let at = Instant::now();
+        for (q, restore, seconds, expected) in [
+            ("记", true, 29, "记"),
+            ("记", true, 31, ""),
+            ("记", false, 2, ""),
+            ("code -- test", true, 1, ""),
+        ] {
+            let mut a = Screens::new(q);
+            a.launcher.suspend(at, restore);
+            a.launcher.resume(at + Duration::from_secs(seconds));
+            assert_eq!(a.launcher.query, expected);
+        }
+    }
+}

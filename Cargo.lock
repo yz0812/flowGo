@@ -820,6 +820,7 @@ version = "0.1.0"
 dependencies = [
  "cpui",
  "cpui-render",
+ "flowgo-core",
  "flowgo-platform",
 ]
 

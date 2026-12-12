@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 cpui.workspace = true
+flowgo-core.workspace = true
 flowgo-platform.workspace = true
 
 [dev-dependencies]

@@ -1,0 +1,403 @@
+use super::*;
+
+pub(super) fn tool_button(ui: &mut Ui<'_>, icon: Icon, title: &str, active: bool) -> bool {
+    let t = ui.theme();
+    ui.column()
+        .size(32, 32)
+        .rounded(8)
+        .when(active, |c| c.bg(t.secondary))
+        .center()
+        .children(|ui| {
+            ui.button(title)
+                .icon(icon)
+                .icon_only()
+                .ghost()
+                .tooltip(title)
+                .aria_label(title)
+                .clicked()
+        })
+}
+
+pub(super) fn heading(ui: &mut Ui<'_>, label: &str) {
+    ui.row().px(4).h(16).items_center().children(|ui| {
+        ui.text(label)
+            .text_size(12)
+            .line_height(16)
+            .font_semibold()
+            .muted();
+    });
+}
+
+fn badge(ui: &mut Ui<'_>, glyph: Glyph, small: bool) {
+    let t = ui.theme();
+    let (icon, bg, fg) = match glyph {
+        Glyph::Folder | Glyph::Download => (
+            if glyph == Glyph::Folder {
+                Icon::Folder
+            } else {
+                Icon::Download
+            },
+            0xfe932c,
+            0x663500,
+        ),
+        Glyph::Terminal => (Icon::Terminal, 0x2f312f, 0xf1f1ee),
+        Glyph::Pen => (Icon::Edit, 0x15803d, 0xd3ffd5),
+        Glyph::Calculator => (Icon::Table, 0x00652c, 0xffffff),
+        Glyph::Palette | Glyph::Scissors => (
+            if glyph == Glyph::Palette {
+                Icon::Palette
+            } else {
+                Icon::Scissors
+            },
+            0xb64c62,
+            0xfff1f1,
+        ),
+        Glyph::Settings => (Icon::Gear, 0xe9e8e5, 0x1a1c1a),
+        Glyph::File => (Icon::FileText, 0xdae6d7, 0x00652c),
+        Glyph::Application => (Icon::Modules, 0x15803d, 0xffffff),
+        Glyph::Search | Glyph::Globe => (Icon::Globe, 0xdae6d7, 0x00652c),
+    };
+    let size = if small { 32 } else { 40 };
+    let (bg, fg) = if glyph == Glyph::Settings && t.is_dark() {
+        (t.muted, t.foreground)
+    } else {
+        (Color::hex(bg), Color::hex(fg))
+    };
+    ui.column()
+        .size(size, size)
+        .center()
+        .rounded(if small { 8 } else { 12 })
+        .bg(bg)
+        .children(|ui| {
+            ui.icon(icon)
+                .size(if small { 18 } else { 22 })
+                .text_color(fg);
+        });
+}
+
+pub(super) fn tile(ui: &mut Ui<'_>, item: &Target, active: bool) -> Response {
+    let t = ui.theme();
+    ui.column()
+        .w_fill()
+        .h(88)
+        .rounded(12)
+        .gap(6)
+        .center()
+        .when(active, |c| c.bg(t.secondary).border(2, t.accent))
+        .when(!active, |c| c.hover(|s| s.bg(t.muted)))
+        .children_with_response(|ui| {
+            badge(ui, item.glyph, false);
+            ui.text(&item.title)
+                .text_size(12)
+                .line_height(16)
+                .font_semibold()
+                .truncate();
+        })
+        .1
+}
+
+pub(super) fn result_row(
+    ui: &mut Ui<'_>,
+    item: &Target,
+    active: bool,
+    search: bool,
+    best: bool,
+) -> Response {
+    let t = ui.theme();
+    ui.row()
+        .w_fill()
+        .h(48)
+        .rounded(12)
+        .px(13)
+        .gap(12)
+        .items_center()
+        .when(active, |c| c.bg(t.secondary).border(1, t.accent))
+        .when(!active, |c| c.hover(|s| s.bg(t.muted)))
+        .children_with_response(|ui| {
+            badge(ui, item.glyph, true);
+            let path = item.destination.path().filter(|_| search);
+            ui.row()
+                .w_fill()
+                .items_center()
+                .gap(12)
+                .overflow_hidden()
+                .children(|ui| {
+                    ui.text(&item.title)
+                        .text_size(15)
+                        .line_height(22)
+                        .font_semibold()
+                        .truncate();
+                    if let Some(path) = path {
+                        ui.text(path.display())
+                            .text_size(12)
+                            .muted()
+                            .w_fill()
+                            .truncate()
+                            .tooltip(path.display());
+                    }
+                });
+            if search && best {
+                ui.text("最佳匹配")
+                    .text_size(12)
+                    .font_semibold()
+                    .text_color(t.accent);
+            } else {
+                ui.text(item.destination.label()).text_size(12).muted();
+            }
+            if search && active {
+                keycap(ui, "Enter");
+            }
+        })
+        .1
+}
+
+fn keycap(ui: &mut Ui<'_>, key: &str) {
+    let t = ui.theme();
+    ui.row()
+        .h(22)
+        .px(8)
+        .items_center()
+        .bg(if t.is_dark() {
+            t.muted
+        } else {
+            Color::hex(0xf4f3f1)
+        })
+        .border(1, t.border)
+        .rounded(6)
+        .children(|ui| {
+            ui.text(key).mono().text_size(12).font_medium();
+        });
+}
+
+pub(super) fn footer(
+    ui: &mut Ui<'_>,
+    private: bool,
+    notice: Option<&str>,
+    enabled: bool,
+    action: &str,
+) -> (bool, bool) {
+    let t = ui.theme();
+    ui.column()
+        .w_fill()
+        .h(40)
+        .bg(t.surface)
+        .rounded_b(19)
+        .children(|ui| {
+            ui.row().w_fill().h(1).bg(t.border).children(|_| {});
+            ui.row()
+                .fill()
+                .items_center()
+                .px(16)
+                .gap(22)
+                .children(|ui| {
+                    ui.row().w_fill().items_center().gap(6).children(|ui| {
+                        ui.icon(if private { Icon::Shield } else { Icon::Zap })
+                            .size(16)
+                            .text_color(t.accent);
+                        if let Some(msg) = notice {
+                            ui.text(msg)
+                                .text_color(t.danger)
+                                .text_size(12)
+                                .truncate()
+                                .w_fill()
+                                .tooltip(msg);
+                        } else {
+                            ui.text(if private { "隐私模式" } else { "flowGo" })
+                                .text_size(13)
+                                .font_bold();
+                        }
+                    });
+                    if !enabled {
+                        return (false, false);
+                    }
+                    let mut hint = |label: &str, key: &str| {
+                        ui.row()
+                            .items_center()
+                            .gap(6)
+                            .children_with_response(|ui| {
+                                ui.text(label).text_size(12).muted();
+                                keycap(ui, key);
+                            })
+                            .1
+                            .clicked()
+                    };
+                    (hint(action, "Enter"), hint("操作", "Ctrl K"))
+                })
+        })
+}
+
+pub(super) fn action_menu(
+    ui: &mut Ui<'_>,
+    m: &mut Menu,
+    item: &Target,
+    index: usize,
+    p: &Preferences,
+    keys: &Keys,
+) -> Option<Intent> {
+    let t = ui.theme();
+    let (w, h) = ui.window_size();
+    let mut actions = vec![(
+        Action::Open,
+        if matches!(item.destination, Destination::Copy(_)) {
+            "复制结果"
+        } else {
+            "打开"
+        },
+        "Enter",
+        Icon::ExternalLink,
+        "dk open",
+    )];
+    if item.destination.path().is_some() {
+        actions.push((
+            Action::Locate,
+            "打开文件位置",
+            "Ctrl+Enter",
+            Icon::FolderOpen,
+            "dkwjwz locate",
+        ));
+        actions.push((
+            Action::Copy,
+            "复制路径",
+            "Ctrl+Shift+C",
+            Icon::Copy,
+            "fzlj copy",
+        ));
+    }
+    if item.persistent() {
+        actions.push((
+            Action::Favorite,
+            if p.favorite(&item.id) {
+                "取消收藏"
+            } else {
+                "添加收藏"
+            },
+            "Ctrl+D",
+            Icon::Star,
+            "qxsc tjsc favorite",
+        ));
+    }
+    if matches!(item.destination, Destination::Program(_)) {
+        actions.push((
+            Action::Arguments,
+            "启动参数",
+            "",
+            Icon::Terminal,
+            "qdcs arguments",
+        ));
+    }
+    let mut output = None;
+    let find = m.query.trim().to_lowercase();
+    actions.retain(|(_, title, _, _, keywords)| title.contains(&find) || keywords.contains(&find));
+    let count = actions.len();
+    let menu_height = if m.args.is_some() {
+        142.0
+    } else {
+        48.0 + 36.0 * count.max(1) as f32
+    };
+    let y = (h - menu_height - 48.).max(0.);
+    ui.overlay(Place::At((w - 296.).max(0.), y))
+        .w(280)
+        .max_h((h - 48.).max(80.))
+        .rounded(12)
+        .bg(t.surface)
+        .border(1, t.border)
+        .shadow_lg()
+        .p(4)
+        .children(|ui| {
+            if let Some(args) = &mut m.args {
+                ui.column().w_fill().gap(10).p(10).children(|ui| {
+                    ui.text("启动参数").font_semibold();
+                    let r = ui
+                        .text_input(args)
+                        .w_fill()
+                        .max_length(2048)
+                        .placeholder("输入参数，用空格分隔")
+                        .response();
+                    if m.focus {
+                        ui.focus(&r);
+                        m.focus = false;
+                    }
+                    ui.row().w_fill().items_center().gap(8).children(|ui| {
+                        let save = ui.button("保存配置").small().clicked()
+                            || ui.shortcut_pressed(Shortcut::command('s'));
+                        ui.spacer();
+                        if ui.button("启动").primary().small().clicked() || keys.enter || save {
+                            output = Some(Intent::Run(index, args.clone(), save));
+                        }
+                    });
+                });
+                return;
+            }
+            ui.row()
+                .h(36)
+                .px(8)
+                .gap(8)
+                .items_center()
+                .w_fill()
+                .children(|ui| {
+                    ui.icon(Icon::Search)
+                        .size(16)
+                        .text_color(t.muted_foreground);
+                    let r = ui
+                        .text_input(&mut m.query)
+                        .small()
+                        .placeholder("搜索操作")
+                        .unframed()
+                        .w_fill()
+                        .response();
+                    if m.focus {
+                        ui.focus(&r);
+                        m.focus = false;
+                    }
+                    if r.changed() {
+                        m.index = 0;
+                        ui.request_repaint();
+                    }
+                });
+            ui.row().w_fill().h(1).bg(t.muted).children(|_| {});
+            if count == 0 {
+                ui.text("没有匹配的操作").muted();
+                return;
+            }
+            if keys.down {
+                m.index = (m.index + 1).min(count - 1);
+            }
+            if keys.up {
+                m.index = m.index.saturating_sub(1);
+            }
+            m.index = m.index.min(count - 1);
+            for (i, (action, title, key, icon, _)) in actions.iter().enumerate() {
+                let active = m.index == i;
+                let (_, r) = ui
+                    .row()
+                    .h(36)
+                    .w_fill()
+                    .items_center()
+                    .px(10)
+                    .rounded(8)
+                    .gap(8)
+                    .when(active, |c| c.bg(t.secondary))
+                    .when(!active, |c| c.hover(|s| s.bg(t.muted)))
+                    .children_with_response(|ui| {
+                        ui.icon(*icon).size(16).text_color(if active {
+                            t.accent
+                        } else {
+                            t.muted_foreground
+                        });
+                        ui.text(title).text_size(13).font_medium();
+                        ui.spacer();
+                        ui.text(key).text_size(11).mono().muted();
+                    });
+                if r.clicked() || (active && keys.enter) {
+                    if *action == Action::Arguments {
+                        m.args = Some(String::new());
+                        m.focus = true;
+                        ui.request_repaint();
+                    } else {
+                        output = Some(Intent::Act(*action, index));
+                    }
+                }
+            }
+        });
+    output
+}
