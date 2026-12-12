@@ -1,0 +1,352 @@
+use super::{Category, Entry, Error};
+use chrono::{DateTime, Datelike, Days, Local, NaiveDate};
+use pinyin::ToPinyin;
+use regex::{Regex, RegexBuilder};
+use std::{path::Path, time::SystemTime};
+
+pub(super) enum Expr {
+    All(Vec<Expr>),
+    Any(Vec<Expr>),
+    Not(Box<Expr>),
+    Name(Regex),
+    Path(Regex),
+    FolderPath(String),
+    Kind(Category),
+    Extension(Vec<String>),
+    Roman(String, bool),
+    Size(u64, u64),
+    Date(NaiveDate, NaiveDate, bool),
+}
+
+impl Expr {
+    pub(super) fn needs_path(&self) -> bool {
+        match self {
+            Self::Path(_) | Self::FolderPath(_) => true,
+            Self::Not(e) => e.needs_path(),
+            Self::All(v) | Self::Any(v) => v.iter().any(Expr::needs_path),
+            _ => false,
+        }
+    }
+    pub(super) fn test(&self, name: &str, path: &Path, entry: &Entry) -> bool {
+        match self {
+            Self::All(parts) => parts.iter().all(|e| e.test(name, path, entry)),
+            Self::Any(parts) => parts.iter().any(|e| e.test(name, path, entry)),
+            Self::Not(expr) => !expr.test(name, path, entry),
+            Self::Name(re) => re.is_match(name),
+            Self::Path(re) => re.is_match(&path.to_string_lossy()),
+            Self::FolderPath(dir) => path
+                .to_string_lossy()
+                .replace('/', r"\")
+                .to_lowercase()
+                .starts_with(dir),
+            Self::Kind(k) => k.includes(name, entry),
+            Self::Extension(list) => {
+                !entry.directory
+                    && path
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|s| list.iter().any(|ext| ext == &s.to_lowercase()))
+            }
+            Self::Roman(term, initials) => {
+                let mut roman = String::new();
+                for c in name.chars() {
+                    if let Some(py) = c.to_pinyin() {
+                        if *initials {
+                            roman.push(py.plain().as_bytes()[0] as char);
+                        } else {
+                            roman.push_str(py.plain());
+                        }
+                    } else {
+                        roman.extend(c.to_lowercase());
+                    }
+                }
+                roman.contains(term)
+            }
+            Self::Size(a, b) => !entry.directory && (*a..=*b).contains(&entry.size),
+            Self::Date(a, b, created) => {
+                let time = if *created {
+                    entry.created
+                } else {
+                    entry.modified
+                };
+                time.is_some_and(|t| (*a..=*b).contains(&DateTime::<Local>::from(t).date_naive()))
+            }
+        }
+    }
+}
+fn tokens(input: &str) -> Result<Vec<String>, Error> {
+    if input.len() > 4096 || input.chars().any(char::is_control) {
+        return Err(Error::Limit);
+    }
+    let mut result = vec![];
+    let mut word = String::new();
+    let mut quote = false;
+    for c in input.chars() {
+        if c == '"' {
+            quote = !quote;
+            continue;
+        }
+        if !quote
+            && (c.is_whitespace()
+                || c == '|'
+                || (c == '!' && word.is_empty())
+                || (matches!(c, '<' | '>') && !word.eq_ignore_ascii_case("size:")))
+        {
+            if !word.is_empty() {
+                result.push(std::mem::take(&mut word));
+            }
+            if !c.is_whitespace() {
+                result.push(c.to_string());
+            }
+        } else {
+            word.push(c);
+        }
+    }
+    if quote {
+        return Err(Error::Syntax(result.len() + 1, "双引号未闭合"));
+    }
+    if !word.is_empty() {
+        result.push(word);
+    }
+    if result.len() > 96 {
+        return Err(Error::Limit);
+    }
+    if result.is_empty() && !input.trim().is_empty() {
+        return Err(Error::Syntax(1, "搜索词为空"));
+    }
+    Ok(result)
+}
+
+pub(super) fn parse(input: &str, clock: SystemTime) -> Result<(Option<String>, Expr), Error> {
+    let parts = tokens(input)?;
+    let alias = parts
+        .first()
+        .and_then(|s| s.strip_prefix('@'))
+        .map(str::to_lowercase);
+    if alias.as_ref().is_some_and(|s| s.is_empty()) {
+        return Err(Error::Syntax(1, "请填写目录别名"));
+    }
+    let mut parser = Parser {
+        parts: &parts,
+        cursor: usize::from(alias.is_some()),
+        today: DateTime::<Local>::from(clock).date_naive(),
+    };
+    if parser.cursor == parts.len() {
+        return Ok((alias, Expr::All(vec![])));
+    }
+    let expr = parser.or(0)?;
+    if parser.cursor != parts.len() {
+        return Err(Error::Syntax(parser.cursor + 1, "多余的分组符号"));
+    }
+    Ok((alias, expr))
+}
+
+struct Parser<'a> {
+    parts: &'a [String],
+    cursor: usize,
+    today: NaiveDate,
+}
+impl Parser<'_> {
+    fn peek(&self) -> Option<&str> {
+        self.parts.get(self.cursor).map(String::as_str)
+    }
+    fn or(&mut self, depth: usize) -> Result<Expr, Error> {
+        if depth > 16 {
+            return Err(Error::Limit);
+        }
+        let mut options = vec![];
+        loop {
+            let mut items = vec![];
+            while !matches!(self.peek(), None | Some(">" | "|")) {
+                let negate = self.peek() == Some("!");
+                self.cursor += usize::from(negate);
+                let idx = self.cursor;
+                let Some(word) = self.parts.get(idx) else {
+                    return Err(Error::Syntax(idx, "缺少排除条件"));
+                };
+                self.cursor += 1;
+                let expr = match word.as_str() {
+                    "<" => {
+                        let nested = self.or(depth + 1)?;
+                        if self.peek() != Some(">") {
+                            return Err(Error::Syntax(idx + 1, "缺少结束分组符号"));
+                        }
+                        self.cursor += 1;
+                        nested
+                    }
+                    ">" | "|" | "!" => return Err(Error::Syntax(idx + 1, "缺少条件")),
+                    _ => predicate(word, self.today).map_err(|msg| Error::Syntax(idx + 1, msg))?,
+                };
+                items.push(if negate {
+                    Expr::Not(Box::new(expr))
+                } else {
+                    expr
+                });
+            }
+            if items.is_empty() {
+                return Err(Error::Syntax(self.cursor + 1, "逻辑运算符缺少条件"));
+            }
+            options.push(Expr::All(items));
+            if self.peek() != Some("|") {
+                break;
+            }
+            self.cursor += 1;
+        }
+        Ok(Expr::Any(options))
+    }
+}
+
+fn bytes(input: &str) -> Option<u64> {
+    let suffix = input
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(input.len());
+    let amount = input[..suffix].parse::<u64>().ok()?;
+    let unit = match input[suffix..].to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "kb" | "k" => 1024,
+        "mb" | "m" => 1024 * 1024,
+        "gb" | "g" => 1024 * 1024 * 1024,
+        _ => return None,
+    };
+    amount.checked_mul(unit)
+}
+fn size(input: &str) -> Option<(u64, u64)> {
+    if let Some((a, b)) = input.split_once("..") {
+        let (a, b) = (bytes(a)?, bytes(b)?);
+        return (a <= b).then_some((a, b));
+    }
+    if let Some(n) = input.strip_prefix(">=") {
+        return Some((bytes(n)?, u64::MAX));
+    }
+    if let Some(n) = input.strip_prefix("<=") {
+        return Some((0, bytes(n)?));
+    }
+    if let Some(n) = input.strip_prefix('>') {
+        return Some((bytes(n)?.checked_add(1)?, u64::MAX));
+    }
+    if let Some(n) = input.strip_prefix('<') {
+        return Some((0, bytes(n)?.checked_sub(1)?));
+    }
+    let exact = bytes(input)?;
+    Some((exact, exact))
+}
+fn dates(input: &str, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
+    match input {
+        "today" => Some((today, today)),
+        "yesterday" => Some((today.pred_opt()?, today.pred_opt()?)),
+        "lastweek" => {
+            let monday =
+                today.checked_sub_days(Days::new(today.weekday().num_days_from_monday().into()))?;
+            Some((monday.checked_sub_days(Days::new(7))?, monday.pred_opt()?))
+        }
+        "last7days" => Some((today.checked_sub_days(Days::new(6))?, today)),
+        _ => {
+            let (from, to) = input.split_once("..").unwrap_or((input, input));
+            let a = from.parse::<NaiveDate>().ok()?;
+            let b = to.parse::<NaiveDate>().ok()?;
+            (a <= b).then_some((a, b))
+        }
+    }
+}
+
+fn predicate(word: &str, today: NaiveDate) -> Result<Expr, &'static str> {
+    if word.starts_with('@') {
+        return Err("目录别名只能用在查询开头");
+    }
+    let drive = word.as_bytes().get(1) == Some(&b':')
+        && word
+            .as_bytes()
+            .get(2)
+            .is_some_and(|b| matches!(b, b'\\' | b'/'));
+    let (prefix, term) = if drive {
+        ("path", word)
+    } else {
+        word.split_once(':').unwrap_or(("", word))
+    };
+    let key = prefix.to_ascii_lowercase();
+    let key = key.as_str();
+    let kind = match key {
+        "file" => Some(Category::Files),
+        "folder" => Some(Category::Folders),
+        "pic" => Some(Category::Image),
+        "audio" => Some(Category::Audio),
+        "video" => Some(Category::Video),
+        "doc" => Some(Category::Document),
+        "zip" => Some(Category::Archive),
+        "exe" => Some(Category::Program),
+        _ => None,
+    };
+    if let Some(k) = kind {
+        if term.is_empty() {
+            return Ok(Expr::Kind(k));
+        }
+        return Ok(Expr::All(vec![Expr::Kind(k), pattern(term, "")?]));
+    }
+    if term.is_empty() {
+        return Err("缺少筛选值");
+    }
+    match key {
+        "ext" => {
+            let list = term.split(';').map(str::to_lowercase).collect::<Vec<_>>();
+            if list
+                .iter()
+                .any(|x| x.is_empty() || x.contains(['*', '?', '\\', '/', ':', ' ']))
+            {
+                return Err("扩展名格式错误");
+            }
+            Ok(Expr::Extension(list))
+        }
+        "size" => size(term)
+            .map(|(a, b)| Expr::Size(a, b))
+            .ok_or("大小条件无效"),
+        "dm" | "dc" => dates(&term.to_lowercase(), today)
+            .map(|(a, b)| Expr::Date(a, b, key == "dc"))
+            .ok_or("日期条件无效"),
+        "py" | "pysx" => Ok(Expr::Roman(term.to_lowercase(), key == "pysx")),
+        "content" | "ansicontent" | "utf8content" => Err("名称检索不读取正文，请改用受限文本搜索"),
+        "" | "path" | "case" | "ww" | "wfn" | "regex" => pattern(term, key),
+        _ => Err("无法识别筛选条件"),
+    }
+}
+
+fn pattern(term: &str, mode: &str) -> Result<Expr, &'static str> {
+    let regex = mode == "regex";
+    let path = mode == "path" || (!regex && term.contains(['\\', '/']));
+    let text = if path {
+        term.replace('/', r"\")
+    } else {
+        term.to_owned()
+    };
+    if path && Path::new(&text).is_absolute() && !text.contains(['*', '?']) {
+        if text.contains(r"\..\") {
+            return Err("目录范围无效");
+        }
+        let mut root = text.to_lowercase();
+        if !root.ends_with('\\') {
+            root.push('\\');
+        }
+        return Ok(Expr::FolderPath(root));
+    }
+    let wild = !regex && text.contains(['*', '?']);
+    let mut expr = if regex {
+        text
+    } else {
+        regex::escape(&text)
+            .replace(r"\*", ".*")
+            .replace(r"\?", ".")
+    };
+    if mode == "wfn" || (wild && !path) {
+        expr = format!("^(?:{expr})$");
+    }
+    if mode == "ww" {
+        expr = format!(r"\b(?:{expr})\b");
+    }
+    let re = RegexBuilder::new(&expr)
+        .case_insensitive(!matches!(mode, "case" | "regex"))
+        .size_limit(256 * 1024)
+        .dfa_size_limit(256 * 1024)
+        .nest_limit(32)
+        .build()
+        .map_err(|_| "模式错误或正则表达式过于复杂")?;
+    Ok(if path { Expr::Path(re) } else { Expr::Name(re) })
+}
