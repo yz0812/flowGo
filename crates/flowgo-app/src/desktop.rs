@@ -5,6 +5,7 @@ use flowgo_core::applications::{AppState, Application};
 use flowgo_core::{
     Appearance, Generation, Preferences, Shortcut, Target, Ticket, diagnostics::*, now,
 };
+use flowgo_files::{Controller, FileView};
 use flowgo_platform::windows::{self, DesktopEvent, Hotkey, Tray, WorkArea};
 use flowgo_providers::{Batch, builtin};
 use flowgo_search::Catalog;
@@ -67,6 +68,9 @@ pub struct Desktop {
     scanning: bool,
     applications: Vec<Application>,
     app_cache: AppCache,
+    index: Option<Controller>,
+    files: FileView,
+    index_paused: bool,
     catalog: Catalog,
     programs: Vec<(String, String)>,
     source_warning: Option<String>,
@@ -157,6 +161,9 @@ impl Desktop {
             scanning: false,
             applications: vec![],
             app_cache,
+            index: None,
+            files: FileView::default(),
+            index_paused: false,
             catalog: Catalog::default(),
             programs: vec![],
             source_warning: None,
@@ -329,6 +336,11 @@ impl Desktop {
             }
         }
         self.rescan();
+        if !self.read_only
+            && (self.prefs.files.enabled || self.root.join("file-index-v1.cache").is_file())
+        {
+            self.configure_index(false);
+        }
         if !self.prefs.onboarded {
             self.open_guide(app);
         } else if let Some(event) = self.initial.take() {
@@ -399,6 +411,55 @@ impl Desktop {
             DesktopEvent::Show(q) => self.show(app, q),
         }
     }
+    fn configure_index(&mut self, paused: bool) {
+        let Some(port) = self.port.as_ref() else {
+            return;
+        };
+        let wake = port.wake.clone();
+        self.index_paused = paused && self.prefs.files.enabled;
+        let mut scope = self.prefs.files.clone();
+        scope.history &= !self.prefs.private;
+        let start = (|| -> io::Result<()> {
+            if self.index.is_none() {
+                self.index = Some(Controller::start(self.root.clone(), move || wake.wake())?);
+            }
+            self.index
+                .as_ref()
+                .unwrap()
+                .configure(scope, self.index_paused)
+        })();
+        if let Err(e) = start {
+            self.files = FileView::default();
+            self.settings.error = Some(self.failure(
+                Module::Index,
+                Stage::Start,
+                Code::IndexFallback,
+                &e,
+                "无法启动本机文件索引",
+            ));
+        }
+    }
+    fn add_file_root(&mut self, path: PathBuf, alias: String) -> Result<(), String> {
+        let mut next = self.prefs.clone();
+        let root = flowgo_files::authorize(&path, &alias, &next.files, &self.root)
+            .map_err(|_| "请选择未重复的本机固定磁盘子目录，并核对别名和读取权限。".to_string())?;
+        next.files.roots.push(root);
+        self.commit(next)
+    }
+    fn exclude_directory(&mut self, path: PathBuf) -> Result<(), String> {
+        let mut next = self.prefs.clone();
+        if next.files.excludes(&path)
+            || !next.files.roots.iter().any(|r| {
+                flowgo_core::index::covered(&path, &r.path)
+                    && !flowgo_core::index::covered(&r.path, &path)
+            })
+            || windows::directory_identity(&path).is_err()
+        {
+            return Err("请选择已授权范围内尚未排除的本机子目录。".into());
+        }
+        next.files.excluded.push(path);
+        self.commit(next)
+    }
     fn commit(&mut self, next: Preferences) -> Result<(), String> {
         if self.read_only {
             return Err("配置损坏或版本过高，已保留原文件，当前只读。".into());
@@ -463,9 +524,15 @@ impl Desktop {
         let rules = self.prefs.discovery != next.discovery
             || self.prefs.hidden_apps != next.hidden_apps
             || self.prefs.approved_apps != next.approved_apps;
+        let index_changed = self.prefs.files != next.files
+            || (next.files.enabled && next.private != self.prefs.private);
         self.prefs = next;
         self.log.configure(self.prefs.errors, self.prefs.private);
         self.settings.draft = self.prefs.clone();
+        if index_changed {
+            self.files = FileView::default();
+            self.configure_index(self.index_paused);
+        }
         if sources {
             self.applications.clear();
             self.rebuild();
@@ -698,6 +765,8 @@ impl Desktop {
     fn settings(&mut self, ui: &mut Ui<'_>) {
         let (failed, dropped) = self.log.status();
         let status = Status {
+            files: &self.files,
+            paused: self.index_paused,
             count: self.catalog.len(),
             detail: self.log.remaining(),
             log_failed: failed,
@@ -711,6 +780,19 @@ impl Desktop {
             scanning: self.scanning,
         };
         match self.settings.show(ui, status) {
+            Some(SettingEvent::IndexRoot(path, alias)) => {
+                self.settings.error = self.add_file_root(path, alias).err();
+                self.settings.saved = self.settings.error.is_none();
+            }
+            Some(SettingEvent::IndexExclude(path)) => {
+                self.settings.error = self.exclude_directory(path).err();
+                self.settings.saved = self.settings.error.is_none();
+            }
+            Some(SettingEvent::IndexRun(paused)) => {
+                if !self.read_only {
+                    self.configure_index(paused);
+                }
+            }
             Some(SettingEvent::LocateApp(path)) => {
                 self.settings.located(
                     flowgo_providers::inspect_program(&path)
@@ -830,6 +912,17 @@ impl App for Desktop {
     fn update(&mut self, app: &mut AppControl<'_>) {
         if self.port.is_none() {
             self.attach(app);
+        }
+        if let Some(files) = self.index.as_ref().and_then(Controller::take) {
+            if files.cache_failed && !self.files.cache_failed {
+                self.log.writer().record(Event::failure(
+                    Module::Index,
+                    Stage::Commit,
+                    Code::SaveFailed,
+                    None,
+                ));
+            }
+            self.files = files;
         }
         while let Some(msg) = self.inbox.as_ref().and_then(|rx| rx.try_recv().ok()) {
             match msg {

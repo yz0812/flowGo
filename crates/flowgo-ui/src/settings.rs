@@ -5,6 +5,7 @@ use flowgo_core::{Appearance, Discovery, Home, Preferences, Shortcut};
 use std::{path::PathBuf, time::Duration};
 
 mod guide;
+mod index;
 mod manager;
 mod recovery;
 mod repair;
@@ -20,7 +21,7 @@ const HOMES: [(Home, &str, &str); 3] = [
     (Home::List, "命令列表", "单列展示应用、命令和最近项目"),
     (Home::Minimal, "极简空框", "只显示搜索框，输入后展开结果"),
 ];
-const PAGES: [(&str, &str, &str); 6] = [
+const PAGES: [(&str, &str, &str); 7] = [
     (
         "常规",
         "管理开机启动、唤醒快捷键与窗口行为",
@@ -51,10 +52,18 @@ const PAGES: [(&str, &str, &str); 6] = [
         "查看来源、确认新应用或修复失效绑定",
         "待确认 失效 修复 已隐藏 已收录 刷新 程序",
     ),
+    (
+        "文件索引",
+        "按目录建立本机文件索引",
+        "索引范围 暂停 排除项 变更历史 index",
+    ),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingEvent {
+    IndexRoot(PathBuf, String),
+    IndexExclude(PathBuf),
+    IndexRun(bool),
     LocateApp(PathBuf),
     Rebind {
         old: String,
@@ -84,6 +93,8 @@ enum Confirm {
 }
 
 pub struct Status<'a> {
+    pub files: &'a flowgo_files::FileView,
+    pub paused: bool,
     pub count: usize,
     pub detail: Duration,
     pub log_failed: bool,
@@ -111,6 +122,7 @@ pub struct Settings {
     pending: Option<PathBuf>,
     manager: manager::Manager,
     repair: Option<repair::Repair>,
+    index: index::Editor,
 }
 fn brand(ui: &mut Ui<'_>, name: &str, size: i32) {
     let t = ui.theme();
@@ -298,6 +310,12 @@ impl Settings {
                         });
                 });
             ui.column().w(1).h_fill().bg(t.border).children(|_| {});
+            if self.page == 6 {
+                event = self
+                    .index
+                    .show(ui, &status, &mut self.draft, self.error.as_deref());
+                return;
+            }
             if self.page == 5 {
                 ui.column().fill().children(|ui| {
                     if let Some(problem) = &self.error {

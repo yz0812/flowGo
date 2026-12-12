@@ -851,6 +851,7 @@ dependencies = [
  "cpui",
  "flowgo-actions",
  "flowgo-core",
+ "flowgo-files",
  "flowgo-platform",
  "flowgo-providers",
  "flowgo-search",
@@ -931,6 +932,7 @@ dependencies = [
  "cpui-render",
  "flowgo-actions",
  "flowgo-core",
+ "flowgo-files",
  "flowgo-platform",
 ]
 

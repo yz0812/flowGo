@@ -155,6 +155,8 @@ impl App for PreferencesScreen {
             self.settings.show(
                 ui,
                 Status {
+                    files: &Default::default(),
+                    paused: false,
                     count: 142,
                     detail: Default::default(),
                     log_failed: false,
@@ -210,7 +212,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for wizard in [true, false] {
-        for i in 0..if wizard { 5 } else { 8 } {
+        for i in 0..if wizard { 5 } else { 9 } {
             for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
                 let mut app = PreferencesScreen {
                     guide: Guide::new(&Preferences::default()),
@@ -237,7 +239,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 app.guide.step = i;
                 app.settings.page = i;
-                if i >= 6 {
+                if i == 8 {
+                    app.settings.page = 6;
+                    app.settings
+                        .draft
+                        .files
+                        .roots
+                        .push(flowgo_core::index::Root {
+                            path: r"D:\工作区\项目甲".into(),
+                            identity: "dir:1".into(),
+                            alias: "demo".into(),
+                        });
+                    app.settings
+                        .draft
+                        .files
+                        .excluded
+                        .push(r"D:\工作区\项目甲\build".into());
+                } else if i >= 6 {
                     app.settings.page = 5;
                     app.settings
                         .draft
@@ -267,6 +285,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut ctx = Context::new(palette(dark));
                 let (name, w, h) = if wizard {
                     ("guide", 720., 494.)
+                } else if i == 8 {
+                    ("index", 1000., 720.)
                 } else if i >= 6 {
                     ("repair", 860., 726.)
                 } else {
