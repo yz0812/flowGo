@@ -105,6 +105,56 @@ fn key_rotation_revokes_existing_and_in_flight_access() {
 }
 
 #[test]
+fn deadlines_request_ids_and_content_capacity_are_client_local() {
+    let f = Fixture::new();
+    let r = &f.registry;
+    let (a, _) = r
+        .create(Grant {
+            content: true,
+            global: Global::Ask,
+            ..f.grant()
+        })
+        .unwrap();
+    let (b, _) = r
+        .create(Grant {
+            name: "second".into(),
+            content: true,
+            ..f.grant()
+        })
+        .unwrap();
+    let a1 = r.begin(a, "1", "grep", false, 5000).unwrap();
+    let a2 = r.begin(a, "2", "count", true, 5000).unwrap();
+    assert_eq!(
+        r.begin(a, "3", "read_file", false, 5000).err(),
+        Some("BUSY")
+    );
+    let b1 = r.begin(b, "1", "read_file", false, 5000).unwrap();
+    r.cancel(a, "1");
+    assert_eq!(a1.finish(None, 0), Err("CANCELLED"));
+    assert!(b1.finish(None, 0).is_ok());
+    assert!(a2.finish(None, 0).is_ok());
+    assert_eq!(
+        r.call(
+            a,
+            "4",
+            "search_everywhere",
+            &json!({"pattern":"main","timeout_ms":10})
+        )
+        .unwrap_err(),
+        "TIMEOUT"
+    );
+    assert!(r.pending().is_none());
+    assert_eq!(r.running(), 0);
+    let stats = r
+        .call(b, "5", "server_diagnostics", &json!({}))
+        .unwrap()
+        .data;
+    assert_eq!(stats["calls"], 1);
+    assert_eq!(stats["succeeded"], 1);
+    assert!(stats["last_error"].is_null());
+}
+
+#[test]
 fn folder_grant_never_includes_a_sibling_or_a_replaced_root() {
     let f = Fixture::new();
     let r = &f.registry;
