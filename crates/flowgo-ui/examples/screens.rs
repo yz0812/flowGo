@@ -428,6 +428,34 @@ fn file_screens() -> Result<(), Box<dyn std::error::Error>> {
                 ctx.frame(&mut surface, &mut screen);
             }
             save(&surface, &format!("{name}-{}", scale * 100.))?;
+            if name == "files" {
+                screen.browser.begin(
+                    flowgo_files::query::Request {
+                        input: r#"@demo ext:rs content:"fn main""#.into(),
+                        ..Default::default()
+                    },
+                    None,
+                );
+                for _ in 0..4 {
+                    ctx.frame(&mut surface, &mut screen);
+                }
+                save(&surface, &format!("content-{}", scale * 100.))?;
+                screen.browser.accept_text(Ok(flowgo_files::text::Report {
+                    files: 3,
+                    bytes: 522,
+                    skipped: 1,
+                    truncated: false,
+                    lines: vec![flowgo_files::text::Line {
+                        path: root.path.join("src/main.rs"),
+                        number: 9,
+                        snippet: "fn main() {".into(),
+                    }],
+                }));
+                for _ in 0..4 {
+                    ctx.frame(&mut surface, &mut screen);
+                }
+                save(&surface, &format!("content-lines-{}", scale * 100.))?;
+            }
         }
     }
     Ok(())

@@ -123,6 +123,16 @@ try{
         Invoke-FlowButton $view '保存搜索'
         $config=(Get-Content -Raw -LiteralPath "$root/flowGo/config/settings.json"|ConvertFrom-Json).preferences
         if($config.saved_searches.Count -ne 1 -or $config.saved_searches[0].input -ne '@demo ext:rs'){throw 'saved query mismatch'}
+        Invoke-FlowLaunch @('--files','"@demo ext:rs content:main"')
+        $view=Find-FlowWindow 'flowGo 文件搜索'
+        Save-FlowWindow $view 'content-confirm'
+        Invoke-FlowButton $view '手动开始读取'
+        Save-FlowWindow $view 'content-result'
+        Invoke-FlowButton $view '清除结果'
+        Save-FlowWindow $view 'content-clear'
+        foreach($file in @($cache,"$root/flowGo/config/settings.json")){
+            if((Get-Content -Raw -LiteralPath $file).Contains('flowgo fixture preview')){throw 'preview leaked to disk'}
+        }
         Invoke-FlowButton $settings '暂停索引'
         Invoke-FlowButton $settings '继续索引'
         Invoke-FlowButton $settings '撤销授权'

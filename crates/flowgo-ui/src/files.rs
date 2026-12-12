@@ -7,9 +7,11 @@ use flowgo_files::{
     query::{Category, Error, Hit, Page, Request, Sort},
 };
 use std::{path::PathBuf, time::SystemTime};
+mod content;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Intent {
+    ReadText(bool),
     Query,
     Settings,
     Preview(usize),
@@ -20,6 +22,7 @@ pub enum Intent {
 }
 
 pub struct Browser {
+    content: content::Session,
     pub request: Request,
     pub result: Option<Result<Page, Error>>,
     pub selected: Option<usize>,
@@ -34,6 +37,7 @@ pub struct Browser {
 impl Default for Browser {
     fn default() -> Self {
         Self {
+            content: Default::default(),
             request: Default::default(),
             result: None,
             selected: None,
@@ -118,6 +122,7 @@ impl Browser {
         self.invalidate();
     }
     pub fn invalidate(&mut self) {
+        self.content.clear();
         self.text = None;
         self.result = None;
         self.selected = None;
@@ -158,6 +163,12 @@ impl Browser {
         let ime = !ui.input().preedit.is_empty();
         let gated = ime || self.composing || !ui.input().text.is_empty();
         self.composing = ime;
+        if p.files.enabled
+            && !p.files.roots.is_empty()
+            && flowgo_files::text::explicit(&self.request.input)
+        {
+            return self.show_content(ui, files, gated);
+        }
         if !gated && ui.take_key(Key::Escape) {
             ui.close_window();
             return None;

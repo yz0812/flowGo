@@ -1,5 +1,6 @@
 use super::*;
 use flowgo_files::query::{Error, Hit, Page, Request};
+use flowgo_files::text::{Content, Report, explicit};
 use flowgo_ui::files::{Browser, Intent as FileIntent};
 use std::time::SystemTime;
 
@@ -19,10 +20,12 @@ pub(super) struct FileOps {
     shown: bool,
 }
 enum Job {
+    Content(Ticket, FileView, Content, bool),
     Search(Ticket, FileView, Request, bool),
     Preview(Ticket, FileView, Hit),
 }
 pub(super) enum Answer {
+    Text(Result<Report, Error>),
     Page(bool, Result<Page, Error>),
     Preview(PathBuf, Result<String, io::ErrorKind>),
 }
@@ -36,6 +39,13 @@ impl FileOps {
                 .spawn(move || {
                     while let Ok(job) = rx.recv() {
                         let (ticket, result) = match job {
+                            Job::Content(ticket, view, spec, regex) => {
+                                if !ticket.current() {
+                                    continue;
+                                }
+                                let report = view.find_text(&spec, regex, &ticket);
+                                (ticket, Answer::Text(report))
+                            }
                             Job::Search(ticket, view, request, quick) => {
                                 if !ticket.current() {
                                     continue;
@@ -130,6 +140,11 @@ impl Desktop {
             (ticket, request)
         } else {
             ops.preview.cancel();
+            if explicit(&ops.browser.request.input) {
+                ops.full.cancel();
+                ops.browser.invalidate();
+                return;
+            }
             (ops.full.begin(), ops.browser.request.clone())
         };
         if !self.can_search() {
@@ -149,6 +164,7 @@ impl Desktop {
     pub(super) fn file_answer(&mut self, reply: Answer) {
         let ops = &mut self.file_ops;
         match reply {
+            Answer::Text(report) => ops.browser.accept_text(report),
             Answer::Page(true, page) => {
                 let mut result = Results::default();
                 match page {
@@ -267,6 +283,19 @@ impl Desktop {
     }
     fn file_intent(&mut self, ui: &mut Ui<'_>, event: FileIntent) -> Result<(), String> {
         let (i, action) = match event {
+            FileIntent::ReadText(regex) => {
+                let browser = &mut self.file_ops.browser;
+                let content =
+                    Content::parse(&browser.request, &self.files).map_err(|e| e.to_string())?;
+                let ticket = self.file_ops.full.begin();
+                if let Err(e) =
+                    self.file_job(Job::Content(ticket, self.files.clone(), content, regex))
+                {
+                    self.file_ops.browser.invalidate();
+                    return Err(e);
+                }
+                return Ok(());
+            }
             FileIntent::Query => {
                 self.query_files(false);
                 return Ok(());
