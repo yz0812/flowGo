@@ -7,12 +7,12 @@ use flowgo_core::{
     now,
 };
 use flowgo_platform::windows::directory_identity;
-use flowgo_storage::atomic_write;
+use flowgo_storage::atomic_write_with;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
     fs,
-    io::{self, Read},
+    io::{self, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -214,10 +214,12 @@ fn read_cache(path: &Path, scope: &IndexSettings) -> io::Result<Option<FileView>
     if file.metadata()?.len() > CACHE_LIMIT {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
-    let mut data = Vec::new();
-    file.take(CACHE_LIMIT + 1).read_to_end(&mut data)?;
+    let mut reader = BufReader::with_capacity(64 * 1024, file.take(CACHE_LIMIT + 1));
     let mut state: Stored =
-        serde_json::from_slice(&data).map_err(|_| io::ErrorKind::InvalidData)?;
+        serde_json::from_reader(&mut reader).map_err(|_| io::ErrorKind::InvalidData)?;
+    if reader.get_ref().limit() == 0 {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
     if state.version != 1 || state.scope != *scope || state.view.coverage.len() != scope.roots.len()
     {
         return Ok(None);
@@ -257,16 +259,57 @@ fn relative(path: &Path) -> bool {
         })
 }
 
-fn save_cache(path: &Path, scope: &IndexSettings, view: &FileView) -> io::Result<()> {
-    let bytes = serde_json::to_vec(&Stored {
-        version: 1,
-        scope: scope.clone(),
-        view: view.clone(),
-    })?;
-    if bytes.len() as u64 > CACHE_LIMIT {
-        return Err(io::ErrorKind::FileTooLarge.into());
+struct CacheWriter<'a, W> {
+    writer: W,
+    remaining: u64,
+    ticket: &'a Ticket,
+}
+impl<W: Write> Write for CacheWriter<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if !self.ticket.current() {
+            // Interrupted would cause write_all to retry an already cancelled task.
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        if buf.len() as u64 > self.remaining {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        let n = self.writer.write(buf)?;
+        self.remaining -= n as u64;
+        Ok(n)
     }
-    atomic_write(path, &bytes)
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()
+    }
+}
+fn save_cache(
+    path: &Path,
+    scope: &IndexSettings,
+    view: &FileView,
+    ticket: &Ticket,
+) -> io::Result<()> {
+    atomic_write_with(
+        path,
+        |file| {
+            let mut writer = BufWriter::with_capacity(
+                64 * 1024,
+                CacheWriter {
+                    writer: file,
+                    remaining: CACHE_LIMIT,
+                    ticket,
+                },
+            );
+            serde_json::to_writer(
+                &mut writer,
+                &Stored {
+                    version: 1,
+                    scope: scope.clone(),
+                    view: view.clone(),
+                },
+            )?;
+            writer.flush()
+        },
+        || ticket.current(),
+    )
 }
 fn clear(path: &Path) -> bool {
     match fs::remove_file(path) {
@@ -365,11 +408,14 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
             publish(&ticket, &view);
             continue;
         }
-        if !ticket.current() {
-            continue;
-        }
         if scope.as_ref() != Some(&config) {
-            let initial = read_cache(&path, &config);
+            // Apply revocations even if the desktop exits before another scan starts.
+            // The file on disk can only describe the previous scope during a live switch.
+            let initial = if scope.is_some() {
+                Ok(None)
+            } else {
+                read_cache(&path, &config)
+            };
             let cache_error = initial.is_err();
             view = initial.ok().flatten().unwrap_or_else(|| FileView {
                 coverage: config
@@ -390,6 +436,9 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                 ..Default::default()
             });
             scope = Some(config.clone());
+        }
+        if !ticket.current() {
+            continue;
         }
         if paused {
             for c in &mut view.coverage {
@@ -487,7 +536,7 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                 view.revision = view.revision.wrapping_add(1);
                 view.cache_failed = false;
                 if view.coverage.iter().all(|r| r.phase == Phase::Ready) {
-                    view.cache_failed = save_cache(&path, &config, &view).is_err();
+                    view.cache_failed = save_cache(&path, &config, &view, &ticket).is_err();
                 }
                 publish(&ticket, &view);
             }

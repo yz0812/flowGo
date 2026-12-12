@@ -1,4 +1,56 @@
 use super::*;
+
+#[test]
+fn cache_writes_stop_before_quota_and_never_retry_cancelled_tasks() {
+    let generation = Generation::default();
+    let ticket = generation.begin();
+    let mut out = CacheWriter {
+        writer: Vec::<u8>::new(),
+        remaining: 6,
+        ticket: &ticket,
+    };
+    out.write_all(b"1234").unwrap();
+    assert_eq!(
+        out.write_all(b"abc").unwrap_err().kind(),
+        io::ErrorKind::FileTooLarge
+    );
+    generation.cancel();
+    assert_eq!(
+        out.write_all(b"5").unwrap_err().kind(),
+        io::ErrorKind::ConnectionAborted
+    );
+    assert_eq!(out.writer, b"1234");
+}
+
+#[test]
+fn exclusions_clear_disk_state_even_when_the_desktop_immediately_exits() -> io::Result<()> {
+    let base = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+    let private = base.join("state");
+    let dir = base.join("project");
+    let blocked = dir.join("sub");
+    fs::create_dir_all(&private)?;
+    fs::create_dir_all(&blocked)?;
+    let file = blocked.join("sample.txt");
+    fs::write(&file, b"sample")?;
+    let mut scope = IndexSettings {
+        enabled: true,
+        ..Default::default()
+    };
+    scope.roots.push(authorize(&dir, "test", &scope, &private)?);
+    let controller = Controller::start(private.clone(), || {})?;
+    controller.configure(scope.clone(), false)?;
+    wait(&controller, |v| v.count() == 2);
+    assert!(private.join(CACHE).is_file());
+    scope.excluded.push(blocked.clone());
+    controller.configure(scope, true)?;
+    drop(controller);
+    assert!(!private.join(CACHE).exists());
+    fs::remove_file(file)?;
+    for d in [blocked, dir, private, base] {
+        fs::remove_dir(d)?;
+    }
+    Ok(())
+}
 fn wait(controller: &Controller, matches: impl Fn(&FileView) -> bool) -> FileView {
     let timer = Instant::now();
     while timer.elapsed() < Duration::from_secs(6) {
