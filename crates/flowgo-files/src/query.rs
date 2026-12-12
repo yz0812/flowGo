@@ -88,6 +88,30 @@ impl Default for Request {
         }
     }
 }
+impl Request {
+    /// Explicit launcher syntax keeps application lookups independent of the index.
+    pub fn shortcut(input: &str) -> Option<Self> {
+        let text = input.trim_start();
+        let (category, input) = if text.starts_with('@') {
+            (Category::All, text)
+        } else {
+            let (kind, rest) = text.split_once(' ')?;
+            let filter = match kind.to_ascii_lowercase().as_str() {
+                "f" => Category::Files,
+                "d" => Category::Folders,
+                "es" => Category::All,
+                _ => return None,
+            };
+            (filter, rest)
+        };
+        Some(Self {
+            input: input.into(),
+            category,
+            limit: 8,
+            ..Default::default()
+        })
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hit {
     pub path: PathBuf,
@@ -95,6 +119,21 @@ pub struct Hit {
     pub entry: Entry,
 }
 impl Hit {
+    pub fn as_target(&self) -> flowgo_core::Target {
+        use flowgo_core::{Destination, Glyph, Target};
+        let (glyph, dest) = if self.entry.directory {
+            (Glyph::Folder, Destination::Folder(self.path.clone()))
+        } else {
+            (Glyph::File, Destination::Document(self.path.clone()))
+        };
+        Target::new(
+            format!("temporary:file:{}", self.path.display()),
+            self.name(),
+            glyph,
+            dest,
+            "",
+        )
+    }
     pub fn name(&self) -> &str {
         self.path
             .file_name()

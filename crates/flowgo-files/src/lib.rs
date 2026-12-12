@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod engine;
 pub mod query;
+mod read;
 pub use engine::{Change, ChangeKind, Controller, Coverage, FileView, Phase, authorize};
 
 use flowgo_platform::windows::ChangeSignal;

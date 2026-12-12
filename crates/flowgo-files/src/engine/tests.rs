@@ -35,9 +35,24 @@ fn local_scopes_pause_restart_changes_and_revocation() -> io::Result<()> {
     let engine = Controller::start(private.clone(), || {})?;
     engine.configure(scope.clone(), false)?;
     let initial = wait(&engine, |v| v.count() == 1);
+    let query = crate::query::Request::shortcut("f @demo ext:txt").unwrap();
+    let hit = initial
+        .search(
+            &query,
+            std::time::SystemTime::now(),
+            &Generation::default().begin(),
+        )
+        .unwrap()
+        .items
+        .remove(0);
+    assert_eq!(initial.preview(&hit)?, "test");
+    let mut forged = hit.clone();
+    forged.path = omitted.join("main.rs");
+    assert!(initial.preview(&forged).is_err());
     assert!(initial.changes.is_empty() && !initial.cache_failed);
     assert!(initial.coverage[0].entries.contains_key(Path::new("a.txt")));
     fs::rename(&a, &b)?;
+    assert!(initial.verify_hit(&hit).is_err());
     let changed = wait(&engine, |v| {
         v.coverage[0].entries.contains_key(Path::new("b.txt"))
     });
