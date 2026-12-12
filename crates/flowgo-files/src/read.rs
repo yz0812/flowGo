@@ -1,10 +1,10 @@
 //! Recheck a local desktop selection before opening it or reading a bounded preview.
 use super::{FileView, query::Hit};
-use flowgo_platform::windows::directory_identity;
+use flowgo_platform::windows::{ScopedFile, directory_identity};
 use std::{
     fs,
     io::{self, Read},
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
+    os::windows::fs::MetadataExt,
 };
 
 fn refused() -> io::Error {
@@ -38,6 +38,24 @@ impl FileView {
         Ok(())
     }
 
+    pub(crate) fn checked_file(&self, hit: &Hit) -> io::Result<ScopedFile> {
+        self.verify_hit(hit)?;
+        let root = self
+            .coverage
+            .iter()
+            .find(|c| c.root.identity == hit.root)
+            .ok_or_else(refused)?;
+        let file = ScopedFile::open(&root.root.path, &hit.root, &hit.path)?;
+        let metadata = file.metadata()?;
+        if metadata.len() != hit.entry.size
+            || metadata.created().ok() != hit.entry.created
+            || metadata.modified().ok() != hit.entry.modified
+        {
+            return Err(refused());
+        }
+        Ok(file)
+    }
+
     /// Desktop-only, explicitly requested plain text. This does not grant MCP access.
     pub fn preview(&self, hit: &Hit) -> io::Result<String> {
         const LIMIT: u64 = 32 * 1024;
@@ -51,19 +69,7 @@ impl FileView {
             .split_whitespace().any(|t|t==ext) {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        self.verify_hit(hit)?;
-        let file = fs::File::options()
-            .read(true)
-            .custom_flags(0x00200000)
-            .open(&hit.path)?;
-        let metadata = file.metadata()?;
-        if metadata.file_attributes() & 0x400 != 0
-            || metadata.len() != hit.entry.size
-            || metadata.created().ok() != hit.entry.created
-            || metadata.modified().ok() != hit.entry.modified
-        {
-            return Err(refused());
-        }
+        let file = self.checked_file(hit)?;
         let mut data = Vec::new();
         file.take(LIMIT).read_to_end(&mut data)?;
         if data.contains(&0) {

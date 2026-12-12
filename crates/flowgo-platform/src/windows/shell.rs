@@ -120,9 +120,26 @@ pub fn fixed_path(path: &Path) -> bool {
     };
     if !matches!(parts.next(), Some(Component::RootDir))
         || !parts.all(|part| match part {
-            Component::Normal(name) => name
-                .to_str()
-                .is_some_and(|s| !s.contains([':', '\0']) && !s.ends_with([' ', '.'])),
+            Component::Normal(name) => name.to_str().is_some_and(|s| {
+                let stem = s
+                    .split('.')
+                    .next()
+                    .unwrap_or("")
+                    .trim_end()
+                    .to_ascii_uppercase();
+                !s.contains([':', '\0', '*', '?', '<', '>', '"', '|'])
+                    && !s.ends_with([' ', '.'])
+                    && !matches!(
+                        stem.as_str(),
+                        "NUL" | "CON" | "COM" | "AUX" | "PRN" | "CONIN$" | "CONOUT$"
+                    )
+                    && !stem
+                        .strip_prefix("COM")
+                        .or_else(|| stem.strip_prefix("LPT"))
+                        .is_some_and(|tail| {
+                            tail.chars().count() == 1 && tail.chars().all(char::is_numeric)
+                        })
+            }),
             _ => false,
         })
     {
@@ -161,11 +178,18 @@ fn identity(path: &Path, directory: bool) -> io::Result<String> {
             0
         })
         .open(path)?;
+    let info = file_info(&file)?;
+    identity_from_info(info, directory)
+}
+fn file_info(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: we hold a valid file until the synchronous metadata call has completed.
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
         return Err(io::Error::last_os_error());
     }
+    Ok(info)
+}
+fn identity_from_info(info: BY_HANDLE_FILE_INFORMATION, directory: bool) -> io::Result<String> {
     if directory && info.dwFileAttributes & (0x400 | 0x10) != 0x10 {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
@@ -181,6 +205,100 @@ fn identity(path: &Path, directory: bool) -> io::Result<String> {
     ))
 }
 
+fn final_name(file: &File) -> io::Result<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    let mut data = vec![0_u16; 32768];
+    // SAFETY: the file and writable UTF-16 output buffer live through this call.
+    let n = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle(),
+            data.as_mut_ptr(),
+            data.len() as u32,
+            0,
+        )
+    } as usize;
+    if n == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if n >= data.len() || !data[..n].starts_with(&[92, 92, 63, 92]) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(std::ffi::OsString::from_wide(&data[4..n]).into())
+}
+
+/// Keep the verified object and its non-reparse ancestors open through the read.
+/// Share modes do not allow an ancestor to be renamed or deleted during this operation.
+pub struct ScopedFile {
+    _parents: Vec<File>,
+    data: File,
+}
+impl io::Read for ScopedFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        io::Read::read(&mut self.data, buf)
+    }
+}
+impl ScopedFile {
+    pub fn metadata(&self) -> io::Result<std::fs::Metadata> {
+        self.data.metadata()
+    }
+    pub fn open(root: &Path, expected: &str, path: &Path) -> io::Result<Self> {
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+        let deny = || io::Error::from(io::ErrorKind::PermissionDenied);
+        let relative = path.strip_prefix(root).map_err(|_| deny())?;
+        if relative.as_os_str().is_empty()
+            || !fixed_path(path)
+            || !fixed_path(root)
+            || root.parent().is_none()
+        {
+            return Err(deny());
+        }
+        let mut parents = Vec::new();
+        let mut components = path
+            .parent()
+            .ok_or_else(deny)?
+            .ancestors()
+            .filter(|p| p.parent().is_some())
+            .collect::<Vec<_>>();
+        components.reverse();
+        let mut checked = false;
+        for parent in components {
+            let dir = File::options()
+                .access_mode(FILE_READ_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .open(parent)?;
+            let id = identity_from_info(file_info(&dir)?, true)?;
+            if parent == root {
+                if id != expected || final_name(&dir)? != root {
+                    return Err(deny());
+                }
+                checked = true;
+            }
+            parents.push(dir);
+        }
+        if !checked {
+            return Err(deny());
+        }
+        let data = File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)?;
+        let info = file_info(&data)?;
+        if info.dwFileAttributes & (0x400 | 0x10) != 0
+            || info.nNumberOfLinks != 1
+            || final_name(&data)? != path
+        {
+            return Err(deny());
+        }
+        Ok(Self {
+            _parents: parents,
+            data,
+        })
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn local_directory_identity_excludes_alias_namespaces() {
@@ -191,9 +309,37 @@ fn local_directory_identity_excludes_alias_namespaces() {
         r"\\?\C:\",
         r"C:\a\..\b",
         r"C:\bad:stream",
+        r"C:\NUL.txt",
+        r"C:\con",
+        r"C:\LPT1",
         "C:relative",
         r"relative",
     ] {
         assert!(!fixed_path(Path::new(path)));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn scoped_file_refuses_other_objects_and_keeps_the_open_identity() -> io::Result<()> {
+    use std::{fs, io::Read};
+    let dir = std::env::temp_dir().join(format!("flowgo-read-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let path = dir.join("中文字符 mixed.txt");
+    let link = dir.join("link.txt");
+    let id = directory_identity(&dir)?;
+    fs::write(&path, b"data")?;
+    assert!(ScopedFile::open(&dir, "other", &path).is_err());
+    assert!(ScopedFile::open(&dir, &id, &dir.join(r"..\other")).is_err());
+    let mut file = ScopedFile::open(&dir, &id, &path)?;
+    assert!(fs::rename(&path, &link).is_err());
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    assert_eq!(text, "data");
+    drop(file);
+    fs::hard_link(&path, &link)?;
+    assert!(ScopedFile::open(&dir, &id, &link).is_err());
+    fs::remove_file(link)?;
+    fs::remove_file(path)?;
+    fs::remove_dir(dir)
 }
