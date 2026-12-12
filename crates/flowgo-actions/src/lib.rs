@@ -33,6 +33,33 @@ fn invalid() -> io::Error {
     io::ErrorKind::InvalidInput.into()
 }
 
+/// Editable inverse of arguments(), including empty strings and trailing backslashes.
+pub fn display_arguments(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| {
+            if !arg.is_empty() && !arg.contains('"') && !arg.contains(char::is_whitespace) {
+                return arg.clone();
+            }
+            let mut out = String::from("\"");
+            let mut slashes = 0;
+            for c in arg.chars() {
+                if c == '\\' {
+                    slashes += 1;
+                    continue;
+                }
+                let count = if c == '"' { 2 * slashes + 1 } else { slashes };
+                out.extend(std::iter::repeat_n('\\', count));
+                slashes = 0;
+                out.push(c);
+            }
+            out.extend(std::iter::repeat_n('\\', 2 * slashes));
+            out.push('"');
+            out
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Split quoted Windows paths without stripping their backslashes or interpreting shell syntax.
 pub fn arguments(input: &str) -> io::Result<Vec<String>> {
     if input.len() > 8192 || input.contains(['\0', '\r', '\n']) {
@@ -153,6 +180,19 @@ mod tests {
     use super::*;
     use flowgo_core::Glyph;
 
+    #[test]
+    fn editing_a_profile_is_lossless() {
+        let args = [
+            "",
+            "--profile=dev",
+            "有 空格\\",
+            "ab\"cd",
+            r#"a\\\"b"#,
+            r"C:\demo\",
+        ]
+        .map(str::to_owned);
+        assert_eq!(arguments(&display_arguments(&args)).unwrap(), args);
+    }
     #[test]
     fn arguments_preserve_paths_and_are_never_shell_fragments() {
         let args = arguments(r#""C:\项目 甲\test" --flag "x&y" """#).unwrap();
