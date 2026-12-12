@@ -1,0 +1,56 @@
+# flowGo
+
+flowGo 是用 Rust 和 CPUI 构建的 Windows 原生启动器。它能搜索和启动应用、按授权目录检索文件，还能为本机客户端提供八个只读 MCP 工具。文件索引和 MCP 服务默认关闭。运行时无需安装 Everything。
+
+## 运行
+
+在 Windows x64 上准备 Rust MSVC 工具链与 Windows SDK。在仓库根目录执行下列命令。
+
+```powershell
+cargo build --release --locked --bin flowgo
+.\target\release\flowgo.exe --show
+```
+
+首次运行可选择应用来源和首页布局。默认以 `Alt+Space` 唤醒，热键冲突时可从托盘进入设置更改。关闭启动器后桌面实例继续运行，从托盘或设置选择「彻底退出 flowGo」可停止索引和本地服务。
+
+| 入口 | 用法 |
+|---|---|
+| 搜索应用 | 输入应用名称、拼音或别名。回车启动，`Ctrl+K` 打开操作菜单，`Ctrl+D` 切换收藏 |
+| 打开设置 | 按 `Ctrl+,` 或执行 `flowgo.exe --settings` |
+| 预填查询 | `flowgo.exe --query "wx"` 填入搜索框，等待用户确认 |
+| 文件搜索 | 在启动器按 `Ctrl+F` 或执行 `flowgo.exe --files` |
+| 后台运行 | `flowgo.exe --background`，首次引导和异常提示仍可能显示 |
+
+## 用一个目录试用文件搜索
+
+1. 在「设置 → 文件索引」添加本机固定盘中的子目录，指定别名，例如 `demo`。可排除生成目录，确认后启用索引。
+2. 等待目录就绪，在启动器输入 `f @demo ext:rs;toml` 查文件。使用 `d @demo` 查文件夹，`es @demo` 显示两类结果。
+3. 在专业窗口输入 `@demo ext:rs content:"fn main"`，检查范围后手动开始读取。清除结果可移除本次命中内容。预填正文条件不会自动开始读取。
+4. 需要变更记录时单独打开「保留文件变更历史」。同一根内的改名和移动以文件编号和创建时间核对。暂停、退出和监听中断可能造成历史缺口。
+
+当前版本采用普通权限的目录通知与重新枚举。大目录初建和频繁变更时可能较慢。文本读取支持 UTF-8 和带 BOM 的 UTF-16。敏感路径、硬链接和重解析路径受限。
+
+## 授权本机客户端
+
+在「设置 → 只读 MCP 服务」选择 HTTP 回环、stdio 管道或两者，创建客户端，勾选目录、权限与具体工具，生成会话凭据并保管好。手动启动服务，进入「运行配置诊断」选择所需模板。复制模板不会写入客户端配置。
+
+授权仅在当前桌面会话生效。轮换会让旧凭据失效，撤权会取消正在执行的请求。停止服务或彻底退出会清除全部授权。请参阅 [MCP 接入和兼容范围](crates/flowgo-mcp/README.md)。
+
+## 验证
+
+```powershell
+cargo fmt --all -- --check
+cargo test --locked --workspace --all-targets
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo run --locked -p flowgo-ui --example screens
+```
+
+在交互式 Windows 桌面上使用 PowerShell 7.4 及以上版本，构建发布版后可依次运行以下脚本。脚本在 `target` 下创建独立测试配置和样本，借助 UI Automation 操作测试窗口。MCP 场景使用短期回环端口。省略 `-Release` 可测试已构建的调试版。
+
+```powershell
+./scripts/test-desktop.ps1 -Release
+./scripts/test-desktop.ps1 -Release -Files
+./scripts/test-desktop.ps1 -Release -Mcp
+```
+
+本项目仍在开发。真实多显示器、输入法组合输入、增强卷索引、大规模性能和各第三方 MCP 客户端的兼容性仍需分别验证。
