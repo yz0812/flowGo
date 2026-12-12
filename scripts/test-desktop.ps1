@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([switch]$Files,[switch]$Mcp)
+param([switch]$Files,[switch]$Mcp,[switch]$Release)
 if($Mcp){$Files=$true}
 $ErrorActionPreference="Stop"
 Add-Type @"
@@ -35,7 +35,8 @@ public static class FlowSmoke {
 }
 "@
 [void][FlowSmoke]::SetThreadDpiAwarenessContext(-4)
-$exe=(Resolve-Path 'target/debug/flowgo.exe').Path
+$profileDir=if($Release){'release'}else{'debug'}
+$exe=(Resolve-Path "target/$profileDir/flowgo.exe").Path
 if($Files){
     $root=cargo run -q --locked -p flowgo-files --example file_fixture
     if($LASTEXITCODE -ne 0 -or !$root){throw 'file fixture build failed'}

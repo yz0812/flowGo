@@ -24,3 +24,8 @@ flowgo-mcp = { path = "crates/flowgo-mcp" }
 
 [profile.dev]
 debug = 1
+
+[profile.release]
+opt-level = "s"
+codegen-units = 1
+lto = "thin"
