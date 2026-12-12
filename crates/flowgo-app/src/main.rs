@@ -73,6 +73,11 @@ fn data_root() -> io::Result<PathBuf> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if env::args_os().len() == 2
+        && env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp-stdio"))
+    {
+        return Ok(flowgo_mcp::forward_stdio(&data_root()?)?);
+    }
     let event = request(env::args().skip(1))?;
     let root = data_root()?;
     let Some(_instance) = Instance::acquire(&root)? else {

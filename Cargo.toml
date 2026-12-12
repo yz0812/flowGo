@@ -20,6 +20,7 @@ flowgo-providers = { path = "crates/flowgo-providers" }
 flowgo-search = { path = "crates/flowgo-search" }
 flowgo-actions = { path = "crates/flowgo-actions" }
 flowgo-files = { path = "crates/flowgo-files" }
+flowgo-mcp = { path = "crates/flowgo-mcp" }
 
 [profile.dev]
 debug = 1

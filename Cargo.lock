@@ -852,6 +852,7 @@ dependencies = [
  "flowgo-actions",
  "flowgo-core",
  "flowgo-files",
+ "flowgo-mcp",
  "flowgo-platform",
  "flowgo-providers",
  "flowgo-search",
