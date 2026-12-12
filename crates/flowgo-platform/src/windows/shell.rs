@@ -108,6 +108,23 @@ pub fn file_identity(path: &Path) -> io::Result<String> {
     identity(path, false)
 }
 
+/// A file number is local to its volume. Only compare within a verified root,
+/// together with the creation time. Ambiguous hard links are never paired.
+pub fn history_number(path: &Path) -> Option<std::num::NonZeroU64> {
+    let file = File::options()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    let info = file_info(&file).ok()?;
+    if info.dwFileAttributes & 0x400 != 0 || info.nNumberOfLinks != 1 {
+        return None;
+    }
+    std::num::NonZeroU64::new(
+        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    )
+}
+
 /// Accept only normal drive-letter paths on local fixed volumes.
 pub fn fixed_path(path: &Path) -> bool {
     use std::path::{Component, Prefix};
@@ -329,6 +346,7 @@ fn scoped_file_refuses_other_objects_and_keeps_the_open_identity() -> io::Result
     let link = dir.join("link.txt");
     let id = directory_identity(&dir)?;
     fs::write(&path, b"data")?;
+    assert!(history_number(&path).is_some());
     assert!(ScopedFile::open(&dir, "other", &path).is_err());
     assert!(ScopedFile::open(&dir, &id, &dir.join(r"..\other")).is_err());
     let mut file = ScopedFile::open(&dir, &id, &path)?;
@@ -338,6 +356,7 @@ fn scoped_file_refuses_other_objects_and_keeps_the_open_identity() -> io::Result
     assert_eq!(text, "data");
     drop(file);
     fs::hard_link(&path, &link)?;
+    assert!(history_number(&link).is_none());
     assert!(ScopedFile::open(&dir, &id, &link).is_err());
     fs::remove_file(link)?;
     fs::remove_file(path)?;
