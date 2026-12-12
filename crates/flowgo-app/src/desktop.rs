@@ -430,6 +430,7 @@ impl Desktop {
             }
             DesktopEvent::Toggle => self.show(app, String::new()),
             DesktopEvent::Show(q) => self.show(app, q),
+            DesktopEvent::Files(q) => self.show_file_query(app, q),
         }
     }
     fn configure_index(&mut self, paused: bool) {

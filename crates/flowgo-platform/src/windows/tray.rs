@@ -33,6 +33,7 @@ pub enum DesktopEvent {
     Toggle,
     Settings,
     Show(String),
+    Files(String),
     Pause,
     Quit,
 }
@@ -86,6 +87,7 @@ fn menu(hwnd: HWND) {
         }
         for (id, title) in [
             (1, "打开搜索"),
+            (5, "文件搜索"),
             (2, "设置"),
             (
                 3,
@@ -128,6 +130,7 @@ fn menu(hwnd: HWND) {
             post(DesktopEvent::Pause);
         }
         4 => post(DesktopEvent::Quit),
+        5 => post(DesktopEvent::Files(String::new())),
         _ => (),
     }
 }
@@ -140,11 +143,15 @@ fn decode(payload: &[u8], key: &str) -> Option<DesktopEvent> {
     if text == "settings" {
         return Some(DesktopEvent::Settings);
     }
-    let query = text.strip_prefix("show ")?;
+    let (action, query) = text.split_once(' ')?;
     if query.chars().count() > 1024 || query.chars().any(char::is_control) {
         return None;
     }
-    Some(DesktopEvent::Show(query.to_owned()))
+    match action {
+        "show" => Some(DesktopEvent::Show(query.to_owned())),
+        "files" => Some(DesktopEvent::Files(query.to_owned())),
+        _ => None,
+    }
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -273,6 +280,7 @@ impl Drop for Tray {
 pub fn forward(endpoint: usize, key: &str, event: &DesktopEvent) -> bool {
     let text = match event {
         DesktopEvent::Show(q) => format!("{key}show {q}"),
+        DesktopEvent::Files(q) => format!("{key}files {q}"),
         DesktopEvent::Settings => format!("{key}settings"),
         _ => return false,
     };
@@ -359,6 +367,11 @@ mod tests {
             assert_eq!(decode(format!("{key}{text}").as_bytes(), &key), None);
         }
         assert_eq!(decode(b"show test", &key), None);
+        assert_eq!(
+            decode(format!("{key}files @demo ext:rs").as_bytes(), &key),
+            Some(DesktopEvent::Files("@demo ext:rs".into()))
+        );
+        assert!(decode(format!("{key}files x\ny").as_bytes(), &key).is_none());
         assert_eq!(
             decode(format!("{key}show 中文").as_bytes(), &key),
             Some(DesktopEvent::Show("中文".into()))

@@ -227,6 +227,25 @@ impl Desktop {
             ui.hide_window();
         }
     }
+    pub(super) fn show_file_query(&mut self, app: &mut AppControl<'_>, input: String) {
+        self.file_ops.shown = true;
+        self.file_ops.browser.begin(
+            Request {
+                input,
+                ..Default::default()
+            },
+            None,
+        );
+        self.query_files(false);
+        app.open_window(
+            file_window(),
+            window("flowGo 文件搜索", 1160, 780, &self.prefs).min_size(820, 490),
+        );
+        if self.active && !self.launcher.pinned {
+            self.hide(false);
+            app.hide_window(Window::MAIN);
+        }
+    }
     pub(super) fn index_settings(&mut self) {
         self.settings.page = 6;
         self.settings.filter.clear();

@@ -18,13 +18,20 @@ fn request(mut args: impl Iterator<Item = String>) -> io::Result<Option<DesktopE
     let invalid = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "可用选项为 --show、--settings、--background 和 --query <文本>",
+            "可用选项为 --show、--settings、--background、--files [查询] 和 --query <文本>",
         )
     };
     let event = match args.next().as_deref() {
         None => return Ok(None),
         Some("--settings") => Some(DesktopEvent::Settings),
         Some("--show") => Some(DesktopEvent::Show(String::new())),
+        Some("--files") => {
+            let query = args.next().unwrap_or_default();
+            if query.chars().count() > 1024 || query.chars().any(char::is_control) {
+                return Err(invalid());
+            }
+            Some(DesktopEvent::Files(query))
+        }
         Some("--query") => {
             let q = args.next().ok_or_else(invalid)?;
             if q.chars().count() > 1024 || q.chars().any(char::is_control) {
@@ -121,6 +128,11 @@ mod tests {
         let parse = |v: Vec<&str>| request(v.into_iter().map(str::to_owned));
         assert!(parse(vec!["--run", "demo"]).is_err());
         assert!(parse(vec!["--settings", "--run"]).is_err());
+        assert_eq!(
+            parse(vec!["--files", "@demo ext:rs"]).unwrap(),
+            Some(DesktopEvent::Files("@demo ext:rs".into()))
+        );
+        assert!(parse(vec!["--files", "word", "--run"]).is_err());
         assert_eq!(
             parse(vec!["--query", "> test"]).unwrap(),
             Some(DesktopEvent::Show("> test".into()))
