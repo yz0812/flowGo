@@ -1,0 +1,190 @@
+//! Plan actions without UI state. Only the coordinator may execute a resolved plan.
+#![forbid(unsafe_code)]
+
+use flowgo_core::{Destination, Target};
+use flowgo_platform::windows::shell_open;
+use std::{ffi::OsString, io, path::PathBuf, process::Command};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Open,
+    Locate,
+    Copy,
+    Favorite,
+    Arguments,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Settings,
+    Copy(String),
+    Opened,
+    Favorite,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Plan {
+    Immediate(Outcome),
+    Program(PathBuf, Vec<String>),
+    Shell(OsString),
+}
+
+fn invalid() -> io::Error {
+    io::ErrorKind::InvalidInput.into()
+}
+
+/// Split quoted Windows paths without stripping their backslashes or interpreting shell syntax.
+pub fn arguments(input: &str) -> io::Result<Vec<String>> {
+    if input.len() > 8192 || input.contains(['\0', '\r', '\n']) {
+        return Err(invalid());
+    }
+    let mut words = vec![];
+    let mut word = String::new();
+    let (mut quoted, mut started) = (false, false);
+    let mut slashes = 0;
+    for c in input.chars() {
+        if c == '\\' {
+            slashes += 1;
+            started = true;
+            continue;
+        }
+        if c == '"' {
+            word.extend(std::iter::repeat_n('\\', slashes / 2));
+            if slashes % 2 == 0 {
+                quoted = !quoted;
+            } else {
+                word.push('"');
+            }
+            started = true;
+        } else {
+            word.extend(std::iter::repeat_n('\\', slashes));
+            if !quoted && c.is_whitespace() {
+                if started {
+                    words.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            } else {
+                started = true;
+                word.push(c);
+            }
+        }
+        slashes = 0;
+    }
+    if quoted {
+        return Err(invalid());
+    }
+    word.extend(std::iter::repeat_n('\\', slashes));
+    if started {
+        words.push(word);
+    }
+    Ok(words)
+}
+
+fn plan(target: &Target, action: Action, params: &[String]) -> io::Result<Plan> {
+    let d = &target.destination;
+    match action {
+        Action::Favorite if target.persistent() => return Ok(Plan::Immediate(Outcome::Favorite)),
+        Action::Copy => {
+            let text = match d {
+                Destination::Website(url) | Destination::Copy(url) => url.clone(),
+                Destination::Settings => target.title.clone(),
+                _ => d
+                    .path()
+                    .and_then(|p| p.to_str())
+                    .ok_or_else(invalid)?
+                    .to_owned(),
+            };
+            return Ok(Plan::Immediate(Outcome::Copy(text)));
+        }
+        Action::Locate => {
+            let parent = d
+                .path()
+                .and_then(|path| path.parent())
+                .filter(|p| p.is_absolute())
+                .ok_or_else(invalid)?;
+            return Ok(Plan::Shell(parent.into()));
+        }
+        Action::Open => (),
+        _ => return Err(invalid()),
+    }
+    if !params.is_empty() && !matches!(d, Destination::Program(_)) {
+        return Err(invalid());
+    }
+    Ok(match d {
+        Destination::Settings => Plan::Immediate(Outcome::Settings),
+        Destination::Program(path)
+            if path.is_absolute()
+                && path
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("exe")) =>
+        {
+            Plan::Program(path.clone(), params.to_vec())
+        }
+        Destination::Folder(path) | Destination::Document(path) | Destination::Link(path)
+            if path.is_absolute() =>
+        {
+            Plan::Shell(path.into())
+        }
+        Destination::Website(url) if url.starts_with("https://") || url.starts_with("http://") => {
+            Plan::Shell(url.into())
+        }
+        Destination::Copy(text) => Plan::Immediate(Outcome::Copy(text.clone())),
+        _ => return Err(invalid()),
+    })
+}
+
+pub fn perform(target: &Target, action: Action, params: &[String]) -> io::Result<Outcome> {
+    let next = plan(target, action, params)?;
+    if action != Action::Favorite {
+        flowgo_providers::verify(target)?;
+    }
+    match next {
+        Plan::Immediate(result) => return Ok(result),
+        Plan::Program(path, args) => {
+            Command::new(path).args(args).spawn()?;
+        }
+        Plan::Shell(value) => shell_open(&value)?,
+    }
+    Ok(Outcome::Opened)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flowgo_core::Glyph;
+
+    #[test]
+    fn arguments_preserve_paths_and_are_never_shell_fragments() {
+        let args = arguments(r#""C:\项目 甲\test" --flag "x&y" """#).unwrap();
+        assert_eq!(args, [r"C:\项目 甲\test", "--flag", "x&y", ""]);
+        assert!(arguments("\"unfinished").is_err());
+        let item = Target::new(
+            "demo",
+            "fixture",
+            Glyph::Application,
+            Destination::Program(r"C:\fixture\demo.exe".into()),
+            "",
+        );
+        assert_eq!(
+            plan(&item, Action::Open, &args).unwrap(),
+            Plan::Program(r"C:\fixture\demo.exe".into(), args)
+        );
+    }
+    #[test]
+    fn unknown_schemes_and_missing_targets_are_not_executed() {
+        let mut item = Target::new(
+            "fixture",
+            "test",
+            Glyph::Globe,
+            Destination::Website("file://invalid".into()),
+            "",
+        );
+        assert!(plan(&item, Action::Open, &[]).is_err());
+        item.destination = Destination::Program(
+            std::env::temp_dir()
+                .join(flowgo_core::diagnostics::Operation::begin().id())
+                .join("absent.exe"),
+        );
+        assert!(perform(&item, Action::Open, &[]).is_err());
+    }
+}

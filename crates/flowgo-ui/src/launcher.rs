@@ -3,14 +3,7 @@ use cpui::{Color, IconName as Icon, Key, Place, Response, Shortcut, Ui};
 use flowgo_core::{Destination, Glyph, Home, Preferences, Target};
 use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Action {
-    Open,
-    Locate,
-    Copy,
-    Favorite,
-    Arguments,
-}
+pub use flowgo_actions::Action;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Intent {

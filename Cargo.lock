@@ -767,6 +767,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
+name = "flowgo-actions"
+version = "0.1.0"
+dependencies = [
+ "flowgo-core",
+ "flowgo-platform",
+ "flowgo-providers",
+]
+
+[[package]]
 name = "flowgo-app"
 version = "0.1.0"
 dependencies = [
@@ -836,6 +845,7 @@ version = "0.1.0"
 dependencies = [
  "cpui",
  "cpui-render",
+ "flowgo-actions",
  "flowgo-core",
  "flowgo-platform",
 ]

@@ -1,0 +1,10 @@
+[package]
+name = "flowgo-actions"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+flowgo-core.workspace = true
+flowgo-platform.workspace = true
+flowgo-providers.workspace = true
