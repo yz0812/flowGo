@@ -1,11 +1,13 @@
 //! Windows 桌面和文件系统，所有注册的资源由持有者释放。
 mod desktop;
 mod directory;
+mod pipe;
 mod shell;
 mod shortcut;
 mod tray;
 pub use desktop::{Hotkey, WorkArea, place_window, process_memory};
 pub use directory::{ChangeSignal, JournalWindow, journal_window};
+pub use pipe::{LocalListener, connect_local, require_unelevated};
 pub use shell::*;
 pub use shortcut::{LinkInfo, read_link};
 pub use tray::{DesktopEvent, Tray, forward};
