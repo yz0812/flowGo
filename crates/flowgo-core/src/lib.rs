@@ -1,5 +1,6 @@
 //! Domain types shared by the native desktop and local providers.
 #![forbid(unsafe_code)]
+pub mod diagnostics;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
