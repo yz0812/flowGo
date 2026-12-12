@@ -91,6 +91,58 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 pub struct Store {
     path: PathBuf,
 }
+
+/// Include only the explicitly portable portion of preferences. A future field
+/// cannot enter the export by default.
+pub fn export_settings(p: &Preferences, path: &Path) -> io::Result<()> {
+    fn allowed(id: &str) -> bool {
+        matches!(
+            id,
+            "explorer"
+                | "terminal"
+                | "notepad"
+                | "calculator"
+                | "paint"
+                | "settings"
+                | "snip"
+                | "downloads"
+        ) || id.strip_prefix("app:").is_some_and(|s| {
+            s.len() >= 40 && s.len() <= 80 && s.chars().all(|c| c.is_ascii_hexdigit() || c == ':')
+        })
+    }
+    if !path.is_absolute()
+        || !path
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("json"))
+    {
+        return Err(invalid());
+    }
+    let aliases = p
+        .aliases
+        .iter()
+        .filter_map(|(key, values)| {
+            if key.contains(['/', '\\', ':']) || key.chars().any(char::is_control) {
+                return None;
+            }
+            let ids: Vec<_> = values.iter().filter(|id| allowed(id)).collect();
+            (!ids.is_empty()).then_some((key, ids))
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let payload = serde_json::json!({
+        "format":"flowGo-settings","version":1,"appearance":p.appearance,"home":p.home,
+        "shortcut":p.shortcut,"hide_on_blur":p.hide_on_blur,"private":p.private,"errors":p.errors,
+        "favorites":p.favorites.iter().filter(|id|allowed(id)).collect::<Vec<_>>(),"aliases":aliases
+    });
+    let bytes = serde_json::to_vec_pretty(&payload)?;
+    let mut file = File::create_new(path)?;
+    let result = file.write_all(&bytes).and_then(|_| file.sync_all());
+    drop(file);
+    if result.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    result
+}
+
 impl Store {
     pub fn new(root: &Path) -> Self {
         Self {
@@ -107,6 +159,20 @@ impl Store {
     pub fn previous(&self) -> io::Result<Preferences> {
         Ok(parse(&read(&self.path.with_extension("previous"))?)?.preferences)
     }
+    pub fn restore_candidate(&self, p: &Preferences) -> io::Result<Preferences> {
+        let old = self.previous()?;
+        // Restore presentation and bindings only. User-granted scopes, startup,
+        // arguments, privacy settings and history stay with the running instance.
+        Ok(Preferences {
+            appearance: old.appearance,
+            home: old.home,
+            hide_on_blur: old.hide_on_blur,
+            shortcut: old.shortcut,
+            favorites: old.favorites,
+            aliases: old.aliases,
+            ..p.clone()
+        })
+    }
     pub fn save(&self, p: &Preferences) -> io::Result<()> {
         let bytes = serde_json::to_vec_pretty(&Document {
             version: 1,
@@ -116,11 +182,23 @@ impl Store {
         fs::create_dir_all(self.path.parent().unwrap())?;
         match read(&self.path) {
             Ok(old) => {
-                parse(&old)?;
+                let mut prior = parse(&old)?;
                 if old == bytes {
                     return Ok(());
                 }
-                atomic_write(&self.path.with_extension("previous"), &old)?;
+                // History writes must not replace the recovery point, nor may
+                // clearing history leave a copy in a recovery file.
+                let mut next = p.clone();
+                next.history.clear();
+                prior.preferences.history.clear();
+                if prior.preferences != next {
+                    prior.preferences.folders.clear();
+                    prior.preferences.arguments.clear();
+                    atomic_write(
+                        &self.path.with_extension("previous"),
+                        &serde_json::to_vec_pretty(&prior)?,
+                    )?;
+                }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(e) => return Err(e),
@@ -132,6 +210,56 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn export_and_restore_never_regrant_sources_or_recover_history() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let store = Store::new(&dir);
+        let mut p = Preferences {
+            folders: vec![dir.join("private-dir")],
+            ..Default::default()
+        };
+        p.record_success("private-history", 1);
+        p.aliases.insert("np".into(), vec!["notepad".into()]);
+        p.arguments
+            .insert("notepad".into(), vec!["private-arg".into()]);
+        store.save(&p)?;
+        let dest = dir.join("backup.json");
+        export_settings(&p, &dest)?;
+        assert_eq!(
+            export_settings(&p, &dest).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        let text = fs::read_to_string(&dest)?;
+        assert!(text.contains("np"));
+        for value in [
+            "private-dir",
+            "private-history",
+            "private-arg",
+            "folders",
+            "history",
+            "arguments",
+            "autostart",
+        ] {
+            assert!(!text.contains(value));
+        }
+        p.folders.clear();
+        p.history.clear();
+        p.arguments.clear();
+        p.home = flowgo_core::Home::Minimal;
+        p.private = true;
+        store.save(&p)?;
+        let restored = store.restore_candidate(&p)?;
+        assert!(restored.folders.is_empty() && restored.private && restored.arguments.is_empty());
+        assert_eq!(restored.home, flowgo_core::Home::Grid);
+        assert!(store.previous()?.history.is_empty());
+        store.save(&restored)?;
+        assert_eq!(store.restore_candidate(&restored)?.home, p.home);
+        fs::remove_file(dest)?;
+        fs::remove_file(&store.path)?;
+        fs::remove_file(store.path.with_extension("previous"))?;
+        fs::remove_dir(dir.join("config"))?;
+        fs::remove_dir(dir)
+    }
     #[test]
     fn single_instance_releases_on_drop() -> io::Result<()> {
         let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
