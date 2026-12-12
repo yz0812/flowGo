@@ -1,0 +1,367 @@
+//! Win32 notification area and a bounded, wake-only message for a second launch.
+use std::{
+    cell::RefCell,
+    io,
+    mem::size_of,
+    ptr::{null, null_mut},
+    sync::mpsc,
+    thread,
+};
+use windows_sys::{
+    Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+        System::{
+            DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW,
+            Threading::GetCurrentThreadId,
+        },
+        UI::{
+            Shell::{
+                NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+                Shell_NotifyIconW,
+            },
+            WindowsAndMessaging::*,
+        },
+    },
+    core::w,
+};
+
+const CALLBACK: u32 = WM_APP + 50;
+const CLASS: *const u16 = w!("flowGo.Desktop.1");
+const LIMIT: usize = 4096;
+#[derive(Debug, PartialEq, Eq)]
+pub enum DesktopEvent {
+    Toggle,
+    Settings,
+    Show(String),
+    Pause,
+    Quit,
+}
+
+struct Handler {
+    request_key: String,
+    wake: Box<dyn Fn(DesktopEvent)>,
+    restore: u32,
+    paused: bool,
+}
+thread_local! {static HANDLER:RefCell<Option<Handler>>=const{RefCell::new(None)};}
+
+pub struct Tray {
+    thread_id: u32,
+    worker: Option<thread::JoinHandle<()>>,
+    pub available: bool,
+    pub endpoint: usize,
+}
+fn notify(hwnd: HWND, op: u32) -> bool {
+    // SAFETY: the non-owning window handle and shared icon remain alive for the whole call.
+    unsafe {
+        let mut data = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+            uCallbackMessage: CALLBACK,
+            hIcon: LoadIconW(null_mut(), IDI_APPLICATION),
+            ..Default::default()
+        };
+        for (dst, c) in data.szTip.iter_mut().zip("flowGo".encode_utf16()) {
+            *dst = c;
+        }
+        Shell_NotifyIconW(op, &data) != 0
+    }
+}
+fn post(event: DesktopEvent) {
+    HANDLER.with_borrow(|handler| {
+        if let Some(h) = handler {
+            (h.wake)(event)
+        }
+    });
+}
+fn menu(hwnd: HWND) {
+    let paused = HANDLER.with_borrow(|s| s.as_ref().is_some_and(|h| h.paused));
+    // SAFETY: HWND belongs to this thread. TrackPopupMenu finishes before the owned menu is freed.
+    let result = unsafe {
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return;
+        }
+        for (id, title) in [
+            (1, "打开搜索"),
+            (2, "设置"),
+            (
+                3,
+                if paused {
+                    "恢复快捷键"
+                } else {
+                    "暂停快捷键"
+                },
+            ),
+            (4, "彻底退出"),
+        ] {
+            let label: Vec<u16> = title.encode_utf16().chain([0]).collect();
+            AppendMenuW(menu, MF_STRING, id, label.as_ptr());
+        }
+        let mut pt = POINT::default();
+        GetCursorPos(&mut pt);
+        SetForegroundWindow(hwnd);
+        let picked = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            pt.x,
+            pt.y,
+            0,
+            hwnd,
+            null(),
+        );
+        DestroyMenu(menu);
+        PostMessageW(hwnd, WM_NULL, 0, 0);
+        picked
+    };
+    match result {
+        1 => post(DesktopEvent::Show(String::new())),
+        2 => post(DesktopEvent::Settings),
+        3 => {
+            HANDLER.with_borrow_mut(|s| {
+                if let Some(h) = s {
+                    h.paused = !h.paused;
+                }
+            });
+            post(DesktopEvent::Pause);
+        }
+        4 => post(DesktopEvent::Quit),
+        _ => (),
+    }
+}
+
+fn decode(payload: &[u8], key: &str) -> Option<DesktopEvent> {
+    if payload.len() > LIMIT || key.len() != 32 {
+        return None;
+    }
+    let text = std::str::from_utf8(payload).ok()?.strip_prefix(key)?;
+    if text == "settings" {
+        return Some(DesktopEvent::Settings);
+    }
+    let query = text.strip_prefix("show ")?;
+    if query.chars().count() > 1024 || query.chars().any(char::is_control) {
+        return None;
+    }
+    Some(DesktopEvent::Show(query.to_owned()))
+}
+
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == CALLBACK && w == 1 {
+        match l as u32 {
+            WM_LBUTTONUP => post(DesktopEvent::Toggle),
+            WM_RBUTTONUP => menu(hwnd),
+            _ => (),
+        }
+        return 0;
+    }
+    if msg == WM_COPYDATA && l != 0 {
+        // SAFETY: WM_COPYDATA is marshalled by Windows; data is borrowed only while handling the message.
+        let data = unsafe { &*(l as *const COPYDATASTRUCT) };
+        if data.dwData != 1 || data.cbData as usize > LIMIT || data.lpData.is_null() {
+            return 0;
+        }
+        let bytes =
+            unsafe { std::slice::from_raw_parts(data.lpData.cast::<u8>(), data.cbData as usize) };
+        if let Some(e) = HANDLER.with_borrow(|s| decode(bytes, &s.as_ref()?.request_key)) {
+            post(e);
+            return 1;
+        }
+        return 0;
+    }
+    if msg != 0 && HANDLER.with_borrow(|s| s.as_ref().is_some_and(|h| msg == h.restore)) {
+        notify(hwnd, NIM_ADD);
+        return 0;
+    }
+    if msg == WM_CLOSE {
+        return 0;
+    }
+    // SAFETY: dispatch all other messages unchanged.
+    unsafe { DefWindowProcW(hwnd, msg, w, l) }
+}
+
+impl Tray {
+    pub fn create(
+        request_key: String,
+        wake: impl Fn(DesktopEvent) + Send + 'static,
+    ) -> io::Result<Self> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let worker = thread::Builder::new()
+            .name("flowgo-tray".into())
+            .spawn(move || {
+                // SAFETY: hidden window and callback state are owned, used and destroyed on this thread.
+                unsafe {
+                    let module = GetModuleHandleW(null());
+                    let wc = WNDCLASSW {
+                        hInstance: module,
+                        lpszClassName: CLASS,
+                        lpfnWndProc: Some(proc),
+                        ..Default::default()
+                    };
+                    if RegisterClassW(&wc) == 0 {
+                        let _ = tx.send(Err(io::Error::last_os_error()));
+                        return;
+                    }
+                    let hwnd = CreateWindowExW(
+                        0,
+                        CLASS,
+                        null(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        null_mut(),
+                        null_mut(),
+                        module,
+                        null(),
+                    );
+                    if hwnd.is_null() {
+                        let _ = tx.send(Err(io::Error::last_os_error()));
+                        UnregisterClassW(CLASS, module);
+                        return;
+                    }
+                    let restore = RegisterWindowMessageW(w!("TaskbarCreated"));
+                    HANDLER.replace(Some(Handler {
+                        request_key,
+                        wake: Box::new(wake),
+                        restore,
+                        paused: false,
+                    }));
+                    let available = notify(hwnd, NIM_ADD);
+                    if tx
+                        .send(Ok((GetCurrentThreadId(), hwnd as usize, available)))
+                        .is_ok()
+                    {
+                        let mut msg = MSG::default();
+                        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                            TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                    }
+                    notify(hwnd, NIM_DELETE);
+                    HANDLER.replace(None);
+                    DestroyWindow(hwnd);
+                    UnregisterClassW(CLASS, module);
+                }
+            })?;
+        let (thread_id, endpoint, available) = rx.recv().map_err(io::Error::other)??;
+        Ok(Self {
+            thread_id,
+            endpoint,
+            available,
+            worker: Some(worker),
+        })
+    }
+}
+impl Drop for Tray {
+    fn drop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            // SAFETY: queue is ready before the thread id is sent.
+            if worker.is_finished()
+                || unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0) } != 0
+            {
+                let _ = worker.join();
+            }
+        }
+    }
+}
+
+/// The unguessable key is passed through the current user's private data directory.
+/// Only a prefill or the settings window may be requested, never an action.
+pub fn forward(endpoint: usize, key: &str, event: &DesktopEvent) -> bool {
+    let text = match event {
+        DesktopEvent::Show(q) => format!("{key}show {q}"),
+        DesktopEvent::Settings => format!("{key}settings"),
+        _ => return false,
+    };
+    if endpoint == 0 || decode(text.as_bytes(), key).is_none() || !is_our_window(endpoint as HWND) {
+        return false;
+    }
+    let data = COPYDATASTRUCT {
+        dwData: 1,
+        cbData: text.len() as u32,
+        lpData: text.as_ptr() as *mut _,
+    };
+    let mut result = 0;
+    // SAFETY: synchronous send; Windows copies the payload across process boundaries.
+    unsafe {
+        SendMessageTimeoutW(
+            endpoint as HWND,
+            WM_COPYDATA,
+            0,
+            (&raw const data) as isize,
+            SMTO_ABORTIFHUNG,
+            1000,
+            &mut result,
+        ) != 0
+            && result == 1
+    }
+}
+
+fn is_our_window(hwnd: HWND) -> bool {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+        },
+    };
+    let mut pid = 0;
+    let mut name = vec![0u16; 32768];
+    let mut len = name.len() as u32;
+    // SAFETY: no application pointers cross processes, name has capacity for len WCHARs.
+    unsafe {
+        if GetWindowThreadProcessId(hwnd, &mut pid) == 0 {
+            return false;
+        }
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let ok = QueryFullProcessImageNameW(handle, 0, name.as_mut_ptr(), &mut len);
+        CloseHandle(handle);
+        if ok == 0 {
+            return false;
+        }
+    }
+    let other = std::ffi::OsString::from_wide(&name[..len as usize]);
+    std::env::current_exe().is_ok_and(|path| path == other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tray_roundtrip_and_shutdown() {
+        let key = "b".repeat(32);
+        let (tx, rx) = mpsc::channel();
+        let tray = Tray::create(key.clone(), move |e| {
+            let _ = tx.send(e);
+        })
+        .unwrap();
+        let id = tray.endpoint;
+        let event = DesktopEvent::Show("记事本".into());
+        assert!(!forward(id, &"c".repeat(32), &event));
+        assert!(forward(id, &key, &event));
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap(),
+            event
+        );
+        drop(tray);
+        assert!(!forward(id, &key, &event));
+    }
+    #[test]
+    fn only_a_bounded_prefill_or_settings_is_accepted() {
+        let key = "a".repeat(32);
+        for text in ["quit", "start", "show a\nb", "settings foo"] {
+            assert_eq!(decode(format!("{key}{text}").as_bytes(), &key), None);
+        }
+        assert_eq!(decode(b"show test", &key), None);
+        assert_eq!(
+            decode(format!("{key}show 中文").as_bytes(), &key),
+            Some(DesktopEvent::Show("中文".into()))
+        );
+    }
+}

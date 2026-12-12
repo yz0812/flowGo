@@ -31,7 +31,11 @@ impl Hotkey {
         Self::register(MOD_ALT, VK_SPACE.into(), wake)
     }
 
-    fn register(modifiers: u32, key: u32, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
+    pub fn register(
+        modifiers: u32,
+        key: u32,
+        wake: impl Fn() + Send + 'static,
+    ) -> io::Result<Self> {
         let (tx, rx) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("launcher-hotkey".into())
