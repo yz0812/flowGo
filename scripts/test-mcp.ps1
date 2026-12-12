@@ -29,11 +29,25 @@ function Invoke-FlowRpc($relay,$message){
     if(!$read.Wait(5000) -or !$read.Result){throw 'stdio response missing'}
     $read.Result | ConvertFrom-Json
 }
+function Wait-FlowResult([scriptblock]$condition){
+    $timer=[System.Diagnostics.Stopwatch]::StartNew()
+    while(!(& $condition)){
+        if($timer.Elapsed.TotalSeconds -gt 6){throw 'fixture request timed out'}
+        Start-Sleep -Milliseconds 90
+    }
+}
 function Test-FlowMcp([IntPtr]$settings){
     $probe=[System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,0)
     $probe.Start()
     $port=$probe.LocalEndpoint.Port
     $probe.Stop()
+    Set-FlowControl $settings '保留文件变更历史'
+    Wait-FlowResult {
+        if(Test-Path -LiteralPath $cache){
+            $stored=Get-Content -Raw -LiteralPath $cache | ConvertFrom-Json -AsHashtable
+            $stored.scope.history -and $stored.view.coverage[0].phase -eq 'Ready'
+        }
+    }
     Invoke-FlowButton $settings '只读 MCP 服务'
     Set-FlowControl $settings '本机端口' "$port"
     Set-FlowControl $settings '两者'
@@ -42,6 +56,10 @@ function Test-FlowMcp([IntPtr]$settings){
     Invoke-FlowButton $settings '创建授权'
     Set-FlowControl $settings '客户端名称' 'fixture'
     Set-FlowControl $settings (Join-Path $root 'Project')
+    Set-FlowControl $settings '逐次审核'
+    Set-FlowControl $settings 'search_everywhere'
+    Set-FlowControl $settings '索引变更历史权限'
+    Set-FlowControl $settings 'index_changes'
     Invoke-FlowButton $settings '生成一次凭据'
     $key=Get-FlowControls $settings | ForEach-Object { $_.Current.Name } | Where-Object { $_ -cmatch '^fg_[0-9a-f]{64}$' } | Select-Object -First 1
     if(!$key){throw 'fixture key unavailable'}
@@ -77,6 +95,30 @@ function Test-FlowMcp([IntPtr]$settings){
         if($denied.result.structuredContent.code -ne 'TOOL_DISABLED'){throw 'unexpected content access'}
         $operation=$denied.result.structuredContent.operation
         if($operation -cnotmatch '^[a-f0-9]{32}$'){throw 'missing diagnostic reference'}
+        foreach($choice in @('允许本次','拒绝')){
+            $review=@{jsonrpc='2.0';id=4;method='tools/call';params=@{name='search_everywhere';arguments=@{pattern='main.rs';timeout_ms=25000}}}
+            $relay.StandardInput.WriteLine(($review|ConvertTo-Json -Compress -Depth 8))
+            $relay.StandardInput.Flush()
+            Wait-FlowResult { Get-FlowControls $settings | Where-Object { $_.Current.Name -eq $choice } }
+            Invoke-FlowButton $settings $choice
+            $answer=$relay.StandardOutput.ReadLineAsync()
+            if(!$answer.Wait(4500) -or !$answer.Result){throw 'no review response'}
+            $result=($answer.Result|ConvertFrom-Json).result.structuredContent
+            if($choice -eq '拒绝' -and $result.code -ne 'REVIEW_DENIED'){throw 'review denial failed'}
+            if($choice -eq '允许本次' -and $result.total -ne 1){throw 'single review failed'}
+        }
+        $history=@{jsonrpc='2.0';id=5;method='tools/call';params=@{name='index_changes';arguments=@{action='renamed'}}}
+        $before=Join-Path $root 'Project/src/extra.rs'
+        $after=Join-Path $root 'Project/src/renamed.rs'
+        [System.IO.File]::WriteAllText($before,'temporary fixture')
+        $message.params=@{name='count';arguments=@{folder=(Join-Path $root 'Project');pattern='ext:rs'}}
+        Wait-FlowResult { (Invoke-FlowRpc $relay $message).result.structuredContent.count -eq 2 }
+        Rename-Item -LiteralPath $before -NewName 'renamed.rs'
+        Wait-FlowResult { (Invoke-FlowRpc $relay $history).result.structuredContent.events[0].path -eq $after }
+        Remove-Item -LiteralPath $after
+        Wait-FlowResult { (Invoke-FlowRpc $relay $message).result.structuredContent.count -eq 1 }
+        if((Invoke-FlowRpc $relay $history).result.structuredContent.count -ne 0){throw 'old name exposed after removal'}
+        Write-Output 'MCP one-time review, denial, create, rename, delete and history filtering passed'
         Invoke-FlowButton $settings '运行配置诊断'
         Invoke-FlowButton $settings '返回服务管理'
         Invoke-FlowButton $settings '撤权'
