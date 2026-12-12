@@ -1,0 +1,192 @@
+use super::*;
+use crate::{Grant, tests_support::Fixture};
+use std::fs;
+fn invoke(f: &Fixture, id: Client, tool: &str, args: Value) -> Result<Value> {
+    f.registry.call(id, "1", tool, &args).map(|r| r.data)
+}
+#[test]
+fn filtered_counts_pages_and_aliases_agree_on_both_sides_of_a_grant() {
+    let f = Fixture::new();
+    let dir = &f.config.roots[0].path;
+    let (id, _) = f
+        .registry
+        .create(Grant {
+            global: Global::Allow,
+            ..f.grant()
+        })
+        .unwrap();
+    let run = |tool, args| invoke(&f, id, tool, args);
+    let list = run("list_folder", json!({"folder":dir})).unwrap();
+    assert_eq!(list["count"], 3);
+    assert_eq!(list["items"][0]["size"], 0);
+    assert!(list["items"][0].get("path").is_none());
+    let mut args = json!({"folder":dir,"pattern":"ext:rs;toml","exclude":["target"]});
+    assert_eq!(run("count", args.clone()).unwrap()["count"], 2);
+    args["max_results"] = json!(1);
+    for i in 0..2 {
+        args["offset"] = json!(i);
+        let page = run("search_in_folder", args.clone()).unwrap();
+        assert_eq!(page["results"][0]["name"], ["main.rs", "main.toml"][i]);
+        assert_eq!(page["total"], 2);
+        assert_eq!(page["truncated"], i == 0);
+    }
+    assert_eq!(
+        run("count", json!({"folder":dir,"pattern":"content:fn"})),
+        Err("PATH_DENIED")
+    );
+    assert_eq!(
+        run("count", json!({"folder":dir,"pattern":"@other main"})),
+        Err("PATH_DENIED")
+    );
+    assert_eq!(
+        run(
+            "search_everywhere",
+            json!({"pattern":"@demo main","exclude":"target"})
+        )
+        .unwrap()["count"],
+        2
+    );
+    for bad in [
+        json!({"pattern":"a"}),
+        json!({"pattern":"!<CONTENT:fn>"}),
+        json!({"pattern":"abc","exclude":"!content:main"}),
+        json!({"pattern":"ok","offset":-1}),
+        json!({"pattern":"ok","max_results":2001}),
+        json!({"pattern":"ok","extra":true}),
+    ] {
+        assert_eq!(run("search_everywhere", bad), Err(INVALID));
+    }
+    let global = run(
+        "search_everywhere",
+        json!({"pattern":"MAIN","match_whole_word":true}),
+    )
+    .unwrap();
+    assert_eq!(global["total"], 3);
+    assert!(!global.to_string().contains("副本"));
+}
+#[test]
+fn text_windows_are_bounded_and_never_open_sensitive_or_linked_files() {
+    let f = Fixture::new();
+    let dir = &f.config.roots[0].path;
+    let (id, _) = f
+        .registry
+        .create(Grant {
+            content: true,
+            ..f.grant()
+        })
+        .unwrap();
+    let read = |args| f.registry.call(id, "1", "read_file", &args);
+    let path = dir.join("说明.txt");
+    let tail = read(json!({"path":path,"tail_lines":2,"line_numbers":true})).unwrap();
+    assert_eq!(tail.body.unwrap(), "2: 第二行\n3: 第三行");
+    assert_eq!(tail.data["start_line"], 2);
+    assert!(tail.data["next_start_line"].is_null());
+    assert_eq!(
+        read(json!({"path":path,"start_line":4})).unwrap_err(),
+        "LINE_OUT_OF_RANGE"
+    );
+    assert_eq!(
+        read(json!({"path":path,"start_line":1,"tail_lines":1})).unwrap_err(),
+        INVALID
+    );
+    fs::write(&path, format!("{}\nnext", "甲".repeat(20000))).unwrap();
+    let clipped = read(json!({"path":path,"max_lines":1})).unwrap();
+    assert_eq!(clipped.body.unwrap().chars().count(), crate::LINE_CHARS);
+    assert_eq!(clipped.data["clipped_lines"], 1);
+    assert_eq!(clipped.data["next_start_line"], 2);
+    fs::write(&path, [0, 1, 255]).unwrap();
+    assert_eq!(read(json!({"path":path})).unwrap_err(), "BINARY_CONTENT");
+    fs::hard_link(dir.join("src/main.rs"), dir.join("copy.rs")).unwrap();
+    for blocked in [
+        dir.join("src/main.rs"),
+        dir.join(".env.example"),
+        dir.join("state/settings"),
+        dir.join("hidden/account"),
+        f.base.join("项目甲副本/main.rs"),
+        dir.join("copy.rs"),
+    ] {
+        assert_eq!(read(json!({"path":blocked})).unwrap_err(), "PATH_DENIED");
+    }
+}
+#[test]
+fn grep_has_three_consistent_modes_and_scans_only_filtered_candidates() {
+    let f = Fixture::new();
+    let dir = &f.config.roots[0].path;
+    let (id, _) = f
+        .registry
+        .create(Grant {
+            content: true,
+            ..f.grant()
+        })
+        .unwrap();
+    for (mode, key) in [
+        ("content", "matches"),
+        ("filesWithMatches", "files"),
+        ("count", "counts"),
+    ] {
+        let v = invoke(
+            &f,
+            id,
+            "grep",
+            json!({"folder":dir,"pattern":"^FN MAIN","case_insensitive":true,
+            "output_mode":mode,"filter":"ext:rs","exclude":["target"],"context_lines":1}),
+        )
+        .unwrap();
+        assert_eq!(v["candidates"], 1);
+        assert_eq!(v["bytes_scanned"], 12);
+        assert_eq!(v[key][0]["path"], json!(dir.join("src").join("main.rs")));
+        assert_eq!(v["count"], 1);
+    }
+    let grep = invoke(
+        &f,
+        id,
+        "grep",
+        json!({"folder":dir,"pattern":"第二","context_lines":1}),
+    )
+    .unwrap();
+    assert_eq!(grep["matches"][0]["before"], json!(["说明"]));
+    assert_eq!(grep["matches"][0]["after"], json!(["第三行"]));
+    let count = invoke(
+        &f,
+        id,
+        "count",
+        json!({"folder":dir,"pattern":"ext:rs content:\"fn main\"","exclude":"target"}),
+    )
+    .unwrap();
+    assert_eq!(count["count"], 1);
+    let hidden = invoke(
+        &f,
+        id,
+        "count",
+        json!({"folder":dir,"pattern":"content:private"}),
+    )
+    .unwrap();
+    assert_eq!(hidden["count"], 0);
+}
+#[test]
+fn disabled_history_and_snapshot_unavailability_are_explicit() {
+    let mut f = Fixture::new();
+    let (id, _) = f
+        .registry
+        .create(Grant {
+            content: true,
+            history: true,
+            ..f.grant()
+        })
+        .unwrap();
+    assert_eq!(
+        invoke(&f, id, "index_changes", json!({})),
+        Err("HISTORY_DISABLED")
+    );
+    f.config.enabled = false;
+    f.registry.publish(&f.config, &f.view);
+    let dir = &f.config.roots[0].path;
+    assert_eq!(
+        invoke(&f, id, "list_folder", json!({"folder":dir})),
+        Err("INDEX_DISABLED")
+    );
+    let stats = invoke(&f, id, "server_diagnostics", json!({})).unwrap();
+    assert_eq!(stats["index"], "off");
+    assert!(!stats.to_string().contains("项目甲"));
+    assert!(invoke(&f, id, "read_file", json!({"path":dir.join("说明.txt")})).is_ok());
+}

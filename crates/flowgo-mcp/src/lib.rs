@@ -1,7 +1,9 @@
 //! Desktop-owned, read-only tools. No action, launch or settings-write API.
 #![forbid(unsafe_code)]
 
+mod execute;
 mod policy;
+pub use execute::Output;
 #[cfg(test)]
 mod tests_support;
 pub use policy::{Client, Global, Grant, Registry, Review, Stats};
