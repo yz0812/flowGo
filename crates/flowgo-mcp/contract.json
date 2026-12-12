@@ -1,0 +1,380 @@
+{
+  "version": "2025-11-25",
+  "http": {
+    "method": "POST",
+    "url": "http://127.0.0.1:8286/mcp",
+    "headers": {
+      "Content-Type": "application/json",
+      "MCP-Protocol-Version": "2025-11-25",
+      "Accept": "application/json, text/event-stream",
+      "Authorization": "Bearer <credential>"
+    }
+  },
+  "stdio": {
+    "framing": "utf8-json-lines"
+  },
+  "cases": [
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "search_in_folder",
+          "arguments": {
+            "folder": "C:\\fixture\\项目甲",
+            "pattern": "ext:rs;toml",
+            "exclude": [
+              "target"
+            ],
+            "max_results": 1
+          }
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\"folder\":\"C:\\\\fixture\\\\项目甲\",\"offset\":0,\"count\":1,\"total\":2,\"truncated\":true,\"results\":[{\"name\":\"main.rs\",\"path\":\"C:\\\\fixture\\\\项目甲\\\\src\\\\main.rs\",\"kind\":\"file\",\"size\":12,\"modified\":null,\"created\":null}]}"
+            }
+          ],
+          "structuredContent": {
+            "folder": "C:\\fixture\\项目甲",
+            "offset": 0,
+            "count": 1,
+            "total": 2,
+            "truncated": true,
+            "results": [
+              {
+                "name": "main.rs",
+                "path": "C:\\fixture\\项目甲\\src\\main.rs",
+                "kind": "file",
+                "size": 12,
+                "modified": null,
+                "created": null
+              }
+            ]
+          },
+          "isError": false
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+          "name": "list_folder",
+          "arguments": {
+            "folder": "C:\\fixture\\项目甲"
+          }
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\"folder\":\"C:\\\\fixture\\\\项目甲\",\"offset\":0,\"count\":3,\"total\":3,\"truncated\":false,\"items\":[{\"name\":\"src\",\"kind\":\"folder\",\"size\":0,\"modified\":null,\"created\":null},{\"name\":\"target\",\"kind\":\"folder\",\"size\":0,\"modified\":null,\"created\":null},{\"name\":\"说明.txt\",\"kind\":\"file\",\"size\":12,\"modified\":null,\"created\":null}]}"
+            }
+          ],
+          "structuredContent": {
+            "folder": "C:\\fixture\\项目甲",
+            "offset": 0,
+            "count": 3,
+            "total": 3,
+            "truncated": false,
+            "items": [
+              {
+                "name": "src",
+                "kind": "folder",
+                "size": 0,
+                "modified": null,
+                "created": null
+              },
+              {
+                "name": "target",
+                "kind": "folder",
+                "size": 0,
+                "modified": null,
+                "created": null
+              },
+              {
+                "name": "说明.txt",
+                "kind": "file",
+                "size": 12,
+                "modified": null,
+                "created": null
+              }
+            ]
+          },
+          "isError": false
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+          "name": "count",
+          "arguments": {
+            "folder": "C:\\fixture\\项目甲",
+            "pattern": "ext:rs;toml",
+            "exclude": "target"
+          }
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\"folder\":\"C:\\\\fixture\\\\项目甲\",\"count\":2}"
+            }
+          ],
+          "structuredContent": {
+            "folder": "C:\\fixture\\项目甲",
+            "count": 2
+          },
+          "isError": false
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": {
+          "name": "search_everywhere",
+          "arguments": {
+            "pattern": "main"
+          }
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\"code\":\"GLOBAL_SEARCH_DISABLED\"}"
+            }
+          ],
+          "structuredContent": {
+            "code": "GLOBAL_SEARCH_DISABLED"
+          },
+          "isError": true
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "tools/call",
+        "params": {
+          "name": "index_changes",
+          "arguments": {
+            "action": "renamed"
+          }
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\"code\":\"HISTORY_DISABLED\"}"
+            }
+          ],
+          "structuredContent": {
+            "code": "HISTORY_DISABLED"
+          },
+          "isError": true
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 6,
+        "method": "tools/call",
+        "params": {
+          "name": "read_file",
+          "arguments": {
+            "path": "C:\\fixture\\项目甲\\src\\main.rs",
+            "tail_lines": 1
+          }
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 6,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\"path\":\"C:\\\\fixture\\\\项目甲\\\\src\\\\main.rs\",\"size\":12,\"total_lines\":1,\"start_line\":1,\"lines_returned\":1,\"next_start_line\":null,\"truncated\":false,\"clipped_lines\":0,\"encoding\":\"UTF-8\",\"line_numbers\":false}"
+            },
+            {
+              "type": "text",
+              "text": "fn main() {}"
+            }
+          ],
+          "structuredContent": {
+            "path": "C:\\fixture\\项目甲\\src\\main.rs",
+            "size": 12,
+            "total_lines": 1,
+            "start_line": 1,
+            "lines_returned": 1,
+            "next_start_line": null,
+            "truncated": false,
+            "clipped_lines": 0,
+            "encoding": "UTF-8",
+            "line_numbers": false
+          },
+          "isError": false
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "grep",
+          "arguments": {
+            "folder": "C:\\fixture\\项目甲",
+            "pattern": "fn main",
+            "filter": "ext:rs",
+            "exclude": "target"
+          }
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\"count\":1,\"candidates\":1,\"files_scanned\":1,\"files_skipped\":0,\"bytes_scanned\":12,\"truncated\":false,\"matches\":[{\"path\":\"C:\\\\fixture\\\\项目甲\\\\src\\\\main.rs\",\"line\":1,\"text\":\"fn main() {}\"}]}"
+            }
+          ],
+          "structuredContent": {
+            "count": 1,
+            "candidates": 1,
+            "files_scanned": 1,
+            "files_skipped": 0,
+            "bytes_scanned": 12,
+            "truncated": false,
+            "matches": [
+              {
+                "path": "C:\\fixture\\项目甲\\src\\main.rs",
+                "line": 1,
+                "text": "fn main() {}"
+              }
+            ]
+          },
+          "isError": false
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 8,
+        "method": "tools/call",
+        "params": {
+          "name": "server_diagnostics",
+          "arguments": {}
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 8,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\"server\":\"flowGo\",\"index\":\"ready\",\"global_search\":\"deny\"}"
+            }
+          ],
+          "structuredContent": {
+            "server": "flowGo",
+            "index": "ready",
+            "global_search": "deny"
+          },
+          "isError": false
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "tools/call",
+        "params": {
+          "name": "read_file",
+          "arguments": {
+            "path": "C:\\fixture\\项目甲\\src\\main.rs",
+            "start_line": 1,
+            "tail_lines": 1
+          }
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 9,
+        "error": {
+          "code": -32602,
+          "message": "INVALID_PARAMS"
+        }
+      }
+    },
+    {
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 10,
+        "method": "tools/call",
+        "params": {
+          "name": "count",
+          "arguments": {
+            "folder": "C:\\fixture\\项目甲副本"
+          }
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 10,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "{\"code\":\"PATH_DENIED\"}"
+            }
+          ],
+          "structuredContent": {
+            "code": "PATH_DENIED"
+          },
+          "isError": true
+        }
+      }
+    }
+  ]
+}

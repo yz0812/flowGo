@@ -11,6 +11,7 @@ publish = false
 cpui = "=0.3.0"
 flowgo-platform = { path = "crates/flowgo-platform" }
 windows-sys = "0.61.2"
+serde_json = "1"
 
 [profile.dev]
 debug = 1
