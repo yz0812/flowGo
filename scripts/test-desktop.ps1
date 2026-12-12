@@ -1,7 +1,8 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([switch]$Files)
+param([switch]$Files,[switch]$Mcp)
+if($Mcp){$Files=$true}
 $ErrorActionPreference="Stop"
 Add-Type @"
 using System;
@@ -62,7 +63,7 @@ function Invoke-FlowButton([IntPtr]$window,[string]$label) {
             }
         }
     }
-    Write-Output ($children | ForEach-Object { $_.Current.Name } | Select-Object -First 18)
+    if(!$Mcp){Write-Output ($children | ForEach-Object { $_.Current.Name } | Select-Object -First 18)}
     throw "missing $label"
 }
 function Find-FlowWindow([string]$title) {
@@ -97,6 +98,10 @@ function Invoke-FlowLaunch([string[]]$cli) {
     $other=Start-Process -FilePath $exe -ArgumentList $cli -PassThru -WindowStyle Hidden -Environment $envTest -RedirectStandardError "$root/secondary.err"
     if(!$other.WaitForExit(5000) -or $other.ExitCode -ne 0){throw "secondary failed $($other.ExitCode)"}
 }
+if($Mcp){
+    $envTest.Remove('CPUI_TRACE')
+    . "$PSScriptRoot/test-mcp.ps1"
+}
 $initial=if($Files){'--files'}else{'--show'}
 $app=Start-Process -FilePath $exe -ArgumentList $initial -PassThru -WindowStyle Hidden -Environment $envTest -RedirectStandardError "$root/start.err"
 try{
@@ -112,6 +117,10 @@ try{
         $index=(Get-Content -Raw -LiteralPath $cache | ConvertFrom-Json -AsHashtable).view.coverage[0]
         if($index.entries.Count -ne 4 -or !$index.entries.ContainsKey('src\main.rs') -or $index.entries.ContainsKey('target\main.rs')){
             throw 'index scope mismatch'
+        }
+        if($Mcp){
+            Test-FlowMcp $settings
+            return
         }
         Invoke-FlowLaunch @('--query','"f @demo ext:rs"')
         $launcher=Find-FlowWindow 'flowGo'
@@ -191,5 +200,5 @@ try{
     Write-Output "shutdown exit=$($app.ExitCode) endpoint=$(Test-Path $root/flowGo/desktop.endpoint)"
 }finally{
     if(!$app.HasExited){Stop-Process -InputObject $app}
-    Get-Content "$root/start.err" -ErrorAction Ignore | Select-Object -Last 6
+    if(!$Mcp){Get-Content "$root/start.err" -ErrorAction Ignore | Select-Object -Last 6}
 }

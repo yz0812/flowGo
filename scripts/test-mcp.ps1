@@ -1,0 +1,99 @@
+# Loaded by test-desktop.ps1 -Mcp. The only credential is a disposable fixture grant.
+function Get-FlowControls([IntPtr]$window){
+    $node=[System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $node.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+}
+function Set-FlowControl([IntPtr]$window,[string]$label,[string]$value){
+    foreach($control in (Get-FlowControls $window)){
+        if($control.Current.Name -ne $label){continue}
+        $pattern=$null
+        if($value){
+            if(!$control.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)){continue}
+            $pattern.SetValue($value)
+        }elseif($control.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$pattern)){
+            $pattern.Toggle()
+        }elseif($control.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$pattern)){
+            $pattern.Select()
+        }elseif($control.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)){
+            $pattern.Invoke()
+        }else{continue}
+        Start-Sleep -Milliseconds 350
+        return
+    }
+    throw "missing control $label"
+}
+function Invoke-FlowRpc($relay,$message){
+    $relay.StandardInput.WriteLine(($message|ConvertTo-Json -Depth 10 -Compress))
+    $relay.StandardInput.Flush()
+    $read=$relay.StandardOutput.ReadLineAsync()
+    if(!$read.Wait(5000) -or !$read.Result){throw 'stdio response missing'}
+    $read.Result | ConvertFrom-Json
+}
+function Test-FlowMcp([IntPtr]$settings){
+    $probe=[System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,0)
+    $probe.Start()
+    $port=$probe.LocalEndpoint.Port
+    $probe.Stop()
+    Invoke-FlowButton $settings '只读 MCP 服务'
+    Set-FlowControl $settings '本机端口' "$port"
+    Set-FlowControl $settings '两者'
+    Invoke-FlowButton $settings '启动只读服务'
+    if(!(Get-FlowControls $settings | Where-Object { $_.Current.Name -eq '停止服务' })){throw 'server did not start'}
+    Invoke-FlowButton $settings '创建授权'
+    Set-FlowControl $settings '客户端名称' 'fixture'
+    Set-FlowControl $settings (Join-Path $root 'Project')
+    Invoke-FlowButton $settings '生成一次凭据'
+    $key=Get-FlowControls $settings | ForEach-Object { $_.Current.Name } | Where-Object { $_ -cmatch '^fg_[0-9a-f]{64}$' } | Select-Object -First 1
+    if(!$key){throw 'fixture key unavailable'}
+    Invoke-FlowButton $settings '立即隐藏'
+    if(Get-FlowControls $settings | Where-Object { $_.Current.Name -eq $key }){throw 'credential still visible'}
+    $headers=@{Authorization="Bearer $key";'MCP-Protocol-Version'='2025-11-25'}
+    $endpoint="http://127.0.0.1:$port/mcp"
+    $message=@{jsonrpc='2.0';id=2;method='tools/call';params=@{name='count';arguments=@{folder=(Join-Path $root 'Project');pattern='ext:rs'}}}
+    $data=$message|ConvertTo-Json -Compress -Depth 8
+    $call=Invoke-RestMethod -Method Post -Uri $endpoint -ContentType 'application/json' -Headers $headers -Body $data -NoProxy -TimeoutSec 5
+    if($call.result.structuredContent.count -ne 1){throw 'http count mismatch'}
+    $info=[System.Diagnostics.ProcessStartInfo]::new($exe)
+    $info.ArgumentList.Add('--mcp-stdio')
+    $info.WindowStyle=[System.Diagnostics.ProcessWindowStyle]::Hidden
+    $info.CreateNoWindow=$true
+    $info.UseShellExecute=$false
+    $info.RedirectStandardInput=$true
+    $info.RedirectStandardOutput=$true
+    $info.RedirectStandardError=$true
+    $info.StandardInputEncoding=[System.Text.UTF8Encoding]::new($false)
+    $info.StandardOutputEncoding=[System.Text.UTF8Encoding]::new($false)
+    $info.Environment['LOCALAPPDATA']=$root
+    $info.Environment['FLOWGO_MCP_TOKEN']=$key
+    $relay=[System.Diagnostics.Process]::Start($info)
+    try{
+        $init=Invoke-FlowRpc $relay @{jsonrpc='2.0';id=1;method='initialize';params=@{protocolVersion='2025-11-25';capabilities=@{};clientInfo=@{name='fixture';version='1'}}}
+        if($init.result.serverInfo.name -ne 'flowGo'){throw 'initialize failed'}
+        $call=Invoke-FlowRpc $relay $message
+        if($call.result.structuredContent.count -ne 1){throw 'stdio count mismatch'}
+        $message.id=3
+        $message.params=@{name='read_file';arguments=@{path=(Join-Path $root 'Project/src/main.rs')}}
+        $denied=Invoke-FlowRpc $relay $message
+        if($denied.result.structuredContent.code -ne 'TOOL_DISABLED'){throw 'unexpected content access'}
+        Invoke-FlowButton $settings '运行配置诊断'
+        Invoke-FlowButton $settings '返回服务管理'
+        Invoke-FlowButton $settings '撤权'
+        Invoke-FlowButton $settings '确认'
+        if(!$relay.WaitForExit(4500)){throw 'relay left running after revocation'}
+        $denied=Invoke-WebRequest -Method Post -Uri $endpoint -ContentType 'application/json' -Headers $headers -Body $data -NoProxy -TimeoutSec 5 -SkipHttpErrorCheck
+        if($denied.StatusCode -ne 401){throw 'old client survived revocation'}
+        Invoke-FlowButton $settings '常规'
+        Invoke-FlowButton $settings '彻底退出 flowGo'
+        if(!$app.WaitForExit(4500) -or $app.ExitCode -ne 0){throw 'shutdown failed'}
+        $probe=[System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,$port)
+        $probe.Start()
+        $probe.Stop()
+        foreach($file in (Get-ChildItem -LiteralPath "$root/flowGo" -File -Recurse)){
+            if([System.IO.File]::ReadAllText($file.FullName).Contains($key)){throw 'credential persisted'}
+        }
+        Write-Output 'MCP desktop HTTP, stdio, tool scope, revoke, no stored credential and shutdown passed'
+    }finally{
+        if(!$relay.HasExited){$relay.Kill()}
+        $relay.Dispose()
+    }
+}
