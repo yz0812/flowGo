@@ -56,6 +56,12 @@ fn parse(bytes: &[u8]) -> io::Result<Document> {
     }
     let p = &doc.preferences;
     if p.folders.iter().any(|x| !x.is_absolute())
+        || p.manual_apps.values().any(|path| {
+            !path.is_absolute()
+                || !path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        })
         || p.history.len() > 200
         || p.favorites.iter().any(String::is_empty)
         || p.aliases
@@ -197,6 +203,7 @@ impl Store {
                     prior.preferences.arguments.clear();
                     prior.preferences.approved_apps.clear();
                     prior.preferences.hidden_apps.clear();
+                    prior.preferences.manual_apps.clear();
                     atomic_write(
                         &self.path.with_extension("previous"),
                         &serde_json::to_vec_pretty(&prior)?,

@@ -113,11 +113,14 @@ pub fn roots(p: &Preferences) -> Vec<(PathBuf, usize)> {
     for path in &p.folders {
         roots.push((path.clone(), 4));
     }
+    for path in p.manual_apps.values() {
+        roots.push((path.clone(), 0));
+    }
     roots
 }
 
 mod discovery;
-pub use discovery::{Batch, monitor, verify};
+pub use discovery::{Batch, inspect_program, monitor, verify};
 
 #[cfg(test)]
 mod tests {

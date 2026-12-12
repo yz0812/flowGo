@@ -90,6 +90,8 @@ pub struct Preferences {
     pub arguments: BTreeMap<String, Vec<String>>,
     pub hidden_apps: BTreeSet<String>,
     pub approved_apps: BTreeSet<String>,
+    /// Individual files explicitly re-located by the owner, never directory grants.
+    pub manual_apps: BTreeMap<String, PathBuf>,
 }
 
 impl Default for Preferences {
@@ -121,6 +123,7 @@ impl Default for Preferences {
             arguments: BTreeMap::new(),
             hidden_apps: BTreeSet::new(),
             approved_apps: BTreeSet::new(),
+            manual_apps: BTreeMap::new(),
         }
     }
 }

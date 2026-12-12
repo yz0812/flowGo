@@ -28,6 +28,7 @@ pub enum AppState {
 #[derive(Clone)]
 pub struct Application {
     pub target: Target,
+    pub program_id: Option<String>,
     pub program: PathBuf,
     pub arguments: String,
     pub working_dir: PathBuf,
@@ -39,6 +40,9 @@ pub struct Application {
 }
 
 impl Application {
+    pub fn same_program(&self, other: &Self) -> bool {
+        self.program_id.is_some() && self.program_id == other.program_id
+    }
     pub fn state(&self, p: &Preferences) -> AppState {
         let id = &self.target.id;
         if p.hidden_apps.contains(id) {
@@ -70,16 +74,23 @@ impl Preferences {
 
     /// Reassign explicit bindings only after the coordinator has checked both identities.
     /// Keep usage under the original id: the new program has not yet been launched.
-    pub fn rebind(&mut self, old: &str, next: &Application) -> bool {
+    pub fn rebind(&mut self, prior: &Application, next: &Application) -> bool {
+        let old = &prior.target.id;
         let new = &next.target.id;
         if next.health != Health::Available
-            || old == new
+            || prior.health == Health::Available
+            || !prior.same_program(next)
             || self.hidden_apps.contains(new)
-            || (self.arguments.contains_key(old)
+            || (old != new
+                && self.arguments.contains_key(old)
                 && (self.arguments.contains_key(new)
                     || !matches!(next.target.destination, Destination::Program(_))))
         {
             return false;
+        }
+        if old == new {
+            self.approved_apps.insert(new.clone());
+            return true;
         }
         for ids in self
             .aliases
@@ -97,6 +108,7 @@ impl Preferences {
             self.arguments.insert(new.clone(), args);
         }
         self.approved_apps.remove(old);
+        self.manual_apps.remove(old);
         self.approved_apps.insert(new.clone());
         self.hidden_apps.insert(old.into());
         true
@@ -125,6 +137,7 @@ mod tests {
                 Destination::Program(program.clone()),
                 "",
             ),
+            program_id: Some("app:identity".into()),
             program,
             arguments: String::new(),
             working_dir: PathBuf::new(),
@@ -167,11 +180,19 @@ mod tests {
         p.arguments.insert("old".into(), vec!["--old".into()]);
         p.arguments.insert("app:new".into(), vec!["--new".into()]);
         p.record_success("old", 1);
+        let mut old = example();
+        old.target.id = "old".into();
+        old.health = Health::Missing;
         let before = p.clone();
-        assert!(!p.rebind("old", &app));
+        assert!(!p.rebind(&old, &app));
         assert_eq!(p, before);
         p.arguments.remove("app:new");
-        assert!(p.rebind("old", &app));
+        old.program_id = None;
+        assert!(!p.rebind(&old, &app));
+        old.program_id = Some("app:different".into());
+        assert!(!p.rebind(&old, &app));
+        old.program_id = app.program_id.clone();
+        assert!(p.rebind(&old, &app));
         assert_eq!(p.aliases["wx"], ["app:new", "other"]);
         assert_eq!(p.arguments["app:new"], ["--old"]);
         assert!(p.favorite("app:new") && p.hidden_apps.contains("old"));

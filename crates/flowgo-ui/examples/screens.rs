@@ -125,6 +125,7 @@ fn applications() -> Vec<Application> {
             D::Program(path.clone())
         };
         Application {
+            program_id: Some(format!("app:{i}")),
             target: Target::new(format!("app:{i}"), *title, G::Application, dest, ""),
             program,
             sources: vec![Source { root, path }],

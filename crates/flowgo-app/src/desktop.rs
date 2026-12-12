@@ -260,6 +260,7 @@ impl Desktop {
         self.scanning = true;
         let p = Preferences {
             folders: self.prefs.folders.clone(),
+            manual_apps: self.prefs.manual_apps.clone(),
             shortcuts: self.prefs.shortcuts,
             ..Default::default()
         };
@@ -455,7 +456,9 @@ impl Desktop {
         if let Some(h) = new_key {
             self.key = Some(h);
         }
-        let sources = self.prefs.folders != next.folders || self.prefs.shortcuts != next.shortcuts;
+        let sources = self.prefs.folders != next.folders
+            || self.prefs.shortcuts != next.shortcuts
+            || self.prefs.manual_apps != next.manual_apps;
         let rules = self.prefs.discovery != next.discovery
             || self.prefs.hidden_apps != next.hidden_apps
             || self.prefs.approved_apps != next.approved_apps;

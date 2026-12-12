@@ -70,12 +70,14 @@ fn candidate(root: &Path, path: &Path, trusted: bool) -> Option<Application> {
         return None;
     }
     let mut id = file_identity(path).ok()?;
+    let mut program_id = Some(id.clone());
     let mut program = path.to_owned();
     let mut arguments = String::new();
     let mut working_dir = PathBuf::new();
     let mut elevated = false;
     let mut health = Health::Available;
     let dest = if ext == "lnk" {
+        program_id = None;
         if let Ok(link) = read_link(path) {
             let target = &link.program;
             if !local(target)
@@ -90,7 +92,9 @@ fn candidate(root: &Path, path: &Path, trusted: bool) -> Option<Application> {
                 return None;
             }
             if plain(target, false) {
-                id = profile(&file_identity(target).ok()?, &link);
+                let identity = file_identity(target).ok()?;
+                id = profile(&identity, &link);
+                program_id = Some(identity);
                 if !link.working_dir.as_os_str().is_empty() && !plain(&link.working_dir, true) {
                     health = Health::Unavailable;
                 }
@@ -121,6 +125,7 @@ fn candidate(root: &Path, path: &Path, trusted: bool) -> Option<Application> {
             .is_some_and(|p| p.to_string_lossy().to_lowercase() == name);
     Some(Application {
         target: Target::new(id, title, G::Application, dest, keywords),
+        program_id,
         program,
         arguments,
         working_dir,
@@ -133,6 +138,17 @@ fn candidate(root: &Path, path: &Path, trusted: bool) -> Option<Application> {
             path: path.into(),
         }],
     })
+}
+
+/// A file picker grants access to one local executable only.
+pub fn inspect_program(path: &Path) -> io::Result<Application> {
+    if !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    candidate(path, path, true).ok_or(io::ErrorKind::InvalidData.into())
 }
 
 pub fn verify(target: &Target) -> io::Result<()> {
@@ -254,6 +270,7 @@ struct Watch {
     depth: usize,
     trusted: bool,
     signal: Option<ChangeSignal>,
+    manual: Option<String>,
 }
 
 /// Subscribe before enumeration. Only invalidated roots are replaced, and an
@@ -262,12 +279,18 @@ pub fn monitor(p: &Preferences, ticket: &Ticket, mut emit: impl FnMut(Batch) -> 
     let mut watches = BTreeMap::<PathBuf, Watch>::new();
     for (root, depth) in roots(p) {
         let trusted = !p.folders.contains(&root);
+        let manual = p
+            .manual_apps
+            .iter()
+            .find(|(_, path)| *path == &root)
+            .map(|(id, _)| id.clone());
         let watch = watches.entry(root.clone()).or_insert_with(|| Watch {
             depth,
             trusted,
-            signal: plain(&root, true)
+            signal: (manual.is_none() && plain(&root, true))
                 .then(|| ChangeSignal::watch(&root).ok())
                 .flatten(),
+            manual,
         });
         watch.depth = watch.depth.max(depth);
     }
@@ -277,6 +300,16 @@ pub fn monitor(p: &Preferences, ticket: &Ticket, mut emit: impl FnMut(Batch) -> 
     loop {
         for root in dirty.drain() {
             let watch = &watches[&root];
+            if let Some(id) = &watch.manual {
+                let mut snapshot = Snapshot::default();
+                if let Ok(app) = inspect_program(&root)
+                    && app.target.id == *id
+                {
+                    snapshot.items.push(app);
+                }
+                parts.insert(root, snapshot);
+                continue;
+            }
             let Some(data) = enumerate(&root, watch.depth, watch.trusted, ticket) else {
                 return;
             };
@@ -302,7 +335,7 @@ pub fn monitor(p: &Preferences, ticket: &Ticket, mut emit: impl FnMut(Batch) -> 
                     }
                 }
                 if watch.signal.is_none() && retry == 0 {
-                    if plain(root, true) {
+                    if watch.manual.is_none() && plain(root, true) {
                         watch.signal = ChangeSignal::watch(root).ok();
                     }
                     dirty.insert(root.clone());
@@ -339,6 +372,37 @@ mod tests {
         assert_ne!(two, three);
         link.elevated = true;
         assert_ne!(three, profile("app:123", &link));
+    }
+
+    #[test]
+    fn individual_relocation_does_not_scan_siblings_or_follow_replacements() -> io::Result<()> {
+        let dir = env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+        fs::create_dir(&dir)?;
+        let a = dir.join("例子.exe");
+        let b = dir.join("另一个.exe");
+        fs::write(&a, b"one")?;
+        fs::write(&b, b"two")?;
+        let app = inspect_program(&a)?;
+        let prefs = Preferences {
+            shortcuts: false,
+            manual_apps: BTreeMap::from([(app.target.id, a.clone())]),
+            ..Default::default()
+        };
+        let generation = flowgo_core::Generation::default();
+        let count = || {
+            let mut result = None;
+            monitor(&prefs, &generation.begin(), |b| {
+                result = Some(b.apps.len());
+                false
+            });
+            result
+        };
+        assert_eq!(count(), Some(1));
+        fs::remove_file(&a)?;
+        fs::rename(&b, &a)?;
+        assert_eq!(count(), Some(0));
+        fs::remove_file(a)?;
+        fs::remove_dir(dir)
     }
 
     #[test]

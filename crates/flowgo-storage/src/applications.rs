@@ -14,6 +14,8 @@ use std::{
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 struct Known {
     id: String,
+    #[serde(default)]
+    program_id: Option<String>,
     name: String,
     program: PathBuf,
     sources: Vec<Source>,
@@ -71,6 +73,16 @@ impl AppCache {
             .flat_map(|i| i.sources.iter().map(move |s| (&s.path, &i.id)))
             .collect();
         let mut current = HashSet::new();
+        // A broken link's own file id is not the id of its previously verified target.
+        // Keep the repairable record instead of displaying a second, unverified copy.
+        live.retain(|app| {
+            app.program_id.is_some()
+                || !app.sources.iter().any(|s| {
+                    by_path
+                        .get(&s.path)
+                        .is_some_and(|id| by_id[id].program_id.is_some())
+                })
+        });
         for app in live.iter_mut() {
             let id = &app.target.id;
             current.insert(id.clone());
@@ -99,6 +111,7 @@ impl AppCache {
             let offline = known.sources.iter().any(|s| unavailable.contains(&s.root));
             live.push(Application {
                 target: Target::new(&known.id, &known.name, Glyph::Application, dest, ""),
+                program_id: known.program_id.clone(),
                 program: known.program.clone(),
                 sources: known.sources.clone(),
                 arguments: String::new(),
@@ -118,6 +131,7 @@ impl AppCache {
             .filter(|app| app.health != Health::Unsupported)
             .map(|app| Known {
                 id: app.target.id.clone(),
+                program_id: app.program_id.clone(),
                 name: app.target.title.clone(),
                 program: app.program.clone(),
                 sources: app.sources.clone(),
@@ -135,6 +149,7 @@ mod tests {
     fn example(dir: &Path, id: &str) -> Application {
         let path = dir.join("demo.exe");
         Application {
+            program_id: Some(id.into()),
             target: Target::new(
                 id,
                 "测试",
