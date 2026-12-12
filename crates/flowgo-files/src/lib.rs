@@ -1,2 +1,139 @@
 //! 由桌面实例持有的单写者文件快照；不依赖外部搜索服务。
 #![forbid(unsafe_code)]
+
+use flowgo_platform::windows::ChangeSignal;
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    os::windows::fs::MetadataExt,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub directory: bool,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+}
+
+pub type Snapshot = BTreeMap<PathBuf, Entry>;
+
+/// Ordinary access fallback. Never publish a half-walk as a new generation.
+/// Directory reparse points (including junctions) must not expand the scope.
+pub fn scan(root: &Path) -> io::Result<Snapshot> {
+    const REPARSE: u32 = 0x400;
+    let mut pending = vec![root.to_owned()];
+    let mut result = Snapshot::new();
+    while let Some(parent) = pending.pop() {
+        if fs::symlink_metadata(&parent)?.file_attributes() & REPARSE != 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        for child in fs::read_dir(&parent)? {
+            let child = child?;
+            let meta = child.metadata()?;
+            if meta.file_attributes() & REPARSE != 0 {
+                continue;
+            }
+            let path = child.path();
+            if meta.is_dir() {
+                pending.push(path.clone());
+            }
+            result.insert(
+                path.strip_prefix(root).map_err(io::Error::other)?.into(),
+                Entry {
+                    directory: meta.is_dir(),
+                    size: if meta.is_dir() { 0 } else { meta.len() },
+                    modified: meta.modified().ok(),
+                },
+            );
+        }
+    }
+    Ok(result)
+}
+
+pub struct DirectoryIndex {
+    root: PathBuf,
+    signal: ChangeSignal,
+    snapshot: Snapshot,
+    dirty: bool,
+}
+
+impl DirectoryIndex {
+    /// On restart a notification stream has a gap, so always reconcile.
+    pub fn open(root: &Path) -> io::Result<Self> {
+        let signal = ChangeSignal::watch(root)?;
+        let snapshot = scan(root)?;
+        Ok(Self {
+            root: root.to_owned(),
+            signal,
+            snapshot,
+            dirty: false,
+        })
+    }
+
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.snapshot
+    }
+
+    pub fn refresh(&mut self, timeout: Duration) -> io::Result<bool> {
+        if !self.dirty && !self.signal.changed(timeout)? {
+            return Ok(false);
+        }
+        self.dirty = true;
+        let next = scan(&self.root)?;
+        self.dirty = false;
+        if next == self.snapshot {
+            return Ok(false);
+        }
+        self.snapshot = next;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flowgo_platform::windows::JournalWindow;
+    #[test]
+    fn reject_unrelated_wrapped_or_future_cursor() {
+        let log = JournalWindow {
+            id: 4,
+            first: 50,
+            end: 60,
+        };
+        assert!(log.contains(4, 50) && log.contains(4, 60));
+        assert!(!log.contains(3, 55) && !log.contains(4, 49) && !log.contains(4, 61));
+    }
+
+    #[test]
+    fn directory_rename_and_offline_move_reconcile_without_journal() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("flowgo-t03-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let src = root.join("项目甲/src");
+        let dst = root.join("项目甲/新目录");
+        fs::create_dir_all(&src)?;
+        fs::write(src.join("main.rs"), "fn main() {}")?;
+        let mut index = DirectoryIndex::open(&root)?;
+        fs::rename(&src, &dst)?;
+        assert!(index.refresh(Duration::from_secs(3))?);
+        assert_eq!(index.snapshot().len(), 3);
+        assert!(
+            index
+                .snapshot()
+                .contains_key(Path::new("项目甲/新目录/main.rs"))
+        );
+        assert!(!index.refresh(Duration::ZERO)?);
+        drop(index);
+        fs::rename(dst.join("main.rs"), root.join("main.rs"))?;
+        let mut index = DirectoryIndex::open(&root)?;
+        assert!(index.snapshot().contains_key(Path::new("main.rs")));
+        fs::remove_file(root.join("main.rs"))?;
+        assert!(index.refresh(Duration::from_secs(3))?);
+        assert_eq!(index.snapshot().len(), 2);
+        drop(index);
+        fs::remove_dir(dst)?;
+        fs::remove_dir(root.join("项目甲"))?;
+        fs::remove_dir(root)
+    }
+}
