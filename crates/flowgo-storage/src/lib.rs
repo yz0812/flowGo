@@ -88,11 +88,25 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
 /// Keep the old document intact until the replacement has been flushed.
 /// A crashed writer only leaves an unreferenced temporary file.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    atomic_write_with(path, |f| f.write_all(bytes), || true)
+}
+
+/// Streaming variant. An expired writer cannot replace a live document after fsync.
+pub fn atomic_write_with(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+    current: impl FnOnce() -> bool,
+) -> io::Result<()> {
     let temp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
     let mut file = File::create_new(&temp)?;
-    let written = file.write_all(bytes).and_then(|_| file.sync_all());
+    let written = write(&mut file).and_then(|_| file.sync_all());
     drop(file);
-    let result = written.and_then(|_| fs::rename(&temp, path));
+    let result = written.and_then(|_| {
+        if !current() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        fs::rename(&temp, path)
+    });
     if result.is_err() {
         let _ = fs::remove_file(temp);
     }
@@ -226,6 +240,32 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_and_cancelled_streams_keep_the_last_commit() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&dir)?;
+        let dest = dir.join("sample");
+        atomic_write(&dest, b"old")?;
+        for cancel in [false, true] {
+            let result = atomic_write_with(
+                &dest,
+                |f| {
+                    f.write_all(b"partial")?;
+                    if cancel {
+                        Ok(())
+                    } else {
+                        Err(io::ErrorKind::FileTooLarge.into())
+                    }
+                },
+                || !cancel,
+            );
+            assert!(result.is_err());
+            assert_eq!(fs::read(&dest)?, b"old");
+            assert_eq!(fs::read_dir(&dir)?.count(), 1);
+        }
+        fs::remove_file(dest)?;
+        fs::remove_dir(dir)
+    }
     #[test]
     fn export_and_restore_never_regrant_sources_or_recover_history() -> io::Result<()> {
         let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
