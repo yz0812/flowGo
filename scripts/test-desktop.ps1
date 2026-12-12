@@ -1,6 +1,7 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
+param([switch]$Files)
 $ErrorActionPreference="Stop"
 Add-Type @"
 using System;
@@ -34,8 +35,13 @@ public static class FlowSmoke {
 "@
 [void][FlowSmoke]::SetThreadDpiAwarenessContext(-4)
 $exe=(Resolve-Path 'target/debug/flowgo.exe').Path
-$root=Join-Path (Resolve-Path 'target').Path ('smoke-'+[guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $root | Out-Null
+if($Files){
+    $root=cargo run -q --locked -p flowgo-files --example file_fixture
+    if($LASTEXITCODE -ne 0 -or !$root){throw 'file fixture build failed'}
+}else{
+    $root=Join-Path (Resolve-Path 'target').Path ('smoke-'+[guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $root | Out-Null
+}
 Write-Output $root
 New-Item -ItemType Directory -Path "$root/Desktop" | Out-Null
 New-Item -ItemType Directory -Path "$root/Microsoft/Windows/Start Menu/Programs" | Out-Null
@@ -91,8 +97,45 @@ function Invoke-FlowLaunch([string[]]$cli) {
     $other=Start-Process -FilePath $exe -ArgumentList $cli -PassThru -WindowStyle Hidden -Environment $envTest -RedirectStandardError "$root/secondary.err"
     if(!$other.WaitForExit(5000) -or $other.ExitCode -ne 0){throw "secondary failed $($other.ExitCode)"}
 }
-$app=Start-Process -FilePath $exe -PassThru -WindowStyle Hidden -Environment $envTest -RedirectStandardError "$root/start.err"
+$initial=if($Files){'--files'}else{'--show'}
+$app=Start-Process -FilePath $exe -ArgumentList $initial -PassThru -WindowStyle Hidden -Environment $envTest -RedirectStandardError "$root/start.err"
 try{
+    if($Files){
+        $view=Find-FlowWindow 'flowGo 文件搜索'
+        Save-FlowWindow $view 'off'
+        $cache="$root/flowGo/file-index-v1.cache"
+        if(Test-Path -LiteralPath $cache){throw 'indexed while disabled'}
+        Invoke-FlowButton $view '前往文件索引设置'
+        $settings=Find-FlowWindow 'flowGo 设置'
+        Invoke-FlowButton $settings '启用本机索引'
+        for($i=0;$i -lt 50 -and !(Test-Path -LiteralPath $cache);$i++){Start-Sleep -Milliseconds 120}
+        $index=(Get-Content -Raw -LiteralPath $cache | ConvertFrom-Json -AsHashtable).view.coverage[0]
+        if($index.entries.Count -ne 4 -or !$index.entries.ContainsKey('src\main.rs') -or $index.entries.ContainsKey('target\main.rs')){
+            throw 'index scope mismatch'
+        }
+        Invoke-FlowLaunch @('--query','"f @demo ext:rs"')
+        $launcher=Find-FlowWindow 'flowGo'
+        Save-FlowWindow $launcher 'quick'
+        Invoke-FlowLaunch @('--files','"@demo ext:rs"')
+        $view=Find-FlowWindow 'flowGo 文件搜索'
+        Invoke-FlowButton $view '读取文本预览'
+        Save-FlowWindow $view 'preview'
+        Invoke-FlowButton $view '保存搜索'
+        $config=(Get-Content -Raw -LiteralPath "$root/flowGo/config/settings.json"|ConvertFrom-Json).preferences
+        if($config.saved_searches.Count -ne 1 -or $config.saved_searches[0].input -ne '@demo ext:rs'){throw 'saved query mismatch'}
+        Invoke-FlowButton $settings '暂停索引'
+        Invoke-FlowButton $settings '继续索引'
+        Invoke-FlowButton $settings '撤销授权'
+        Invoke-FlowButton $settings '确认撤销授权'
+        for($i=0;$i -lt 50 -and (Test-Path -LiteralPath $cache);$i++){Start-Sleep -Milliseconds 120}
+        if((Test-Path -LiteralPath $cache) -or !(Test-Path -LiteralPath "$root/Project/src/main.rs")){throw 'revoke failure'}
+        Save-FlowWindow $view 'revoked'
+        Invoke-FlowButton $settings '常规'
+        Invoke-FlowButton $settings '彻底退出 flowGo'
+        if(!$app.WaitForExit(3500) -or $app.ExitCode -ne 0 -or (Test-Path -LiteralPath "$root/flowGo/desktop.endpoint")){throw 'shutdown failure'}
+        Write-Output 'file index scope, query, preview button, saving, pause, resume, revocation and shutdown passed'
+        return
+    }
     $guide=Find-FlowWindow 'flowGo · 首次引导'
     Save-FlowWindow $guide 'guide'
     Invoke-FlowButton $guide '跳过'
