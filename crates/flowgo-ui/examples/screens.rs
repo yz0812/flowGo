@@ -1,6 +1,7 @@
 //! Deterministic UI fixtures, no system enumeration, hotkeys or action dispatch.
 use cpui::{App, Context, Offscreen, Shortcut, Ui};
 use flowgo_core::{Destination as D, Glyph as G, Preferences, Target};
+use flowgo_ui::settings::{Guide, Settings, Status};
 use flowgo_ui::{
     launcher::{Intent, Launcher, Results},
     palette,
@@ -84,6 +85,30 @@ fn save(surface: &Offscreen, name: &str) -> io::Result<()> {
         cpui_render::png::encode(img.width, img.height, &pixels),
     )
 }
+struct PreferencesScreen {
+    guide: Guide,
+    settings: Settings,
+    wizard: bool,
+}
+impl App for PreferencesScreen {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        if self.wizard {
+            self.guide.show(ui, true);
+        } else {
+            self.settings.show(
+                ui,
+                Status {
+                    count: 142,
+                    detail: Default::default(),
+                    log_failed: false,
+                    dropped: 0,
+                    hotkey_ok: true,
+                    programs: &[("notepad".to_owned(), "记事本".to_owned())],
+                },
+            );
+        }
+    }
+}
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all("target/screens")?;
     for (name, query) in [
@@ -120,6 +145,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     scale * 100.
                 ),
             )?;
+        }
+    }
+    for wizard in [true, false] {
+        for i in 0..5 {
+            for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
+                let mut app = PreferencesScreen {
+                    guide: Guide::new(&Preferences::default()),
+                    settings: Settings::default(),
+                    wizard,
+                };
+                app.guide.step = i;
+                app.settings.page = i;
+                let mut ctx = Context::new(palette(dark));
+                let (name, w, h) = if wizard {
+                    ("guide", 720., 494.)
+                } else {
+                    ("settings", 1000., 720.)
+                };
+                let mut surface = Offscreen::new(w, h, scale)?;
+                for _ in 0..4 {
+                    ctx.frame(&mut surface, &mut app);
+                }
+                save(&surface, &format!("{name}-{i}-{}", scale * 100.))?;
+            }
         }
     }
     Ok(())

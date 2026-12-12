@@ -1,0 +1,653 @@
+//! Native settings and first-run wizard. Changes are applied by the desktop coordinator.
+use cpui::{Color, FileDialog, IconName as Icon, Key, Ui};
+use flowgo_core::{Appearance, Discovery, Home, Preferences, Shortcut};
+use std::{path::PathBuf, time::Duration};
+
+mod guide;
+pub use guide::Guide;
+const HOTKEYS: [(Shortcut, &str); 4] = [
+    (Shortcut::AltSpace, "Alt + Space"),
+    (Shortcut::CtrlSpace, "Ctrl + Space"),
+    (Shortcut::CtrlShiftSpace, "Ctrl + Shift + Space"),
+    (Shortcut::AltQ, "Alt + Q"),
+];
+const HOMES: [(Home, &str, &str); 3] = [
+    (Home::Grid, "收藏宫格（推荐）", "六列固定收藏和智能推荐"),
+    (Home::List, "命令列表", "单列展示应用、命令和最近项目"),
+    (Home::Minimal, "极简空框", "只显示搜索框，输入后展开结果"),
+];
+const PAGES: [(&str, &str, &str); 5] = [
+    (
+        "常规",
+        "管理开机启动、唤醒快捷键与窗口行为",
+        "kjqd 开机自启动 启动与唤醒 热键 hotkey shortcut 隐藏 失去焦点 引导 恢复默认",
+    ),
+    (
+        "外观",
+        "设置启动器和设置窗口的主题",
+        "theme 颜色 黑色 深色 浅色 窗口 主题 跟随系统",
+    ),
+    (
+        "首页布局",
+        "选择打开启动器时的首页形态",
+        "home 收藏 宫格 命令 列表 极简",
+    ),
+    (
+        "搜索与启动",
+        "管理应用来源、手动目录、别名与启动参数",
+        "应用 开始菜单 别名 alias 文件 目录 参数 搜索",
+    ),
+    (
+        "隐私与诊断",
+        "控制本地记录、历史和排障日志",
+        "log 日志 隐私 诊断 清空数据 历史 详细",
+    ),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingEvent {
+    Save,
+    Guide,
+    OpenLogs,
+    ClearLogs,
+    Detail,
+    Quit,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Confirm {
+    Reset,
+    History,
+    Logs,
+}
+
+pub struct Status<'a> {
+    pub count: usize,
+    pub detail: Duration,
+    pub log_failed: bool,
+    pub dropped: u64,
+    pub hotkey_ok: bool,
+    pub programs: &'a [(String, String)],
+}
+
+#[derive(Default)]
+pub struct Settings {
+    pub draft: Preferences,
+    pub error: Option<String>,
+    pub filter: String,
+    pub page: usize,
+    pub saved: bool,
+    confirm: Option<Confirm>,
+    alias: String,
+    target: String,
+    pending: Option<PathBuf>,
+}
+fn brand(ui: &mut Ui<'_>, name: &str, size: i32) {
+    let t = ui.theme();
+    ui.row().items_center().gap(8).children(|ui| {
+        ui.column()
+            .size(size, size)
+            .bg(t.accent)
+            .rounded(8)
+            .center()
+            .children(|ui| {
+                ui.icon(Icon::Zap).size(18).text_color(t.accent_foreground);
+            });
+        ui.text(name).text_size(15).font_bold();
+    });
+}
+fn divider(ui: &mut Ui<'_>) {
+    let t = ui.theme();
+    ui.row()
+        .w_fill()
+        .h(1)
+        .bg(if t.is_dark() {
+            t.border
+        } else {
+            Color::hex(0xe3e2e0)
+        })
+        .children(|_| {});
+}
+fn group(ui: &mut Ui<'_>, name: &str, body: impl FnOnce(&mut Ui<'_>)) {
+    let t = ui.theme();
+    ui.column().w_fill().gap(8).children(|ui| {
+        ui.text(name).text_size(13).font_semibold().muted();
+        ui.column()
+            .w_fill()
+            .bg(t.surface)
+            .border(1, t.border)
+            .rounded(14)
+            .p(1)
+            .children(body);
+    });
+}
+fn row(ui: &mut Ui<'_>, label: &str, desc: &str, body: impl FnOnce(&mut Ui<'_>)) {
+    ui.row()
+        .w_fill()
+        .min_h(67)
+        .items_center()
+        .px(16)
+        .py(10)
+        .gap(12)
+        .children(|ui| {
+            ui.column().w_fill().gap(3).children(|ui| {
+                ui.text(label)
+                    .font_semibold()
+                    .text_size(14)
+                    .w_fill()
+                    .truncate()
+                    .tooltip(label);
+                if !desc.is_empty() {
+                    ui.text(desc).text_size(12).muted().w_fill().line_clamp(2);
+                }
+            });
+            body(ui);
+        });
+}
+fn toggle(ui: &mut Ui<'_>, label: &str, desc: &str, on: &mut bool) {
+    row(ui, label, desc, |ui| {
+        ui.switch(on, "").aria_label(label);
+    });
+}
+fn options<T: Copy + PartialEq>(ui: &mut Ui<'_>, value: &mut T, items: &[(T, &str, &str)]) {
+    for (i, &(opt, name, subtitle)) in items.iter().enumerate() {
+        if i != 0 {
+            divider(ui);
+        }
+        row(ui, name, subtitle, |ui| {
+            ui.radio(value, opt, "").aria_label(name);
+        });
+    }
+}
+fn find_page(term: &str) -> Option<usize> {
+    let term = term.trim().to_lowercase();
+    PAGES.iter().position(|(title, sub, keys)| {
+        title.contains(&term) || sub.contains(&term) || keys.contains(&term)
+    })
+}
+impl Settings {
+    pub fn for_prefs(p: &Preferences) -> Self {
+        Self {
+            draft: p.clone(),
+            ..Default::default()
+        }
+    }
+    pub fn show(&mut self, ui: &mut Ui<'_>, status: Status<'_>) -> Option<SettingEvent> {
+        let mut event = None;
+        let t = ui.theme();
+        let before = self.draft.clone();
+        if ui.input().preedit.is_empty() && ui.take_key(Key::Escape) {
+            if self.confirm.take().is_none() {
+                if self.filter.is_empty() {
+                    ui.close_window();
+                } else {
+                    self.filter.clear();
+                }
+            }
+        }
+        ui.row().fill().bg(t.background).children(|ui| {
+            ui.column()
+                .w(239)
+                .h_fill()
+                .px(14)
+                .py(20)
+                .gap(14)
+                .bg(if t.is_dark() {
+                    t.muted
+                } else {
+                    Color::hex(0xf4f3f1)
+                })
+                .children(|ui| {
+                    ui.row().px(6).w_fill().items_center().children(|ui| {
+                        brand(ui, "flowGo 设置", 28);
+                        ui.spacer();
+                        ui.text("M1").text_size(11).mono().muted();
+                    });
+                    if ui
+                        .text_input(&mut self.filter)
+                        .w_fill()
+                        .large()
+                        .placeholder("搜索设置项…")
+                        .icon(Icon::Search)
+                        .clearable()
+                        .changed()
+                    {
+                        self.page = find_page(&self.filter).unwrap_or(PAGES.len());
+                        self.confirm = None;
+                    }
+                    ui.column().w_fill().gap(4).children(|ui| {
+                        for (i, (name, _, _)) in PAGES.iter().enumerate() {
+                            let active = i == self.page;
+                            let (clicked, response) = ui
+                                .row()
+                                .w_fill()
+                                .h(39)
+                                .rounded(10)
+                                .when(active, |c| c.bg(t.secondary).border(1, t.border))
+                                .items_center()
+                                .children_with_response(|ui| ui.button(name).ghost().clicked());
+                            if clicked || response.clicked() {
+                                self.page = i;
+                                self.filter.clear();
+                                self.confirm = None;
+                            }
+                        }
+                    });
+                    ui.spacer();
+                    ui.column()
+                        .w_fill()
+                        .p(10)
+                        .gap(4)
+                        .bg(t.surface)
+                        .rounded(10)
+                        .border(1, t.border)
+                        .children(|ui| {
+                            ui.text("本地索引状态").text_size(12).font_semibold();
+                            ui.text(format!(
+                                "{} 个目标 · {} 个手动目录",
+                                status.count,
+                                self.draft.folders.len()
+                            ))
+                            .text_size(12)
+                            .muted();
+                        });
+                });
+            ui.column().w(1).h_fill().bg(t.border).children(|_| {});
+            ui.column().fill().children(|ui| {
+                let (name, description, _) = PAGES.get(self.page).copied().unwrap_or((
+                    "搜索设置",
+                    "没有找到匹配的设置项",
+                    "",
+                ));
+                ui.row()
+                    .w_fill()
+                    .h(84)
+                    .px(28)
+                    .items_center()
+                    .gap(10)
+                    .children(|ui| {
+                        ui.column().w_fill().gap(4).children(|ui| {
+                            ui.text(name).text_size(20).font_bold();
+                            ui.text(description).text_size(13).muted();
+                        });
+                        if self.saved {
+                            ui.text("已保存").text_color(t.accent).text_size(12);
+                        }
+                        if ui
+                            .button(if self.error.is_some() {
+                                "重试保存"
+                            } else {
+                                "保存更改"
+                            })
+                            .primary()
+                            .clicked()
+                        {
+                            event = Some(SettingEvent::Save);
+                        }
+                    });
+                divider(ui);
+                ui.key(self.page, |ui| {
+                    ui.scroll().fill().children(|ui| {
+                        ui.column().w_fill().px(28).py(20).gap(16).children(|ui| {
+                            if let Some(err) = &self.error {
+                                ui.text(err).text_color(t.danger).w_fill();
+                            }
+                            if let Some(confirm) = self.confirm {
+                                let msg = match confirm {
+                                    Confirm::Reset => "恢复默认设置？保留收藏、别名和历史。",
+                                    Confirm::History => "清空本地使用历史？收藏不会被删除。",
+                                    Confirm::Logs => "仅清空 flowGo 诊断日志？",
+                                };
+                                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                    ui.text(msg).w_fill().text_color(t.danger);
+                                    if ui.button("取消").outline().clicked() {
+                                        self.confirm = None;
+                                    }
+                                    if ui.button("确认").danger().clicked() {
+                                        match confirm {
+                                            Confirm::Reset => {
+                                                self.draft = Preferences {
+                                                    onboarded: true,
+                                                    favorites: self.draft.favorites.clone(),
+                                                    aliases: self.draft.aliases.clone(),
+                                                    arguments: self.draft.arguments.clone(),
+                                                    history: self.draft.history.clone(),
+                                                    ..Default::default()
+                                                };
+                                            }
+                                            Confirm::History => self.draft.history.clear(),
+                                            Confirm::Logs => event = Some(SettingEvent::ClearLogs),
+                                        }
+                                        self.confirm = None;
+                                    }
+                                });
+                            }
+                            match self.page {
+                                0 => {
+                                    group(ui, "启动与唤醒", |ui| {
+                                        toggle(
+                                            ui,
+                                            "Windows 开机自启动",
+                                            "登录后静默驻留后台，随时按下快捷键即可唤醒",
+                                            &mut self.draft.autostart,
+                                        );
+                                        divider(ui);
+                                        row(
+                                            ui,
+                                            "全局唤醒快捷键",
+                                            if status.hotkey_ok {
+                                                "按下快捷键可呼出或收起 flowGo"
+                                            } else {
+                                                "快捷键不可用，请更换或使用托盘"
+                                            },
+                                            |ui| {
+                                                ui.select(&mut self.draft.shortcut, &HOTKEYS)
+                                                    .w(190)
+                                                    .aria_label("全局唤醒快捷键");
+                                            },
+                                        );
+                                        divider(ui);
+                                        toggle(
+                                            ui,
+                                            "失去焦点时自动隐藏",
+                                            "点击桌面其他窗口时自动收起启动器",
+                                            &mut self.draft.hide_on_blur,
+                                        );
+                                    });
+                                    group(ui, "引导与重置", |ui| {
+                                        row(
+                                            ui,
+                                            "重新进入首次引导",
+                                            "重新配置热键与发现范围",
+                                            |ui| {
+                                                if ui.button("打开引导").outline().clicked() {
+                                                    event = Some(SettingEvent::Guide);
+                                                }
+                                            },
+                                        );
+                                        divider(ui);
+                                        row(
+                                            ui,
+                                            "恢复默认设置",
+                                            "重置热键、布局、应用来源与隐私选项",
+                                            |ui| {
+                                                if ui.button("恢复默认").outline().clicked() {
+                                                    self.confirm = Some(Confirm::Reset);
+                                                }
+                                            },
+                                        );
+                                    });
+                                    if ui
+                                        .button("彻底退出 flowGo")
+                                        .ghost()
+                                        .icon(Icon::Power)
+                                        .clicked()
+                                    {
+                                        event = Some(SettingEvent::Quit);
+                                    }
+                                }
+                                1 => group(ui, "主题模式", |ui| {
+                                    options(
+                                        ui,
+                                        &mut self.draft.appearance,
+                                        &[
+                                            (
+                                                Appearance::System,
+                                                "跟随系统",
+                                                "自动匹配 Windows 浅色或深色模式",
+                                            ),
+                                            (Appearance::Light, "浅色", "柔和暖白与深森绿焦点"),
+                                            (
+                                                Appearance::Dark,
+                                                "深色",
+                                                "低眩光深灰底色与明亮的绿色焦点",
+                                            ),
+                                        ],
+                                    )
+                                }),
+                                2 => group(ui, "默认打开时的首页形态", |ui| {
+                                    options(ui, &mut self.draft.home, &HOMES)
+                                }),
+                                3 => self.sources(ui, &status),
+                                4 => {
+                                    group(ui, "历史与隐私", |ui| {
+                                        toggle(
+                                            ui,
+                                            "不记录使用历史",
+                                            "仅显示固定收藏，不新增最近打开记录",
+                                            &mut self.draft.private,
+                                        );
+                                        divider(ui);
+                                        row(
+                                            ui,
+                                            "清空本地历史",
+                                            "仅移除最近启动记录",
+                                            |ui| {
+                                                if ui.button("清空历史").outline().clicked() {
+                                                    self.confirm = Some(Confirm::History);
+                                                }
+                                            },
+                                        );
+                                    });
+                                    group(ui, "诊断日志", |ui| {
+                                        toggle(
+                                            ui,
+                                            "仅错误日志",
+                                            "关闭后不再记录，隐私模式下暂停写入",
+                                            &mut self.draft.errors,
+                                        );
+                                        divider(ui);
+                                        let remaining = status.detail.as_secs();
+                                        let label = if remaining > 0 {
+                                            format!(
+                                                "剩余 {} 分 {} 秒",
+                                                remaining / 60,
+                                                remaining % 60
+                                            )
+                                        } else {
+                                            "临时记录详细信息，15 分钟后自动恢复".to_owned()
+                                        };
+                                        if remaining > 0 {
+                                            ui.request_repaint_after(Duration::from_secs(1));
+                                        }
+                                        row(ui, "临时详细", &label, |ui| {
+                                            if ui
+                                                .button(if remaining > 0 {
+                                                    "停止"
+                                                } else {
+                                                    "开启 15 分钟"
+                                                })
+                                                .disabled(self.draft.private)
+                                                .outline()
+                                                .clicked()
+                                            {
+                                                event = Some(SettingEvent::Detail);
+                                            }
+                                        });
+                                        divider(ui);
+                                        let msg = format!(
+                                            "{} · 已丢弃 {} 条",
+                                            if status.log_failed {
+                                                "写入失败"
+                                            } else {
+                                                "仅保存在本机"
+                                            },
+                                            status.dropped
+                                        );
+                                        row(ui, "本地日志目录", &msg, |ui| {
+                                            if ui.button("打开日志目录").outline().clicked() {
+                                                event = Some(SettingEvent::OpenLogs);
+                                            }
+                                            if ui.button("清空日志").outline().clicked() {
+                                                self.confirm = Some(Confirm::Logs);
+                                            }
+                                        });
+                                    });
+                                }
+                                _ => {
+                                    ui.text("请尝试搜索“热键”、“外观”或“日志”。").muted();
+                                }
+                            }
+                        });
+                    })
+                });
+            });
+        });
+        if self.draft != before {
+            self.saved = false;
+            event = Some(SettingEvent::Save);
+        }
+        event
+    }
+
+    fn sources(&mut self, ui: &mut Ui<'_>, status: &Status<'_>) {
+        group(ui, "应用来源", |ui| {
+            toggle(
+                ui,
+                "Windows 开始菜单与桌面",
+                "后台查找应用和快捷方式，系统工具始终可用",
+                &mut self.draft.shortcuts,
+            );
+        });
+        group(ui, "手动索引目录", |ui| {
+            let mut remove = None;
+            for (i, path) in self.draft.folders.iter().enumerate() {
+                row(ui, &path.to_string_lossy(), "", |ui| {
+                    if ui.button("移除").outline().clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                self.draft.folders.remove(i);
+            }
+            if let Some(path) = ui.file_dialog_result("add").and_then(|v| v.first()) {
+                self.pending = Some(path.clone());
+            }
+            if let Some(path) = self.pending.clone() {
+                row(
+                    ui,
+                    &path.to_string_lossy(),
+                    "将查找目录下四层内的应用和快捷方式",
+                    |ui| {
+                        if ui.button("取消").ghost().clicked() {
+                            self.pending = None;
+                        }
+                        if ui.button("确认添加").primary().clicked() {
+                            if !self.draft.folders.contains(&path) {
+                                self.draft.folders.push(path.clone());
+                            }
+                            self.pending = None;
+                        }
+                    },
+                );
+            } else {
+                row(
+                    ui,
+                    "选择本机目录",
+                    "只收录应用和快捷方式",
+                    |ui| {
+                        if ui.button("添加目录").outline().clicked() {
+                            ui.show_file_dialog("add", FileDialog::open_folder());
+                        }
+                    },
+                );
+            }
+        });
+        group(ui, "别名与启动参数", |ui| {
+            let mut remove = None;
+            for (alias, ids) in &self.draft.aliases {
+                let names: Vec<_> = ids
+                    .iter()
+                    .map(|id| {
+                        status
+                            .programs
+                            .iter()
+                            .find(|x| &x.0 == id)
+                            .map_or("目标不可用", |x| x.1.as_str())
+                    })
+                    .collect();
+                row(
+                    ui,
+                    &format!("{alias}  →  {}", names.join("、")),
+                    "第一项优先",
+                    |ui| {
+                        if ui.button("移除").outline().clicked() {
+                            remove = Some(alias.clone());
+                        }
+                    },
+                );
+            }
+            if let Some(name) = remove {
+                self.draft.aliases.remove(&name);
+            }
+            ui.row()
+                .w_fill()
+                .p(16)
+                .gap(8)
+                .items_center()
+                .children(|ui| {
+                    ui.text_input(&mut self.alias)
+                        .w_fill()
+                        .placeholder("输入别名")
+                        .max_length(32);
+                    ui.select(&mut self.target, status.programs)
+                        .w(200)
+                        .aria_label("目标应用");
+                    let alias = self.alias.trim().to_lowercase();
+                    let invalid = alias.is_empty()
+                        || alias.contains(char::is_whitespace)
+                        || self.target.is_empty()
+                        || [
+                            "app", "d", "f", "set", "s", "es", "clip", "p", "bm", "tab", "w", "wf",
+                        ]
+                        .contains(&alias.as_str())
+                        || alias.starts_with(['@', '>', '?', ':', '=']);
+                    let exists = self.draft.aliases.contains_key(&alias);
+                    if ui
+                        .button(if exists { "追加并优先" } else { "添加" })
+                        .disabled(invalid)
+                        .primary()
+                        .clicked()
+                    {
+                        let list = self.draft.aliases.entry(alias).or_default();
+                        list.retain(|v| v != &self.target);
+                        list.insert(0, self.target.clone());
+                        self.alias.clear();
+                    }
+                });
+            let mut cleared = None;
+            for (id, args) in &self.draft.arguments {
+                let name = status
+                    .programs
+                    .iter()
+                    .find(|x| &x.0 == id)
+                    .map_or("目标不可用", |x| x.1.as_str());
+                row(
+                    ui,
+                    name,
+                    &format!("已保存 {} 个启动参数", args.len()),
+                    |ui| {
+                        if ui.button("移除参数").outline().clicked() {
+                            cleared = Some(id.clone());
+                        }
+                    },
+                );
+            }
+            if let Some(id) = cleared {
+                self.draft.arguments.remove(&id);
+            }
+            ui.row().px(16).pb(12).children(|ui| {
+                ui.text("在搜索结果中按 Ctrl+K，选择「启动参数」可编辑配置。")
+                    .text_size(12)
+                    .muted();
+            });
+        });
+    }
+}
+#[test]
+fn search_keys() {
+    assert_eq!(find_page("kjqd"), Some(0));
+    assert_eq!(find_page("hotkey"), Some(0));
+    assert_eq!(find_page("黑色"), Some(1));
+    assert_eq!(find_page("missing"), None);
+}
