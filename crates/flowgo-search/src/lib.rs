@@ -1,0 +1,361 @@
+//! Local launcher lookup. No I/O or action execution while typing.
+#![forbid(unsafe_code)]
+use flowgo_core::{Destination as D, Glyph, Home, Preferences, Target};
+use pinyin::ToPinyin;
+use std::collections::HashMap;
+
+mod math;
+
+struct Record {
+    target: Target,
+    title: String,
+    full: String,
+    initials: String,
+    keywords: String,
+}
+
+fn romanize(s: &str) -> (String, String) {
+    let mut full = String::new();
+    let mut initials = String::new();
+    for ch in s.chars().filter(|c| !c.is_whitespace()) {
+        if let Some(py) = ch.to_pinyin() {
+            full.push_str(py.plain());
+            initials.push(py.plain().as_bytes()[0] as char);
+        } else {
+            full.push(ch);
+            initials.push(ch);
+        }
+    }
+    (full, initials)
+}
+impl Record {
+    fn new(target: Target) -> Self {
+        let title = target.title.to_lowercase();
+        let (full, initials) = romanize(&title);
+        let keywords = target.keywords.to_lowercase();
+        Self {
+            title,
+            full,
+            initials,
+            keywords,
+            target,
+        }
+    }
+    fn matches(&self, term: &str, py: &str) -> Option<u8> {
+        if self.title == term {
+            return Some(0);
+        }
+        if self.title.starts_with(term) {
+            return Some(1);
+        }
+        if self.keywords.split_whitespace().any(|w| w == term) {
+            return Some(2);
+        }
+        if self.title.contains(term) {
+            return Some(3);
+        }
+        if self.full.contains(py) || self.initials.contains(py) || self.keywords.contains(term) {
+            return Some(4);
+        }
+        if term.len() >= 3 && term.is_ascii() {
+            let mut seq = self.full.chars();
+            if term.chars().all(|wanted| seq.by_ref().any(|c| c == wanted)) {
+                return Some(5);
+            }
+            if term.len() >= 5
+                && self.full.is_ascii()
+                && near(term.as_bytes(), self.full.as_bytes())
+            {
+                return Some(6);
+            }
+        }
+        None
+    }
+}
+fn near(a: &[u8], b: &[u8]) -> bool {
+    if a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let common = a.iter().zip(b).take_while(|(a, b)| a == b).count();
+    match (&a[common..], &b[common..]) {
+        ([], [_]) | ([_], []) => true,
+        ([x, ra @ ..], [y, rb @ ..]) => {
+            ra == rb
+                || ra == &b[common..]
+                || rb == &a[common..]
+                || (ra.first() == Some(y) && rb.first() == Some(x) && ra[1..] == rb[1..])
+        }
+        _ => false,
+    }
+}
+
+#[derive(Default)]
+pub struct Catalog {
+    entries: Vec<Record>,
+    by_id: HashMap<String, usize>,
+}
+#[derive(Default)]
+pub struct Matches {
+    pub items: Vec<Target>,
+    pub tiles: usize,
+    pub warning: Option<String>,
+}
+impl Catalog {
+    pub fn new(targets: impl IntoIterator<Item = Target>) -> Self {
+        let mut catalog = Self::default();
+        for target in targets {
+            if catalog.by_id.contains_key(&target.id) {
+                continue;
+            }
+            catalog
+                .by_id
+                .insert(target.id.clone(), catalog.entries.len());
+            catalog.entries.push(Record::new(target));
+        }
+        catalog
+    }
+    pub fn get(&self, id: &str) -> Option<&Target> {
+        self.by_id.get(id).map(|&i| &self.entries[i].target)
+    }
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+    pub fn query(&self, input: &str, p: &Preferences, now: u64) -> Matches {
+        if input.is_empty() {
+            return self.home(p, now);
+        }
+        let raw = input.trim_start();
+        if let Some(expr) = raw.strip_prefix('=') {
+            return match math::eval(expr) {
+                Some(value) => one(Target::new(
+                    "temporary:calc",
+                    value.to_string(),
+                    Glyph::Calculator,
+                    D::Copy(value.to_string()),
+                    "",
+                )),
+                None => warning("请输入有效的四则运算表达式"),
+            };
+        }
+        if let Some(q) = raw.strip_prefix('?') {
+            return web(q, "https://www.bing.com/search?q=", "搜索网页");
+        }
+        let (before, _) = raw.split_once(" -- ").unwrap_or((raw, ""));
+        let folded = before.to_lowercase();
+        let mut term = folded.as_str();
+        let mut kind = "";
+        if let Some((prefix, rest)) = folded.split_once(' ') {
+            match prefix {
+                "app" | "d" | "f" | "set" => {
+                    kind = prefix;
+                    term = rest;
+                }
+                "gh" if !p.aliases.contains_key("gh") => {
+                    return web(&raw[3..], "https://github.com/search?q=", "搜索 GitHub");
+                }
+                "es" | "clip" | "wf" | "p" | "s" | "w" | "bm" | "tab" => {
+                    return warning("该来源尚未启用");
+                }
+                _ => (),
+            }
+        }
+        if raw.starts_with('@') {
+            return warning("未找到可用的目录别名");
+        }
+        if raw.starts_with(['>', ':']) {
+            return warning("此模式尚未启用");
+        }
+        let term = term.trim();
+        if term.is_empty() && kind.is_empty() {
+            return Matches::default();
+        }
+        let words: Vec<_> = term
+            .split_whitespace()
+            .map(|s| (s, romanize(s).0))
+            .collect();
+        let aliases = p.aliases.get(term);
+        let mut hits = vec![];
+        for record in &self.entries {
+            let t = &record.target;
+            if !match kind {
+                "app" => matches!(t.destination, D::Program(_) | D::Link(_)),
+                "d" => matches!(t.destination, D::Folder(_)),
+                "f" => matches!(t.destination, D::Document(_)),
+                "set" => matches!(t.destination, D::Settings),
+                _ => true,
+            } {
+                continue;
+            }
+            let bound = aliases.and_then(|v| v.iter().position(|id| id == &t.id));
+            let score = if let Some(i) = bound {
+                (0, i, 0)
+            } else {
+                let Some(rank) = words.iter().try_fold(0u8, |rank, (w, py)| {
+                    record.matches(w, py).map(|r| r.max(rank))
+                }) else {
+                    continue;
+                };
+                let fixed = p.favorites.iter().position(|s| s == &t.id);
+                (
+                    if fixed.is_some() { 1 } else { 2 },
+                    rank as usize,
+                    fixed.unwrap_or(usize::MAX),
+                )
+            };
+            hits.push((score, &t.title, &t.id, t));
+        }
+        hits.sort_unstable_by_key(|v| (v.0, v.1, v.2));
+        let mut items: Vec<_> = hits.into_iter().map(|x| x.3.clone()).collect();
+        if items.is_empty() && kind.is_empty() {
+            if term == "gh" {
+                items.push(Target::new(
+                    "temporary:gh",
+                    "GitHub",
+                    Glyph::Globe,
+                    D::Website("https://github.com/".into()),
+                    "",
+                ));
+            }
+            if (term.starts_with("https://") || term.starts_with("http://"))
+                && !raw.contains(char::is_whitespace)
+            {
+                items.push(Target::new(
+                    "temporary:url",
+                    raw,
+                    Glyph::Globe,
+                    D::Website(raw.to_owned()),
+                    "",
+                ));
+            }
+        }
+        Matches {
+            items,
+            ..Default::default()
+        }
+    }
+    fn home(&self, p: &Preferences, now: u64) -> Matches {
+        if p.home == Home::Minimal {
+            return Matches::default();
+        }
+        let mut items: Vec<_> = p
+            .favorites
+            .iter()
+            .filter_map(|id| self.get(id).cloned())
+            .collect();
+        let tiles = if p.home == Home::Grid { items.len() } else { 0 };
+        if !p.private {
+            items.extend(
+                p.history
+                    .iter()
+                    .filter(|h| now.saturating_sub(h.last) < 30 * 86400 && !p.favorite(&h.id))
+                    .filter_map(|h| self.get(&h.id).cloned())
+                    .take(3),
+            );
+        }
+        if p.home == Home::List {
+            for record in &self.entries {
+                if !items.iter().any(|x| x.id == record.target.id) {
+                    items.push(record.target.clone());
+                }
+            }
+        }
+        Matches {
+            items,
+            tiles,
+            warning: None,
+        }
+    }
+}
+fn warning(s: &str) -> Matches {
+    Matches {
+        warning: Some(s.into()),
+        ..Default::default()
+    }
+}
+fn one(t: Target) -> Matches {
+    Matches {
+        items: vec![t],
+        ..Default::default()
+    }
+}
+fn web(q: &str, base: &str, title: &str) -> Matches {
+    use std::fmt::Write;
+    let q = q.trim();
+    if q.is_empty() {
+        return warning("请输入搜索词，按 Enter 后才会打开浏览器");
+    }
+    let mut url = base.to_owned();
+    for b in q.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            url.push(b as char);
+        } else {
+            let _ = write!(url, "%{b:02X}");
+        }
+    }
+    one(Target::new(
+        "temporary:web",
+        format!("{title} · {q}"),
+        Glyph::Globe,
+        D::Website(url),
+        "",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn catalog() -> Catalog {
+        Catalog::new(
+            ["记事本", "记事本 Plus", "微信", "向导"]
+                .map(|s| Target::new(s, s, Glyph::Application, D::Program(s.into()), "")),
+        )
+    }
+    #[test]
+    fn chinese_pinyin_initials_mixed_and_explicit_scopes() {
+        let c = catalog();
+        let mut p = Preferences::default();
+        for q in [
+            "记事本",
+            "jishiben",
+            "jsb",
+            "记shi本",
+            "记 shi",
+            "app jsb",
+            "jishibne",
+        ] {
+            assert_eq!(c.query(q, &p, 0).items[0].id, "记事本", "{q}");
+        }
+        p.aliases
+            .insert("jsb".into(), vec!["向导".into(), "微信".into()]);
+        assert_eq!(c.query("jsb", &p, 0).items[0].id, "向导");
+        for q in ["@missing jsb", "d jsb", "f jsb", "es jsb"] {
+            assert!(c.query(q, &p, 0).items.is_empty());
+        }
+    }
+    #[test]
+    fn home_respects_privacy_and_dedup() {
+        let mut p = Preferences {
+            favorites: vec!["微信".into()],
+            ..Default::default()
+        };
+        let c = catalog();
+        p.record_success("向导", 1);
+        p.record_success("微信", 2);
+        assert_eq!(c.query("", &p, 3).items.len(), 2);
+        p.private = true;
+        assert_eq!(c.query("", &p, 3).items.len(), 1);
+        p.home = Home::Minimal;
+        assert!(c.query("", &p, 3).items.is_empty());
+    }
+    #[test]
+    fn web_template_encodes_the_entire_value() {
+        let r = catalog().query("gh a&b +", &Preferences::default(), 0);
+        assert_eq!(
+            r.items[0].destination,
+            D::Website("https://github.com/search?q=a%26b%20%2B".into())
+        );
+    }
+}

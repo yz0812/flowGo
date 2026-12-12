@@ -17,6 +17,7 @@ uuid = { version = "1", features = ["v4"] }
 flowgo-core = { path = "crates/flowgo-core" }
 flowgo-storage = { path = "crates/flowgo-storage" }
 flowgo-providers = { path = "crates/flowgo-providers" }
+flowgo-search = { path = "crates/flowgo-search" }
 
 [profile.dev]
 debug = 1
