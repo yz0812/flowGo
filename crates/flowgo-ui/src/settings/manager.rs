@@ -9,6 +9,7 @@ use std::{collections::BTreeSet, path::Path};
 mod evidence;
 mod filters;
 mod grouping;
+mod profiles;
 mod review;
 mod usage;
 
@@ -21,6 +22,7 @@ const TABS: [(AppState, &str); 4] = [
 
 #[derive(Default)]
 pub(super) struct Manager {
+    pub(super) profiles: Option<profiles::Profiles>,
     pub(super) evidence: Option<String>,
     pub(super) filters: Option<filters::RulesPage>,
     pub(super) usage: Option<usage::UsagePage>,
@@ -141,22 +143,37 @@ fn edited(
     alias: &str,
     arguments: &str,
 ) -> Result<(), String> {
+    let args = flowgo_actions::arguments(arguments)
+        .map_err(|_| "请检查启动参数的长度和双引号。".to_owned())?;
+    let id = &app.target.id;
+    bind_aliases(p, id, alias)?;
+    if matches!(app.target.destination, Destination::Program(_)) {
+        if args.is_empty() {
+            p.arguments.remove(id);
+        } else {
+            p.arguments.insert(id.clone(), args);
+        }
+    }
+    Ok(())
+}
+
+fn bind_aliases(p: &mut Preferences, id: &str, alias: &str) -> Result<(), String> {
     let values = alias
         .split([',', '，'])
         .map(|a| a.trim().to_lowercase())
         .filter(|a| !a.is_empty())
         .collect::<BTreeSet<_>>();
-    let id = &app.target.id;
     for value in &values {
         if !valid_alias(value) {
             return Err("别名不能含空格、保留前缀或超过 32 个字符。".into());
         }
-        if p.aliases.get(value).is_some_and(|ids| !ids.contains(id)) {
+        if p.aliases
+            .get(value)
+            .is_some_and(|ids| !ids.iter().any(|s| s == id))
+        {
             return Err(format!("别名 {value} 已占用，请换一个别名。"));
         }
     }
-    let args = flowgo_actions::arguments(arguments)
-        .map_err(|_| "请检查启动参数的长度和双引号。".to_owned())?;
     p.aliases.retain(|a, ids| {
         if !values.contains(a) {
             ids.retain(|s| s != id);
@@ -165,15 +182,8 @@ fn edited(
     });
     for value in values {
         let ids = p.aliases.entry(value).or_default();
-        if !ids.contains(id) {
-            ids.push(id.clone());
-        }
-    }
-    if matches!(app.target.destination, Destination::Program(_)) {
-        if args.is_empty() {
-            p.arguments.remove(id);
-        } else {
-            p.arguments.insert(id.clone(), args);
+        if !ids.iter().any(|v| v == id) {
+            ids.push(id.to_owned());
         }
     }
     Ok(())
@@ -197,6 +207,9 @@ impl Manager {
         saved: bool,
     ) -> Option<SettingEvent> {
         let t = ui.theme();
+        if self.profiles.is_some() {
+            return self.profile_page(ui, s, p);
+        }
         if self.filters.is_some() {
             return self.display_page(ui, s, p, saved);
         }
@@ -390,6 +403,9 @@ impl Manager {
                 .text_size(12)
                 .muted();
             });
+            if app.can_configure(p) && ui.button("启动配置").outline().clicked() {
+                self.profiles = Some(profiles::Profiles::new(app, p, None));
+            }
             if self.reviewing
                 && state == AppState::Review
                 && ui

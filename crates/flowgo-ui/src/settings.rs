@@ -105,6 +105,10 @@ pub enum SettingEvent {
     },
     Save,
     SaveFolder,
+    SaveLaunch,
+    TestLaunch,
+    DeleteLaunch,
+    CancelLaunch,
     SaveDisplayRules,
     CancelDisplayRules,
     SaveVersions,
@@ -370,12 +374,15 @@ impl Settings {
                                 return;
                             }
                             if self.page == 5
-                                && (self.manager.filters.is_some()
+                                && (self.manager.profiles.is_some()
+                                    || self.manager.filters.is_some()
                                     || self.manager.usage.is_some()
                                     || self.manager.evidence.is_some()
                                     || self.manager.grouping.is_some())
                             {
-                                ui.text(if self.manager.filters.is_some() {
+                                ui.text(if let Some(page) = &self.manager.profiles {
+                                    page.section()
+                                } else if self.manager.filters.is_some() {
                                     "展示规则"
                                 } else if self.manager.usage.is_some() {
                                     "使用与占用"
@@ -425,7 +432,11 @@ impl Settings {
                     event = self.manager.show(ui, &status, &mut self.draft, self.saved);
                     if matches!(
                         event,
-                        Some(SettingEvent::CancelDisplayRules | SettingEvent::CancelVersions)
+                        Some(
+                            SettingEvent::CancelLaunch
+                                | SettingEvent::CancelDisplayRules
+                                | SettingEvent::CancelVersions
+                        )
                     ) {
                         self.leave_subpage();
                         event = None;
@@ -506,6 +517,10 @@ impl Settings {
                                                     favorites: self.draft.favorites.clone(),
                                                     aliases: self.draft.aliases.clone(),
                                                     arguments: self.draft.arguments.clone(),
+                                                    launch_profiles: self
+                                                        .draft
+                                                        .launch_profiles
+                                                        .clone(),
                                                     hidden_apps: self.draft.hidden_apps.clone(),
                                                     approved_apps: self.draft.approved_apps.clone(),
                                                     display_rules: self.draft.display_rules.clone(),

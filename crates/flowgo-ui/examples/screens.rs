@@ -160,6 +160,61 @@ fn applications() -> Vec<Application> {
     })
     .collect()
 }
+fn profile_fixture(p: &mut Preferences, app: &Application) -> String {
+    use flowgo_core::launch::*;
+    let id = new_id();
+    let profile = LaunchProfile {
+        application: app.target.id.clone(),
+        program_id: app.program_id.clone().unwrap(),
+        name: "项目甲工作区".into(),
+        arguments: vec![
+            "--profile=Project Alpha".into(),
+            "--workdir".into(),
+            r"D:\Work\项目甲 资料".into(),
+            "--reuse-tab".into(),
+        ],
+        working_dir: Some(r"D:\Work\项目甲 资料".into()),
+        environment: ProcessEnvironment {
+            variables: vec![
+                Variable {
+                    name: "APP_THEME".into(),
+                    value: Some("forest-light".into()),
+                },
+                Variable {
+                    name: "PROJECT_PROFILE".into(),
+                    value: Some("alpha-local".into()),
+                },
+                Variable {
+                    name: "LEGACY_LOG_PIPE".into(),
+                    value: None,
+                },
+            ],
+            prepend: vec![
+                r"D:\Tools\项目甲\bin".into(),
+                r"C:\Tools\SynthTerm\plugins".into(),
+            ],
+            append: vec![r"D:\Archive\SDK_tools\cli".into()],
+            ..Default::default()
+        },
+        independent: true,
+    };
+    p.approved_apps.insert(app.target.id.clone());
+    p.aliases.insert("terma".into(), vec![id.clone()]);
+    p.toggle_favorite(&id);
+    let other = new_id();
+    p.aliases.insert("termd".into(), vec![other.clone()]);
+    p.launch_profiles.insert(
+        other,
+        LaunchProfile {
+            name: "离线调试模式".into(),
+            arguments: vec!["--offline".into(), "--debug".into()],
+            independent: false,
+            ..profile.clone()
+        },
+    );
+    p.launch_profiles.insert(id.clone(), profile);
+    id
+}
 fn reports() -> Vec<flowgo_core::applications::SourceReport> {
     use flowgo_core::applications::{SourceKind, SourceReport};
     SourceKind::SWITCHES
@@ -245,7 +300,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for wizard in [true, false] {
-        for i in 0..if wizard { 5 } else { 30 } {
+        for i in 0..if wizard { 5 } else { 34 } {
             for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
                 let mut app = PreferencesScreen {
                     guide: Guide::new(&Preferences::default()),
@@ -274,7 +329,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 app.guide.step = i;
                 app.settings.page = i;
-                if i == 28 || i == 29 {
+                if i >= 30 {
+                    let sample = &mut app.applications[0];
+                    sample.program = r"C:\Program Files\SynthTerm\2.4.1\SynthTerm.exe".into();
+                    let id = profile_fixture(&mut app.settings.draft, sample);
+                    app.settings
+                        .open_launch_profiles(sample, Some(&id), None, i % 2 == 1);
+                } else if i == 28 || i == 29 {
                     app.settings.draft.discovery = flowgo_core::Discovery::Review;
                     app.settings.open_single_app();
                     let mut a = app.applications.remove(0);
@@ -609,6 +670,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut ctx = Context::new(palette(dark));
                 let (name, w, h) = if wizard {
                     ("guide", 720., 494.)
+                } else if i >= 32 {
+                    ("launch", 780., 500.)
+                } else if i >= 30 {
+                    ("launch", 1000., 720.)
                 } else if i == 28 {
                     ("single-app", 1000., 720.)
                 } else if i == 29 {

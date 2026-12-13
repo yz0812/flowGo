@@ -1,13 +1,13 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual)
+param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles)
 if($MeasureMcp){$Mcp=$true}
 if($Mcp -or $Portable){$Files=$true}
 if($Portable -and $Mcp){throw 'Run portable and MCP tests separately'}
 $ErrorActionPreference="Stop"
-if(([int]$Review.IsPresent+[int]$Grouping.IsPresent+[int]$SingleSource.IsPresent+[int]$AutoVersions.IsPresent+[int]$Rules.IsPresent+[int]$Smart.IsPresent+[int]$Manual.IsPresent) -gt 1){throw 'Run app scenarios separately'}
-if($Review -or $Grouping -or $SingleSource -or $AutoVersions -or $Rules -or $Smart -or $Manual){$Apps=$true}
+if(([int]$Review.IsPresent+[int]$Grouping.IsPresent+[int]$SingleSource.IsPresent+[int]$AutoVersions.IsPresent+[int]$Rules.IsPresent+[int]$Smart.IsPresent+[int]$Manual.IsPresent+[int]$LaunchProfiles.IsPresent) -gt 1){throw 'Run app scenarios separately'}
+if($Review -or $Grouping -or $SingleSource -or $AutoVersions -or $Rules -or $Smart -or $Manual -or $LaunchProfiles){$Apps=$true}
 if($Apps -and $Files){throw 'Run the isolated app and file scenarios separately'}
 Add-Type @"
 using System;
@@ -52,7 +52,8 @@ if($Files){
 Write-Output $root
 New-Item -ItemType Directory -Path "$root/Desktop" | Out-Null
 New-Item -ItemType Directory -Path "$root/Microsoft/Windows/Start Menu/Programs" | Out-Null
-rustc --crate-name flowgo_fixture scripts/fixture.rs -o "$root/Desktop/微信.exe"
+$fixture=if($LaunchProfiles){'scripts/profile-fixture.rs'}else{'scripts/fixture.rs'}
+rustc --crate-name flowgo_fixture $fixture -o "$root/Desktop/微信.exe"
 if($LASTEXITCODE -ne 0){throw 'fixture build failed'}
 $envTest=@{LOCALAPPDATA=$root;APPDATA=$root;ProgramData=$root;PUBLIC=$root;USERPROFILE=$root;CPUI_TRACE='1';FLOWGO_FIXTURE=$root}
 if($Portable){
@@ -77,6 +78,14 @@ if($Apps){
     $seed=@{version=1;preferences=@{onboarded=$true;folders=@($custom);source_options=@{
         system=$true;path=$false;program_files=$false;user_programs=$true;pinned=$true
     }}}
+    if($LaunchProfiles){
+        $envTest.FLOWGO_SAMPLE='parent'
+        $envTest.FLOWGO_BASE='inherited'
+        New-Item -ItemType File -Path "$root/profile-test.flag" | Out-Null
+        foreach($dir in @('项目甲 资料','before','after')){
+            New-Item -ItemType Directory -Path (Join-Path $root $dir) | Out-Null
+        }
+    }
     if($Manual){
         $manualTarget=Join-Path $custom 'DemoToolCrashReporter.exe'
         Copy-Item -LiteralPath "$root/Desktop/微信.exe" -Destination $manualTarget
@@ -165,12 +174,12 @@ function Invoke-FlowButton([IntPtr]$window,[string]$label,[int]$skip=0) {
         if ($child.Current.Name -eq $label){
             if($skip -gt 0){$skip--;continue}
             $invoke=$null
-            if(($Review -or $Rules) -and $child.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$invoke)){
+            if(($Review -or $Rules -or $LaunchProfiles) -and $child.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$invoke)){
                 $invoke.Toggle()
                 Start-Sleep -Milliseconds 450
                 return
             }
-            if($SingleSource -and $child.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$invoke)){
+            if(($SingleSource -or $LaunchProfiles) -and $child.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$invoke)){
                 $invoke.Select()
                 Start-Sleep -Milliseconds 450
                 return
@@ -331,6 +340,10 @@ try{
         $launcher=Find-FlowWindow 'flowGo'
         Invoke-FlowLaunch @('--settings')
         $settings=Find-FlowWindow 'flowGo 设置'
+        if($LaunchProfiles){
+            . "$PSScriptRoot/test-launch-profiles.ps1"
+            return
+        }
         if($Manual){
             Invoke-FlowButton $settings '搜索与启动'
             Invoke-FlowButton $settings '管理目录规则'

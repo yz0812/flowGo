@@ -1,0 +1,93 @@
+# Dot-sourced by test-desktop.ps1 only in its isolated profile fixture.
+function Read-FlowPreferences {
+    (Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json -AsHashtable).preferences
+}
+function Read-FlowProbe {
+    $report=Join-Path $root 'launch-report.txt'
+    for($i=0;$i -lt 40;$i++){
+        if(Test-Path -LiteralPath $report){
+            $lines=[IO.File]::ReadAllLines($report)
+            if($lines.Length -ge 7){
+                Remove-Item -LiteralPath $report
+                return $lines
+            }
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    throw 'profile fixture was not started'
+}
+Invoke-FlowButton $settings '应用管理'
+Invoke-FlowButton $settings '启动配置'
+$before=Get-Content -LiteralPath $settingsFile -Raw
+Set-FlowValue $settings '显示名称' '项目甲工作区'
+Set-FlowValue $settings '触发别名' 'terma'
+Set-FlowValue $settings '启动参数' '--profile="Project Alpha" "项目甲 资料" "" --reuse-tab'
+Set-FlowValue $settings '工作目录' (Join-Path $root '项目甲 资料')
+Invoke-FlowButton $settings '加入收藏'
+Save-FlowWindow $settings 'profile-editor'
+Invoke-FlowButton $settings '进程环境'
+Invoke-FlowButton $settings '添加变量'
+Set-FlowValue $settings '变量名 1' 'FLOWGO_SAMPLE'
+Set-FlowValue $settings '变量值 1' 'child-only'
+Set-FlowValue $settings 'PATH 前置目录' (Join-Path $root 'before')
+Set-FlowValue $settings 'PATH 后置目录' (Join-Path $root 'after')
+Save-FlowWindow $settings 'profile-environment'
+Invoke-FlowButton $settings '测试启动'
+$probe=Read-FlowProbe
+if(($probe[0..4] -join ',') -cne 'child-only,inherited,true,true,true' -or $probe[6] -ne '4' -or $probe[7] -cne '--profile=Project Alpha|项目甲 资料||--reuse-tab'){throw "draft test failed $probe"}
+if((Get-Content -LiteralPath $settingsFile -Raw) -ne $before){throw 'draft changed settings before explicit save'}
+Invoke-FlowButton $settings '继承父进程环境'
+Invoke-FlowButton $settings '测试启动'
+$probe=Read-FlowProbe
+if(($probe[0..5] -join ',') -cne 'child-only,,true,true,true,2'){throw "inheritance switch failed $probe"}
+Invoke-FlowButton $settings '继承父进程环境'
+Invoke-FlowButton $settings '基本与参数'
+Invoke-FlowButton $settings '保存'
+$p=Read-FlowPreferences
+$id=$p.aliases.terma[0]
+if(!$id -or !$p.launch_profiles.ContainsKey($id) -or $p.favorites -notcontains $id -or $p.history.Count){throw 'saved profile mismatch'}
+Invoke-FlowButton $settings '复制'
+Set-FlowValue $settings '显示名称' '离线调试模式'
+Set-FlowValue $settings '触发别名' 'termd'
+Set-FlowValue $settings '启动参数' '--debug'
+Invoke-FlowButton $settings '在启动列表单独显示'
+Invoke-FlowButton $settings '保存'
+$p=Read-FlowPreferences
+$copy=$p.aliases.termd[0]
+if($p.launch_profiles.Count -ne 2 -or $copy -eq $id -or $p.favorites -contains $copy -or $p.launch_profiles[$copy].independent){throw 'profile copy bindings leaked'}
+Save-FlowWindow $settings 'profile-list'
+Invoke-FlowLaunch @('--query','termd')
+$launcher=Find-FlowWindow 'flowGo'
+Invoke-FlowEnter $launcher
+$probe=Read-FlowProbe
+if($probe[0] -cne 'child-only' -or $probe[7] -cne '--debug'){throw "alias launched wrong profile $probe"}
+if((Read-FlowPreferences).history[0].id -ne $copy){throw 'profile history was not independent'}
+Invoke-FlowLaunch @('--query','"terma -- --temporary"')
+$launcher=Find-FlowWindow 'flowGo'
+Invoke-FlowEnter $launcher
+$probe=Read-FlowProbe
+if($probe[7] -cne '--temporary' -or (Read-FlowPreferences).launch_profiles[$id].arguments.Count -ne 4){throw "temporary arguments persisted or were dropped $probe"}
+Invoke-FlowLaunch @('--settings')
+$settings=Find-FlowWindow 'flowGo 设置'
+Invoke-FlowButton $settings '删除' 1
+Invoke-FlowButton $settings '取消删除'
+if((Read-FlowPreferences).launch_profiles.Count -ne 2){throw 'cancel mutated live profiles'}
+Invoke-FlowButton $settings '删除' 1
+Invoke-FlowButton $settings '确认删除'
+$p=Read-FlowPreferences
+if($p.launch_profiles.Count -ne 1 -or $p.aliases.ContainsKey('termd') -or $p.history.id -contains $copy){throw 'profile deletion left stale bindings'}
+Invoke-FlowButton $settings '删除'
+Invoke-FlowButton $settings '确认删除'
+$p=Read-FlowPreferences
+if($p.launch_profiles.Count -or $p.favorites -contains $id -or $p.aliases.ContainsKey('terma') -or $p.history.id -contains $id){throw 'original bindings remain'}
+Invoke-FlowLaunch @('--query','微信')
+$launcher=Find-FlowWindow 'flowGo'
+Invoke-FlowEnter $launcher
+$probe=Read-FlowProbe
+if($probe[0] -cne 'parent' -or $probe[1] -cne 'inherited' -or $probe[2] -ne 'false' -or $probe[6] -ne '0'){throw "parent environment changed $probe"}
+Invoke-FlowLaunch @('--settings')
+$settings=Find-FlowWindow 'flowGo 设置'
+Invoke-FlowButton $settings '常规'
+Invoke-FlowButton $settings '彻底退出 flowGo'
+if(!$app.WaitForExit(3500) -or $app.ExitCode -ne 0){throw 'shutdown failure'}
+Write-Output 'profile tests passed'

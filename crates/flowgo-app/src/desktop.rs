@@ -1236,6 +1236,7 @@ impl Desktop {
             }
             Some(
                 SettingEvent::CancelRepair
+                | SettingEvent::CancelLaunch
                 | SettingEvent::CancelVersions
                 | SettingEvent::CancelDisplayRules,
             ) => (),
@@ -1288,6 +1289,38 @@ impl Desktop {
                     self.settings.error = Some("应用已改变，请刷新后重新核对。".into());
                     self.rescan();
                 }
+            }
+            Some(SettingEvent::TestLaunch) => {
+                let result = self
+                    .settings
+                    .launch_draft()
+                    .and_then(|v| self.profile_action(&v, Action::Open))
+                    .map(|_| None);
+                self.settings.finish_launch(result, &self.applications);
+            }
+            Some(SettingEvent::SaveLaunch) => {
+                let result = self
+                    .settings
+                    .launch_candidate(&self.prefs)
+                    .and_then(|(next, id)| {
+                        let v = &next.launch_profiles[&id];
+                        let owner = self.profile_app(v)?;
+                        flowgo_actions::verify_profile(owner, &self.prefs, v)
+                            .map_err(|(hint, _)| hint)?;
+                        self.commit(next)?;
+                        Ok(Some(id))
+                    });
+                self.settings.finish_launch(result, &self.applications);
+            }
+            Some(SettingEvent::DeleteLaunch) => {
+                let result = self
+                    .settings
+                    .delete_candidate(&self.prefs)
+                    .and_then(|(next, id)| {
+                        self.commit(next)?;
+                        Ok(Some(id))
+                    });
+                self.settings.finish_launch(result, &self.applications);
             }
             Some(SettingEvent::SaveDisplayRules) => {
                 let result = self
