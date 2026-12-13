@@ -2,7 +2,7 @@
 use super::{MAX_BYTES, atomic_write, invalid, read};
 use flowgo_core::{
     Destination, Glyph, Target,
-    applications::{Application, Health, Source},
+    applications::{Application, Health, Scope, Source},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -51,18 +51,13 @@ impl AppCache {
     pub fn reconcile(
         &mut self,
         live: &mut Vec<Application>,
-        roots: &[(PathBuf, usize)],
+        roots: &[Scope],
         unavailable: &HashSet<PathBuf>,
     ) {
         for known in &mut self.items {
-            known.sources.retain(|s| {
-                roots.iter().any(|(root, depth)| {
-                    root == &s.root
-                        && s.path
-                            .strip_prefix(root)
-                            .is_ok_and(|rest| rest.components().count() <= depth + 1)
-                })
-            });
+            known
+                .sources
+                .retain(|s| roots.iter().any(|scope| scope.retains(s)));
         }
         self.items
             .retain(|i| !i.sources.is_empty() && i.id.starts_with("app:"));
@@ -110,6 +105,7 @@ impl AppCache {
             };
             let offline = known.sources.iter().any(|s| unavailable.contains(&s.root));
             live.push(Application {
+                metadata: Default::default(),
                 target: Target::new(&known.id, &known.name, Glyph::Application, dest, ""),
                 program_id: known.program_id.clone(),
                 program: known.program.clone(),
@@ -149,6 +145,7 @@ mod tests {
     fn example(dir: &Path, id: &str) -> Application {
         let path = dir.join("demo.exe");
         Application {
+            metadata: Default::default(),
             program_id: Some(id.into()),
             target: Target::new(
                 id,
@@ -176,7 +173,11 @@ mod tests {
     fn restart_replacement_offline_and_scope_revocation() -> io::Result<()> {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir(&dir)?;
-        let roots = [(dir.clone(), 1)];
+        let roots = [Scope {
+            root: dir.clone(),
+            kind: flowgo_core::applications::SourceKind::Folder,
+            rule: Default::default(),
+        }];
         let mut cache = AppCache::load(&dir)?;
         cache.reconcile(&mut vec![example(&dir, "app:old")], &roots, &HashSet::new());
         cache.save(&dir)?;
@@ -191,6 +192,12 @@ mod tests {
         cache.reconcile(&mut offline, &roots, &HashSet::from([dir.clone()]));
         assert_eq!(offline.len(), 2);
         assert!(offline.iter().all(|i| i.health == Health::Unavailable));
+        let mut filtered = roots.clone();
+        filtered[0].rule.exclude = "demo.*".into();
+        let mut to_filter = AppCache::load(&dir)?;
+        let mut blocked = Vec::new();
+        to_filter.reconcile(&mut blocked, &filtered, &HashSet::new());
+        assert!(blocked.is_empty() && to_filter.items.is_empty());
         let mut revoked = vec![];
         cache.reconcile(&mut revoked, &[], &HashSet::new());
         cache.save(&dir)?;

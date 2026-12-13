@@ -102,6 +102,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Preferences {
                     onboarded: true,
                     shortcuts: false,
+                    source_options: Default::default(),
                     private: true,
                     errors: false,
                     ..Default::default()

@@ -7,7 +7,7 @@ const STEPS: [(&str, &str); 5] = [
     ("选择首页展示模式", "随时可在设置中心切换，默认推荐收藏宫格"),
     (
         "应用发现与目录范围",
-        "未开启索引时只使用基础来源和指定目录，不申请提权",
+        "查找开始菜单、桌面、安装目录、PATH 和任务栏，不开启文件索引",
     ),
     (
         "本地数据与启动偏好",
@@ -189,6 +189,9 @@ impl Guide {
                                         ui.file_dialog_result("folder").and_then(|s| s.first())
                                         && !self.draft.folders.contains(path)
                                     {
+                                        self.draft
+                                            .folder_rules
+                                            .insert(path.clone(), Default::default());
                                         self.draft.folders.push(path.clone());
                                     }
                                     ui.row().w_fill().items_center().gap(8).children(|ui| {
@@ -201,8 +204,9 @@ impl Guide {
                                         ui.text(path).text_size(13).w_fill().truncate();
                                         if !self.draft.folders.is_empty()
                                             && ui.button("移除").ghost().clicked()
+                                            && let Some(path) = self.draft.folders.pop()
                                         {
-                                            self.draft.folders.pop();
+                                            self.draft.folder_rules.remove(&path);
                                         }
                                         if ui.button("选择目录").outline().clicked() {
                                             ui.show_file_dialog(
@@ -302,6 +306,7 @@ impl Guide {
                             } else {
                                 save = Some(Preferences {
                                     onboarded: true,
+                                    source_options: Default::default(),
                                     ..Default::default()
                                 });
                             }

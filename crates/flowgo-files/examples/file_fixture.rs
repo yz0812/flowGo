@@ -25,6 +25,7 @@ fn main() -> io::Result<()> {
     let mut p = Preferences {
         onboarded: true,
         shortcuts: false,
+        source_options: Default::default(),
         ..Default::default()
     };
     let approved = authorize(&project, "demo", &p.files, &app)?;

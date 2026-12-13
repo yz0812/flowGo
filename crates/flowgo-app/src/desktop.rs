@@ -3,7 +3,7 @@ mod files;
 use files::{FileOps, file_window};
 use flowgo_actions::{Action, Outcome, arguments, perform};
 use flowgo_app::logging::Log;
-use flowgo_core::applications::{AppState, Application};
+use flowgo_core::applications::{AppState, Application, SourceReport};
 use flowgo_core::{
     Appearance, Generation, Preferences, Shortcut, Target, Ticket, diagnostics::*, now,
 };
@@ -72,6 +72,7 @@ pub struct Desktop {
     scan: Generation,
     scanning: bool,
     applications: Vec<Application>,
+    reports: Vec<SourceReport>,
     app_cache: AppCache,
     index: Option<Controller>,
     file_ops: FileOps,
@@ -175,6 +176,7 @@ impl Desktop {
             scan: Generation::default(),
             scanning: false,
             applications: vec![],
+            reports: vec![],
             app_cache,
             index: None,
             file_ops: Default::default(),
@@ -235,11 +237,8 @@ impl Desktop {
         } else {
             self.source_warning = None;
         }
-        self.app_cache.reconcile(
-            &mut batch.apps,
-            &flowgo_providers::roots(&self.prefs),
-            &batch.unavailable,
-        );
+        self.app_cache
+            .reconcile(&mut batch.apps, &batch.scopes, &batch.unavailable);
         if !self.read_only
             && let Err(e) = self.app_cache.save(&self.root)
         {
@@ -251,6 +250,18 @@ impl Desktop {
                 "无法保存本机应用缓存",
             ));
         }
+        self.reports = batch.reports;
+        if self.prefs.source_options.system {
+            self.reports.push(SourceReport {
+                kind: flowgo_core::applications::SourceKind::System,
+                entries: builtin()
+                    .iter()
+                    .filter(|t| matches!(t.destination, flowgo_core::Destination::Program(_)))
+                    .count(),
+                refreshed: now(),
+                ..Default::default()
+            });
+        }
         self.applications = batch.apps;
         self.rebuild();
     }
@@ -260,7 +271,14 @@ impl Desktop {
             .iter()
             .filter(|a| a.state(&self.prefs) == AppState::Included)
             .map(|a| a.target.clone());
-        let all: Vec<_> = builtin().into_iter().chain(apps).collect();
+        let all: Vec<_> = builtin()
+            .into_iter()
+            .filter(|t| {
+                self.prefs.source_options.system
+                    || !matches!(t.destination, flowgo_core::Destination::Program(_))
+            })
+            .chain(apps)
+            .collect();
         self.programs = all
             .iter()
             .map(|t| (t.id.clone(), t.title.clone()))
@@ -296,6 +314,12 @@ impl Desktop {
         self.scanning = true;
         let p = Preferences {
             folders: self.prefs.folders.clone(),
+            folder_rules: self.prefs.folder_rules.clone(),
+            source_options: if self.prefs.onboarded {
+                self.prefs.source_options.clone()
+            } else {
+                Default::default()
+            },
             manual_apps: self.prefs.manual_apps.clone(),
             shortcuts: self.prefs.shortcuts,
             ..Default::default()
@@ -523,10 +547,7 @@ impl Desktop {
             .iter()
             .filter(|path| !self.prefs.folders.contains(path))
         {
-            if folder.to_string_lossy().starts_with(r"\\")
-                || !folder.is_absolute()
-                || std::fs::read_dir(folder).is_err()
-            {
+            if windows::directory_identity(folder).is_err() || std::fs::read_dir(folder).is_err() {
                 return Err("目录不可读，请选择可访问的本机文件夹。".into());
             }
         }
@@ -558,6 +579,9 @@ impl Desktop {
             self.key = Some(h);
         }
         let sources = self.prefs.folders != next.folders
+            || self.prefs.folder_rules != next.folder_rules
+            || self.prefs.source_options != next.source_options
+            || self.prefs.onboarded != next.onboarded
             || self.prefs.shortcuts != next.shortcuts
             || self.prefs.manual_apps != next.manual_apps;
         let rules = self.prefs.discovery != next.discovery
@@ -576,6 +600,7 @@ impl Desktop {
         }
         if sources {
             self.applications.clear();
+            self.reports.clear();
             self.rebuild();
             self.rescan();
         } else if rules {
@@ -1138,6 +1163,7 @@ mod tests {
         entry.health = flowgo_core::applications::Health::Missing;
         let mut prefs = Preferences {
             shortcuts: false,
+            source_options: Default::default(),
             ..Default::default()
         };
         prefs.aliases.insert("fix".into(), vec![id.clone()]);

@@ -1,5 +1,6 @@
 //! Application discovery is metadata-only; no candidate is executed while indexing.
 #![forbid(unsafe_code)]
+use flowgo_core::applications::{FolderRule, Scope, SourceKind as K};
 use flowgo_core::{Destination as D, Glyph as G, Preferences, Target, Ticket};
 use flowgo_platform::windows::file_identity;
 use std::{
@@ -96,27 +97,105 @@ pub fn builtin() -> Vec<Target> {
     targets
 }
 
-pub fn roots(p: &Preferences) -> Vec<(PathBuf, usize)> {
-    let mut roots = vec![];
-    if p.shortcuts {
-        for (key, folder, depth) in [
-            ("APPDATA", r"Microsoft\Windows\Start Menu\Programs", 8),
-            ("ProgramData", r"Microsoft\Windows\Start Menu\Programs", 8),
-            ("PUBLIC", "Desktop", 0),
-            ("USERPROFILE", "Desktop", 0),
-        ] {
-            if let Some(d) = known(key).map(|x| x.join(folder)) {
-                roots.push((d, depth));
+/// Compute the exact scopes once, off the UI thread. PATH grants only its top level.
+pub fn roots(p: &Preferences) -> Vec<Scope> {
+    let mut scopes = vec![];
+    let mut seen = std::collections::BTreeSet::new();
+    let mut add = |kind, root: PathBuf, rule: FolderRule| {
+        if rule.enabled && rule.valid() && seen.insert((kind, root.clone())) {
+            scopes.push(Scope { root, kind, rule });
+        }
+    };
+    let options = &p.source_options;
+    for (on, kind, key, sub, depth) in [
+        (
+            p.shortcuts,
+            K::Shortcuts,
+            "APPDATA",
+            r"Microsoft\Windows\Start Menu\Programs",
+            8,
+        ),
+        (
+            p.shortcuts,
+            K::Shortcuts,
+            "ProgramData",
+            r"Microsoft\Windows\Start Menu\Programs",
+            8,
+        ),
+        (p.shortcuts, K::Shortcuts, "PUBLIC", "Desktop", 0),
+        (p.shortcuts, K::Shortcuts, "USERPROFILE", "Desktop", 0),
+        (
+            options.pinned,
+            K::Pinned,
+            "APPDATA",
+            r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar",
+            0,
+        ),
+        (
+            options.user_programs,
+            K::UserPrograms,
+            "LOCALAPPDATA",
+            "Programs",
+            3,
+        ),
+        (
+            options.program_files,
+            K::ProgramFiles,
+            "ProgramFiles",
+            "",
+            3,
+        ),
+        (
+            options.program_files,
+            K::ProgramFiles,
+            "ProgramFiles(x86)",
+            "",
+            3,
+        ),
+    ] {
+        if on && let Some(mut root) = known(key) {
+            if !sub.is_empty() {
+                root.push(sub);
+            }
+            if root.parent().is_some() {
+                add(
+                    kind,
+                    root,
+                    FolderRule {
+                        depth,
+                        exe: kind != K::Pinned,
+                        lnk: matches!(kind, K::Shortcuts | K::Pinned),
+                        ..Default::default()
+                    },
+                );
             }
         }
     }
-    for path in &p.folders {
-        roots.push((path.clone(), 4));
+    if options.path
+        && let Some(path) = env::var_os("PATH")
+    {
+        for dir in env::split_paths(&path)
+            .filter(|dir| dir.parent().is_some() && flowgo_platform::windows::fixed_path(dir))
+            .take(128)
+        {
+            add(
+                K::Path,
+                dir,
+                FolderRule {
+                    depth: 0,
+                    lnk: false,
+                    ..Default::default()
+                },
+            );
+        }
+    }
+    for root in &p.folders {
+        add(K::Folder, root.clone(), p.folder_rule(root));
     }
     for path in p.manual_apps.values() {
-        roots.push((path.clone(), 0));
+        add(K::Manual, path.clone(), FolderRule::default());
     }
-    roots
+    scopes
 }
 
 mod discovery;
@@ -144,6 +223,7 @@ mod tests {
         let prefs = Preferences {
             folders: vec![dir.clone(), dir.clone()],
             shortcuts: false,
+            source_options: Default::default(),
             ..Default::default()
         };
         let generation = Generation::default();

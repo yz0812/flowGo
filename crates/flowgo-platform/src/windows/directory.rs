@@ -27,6 +27,10 @@ pub struct ChangeSignal(HANDLE);
 
 impl ChangeSignal {
     pub fn watch(root: &Path) -> io::Result<Self> {
+        Self::watch_tree(root, true)
+    }
+
+    pub fn watch_tree(root: &Path, recursive: bool) -> io::Result<Self> {
         let mut path: Vec<_> = root.as_os_str().encode_wide().collect();
         if path.contains(&0) || !root.is_absolute() {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -38,7 +42,8 @@ impl ChangeSignal {
             | FILE_NOTIFY_CHANGE_SECURITY
             | FILE_NOTIFY_CHANGE_ATTRIBUTES;
         // SAFETY: nul-terminated buffer lives through this call; we exclusively own the result.
-        let handle = unsafe { FindFirstChangeNotificationW(path.as_ptr(), 1, flags) };
+        let handle =
+            unsafe { FindFirstChangeNotificationW(path.as_ptr(), recursive.into(), flags) };
         if handle == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error());
         }

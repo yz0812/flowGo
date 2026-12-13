@@ -29,8 +29,27 @@ pub enum AppState {
     Hidden,
 }
 
+#[derive(Default, Clone, Debug, Eq, PartialEq)]
+pub struct AppMetadata {
+    pub product: String,
+    pub company: String,
+    pub version: String,
+    pub reason: &'static str,
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct SourceReport {
+    pub kind: SourceKind,
+    pub root: PathBuf,
+    pub entries: usize,
+    pub errors: usize,
+    pub refreshed: u64,
+    pub limited: bool,
+}
+
 #[derive(Clone)]
 pub struct Application {
+    pub metadata: AppMetadata,
     pub target: Target,
     pub program_id: Option<String>,
     pub program: PathBuf,
@@ -57,7 +76,15 @@ impl Application {
             && (self.changed
                 || self.elevated
                 || p.discovery == Discovery::Review
-                || (p.discovery == Discovery::Smart && !self.recommended))
+                || (!self.recommended
+                    && (p.discovery == Discovery::Smart
+                        || self.sources.iter().any(|s| match s.kind {
+                            SourceKind::ProgramFiles | SourceKind::UserPrograms => true,
+                            SourceKind::Folder if p.discovery == Discovery::Custom => {
+                                p.folder_rule(&s.root).smart
+                            }
+                            _ => false,
+                        }))))
         {
             AppState::Review
         } else {
@@ -134,6 +161,7 @@ mod tests {
     fn example() -> Application {
         let program = PathBuf::from(r"C:\Apps\test.exe");
         Application {
+            metadata: Default::default(),
             target: Target::new(
                 "app:new",
                 "例子",

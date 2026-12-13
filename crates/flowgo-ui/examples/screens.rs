@@ -125,6 +125,12 @@ fn applications() -> Vec<Application> {
             D::Program(path.clone())
         };
         Application {
+            metadata: flowgo_core::applications::AppMetadata {
+                product: "SynthTerm Desktop".into(),
+                company: String::new(),
+                version: "2.4.1.4102".into(),
+                reason: "开始菜单快捷方式指向此程序",
+            },
             program_id: Some(format!("app:{i}")),
             target: Target::new(format!("app:{i}"), *title, G::Application, dest, ""),
             program,

@@ -1,6 +1,8 @@
 use super::*;
-use flowgo_core::applications::{Application, Health, Source};
-use flowgo_platform::windows::{ChangeSignal, LinkInfo, read_link};
+use flowgo_core::applications::{AppMetadata, Application, Health, Source, SourceReport};
+use flowgo_platform::windows::{
+    ChangeSignal, LinkInfo, directory_identity, fixed_path, read_link, version_info,
+};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -9,6 +11,8 @@ use std::{
 
 #[derive(Default)]
 pub struct Batch {
+    pub scopes: Vec<Scope>,
+    pub reports: Vec<SourceReport>,
     pub apps: Vec<Application>,
     pub failed: usize,
     pub unavailable: HashSet<PathBuf>,
@@ -30,11 +34,7 @@ fn ignored(name: &str) -> bool {
 }
 
 fn local(path: &Path) -> bool {
-    path.is_absolute()
-        && !path.to_string_lossy().starts_with(r"\\")
-        && !path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
+    fixed_path(path)
 }
 
 fn plain(path: &Path, dir: bool) -> bool {
@@ -62,11 +62,12 @@ fn profile(id: &str, link: &LinkInfo) -> String {
     format!("app:{:x}", hash.finalize())
 }
 
-fn candidate(root: &Path, path: &Path, trusted: bool) -> Option<Application> {
+fn candidate(path: &Path, manual: bool, metadata: bool) -> Option<Application> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     let title = path.file_stem()?.to_str()?;
     let name = title.to_lowercase();
-    if !matches!(ext.as_str(), "exe" | "lnk") || ignored(&name) || !plain(path, false) {
+    if !matches!(ext.as_str(), "exe" | "lnk") || (!manual && ignored(&name)) || !plain(path, false)
+    {
         return None;
     }
     let mut id = file_identity(path).ok()?;
@@ -91,7 +92,11 @@ fn candidate(root: &Path, path: &Path, trusted: bool) -> Option<Application> {
             if ignored(&target.file_stem()?.to_str()?.to_lowercase()) {
                 return None;
             }
-            if plain(target, false) {
+            if plain(target, false)
+                && target
+                    .parent()
+                    .is_some_and(|d| directory_identity(d).is_ok())
+            {
                 let identity = file_identity(target).ok()?;
                 id = profile(&identity, &link);
                 program_id = Some(identity);
@@ -118,24 +123,31 @@ fn candidate(root: &Path, path: &Path, trusted: bool) -> Option<Application> {
         "chrome" | "google chrome" => "谷歌浏览器 chrome",
         _ => "",
     };
-    let recommended = trusted
-        || path
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|p| p.to_string_lossy().to_lowercase() == name);
+    let info = if metadata && health == Health::Available {
+        version_info(&program)
+    } else {
+        Default::default()
+    };
+    let keywords = format!("{keywords} {} {}", info.product, info.company);
     Some(Application {
+        metadata: AppMetadata {
+            product: info.product,
+            company: info.company,
+            version: info.version,
+            reason: "已手动指定并核对文件身份",
+        },
         target: Target::new(id, title, G::Application, dest, keywords),
         program_id,
         program,
         arguments,
         working_dir,
         elevated,
-        recommended,
+        recommended: manual,
         health,
         changed: false,
         sources: vec![Source {
-            kind: Default::default(),
-            root: root.into(),
+            kind: if manual { K::Manual } else { K::Legacy },
+            root: path.into(),
             path: path.into(),
         }],
     })
@@ -149,18 +161,22 @@ pub fn inspect_program(path: &Path) -> io::Result<Application> {
     {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    candidate(path, path, true).ok_or(io::ErrorKind::InvalidData.into())
+    directory_identity(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    candidate(path, true, true).ok_or(io::ErrorKind::InvalidData.into())
 }
 
 pub fn verify(target: &Target) -> io::Result<()> {
     let Some(path) = target.destination.path() else {
         return Ok(());
     };
+    if target.id.starts_with("app:") {
+        directory_identity(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    }
     if !path.is_absolute() || !path.exists() {
         return Err(io::ErrorKind::NotFound.into());
     }
     if target.id.starts_with("app:")
-        && !candidate(path.parent().unwrap_or(path), path, false).is_some_and(|c| {
+        && !candidate(path, true, false).is_some_and(|c| {
             c.health == Health::Available
                 && c.target.id == target.id
                 && c.target.destination == target.destination
@@ -171,67 +187,239 @@ pub fn verify(target: &Target) -> io::Result<()> {
     Ok(())
 }
 
+fn normalized(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn classify(app: &mut Application, scope: &Scope) {
+    let src = &mut app.sources[0];
+    src.root = scope.root.clone();
+    src.kind = scope.kind;
+    let stem = app
+        .program
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    let weak = [
+        "helper",
+        "updater",
+        "unins",
+        "crash",
+        "reporter",
+        "installer",
+        "setup",
+        "uninstall",
+    ]
+    .iter()
+    .any(|token| stem.contains(token))
+        || app
+            .program
+            .strip_prefix(&scope.root)
+            .unwrap_or(&app.program)
+            .components()
+            .any(|c| {
+                matches!(
+                    c.as_os_str().to_string_lossy().to_lowercase().as_str(),
+                    "build" | "cache" | "obj" | "temp" | "debug" | "release"
+                )
+            });
+    let name = normalized(&stem);
+    let folder = app
+        .program
+        .parent()
+        .and_then(Path::file_name)
+        .map(|s| normalized(&s.to_string_lossy()));
+    let product = normalized(&app.metadata.product);
+    let (recommended, reason) = if scope.kind == K::Manual {
+        (true, "已手动指定并核对文件身份")
+    } else if weak && scope.rule.smart {
+        (false, "可能是辅助程序、更新工具或构建产物")
+    } else if matches!(scope.kind, K::Shortcuts | K::Pinned) {
+        (true, "来自开始菜单、桌面或任务栏固定项")
+    } else if scope.kind == K::Path {
+        (true, "位于本机 PATH 目录顶层")
+    } else if !scope.rule.smart {
+        (true, "符合指定目录规则，已关闭智能识别")
+    } else if !name.is_empty() && name == product {
+        (true, "产品名与程序文件名一致")
+    } else if !name.is_empty() && folder.as_ref() == Some(&name) {
+        (true, "所在目录名与程序文件名一致")
+    } else {
+        (false, "未找到与程序名匹配的产品或目录")
+    };
+    if scope.kind == K::Path {
+        app.target.glyph = G::Terminal;
+        app.target.keywords.push_str(" 命令 PATH");
+    }
+    app.recommended = recommended;
+    app.metadata.reason = reason;
+}
+
 #[derive(Default)]
 struct Snapshot {
     items: Vec<Application>,
     errors: usize,
+    limited: bool,
+    refreshed: u64,
 }
 
-fn enumerate(root: &Path, depth: usize, trusted: bool, ticket: &Ticket) -> Option<Snapshot> {
-    let mut result = Snapshot::default();
-    let mut dirs = vec![(root.to_owned(), depth)];
-    while let Some((dir, remaining)) = dirs.pop() {
+struct Watch {
+    scope: Scope,
+    signal: Option<ChangeSignal>,
+    snapshot: Snapshot,
+}
+
+impl Watch {
+    fn subscribe(&mut self) {
+        let root = &self.scope.root;
+        if self.scope.rule.track && self.scope.kind != K::Manual && directory_identity(root).is_ok()
+        {
+            self.signal = ChangeSignal::watch_tree(root, self.scope.rule.depth > 0).ok();
+        }
+    }
+}
+
+// Parents sort before descendants. When two scopes overlap, enumerate a directory
+// once and project each matching file into all scopes that actually grant it.
+fn refresh(
+    watches: &mut [Watch],
+    dirty: &mut HashSet<usize>,
+    p: &Preferences,
+    ticket: &Ticket,
+) -> Option<()> {
+    let mut dirs = BTreeMap::<PathBuf, Vec<usize>>::new();
+    let mut budgets = vec![0usize; watches.len()];
+    let pending: Vec<_> = dirty.drain().collect();
+    for &i in &pending {
         if !ticket.current() {
             return None;
         }
-        if !plain(&dir, true) {
-            result.errors += 1;
+        let watch = &mut watches[i];
+        watch.snapshot = Snapshot::default();
+        let root = &watch.scope.root;
+        if watch.scope.kind == K::Manual {
+            if let Ok(app) = inspect_program(root)
+                && p.manual_apps.get(&app.target.id) == Some(root)
+            {
+                watch.snapshot.items.push(app);
+            }
+        } else if directory_identity(root).is_ok() {
+            dirs.entry(root.clone()).or_default().push(i);
+        } else {
+            watch.snapshot.errors += 1;
+        }
+    }
+    while let Some((dir, mut owners)) = dirs.pop_first() {
+        if !ticket.current() {
+            return None;
+        }
+        owners.retain(|&i| !watches[i].snapshot.limited);
+        if owners.is_empty() {
             continue;
         }
-        let Ok(entries) = fs::read_dir(&dir) else {
-            result.errors += 1;
+        let Ok(entries) = directory_identity(&dir).and_then(|_| fs::read_dir(&dir)) else {
+            for &i in &owners {
+                watches[i].snapshot.errors += 1;
+            }
             continue;
         };
         for entry in entries {
             if !ticket.current() {
                 return None;
             }
-            let Ok(entry) = entry else {
-                result.errors += 1;
-                continue;
-            };
-            let Ok(meta) = entry.metadata() else {
-                result.errors += 1;
+            owners.retain(|&i| {
+                budgets[i] += 1;
+                if budgets[i] > 30_000 {
+                    watches[i].snapshot.limited = true;
+                    return false;
+                }
+                true
+            });
+            if owners.is_empty() {
+                break;
+            }
+            let Ok((entry, meta)) = entry.and_then(|e| e.metadata().map(|m| (e, m))) else {
+                for &i in &owners {
+                    watches[i].snapshot.errors += 1;
+                }
                 continue;
             };
             if meta.file_attributes() & 0x400 != 0 {
                 continue;
             }
+            let path = entry.path();
             if meta.is_dir() {
-                if remaining > 0
-                    && !["node_modules", "target", ".git", "__pycache__"]
-                        .contains(&entry.file_name().to_string_lossy().to_lowercase().as_str())
-                {
-                    dirs.push((entry.path(), remaining - 1));
+                if matches!(
+                    entry.file_name().to_string_lossy().to_lowercase().as_str(),
+                    "node_modules" | "target" | ".git" | "__pycache__" | "windowsapps"
+                ) {
+                    continue;
                 }
-            } else if let Some(item) = candidate(root, &entry.path(), trusted) {
-                result.items.push(item);
+                for &i in &owners {
+                    let scope = &watches[i].scope;
+                    if path
+                        .strip_prefix(&scope.root)
+                        .is_ok_and(|rel| scope.rule.allows_dir(rel))
+                    {
+                        dirs.entry(path.clone()).or_default().push(i);
+                    }
+                }
+            } else {
+                let mut found = None;
+                for &i in &owners {
+                    let watch = &mut watches[i];
+                    let scope = &watch.scope;
+                    if !path
+                        .strip_prefix(&scope.root)
+                        .is_ok_and(|rel| scope.rule.allows_file(rel))
+                    {
+                        continue;
+                    }
+                    let Some(mut app) = found
+                        .get_or_insert_with(|| candidate(&path, false, true))
+                        .clone()
+                    else {
+                        break;
+                    };
+                    classify(&mut app, scope);
+                    watch.snapshot.items.push(app);
+                }
             }
         }
     }
-    result
-        .items
-        .sort_by(|a, b| a.sources[0].path.cmp(&b.sources[0].path));
-    Some(result)
+    for i in pending {
+        let snapshot = &mut watches[i].snapshot;
+        snapshot
+            .items
+            .sort_by(|a, b| a.sources[0].path.cmp(&b.sources[0].path));
+        snapshot.refreshed = flowgo_core::now();
+    }
+    Some(())
 }
 
-fn combine(parts: &BTreeMap<PathBuf, Snapshot>) -> Batch {
+fn combine(watches: &[Watch]) -> Batch {
     let mut result = Batch::default();
     let mut by_id = HashMap::<String, usize>::new();
-    for (root, part) in parts {
-        if part.errors > 0 {
-            result.failed += part.errors;
-            result.unavailable.insert(root.clone());
+    for watch in watches {
+        let scope = &watch.scope;
+        let part = &watch.snapshot;
+        result.scopes.push(scope.clone());
+        result.reports.push(SourceReport {
+            kind: scope.kind,
+            root: scope.root.clone(),
+            entries: part.items.len(),
+            errors: part.errors,
+            refreshed: part.refreshed,
+            limited: part.limited,
+        });
+        if part.errors > 0 || part.limited {
+            result.failed += part.errors + usize::from(part.limited);
+            result.unavailable.insert(scope.root.clone());
         }
         for app in &part.items {
             if let Some(&idx) = by_id.get(&app.target.id) {
@@ -239,12 +427,20 @@ fn combine(parts: &BTreeMap<PathBuf, Snapshot>) -> Batch {
                 if !item.sources.contains(&app.sources[0]) {
                     item.sources.push(app.sources[0].clone());
                 }
+                if app.recommended && !item.recommended || scope.kind == K::Manual {
+                    item.metadata.reason = app.metadata.reason;
+                }
                 item.recommended |= app.recommended;
-                if (item.health != Health::Available && app.health == Health::Available)
-                    || (matches!(item.target.destination, D::Link(_))
-                        && matches!(app.target.destination, D::Program(_)))
-                {
-                    item.target = app.target.clone();
+                let prefer = (item.health != Health::Available && app.health == Health::Available)
+                    || (app.health == Health::Available
+                        && ((matches!(item.target.destination, D::Link(_))
+                            && matches!(app.target.destination, D::Program(_)))
+                            || (item.target.glyph == G::Terminal
+                                && app.target.glyph != G::Terminal
+                                && matches!(app.target.destination, D::Program(_)))));
+                if prefer {
+                    item.target.destination = app.target.destination.clone();
+                    item.target.glyph = app.target.glyph;
                     item.health = app.health;
                     item.program = app.program.clone();
                 }
@@ -267,79 +463,52 @@ fn combine(parts: &BTreeMap<PathBuf, Snapshot>) -> Batch {
     result
 }
 
-struct Watch {
-    depth: usize,
-    trusted: bool,
-    signal: Option<ChangeSignal>,
-    manual: Option<String>,
-}
-
-/// Subscribe before enumeration. Only invalidated roots are replaced, and an
-/// interrupted scan cannot publish a partial directory as an uninstall event.
+/// Subscribe before enumeration. A cancelled sweep cannot publish an incomplete snapshot.
 pub fn monitor(p: &Preferences, ticket: &Ticket, mut emit: impl FnMut(Batch) -> bool) {
-    let mut watches = BTreeMap::<PathBuf, Watch>::new();
-    for (root, depth) in roots(p) {
-        let trusted = !p.folders.contains(&root);
-        let manual = p
-            .manual_apps
-            .iter()
-            .find(|(_, path)| *path == &root)
-            .map(|(id, _)| id.clone());
-        let watch = watches.entry(root.clone()).or_insert_with(|| Watch {
-            depth,
-            trusted,
-            signal: (manual.is_none() && plain(&root, true))
-                .then(|| ChangeSignal::watch(&root).ok())
-                .flatten(),
-            manual,
-        });
-        watch.depth = watch.depth.max(depth);
-    }
-    let mut parts = BTreeMap::new();
-    let mut dirty: HashSet<_> = watches.keys().cloned().collect();
+    let mut watches: Vec<_> = roots(p)
+        .into_iter()
+        .map(|scope| {
+            let mut watch = Watch {
+                scope,
+                signal: None,
+                snapshot: Snapshot::default(),
+            };
+            watch.subscribe();
+            watch
+        })
+        .collect();
+    let mut dirty = (0..watches.len()).collect();
     let mut retry = 0;
     loop {
-        for root in dirty.drain() {
-            let watch = &watches[&root];
-            if let Some(id) = &watch.manual {
-                let mut snapshot = Snapshot::default();
-                if let Ok(app) = inspect_program(&root)
-                    && app.target.id == *id
-                {
-                    snapshot.items.push(app);
-                }
-                parts.insert(root, snapshot);
-                continue;
-            }
-            let Some(data) = enumerate(&root, watch.depth, watch.trusted, ticket) else {
-                return;
-            };
-            parts.insert(root, data);
-        }
-        if !ticket.current() || !emit(combine(&parts)) || watches.is_empty() {
+        if refresh(&mut watches, &mut dirty, p, ticket).is_none()
+            || !ticket.current()
+            || !emit(combine(&watches))
+            || watches.iter().all(|w| !w.scope.rule.track)
+        {
             return;
         }
         while dirty.is_empty() && ticket.current() {
             std::thread::sleep(Duration::from_millis(250));
             retry = (retry + 1) % 120;
-            for (root, watch) in &mut watches {
+            for (i, watch) in watches.iter_mut().enumerate() {
+                if !watch.scope.rule.track {
+                    continue;
+                }
                 if let Some(signal) = &mut watch.signal {
                     match signal.changed(Duration::ZERO) {
                         Ok(true) => {
-                            dirty.insert(root.clone());
+                            dirty.insert(i);
                         }
                         Ok(false) => (),
                         Err(_) => {
                             watch.signal = None;
-                            dirty.insert(root.clone());
+                            dirty.insert(i);
                         }
                     }
                 }
                 if watch.signal.is_none() && retry == 0 {
-                    if watch.manual.is_none() && plain(root, true) {
-                        watch.signal = ChangeSignal::watch(root).ok();
-                    }
-                    dirty.insert(root.clone());
+                    watch.subscribe();
+                    dirty.insert(i);
                 }
             }
         }
@@ -352,6 +521,78 @@ pub fn monitor(p: &Preferences, ticket: &Ticket, mut emit: impl FnMut(Batch) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nested_rules_share_entries_and_respect_limits_and_revocation() -> io::Result<()> {
+        use flowgo_core::{Discovery, Generation, applications::AppState};
+        let base = env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+        let bin = base.join("SynthTerm");
+        fs::create_dir_all(&bin)?;
+        for name in [
+            "SynthTerm.exe",
+            "SynthTermHelper.exe",
+            "other.exe",
+            "setup.exe",
+        ] {
+            fs::write(bin.join(name), b"fixture")?;
+        }
+        let absent = base.join("missing");
+        let mut prefs = Preferences {
+            shortcuts: false,
+            source_options: Default::default(),
+            discovery: Discovery::Smart,
+            folders: vec![base.clone(), bin.clone(), absent.clone()],
+            ..Default::default()
+        };
+        let rule = FolderRule {
+            track: false,
+            depth: 1,
+            exclude: "other.*".into(),
+            ..Default::default()
+        };
+        for dir in &prefs.folders {
+            prefs.folder_rules.insert(dir.clone(), rule.clone());
+        }
+        let run = |prefs: &Preferences| {
+            let generation = Generation::default();
+            let mut result = None;
+            monitor(prefs, &generation.begin(), |batch| {
+                assert!(result.is_none());
+                result = Some(batch);
+                true
+            });
+            result.unwrap()
+        };
+        let result = run(&prefs);
+        assert_eq!(result.apps.len(), 2);
+        assert_eq!(result.apps[0].sources.len(), 2);
+        assert_eq!(result.apps[0].state(&prefs), AppState::Included);
+        assert_eq!(result.apps[1].state(&prefs), AppState::Review);
+        assert!(result.unavailable.contains(&absent));
+        assert_eq!(result.reports.len(), 3);
+        assert_eq!(result.reports[0].entries, 2);
+        assert!(result.reports[1].refreshed > 0);
+        prefs.folder_rules.get_mut(&base).unwrap().depth = 0;
+        prefs.folder_rules.get_mut(&bin).unwrap().smart = false;
+        let flat = run(&prefs);
+        assert_eq!(flat.apps[0].sources.len(), 1);
+        assert_eq!(flat.apps[1].state(&prefs), AppState::Included);
+        prefs.folder_rules.get_mut(&bin).unwrap().enabled = false;
+        assert!(run(&prefs).apps.is_empty());
+        let manual = inspect_program(&bin.join("setup.exe"))?;
+        assert!(manual.recommended && verify(&manual.target).is_ok());
+        assert!(!prefs.files.enabled && prefs.files.roots.is_empty());
+        for name in [
+            "SynthTerm.exe",
+            "SynthTermHelper.exe",
+            "other.exe",
+            "setup.exe",
+        ] {
+            fs::remove_file(bin.join(name))?;
+        }
+        fs::remove_dir(bin)?;
+        fs::remove_dir(base)
+    }
+
     #[test]
     fn profiles_are_not_merged_on_name_alone() {
         let mut link = LinkInfo {
@@ -386,6 +627,7 @@ mod tests {
         let app = inspect_program(&a)?;
         let prefs = Preferences {
             shortcuts: false,
+            source_options: Default::default(),
             manual_apps: BTreeMap::from([(app.target.id, a.clone())]),
             ..Default::default()
         };
@@ -417,6 +659,7 @@ mod tests {
         let prefs = Preferences {
             folders: vec![dir.clone()],
             shortcuts: false,
+            source_options: Default::default(),
             ..Default::default()
         };
         let generation = flowgo_core::Generation::default();
