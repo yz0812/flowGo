@@ -138,6 +138,7 @@ impl Preferences {
 
     pub fn grant_valid(&self, name: &str, grant: &Grant) -> bool {
         valid_alias(name)
+            && !self.parameter_aliases.contains_key(name)
             && name == name.to_lowercase()
             && !name.contains("--")
             && self
@@ -152,6 +153,7 @@ impl Preferences {
     }
 
     pub fn prune_quick(&mut self) {
+        self.prune_parameters();
         let mut grants = std::mem::take(&mut self.quick_aliases);
         grants.retain(|name, grant| self.grant_valid(name, grant));
         self.quick_aliases = grants;

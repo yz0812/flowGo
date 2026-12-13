@@ -234,6 +234,7 @@ impl Store {
             aliases: old.aliases,
             alias_defaults: old.alias_defaults,
             quick_aliases: Default::default(),
+            parameter_aliases: Default::default(),
             ..p.clone()
         })
     }
@@ -242,7 +243,10 @@ impl Store {
             version: 1,
             preferences: p.clone(),
         })?;
-        if parse(&bytes)?.preferences.quick_aliases != p.quick_aliases {
+        let decoded = parse(&bytes)?.preferences;
+        if decoded.quick_aliases != p.quick_aliases
+            || decoded.parameter_aliases != p.parameter_aliases
+        {
             return Err(invalid());
         }
         fs::create_dir_all(self.path.parent().unwrap())?;
@@ -262,6 +266,7 @@ impl Store {
                     prior.preferences.folder_rules.clear();
                     prior.preferences.arguments.clear();
                     prior.preferences.quick_aliases.clear();
+                    prior.preferences.parameter_aliases.clear();
                     prior.preferences.launch_profiles.clear();
                     prior.preferences.environment_groups.clear();
                     prior
@@ -307,6 +312,8 @@ mod tests {
         let mut p = Preferences::default();
         let id = format!("app:{}", "a".repeat(40));
         p.aliases.insert("vm".into(), vec![id.clone()]);
+        p.aliases.insert("demo".into(), vec![id.clone()]);
+        p.parameter_aliases.insert("demo".into(), id.clone());
         p.quick_aliases.insert(
             "vm".into(),
             Grant {
@@ -324,6 +331,8 @@ mod tests {
         p.hide_on_blur = !p.hide_on_blur;
         store.save(&p)?;
         assert!(store.previous()?.quick_aliases.is_empty());
+        assert!(store.previous()?.parameter_aliases.is_empty());
+        assert!(store.restore_candidate(&p)?.parameter_aliases.is_empty());
         assert!(store.restore_candidate(&p)?.quick_aliases.is_empty());
         let export = dir.join("export.json");
         export_settings(&p, &export)?;
@@ -332,6 +341,7 @@ mod tests {
             assert!(
                 bytes.contains("vm")
                     && !bytes.contains("quick_aliases")
+                    && !bytes.contains("parameter_aliases")
                     && !bytes.contains("SynthTerm")
             );
         }

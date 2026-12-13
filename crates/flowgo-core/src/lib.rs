@@ -4,6 +4,7 @@ pub mod applications;
 pub mod diagnostics;
 pub mod index;
 pub mod launch;
+pub mod parameters;
 pub mod quick;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -98,6 +99,8 @@ pub struct Preferences {
     pub aliases: BTreeMap<String, Vec<String>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub quick_aliases: BTreeMap<String, quick::Grant>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameter_aliases: BTreeMap<String, String>,
     pub launch_profiles: BTreeMap<String, launch::LaunchProfile>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub environment_groups: BTreeMap<String, launch::EnvironmentGroup>,
@@ -151,6 +154,7 @@ impl Default for Preferences {
             history: vec![],
             aliases: BTreeMap::new(),
             quick_aliases: BTreeMap::new(),
+            parameter_aliases: BTreeMap::new(),
             alias_defaults: BTreeMap::new(),
             launch_profiles: BTreeMap::new(),
             environment_groups: BTreeMap::new(),

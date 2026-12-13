@@ -172,6 +172,32 @@ impl Catalog {
         if let Some(q) = raw.strip_prefix('?') {
             return web(q, "https://www.bing.com/search?q=", "搜索网页");
         }
+        if let Some(scope) = p.parameter_input(raw) {
+            let Some(id) = scope.target else {
+                return web(scope.text, "https://github.com/search?q=", "搜索 GitHub");
+            };
+            let Some(target) = self.get(id).filter(|v| {
+                v.configurable && !v.path_command && matches!(v.destination, D::Program(_))
+            }) else {
+                return warning("参数别名的目标已不可用，请重新核对绑定。");
+            };
+            if scope.arguments().is_none_or(|args| args.trim().is_empty()) {
+                return warning("请输入临时参数，或按退格返回普通搜索。");
+            }
+            return Matches {
+                exact_alias: true,
+                ..one(target.clone())
+            };
+        }
+        if raw.trim_end().eq_ignore_ascii_case("gh") && !p.aliases.contains_key("gh") {
+            return one(Target::new(
+                "temporary:gh",
+                "GitHub",
+                Glyph::Globe,
+                D::Website("https://github.com/".into()),
+                "",
+            ));
+        }
         let (before, _) = raw.split_once(" -- ").unwrap_or((raw, ""));
         let folded = before.to_lowercase();
         let mut term = folded.as_str();
@@ -181,9 +207,6 @@ impl Catalog {
                 "app" | "d" | "f" | "set" => {
                     kind = prefix;
                     term = rest;
-                }
-                "gh" if !p.aliases.contains_key("gh") => {
-                    return web(&raw[3..], "https://github.com/search?q=", "搜索 GitHub");
                 }
                 "es" | "clip" | "wf" | "p" | "s" | "w" | "bm" | "tab" => {
                     return warning("该来源尚未启用");
@@ -259,27 +282,18 @@ impl Catalog {
         if kind != ">" && aliases.is_none() {
             fold_groups(&mut items, p, &self.inferred, 0, term, now);
         }
-        if items.is_empty() && kind.is_empty() {
-            if term == "gh" {
-                items.push(Target::new(
-                    "temporary:gh",
-                    "GitHub",
-                    Glyph::Globe,
-                    D::Website("https://github.com/".into()),
-                    "",
-                ));
-            }
-            if (term.starts_with("https://") || term.starts_with("http://"))
-                && !raw.contains(char::is_whitespace)
-            {
-                items.push(Target::new(
-                    "temporary:url",
-                    raw,
-                    Glyph::Globe,
-                    D::Website(raw.to_owned()),
-                    "",
-                ));
-            }
+        if items.is_empty()
+            && kind.is_empty()
+            && (term.starts_with("https://") || term.starts_with("http://"))
+            && !raw.contains(char::is_whitespace)
+        {
+            items.push(Target::new(
+                "temporary:url",
+                raw,
+                Glyph::Globe,
+                D::Website(raw.to_owned()),
+                "",
+            ));
         }
         let warning = aliases.and_then(|_| match p.alias_default(term) {
             None => Some("别名匹配多个目标，请先用方向键或点选目标，再按回车。".into()),
@@ -681,6 +695,30 @@ mod tests {
         assert_eq!(c.query("", &p, 3).items.len(), 1);
         p.home = Home::Minimal;
         assert!(c.query("", &p, 3).items.is_empty());
+    }
+    #[test]
+    fn scoped_program_arguments_only_return_the_bound_target() {
+        let mut p = Preferences::default();
+        let mut program = Target::new(
+            "app:sample",
+            "示例",
+            Glyph::Application,
+            D::Program("demo.exe".into()),
+            "",
+        );
+        program.configurable = true;
+        p.aliases.insert("vm".into(), vec![program.id.clone()]);
+        p.parameter_aliases.insert("vm".into(), program.id.clone());
+        let c = Catalog::new([program.clone()]);
+        assert!(c.query("vm ", &p, 0).items.is_empty());
+        assert!(c.query("vm -- ", &p, 0).items.is_empty());
+        assert_eq!(
+            c.query("VM --project \"x y\" -- next", &p, 0).items,
+            [program]
+        );
+        assert_eq!(c.query("gh", &p, 0).items[0].id, "temporary:gh");
+        assert!(c.query("gh ", &p, 0).items.is_empty());
+        assert!(catalog().query("vm unrelated", &p, 0).items.is_empty());
     }
     #[test]
     fn web_template_encodes_the_entire_value() {
