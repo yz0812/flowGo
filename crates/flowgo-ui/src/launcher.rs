@@ -13,7 +13,9 @@ const FILTERS: [(&str, &str); 5] = [
 ];
 
 pub use flowgo_actions::Action;
+mod directory;
 mod windows;
+pub use directory::Directory;
 pub use windows::{WindowAction, WindowRow};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -32,6 +34,7 @@ pub enum Intent {
 #[derive(Default)]
 pub struct Results {
     pub items: Vec<Target>,
+    pub directory: Option<Directory>,
     pub require_choice: bool,
     pub exact_alias: bool,
     pub tiles: usize,
@@ -224,6 +227,20 @@ impl Launcher {
         if self.results.warning.is_some() {
             h += 32;
         }
+        if let Some(scope) = &self.results.directory {
+            h = match scope {
+                Directory::Unavailable(_) => 236,
+                Directory::Open(_) => 228,
+                Directory::Search(_) => {
+                    150 + 60 * rows.max(2)
+                        + if self.results.warning.is_some() {
+                            32
+                        } else {
+                            0
+                        }
+                }
+            };
+        }
         if self.menu.is_some() {
             let extended = self
                 .results
@@ -359,7 +376,13 @@ impl Launcher {
             .children(|ui| {
                 ui.row()
                     .w_fill()
-                    .h(if compact_header { 52 } else { 64 })
+                    .h(if compact_header {
+                        52
+                    } else if self.results.directory.is_some() {
+                        58
+                    } else {
+                        64
+                    })
                     .gap(12)
                     .px(16)
                     .bg(theme.surface)
@@ -551,12 +574,27 @@ impl Launcher {
                                 .tooltip(note);
                         });
                 }
+                if let Some(directory) = &self.results.directory {
+                    directory.hint(ui);
+                }
                 ui.column()
                     .fill()
                     .px(16)
-                    .py(if compact_header { 6 } else { 16 })
+                    .py(if compact_header {
+                        6
+                    } else if self.results.directory.is_some() {
+                        11
+                    } else {
+                        16
+                    })
                     .gap(16)
                     .children(|ui| {
+                        if let Some(Directory::Unavailable(message)) = &self.results.directory {
+                            if directory::problem(ui, message) {
+                                intent = Some(Intent::FileSettings);
+                            }
+                            return;
+                        }
                         if !self.results.require_choice
                             && let Some(warning) = &self.results.warning
                         {
@@ -646,7 +684,7 @@ impl Launcher {
                         }
                         if tiles < n {
                             ui.column().fill().gap(8).children(|ui| {
-                                if files {
+                                if files && self.results.directory.is_none() {
                                     heading(ui, "快捷文件与目录结果");
                                 }
                                 if home {
@@ -662,11 +700,20 @@ impl Launcher {
                                 let list = ui
                                     .list(n - tiles)
                                     .fill()
-                                    .row_height(52)
+                                    .row_height(if self.results.directory.is_some() {
+                                        60
+                                    } else {
+                                        52
+                                    })
                                     .row_key(|i| &self.results.items[tiles + i].id)
                                     .show(|ui, i| {
                                         let index = tiles + i;
                                         let item = &self.results.items[index];
+                                        if let Some(dir) = &self.results.directory {
+                                            let r = dir.row(ui, item, self.selected == index);
+                                            respond(index, r);
+                                            return;
+                                        }
                                         let r = result_row(
                                             ui,
                                             item,
@@ -680,8 +727,14 @@ impl Launcher {
                                 if scroll && self.selected >= tiles {
                                     ui.scroll_to_row(&list, self.selected - tiles);
                                 }
-                                self.first_row =
-                                    (ui.scroll_offset(&list) / 52.).floor().max(0.) as usize;
+                                self.first_row = (ui.scroll_offset(&list)
+                                    / if self.results.directory.is_some() {
+                                        60.
+                                    } else {
+                                        52.
+                                    })
+                                .floor()
+                                .max(0.) as usize;
                             });
                         }
                     });
@@ -699,7 +752,9 @@ impl Launcher {
                         intent = Some(Intent::Act(Action::Open, i));
                     }
                 }
-                let action = if choosing {
+                let action = if matches!(self.results.directory, Some(Directory::Open(_))) {
+                    "打开目录"
+                } else if choosing {
                     "启动配置"
                 } else if self
                     .results
@@ -716,7 +771,11 @@ impl Launcher {
                     p.private,
                     self.notice.as_deref(),
                     n > 0,
-                    (!self.waiting_for_choice()).then_some(action),
+                    if matches!(self.results.directory, Some(Directory::Unavailable(_))) {
+                        None
+                    } else {
+                        (!self.waiting_for_choice()).then_some(action)
+                    },
                     files,
                     choosing,
                 );

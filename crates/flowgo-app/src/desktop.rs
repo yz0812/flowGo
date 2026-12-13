@@ -122,7 +122,7 @@ fn window(title: &str, w: i32, h: i32, p: &Preferences) -> Options {
 }
 fn view(catalog: &Catalog, q: &str, p: &Preferences, problem: &Option<String>) -> Results {
     if Request::shortcut(q).is_some() {
-        return files::loading(p);
+        return files::loading(p, q);
     }
     let m = catalog.query(q, p, now());
     Results {
@@ -131,6 +131,7 @@ fn view(catalog: &Catalog, q: &str, p: &Preferences, problem: &Option<String>) -
         require_choice: m.require_choice,
         exact_alias: m.exact_alias,
         warning: m.warning.or_else(|| problem.clone()),
+        directory: None,
     }
 }
 fn register(key: Shortcut, port: Port) -> io::Result<Hotkey> {
@@ -775,6 +776,9 @@ impl Desktop {
     ) -> Result<(), String> {
         self.check_display(item, now())?;
         self.check_app_source(item)?;
+        if item.id.starts_with("temporary:directory:") {
+            files::verify_directory_target(&self.prefs, &self.launcher.effective_query(), item)?;
+        }
         if item.id.starts_with("temporary:file:") {
             let hit = self
                 .file_ops
@@ -786,6 +790,17 @@ impl Desktop {
                         .find(|h| Some(h.path.as_path()) == item.destination.path())
                 })
                 .ok_or("当前文件结果已过期")?;
+            if !self.prefs.files.enabled
+                || self.prefs.files.excludes(&hit.path)
+                || !self
+                    .prefs
+                    .files
+                    .roots
+                    .iter()
+                    .any(|r| r.identity == hit.root && hit.path.starts_with(&r.path))
+            {
+                return Err("文件目录授权已变化，请重新选择。".into());
+            }
             self.files
                 .verify_hit(hit)
                 .map_err(|_| "文件状态已改变，请更新索引")?;
@@ -802,6 +817,9 @@ impl Desktop {
             None
         };
         let input = manual.or_else(|| {
+            if item.id.starts_with("temporary:file:") {
+                return None;
+            }
             self.launcher
                 .query
                 .split_once(" -- ")

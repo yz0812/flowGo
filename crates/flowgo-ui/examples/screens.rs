@@ -46,6 +46,7 @@ fn fixture(query: &str) -> Results {
         tiles: if query.is_empty() { 6 } else { 0 },
         require_choice: false,
         exact_alias: false,
+        directory: None,
         warning: None,
     }
 }
@@ -308,6 +309,70 @@ fn choice_fixture() -> Screens {
     view
 }
 
+fn directory_fixture(state: usize) -> Screens {
+    use flowgo_core::index::Root;
+    use flowgo_ui::launcher::Directory;
+    let mut app = Screens::new(["@work", "@work 合同", "@missing"][state]);
+    let root = Root {
+        path: r"D:\Samples\工作资料".into(),
+        alias: "work".into(),
+        identity: "dir:work".into(),
+    };
+    app.prefs.files.enabled = true;
+    app.prefs.files.roots.push(root.clone());
+    let results = match state {
+        0 => Results {
+            items: vec![root.launcher_target()],
+            directory: Some(Directory::Open(root)),
+            ..Default::default()
+        },
+        1 => {
+            let items = [
+                ("2026年度合作合同_定稿.docx", "商务法务"),
+                ("技术服务合同模板.pdf", "模板库"),
+                ("合同归档", "归档目录"),
+            ]
+            .iter()
+            .enumerate()
+            .map(|(i, (name, dir))| {
+                let path = root.path.join(dir).join(name);
+                let (icon, dest) = if i == 2 {
+                    (G::Folder, D::Folder(path))
+                } else {
+                    (G::File, D::Document(path))
+                };
+                Target::new(format!("temporary:file:{i}"), *name, icon, dest, "")
+            })
+            .collect();
+            Results {
+                items,
+                directory: Some(Directory::Search(root)),
+                ..Default::default()
+            }
+        }
+        _ => Results::directory_error("未找到目录别名 @missing".into()),
+    };
+    app.launcher.replace(results, false);
+    app
+}
+fn directory_screens() -> Result<(), Box<dyn std::error::Error>> {
+    for (i, name) in ["directory-alias", "directory-search", "directory-missing"]
+        .iter()
+        .enumerate()
+    {
+        for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
+            let mut app = directory_fixture(i);
+            let mut ctx = Context::new(palette(dark));
+            let mut surface = Offscreen::new(720., app.launcher.height(&app.prefs) as f32, scale)?;
+            for _ in 0..4 {
+                ctx.frame(&mut surface, &mut app);
+            }
+            save(&surface, &format!("{name}-{}", scale * 100.))?;
+        }
+    }
+    Ok(())
+}
+
 fn window_fixture() -> Screens {
     let mut a = choice_fixture();
     a.launcher.open_picker(
@@ -375,6 +440,7 @@ fn enter_action(ctx: &mut Context, surface: &mut Offscreen, view: &mut Screens, 
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all("target/screens")?;
+    directory_screens()?;
     for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
         let mut menu = choice_fixture();
         let mut context = Context::new(palette(dark));
@@ -1121,6 +1187,39 @@ mod tests {
         }
         (ctx, surface, app)
     }
+    #[test]
+    fn only_a_resolved_directory_can_be_opened_or_have_an_action_menu() {
+        let (mut c, mut s, _) = setup();
+        let mut folder = directory_fixture(0);
+        for _ in 0..3 {
+            c.frame(&mut s, &mut folder);
+        }
+        c.input.push_key(Key::Enter);
+        c.frame(&mut s, &mut folder);
+        assert_eq!(folder.intent.take(), Some(Intent::Act(Action::Open, 0)));
+        assert_eq!(folder.launcher.results.items.len(), 1);
+        assert!(matches!(
+            folder.launcher.results.items[0].destination,
+            D::Folder(_)
+        ));
+        c.input.shortcuts.push(Shortcut::command('f'));
+        c.frame(&mut s, &mut folder);
+        assert_eq!(folder.intent.take(), Some(Intent::Files));
+        let mut invalid = directory_fixture(2);
+        for _ in 0..3 {
+            c.frame(&mut s, &mut invalid);
+        }
+        c.input.push_key(Key::Enter);
+        c.frame(&mut s, &mut invalid);
+        c.input.shortcuts.push(Shortcut::command('k'));
+        c.frame(&mut s, &mut invalid);
+        assert_eq!(invalid.intent, None);
+        assert!(!invalid.launcher.menu_open());
+        c.input.push_key(Key::Escape);
+        c.frame(&mut s, &mut invalid);
+        assert_eq!(invalid.launcher.query, "");
+    }
+
     #[test]
     fn window_menu_routes_all_three_entries_and_preserves_search() {
         let (mut c, mut s, _) = setup();

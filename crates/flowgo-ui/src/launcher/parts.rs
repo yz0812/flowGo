@@ -306,6 +306,12 @@ pub(super) fn footer(
                         }
                     });
                     if !enabled {
+                        if files && action.is_none() {
+                            ui.row().items_center().gap(4).children(|ui| {
+                                ui.text("清除输入").text_size(12).muted();
+                                keycap(ui, "Esc");
+                            });
+                        }
                         return (false, false, false);
                     }
                     let Some(action) = action else {

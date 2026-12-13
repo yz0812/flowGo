@@ -1,7 +1,9 @@
 use super::*;
+use flowgo_core::index::{DirectoryQuery, Root};
 use flowgo_files::query::{Error, Hit, Page, Request};
 use flowgo_files::text::{Content, Report, explicit};
 use flowgo_ui::files::{Browser, Intent as FileIntent};
+use flowgo_ui::launcher::Directory;
 use std::time::SystemTime;
 
 pub(super) fn file_window() -> Window {
@@ -22,11 +24,13 @@ pub(super) struct FileOps {
 enum Job {
     Content(Ticket, FileView, Content, bool),
     Search(Ticket, FileView, Request, bool),
+    Directory(Ticket, Root),
     Preview(Ticket, FileView, Hit),
 }
 pub(super) enum Answer {
     Text(Result<Report, Error>),
     Page(bool, Result<Page, Error>),
+    Directory(Root, Result<(), Error>),
     Preview(PathBuf, Result<String, io::ErrorKind>),
 }
 impl FileOps {
@@ -46,11 +50,29 @@ impl FileOps {
                                 let report = view.find_text(&spec, regex, &ticket);
                                 (ticket, Answer::Text(report))
                             }
+                            Job::Directory(ticket, root) => {
+                                if !ticket.current() {
+                                    continue;
+                                }
+                                let checked = check_directory(&root);
+                                (ticket, Answer::Directory(root, checked))
+                            }
                             Job::Search(ticket, view, request, quick) => {
                                 if !ticket.current() {
                                     continue;
                                 }
-                                let page = view.search(&request, SystemTime::now(), &ticket);
+                                let check = if quick && let Some(id) = &request.root {
+                                    view.coverage
+                                        .iter()
+                                        .find(|c| &c.root.identity == id)
+                                        .ok_or(Error::UnknownRoot)
+                                        .and_then(|c| check_directory(&c.root))
+                                } else {
+                                    Ok(())
+                                };
+                                let page = check.and_then(|_| {
+                                    view.search(&request, SystemTime::now(), &ticket)
+                                });
                                 (ticket, Answer::Page(quick, page))
                             }
                             Job::Preview(ticket, view, hit) => {
@@ -97,7 +119,13 @@ impl Drop for FileOps {
     }
 }
 
-pub(super) fn loading(p: &Preferences) -> Results {
+pub(super) fn loading(p: &Preferences, input: &str) -> Results {
+    let directory = match p.files.directory_query(input) {
+        Some(DirectoryQuery::Unavailable(message)) => return Results::directory_error(message),
+        Some(DirectoryQuery::Open(root)) => Some(Directory::Open(root.clone())),
+        Some(DirectoryQuery::Search(root)) => Some(Directory::Search(root.clone())),
+        None => None,
+    };
     let warning = if !p.files.enabled {
         "文件索引已关闭"
     } else if p.files.roots.is_empty() {
@@ -106,9 +134,45 @@ pub(super) fn loading(p: &Preferences) -> Results {
         "正在检索本机文件…"
     };
     Results {
+        directory,
         warning: Some(warning.into()),
         ..Default::default()
     }
+}
+
+fn check_directory(root: &Root) -> Result<(), Error> {
+    if windows::directory_identity(&root.path).ok().as_ref() != Some(&root.identity) {
+        return Err(Error::Unavailable);
+    }
+    Ok(())
+}
+
+fn browser_request(p: &Preferences, input: &str) -> Result<Request, String> {
+    let mut request = Request::shortcut(input).unwrap_or_else(|| Request {
+        input: input.to_owned(),
+        ..Default::default()
+    });
+    match p.files.directory_query(input) {
+        Some(DirectoryQuery::Open(root) | DirectoryQuery::Search(root)) => {
+            request.root = Some(root.identity.clone())
+        }
+        Some(DirectoryQuery::Unavailable(hint)) => return Err(hint),
+        None => (),
+    }
+    Ok(request)
+}
+pub(super) fn verify_directory_target(
+    p: &Preferences,
+    input: &str,
+    item: &Target,
+) -> Result<(), String> {
+    let Some(DirectoryQuery::Open(root)) = p.files.directory_query(input) else {
+        return Err("目录别名或授权已变化，请重新选择。".into());
+    };
+    if root.launcher_target() != *item || check_directory(root).is_err() {
+        return Err("目录已移动或身份已变化，请在文件索引设置中核对。".into());
+    }
+    Ok(())
 }
 impl Desktop {
     fn file_job(&mut self, job: Job) -> Result<(), String> {
@@ -134,9 +198,22 @@ impl Desktop {
         let (ticket, request) = if quick {
             let ticket = ops.short.begin();
             ops.quick = None;
-            let Some(request) = Request::shortcut(&self.launcher.effective_query()) else {
+            let input = self.launcher.effective_query();
+            let Some(mut request) = Request::shortcut(&input) else {
                 return;
             };
+            match self.prefs.files.directory_query(&input) {
+                Some(DirectoryQuery::Unavailable(_)) => return,
+                Some(DirectoryQuery::Open(root)) => {
+                    let job = Job::Directory(ticket, root.clone());
+                    if let Err(e) = self.file_job(job) {
+                        self.launcher.replace(Results::directory_error(e), false);
+                    }
+                    return;
+                }
+                Some(DirectoryQuery::Search(root)) => request.root = Some(root.identity.clone()),
+                None => (),
+            }
             (ticket, request)
         } else {
             ops.preview.cancel();
@@ -165,8 +242,27 @@ impl Desktop {
         let ops = &mut self.file_ops;
         match reply {
             Answer::Text(report) => ops.browser.accept_text(report),
+            Answer::Directory(root, checked) => {
+                let input = self.launcher.effective_query();
+                if self.prefs.files.directory_query(&input) != Some(DirectoryQuery::Open(&root)) {
+                    return;
+                }
+                let result = if checked.is_ok() {
+                    Results {
+                        items: vec![root.launcher_target()],
+                        directory: Some(Directory::Open(root)),
+                        ..Default::default()
+                    }
+                } else {
+                    Results::directory_error(format!("目录 @{} 已离线或身份发生变化", root.alias))
+                };
+                self.launcher.replace(result, false);
+            }
             Answer::Page(true, page) => {
-                let mut result = Results::default();
+                let mut result = Results {
+                    directory: self.launcher.results.directory.clone(),
+                    ..Default::default()
+                };
                 match page {
                     Ok(page) => {
                         result.items = page.items.iter().map(Hit::as_target).collect();
@@ -174,6 +270,10 @@ impl Desktop {
                             result.warning = Some("部分目录尚未就绪，当前结果可能不完整".into());
                         }
                         ops.quick = Some(page);
+                    }
+                    Err(Error::Unavailable | Error::UnknownRoot) if result.directory.is_some() => {
+                        result =
+                            Results::directory_error("目录已离线、尚未就绪或身份发生变化".into());
                     }
                     Err(e) => result.warning = Some(e.to_string()),
                 }
@@ -221,10 +321,13 @@ impl Desktop {
     }
     pub(super) fn open_files(&mut self, ui: &mut Ui<'_>) {
         let text = self.launcher.effective_query();
-        let request = Request::shortcut(&text).unwrap_or_else(|| Request {
-            input: text.into_owned(),
-            ..Default::default()
-        });
+        let request = match browser_request(&self.prefs, &text) {
+            Ok(request) => request,
+            Err(hint) => {
+                self.launcher.notice = Some(hint);
+                return;
+            }
+        };
         let wanted = self
             .file_ops
             .quick
@@ -343,5 +446,51 @@ impl Desktop {
             ui.copy_text(text);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn directory_actions_require_the_current_scope_and_live_identity() -> io::Result<()> {
+        use std::fs;
+        let path = std::env::temp_dir().join(Operation::begin().id());
+        fs::create_dir(&path)?;
+        let root = Root {
+            alias: "Work".into(),
+            identity: windows::directory_identity(&path)?,
+            path: path.clone(),
+        };
+        let target = root.launcher_target();
+        let mut p = Preferences::default();
+        p.files.enabled = true;
+        p.files.roots.push(root.clone());
+        assert!(verify_directory_target(&p, "@work", &target).is_ok());
+        let req = browser_request(&p, "@Work ext:rs").unwrap();
+        assert_eq!(req.input, "@Work ext:rs");
+        assert_eq!(req.root.as_ref(), Some(&root.identity));
+        assert!(browser_request(&p, "@other ext:rs").is_err());
+        for input in ["@missing", "@work 合同", "f @work", "@"] {
+            assert!(verify_directory_target(&p, input, &target).is_err());
+        }
+        let mut altered = target.clone();
+        altered.destination = flowgo_core::Destination::Folder(std::env::temp_dir());
+        assert!(verify_directory_target(&p, "@work", &altered).is_err());
+        let old = path.with_extension("old");
+        fs::rename(&path, &old)?;
+        fs::create_dir(&path)?;
+        assert!(check_directory(&root).is_err());
+        assert!(verify_directory_target(&p, "@work", &target).is_err());
+        fs::remove_dir(&path)?;
+        fs::rename(&old, &path)?;
+        p.files.revoke(&root.identity);
+        assert!(browser_request(&p, "@work").is_err());
+        assert!(verify_directory_target(&p, "@work", &target).is_err());
+        assert!(matches!(
+            loading(&p, "@work").directory,
+            Some(Directory::Unavailable(_))
+        ));
+        fs::remove_dir(path)
     }
 }

@@ -88,6 +88,25 @@ fn boolean_exclusions_patterns_sizes_and_local_time() {
     }
 }
 #[test]
+fn pinned_directory_and_typed_alias_must_agree() {
+    let view = fixture();
+    let clock = UNIX_EPOCH + Duration::from_secs(1_750_000_000);
+    let ticket = Generation::default().begin();
+    let mut request = Request::shortcut("@DEMO ext:rs dm:today").unwrap();
+    request.root = Some("1".into());
+    let page = view.search(&request, clock, &ticket).unwrap();
+    assert_eq!(page.total, 2);
+    assert!(page.items.iter().all(|hit| hit.root == "1"));
+    request.input = "@other main.rs".into();
+    assert_eq!(
+        view.search(&request, clock, &ticket).unwrap_err(),
+        Error::UnknownRoot
+    );
+    request.input = "main.rs".into();
+    assert_eq!(view.search(&request, clock, &ticket).unwrap().total, 2);
+}
+
+#[test]
 fn syntax_or_scope_errors_never_widen_the_query() {
     for term in [
         "@absent",

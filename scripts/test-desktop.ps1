@@ -329,6 +329,26 @@ try{
             Test-FlowMcp $settings
             return
         }
+        function Assert-FlowDirectory([string]$query,[string]$expected,[string[]]$forbidden,[string]$capture){
+            Invoke-FlowLaunch @('--query',('"'+$query+'"'))
+            $handle=Find-FlowWindow 'flowGo'
+            for($i=0;$i -lt 25;$i++){
+                if([FlowSmoke]::Find($app.Id,'flowGo') -ne $handle){throw 'directory launcher is no longer visible'}
+                $node=[System.Windows.Automation.AutomationElement]::FromHandle($handle)
+                $children=$node.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+                $labels=@($children | ForEach-Object {$_.Current.Name})
+                if($labels -contains $expected){break}
+                Start-Sleep -Milliseconds 100
+            }
+            Save-FlowWindow $handle $capture
+            if($labels -notcontains $expected){throw "missing directory result $expected"}
+            foreach($item in $forbidden){
+                if($labels -contains $item){throw "out-of-scope result $item"}
+            }
+        }
+        Assert-FlowDirectory '@demo' '打开目录' @('main.rs','main.toml','readme.txt') 'scope-root'
+        Assert-FlowDirectory '@DEMO ext:rs' 'main.rs' @('main.toml','readme.txt','打开目录') 'scope-query'
+        Assert-FlowDirectory '@missing' '文件索引设置' @('打开目录','main.rs','main.toml','readme.txt') 'scope-error'
         Invoke-FlowLaunch @('--query','"f @demo ext:rs"')
         $launcher=Find-FlowWindow 'flowGo'
         Save-FlowWindow $launcher 'quick'
@@ -356,10 +376,11 @@ try{
         for($i=0;$i -lt 50 -and (Test-Path -LiteralPath $cache);$i++){Start-Sleep -Milliseconds 120}
         if((Test-Path -LiteralPath $cache) -or !(Test-Path -LiteralPath "$root/Project/src/main.rs")){throw 'revoke failure'}
         Save-FlowWindow $view 'revoked'
+        Assert-FlowDirectory '@demo' '文件索引设置' @('打开目录','main.rs','readme.txt') 'scope-revoked'
         Invoke-FlowButton $settings '常规'
         Invoke-FlowButton $settings '彻底退出 flowGo'
         if(!$app.WaitForExit(3500) -or $app.ExitCode -ne 0 -or (Test-Path -LiteralPath "$root/flowGo/desktop.endpoint")){throw 'shutdown failure'}
-        Write-Output 'file index scope, query, preview button, saving, pause, resume, revocation and shutdown passed'
+        Write-Output 'file index scope, directory aliases, query, preview button, saving, pause, resume, revocation and shutdown passed'
         return
     }
     if($Apps){

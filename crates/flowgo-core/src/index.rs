@@ -78,6 +78,65 @@ impl IndexSettings {
     }
 }
 
+/// A bare launcher alias opens its authorized directory. Explicit file prefixes
+/// and the professional browser keep their existing query grammar.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DirectoryQuery<'a> {
+    Open(&'a Root),
+    Search(&'a Root),
+    Unavailable(String),
+}
+
+impl IndexSettings {
+    pub fn directory_query(&self, input: &str) -> Option<DirectoryQuery<'_>> {
+        let query = input.trim().strip_prefix('@')?;
+        let alias = query.split_whitespace().next().unwrap_or_default();
+        if !self.enabled {
+            return Some(DirectoryQuery::Unavailable("文件索引已关闭".into()));
+        }
+        if alias.is_empty() || query.starts_with(char::is_whitespace) {
+            return Some(DirectoryQuery::Unavailable("请在 @ 后填写目录别名".into()));
+        }
+        let key = alias.to_lowercase();
+        let mut matches = self
+            .roots
+            .iter()
+            .filter(|root| root.alias.to_lowercase() == key);
+        let Some(root) = matches.next() else {
+            return Some(DirectoryQuery::Unavailable(format!(
+                "未找到目录别名 @{alias}"
+            )));
+        };
+        if matches.next().is_some() || self.excludes(&root.path) {
+            return Some(DirectoryQuery::Unavailable(format!(
+                "目录别名 @{alias} 不可用"
+            )));
+        }
+        if query == alias {
+            Some(DirectoryQuery::Open(root))
+        } else {
+            Some(DirectoryQuery::Search(root))
+        }
+    }
+}
+impl Root {
+    pub fn launcher_target(&self) -> crate::Target {
+        use crate::{Destination, Glyph, Target};
+        let title = self
+            .path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&self.alias);
+        Target::new(
+            format!("temporary:directory:{}", self.identity),
+            title,
+            Glyph::Folder,
+            Destination::Folder(self.path.clone()),
+            "",
+        )
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Category {
     #[default]
@@ -157,6 +216,43 @@ impl Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_alias_is_a_directory_and_keywords_stay_scoped() {
+        use DirectoryQuery::*;
+        let root = Root {
+            path: r"D:\Samples\工作资料".into(),
+            identity: "dir:sample".into(),
+            alias: "Work".into(),
+        };
+        let mut p = IndexSettings {
+            enabled: true,
+            roots: vec![root.clone()],
+            ..Default::default()
+        };
+        assert_eq!(p.directory_query("  @WORK  "), Some(Open(&root)));
+        assert_eq!(p.directory_query("@work 合同"), Some(Search(&root)));
+        assert_eq!(
+            p.directory_query("@work\text:rs dm:today"),
+            Some(Search(&root))
+        );
+        assert_eq!(p.directory_query("f @work"), None);
+        assert_eq!(p.directory_query("work"), None);
+        for input in ["@", "@ work", "@work2", "@work/subdir", "@missing 合同"] {
+            assert!(matches!(p.directory_query(input), Some(Unavailable(_))));
+        }
+        let t = root.launcher_target();
+        assert!(!t.persistent() && t.destination.path() == Some(root.path.as_path()));
+        assert!(!t.id.contains("工作资料"));
+        p.enabled = false;
+        assert!(matches!(p.directory_query("@work"), Some(Unavailable(_))));
+        p.enabled = true;
+        p.revoke(&root.identity);
+        assert!(matches!(
+            p.directory_query("@work 合同"),
+            Some(Unavailable(_))
+        ));
+    }
+
     #[test]
     fn scope_intersections_and_names_are_component_aware() {
         let mut config = IndexSettings::default();
