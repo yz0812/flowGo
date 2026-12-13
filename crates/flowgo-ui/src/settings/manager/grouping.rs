@@ -169,7 +169,9 @@ impl Grouping {
             let member = previous.is_some_and(|(_, members)| members.contains(id));
             if id != anchor
                 && !member
-                && (!app.same_product(candidate) || p.version_group(id).is_some())
+                && (!app.same_product(candidate)
+                    || p.version_group(id).is_some()
+                    || candidate.state(p) == super::AppState::FileOnly)
             {
                 continue;
             }

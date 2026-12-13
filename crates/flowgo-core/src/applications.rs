@@ -18,6 +18,62 @@ pub struct Source {
 }
 
 impl Source {
+    /// Strong evidence of an auxiliary file is relative to a discovery root.
+    /// Never infer this from a user-selected executable or a shortcut target.
+    pub fn artifact_reason(&self) -> Option<&'static str> {
+        if !matches!(
+            self.kind,
+            SourceKind::Indexed
+                | SourceKind::Folder
+                | SourceKind::ProgramFiles
+                | SourceKind::UserPrograms
+        ) || !self.path.extension()?.eq_ignore_ascii_case("exe")
+        {
+            return None;
+        }
+        let relative = self.path.strip_prefix(&self.root).ok()?;
+        let mut build = false;
+        let mut output = false;
+        for component in relative.parent()?.components() {
+            match component
+                .as_os_str()
+                .to_string_lossy()
+                .to_lowercase()
+                .as_str()
+            {
+                "node_modules" | "__pycache__" | ".git" | ".gradle" | "site-packages"
+                | ".cache" | "cmakefiles" | ".nuget" | "obj" => {
+                    return Some("位于依赖、缓存或构建中间目录");
+                }
+                "bin" | "build" | "target" | "out" => build = true,
+                "debug" | "release" => output = true,
+                _ => {}
+            }
+        }
+        if build && output {
+            return Some("位于调试或发布构建输出目录");
+        }
+        let stem = relative.file_stem()?.to_str()?.to_lowercase();
+        let compact: String = stem.chars().filter(|c| c.is_alphanumeric()).collect();
+        if [
+            "crashreporter",
+            "crashhandler",
+            "crashpadhandler",
+            "errorreporter",
+            "updatehelper",
+            "uninstaller",
+            "uninstall",
+            "卸载程序",
+            "崩溃报告",
+        ]
+        .iter()
+        .any(|suffix| compact.ends_with(suffix))
+        {
+            return Some("文件名表明这是卸载、上报或更新辅助程序");
+        }
+        None
+    }
+
     /// A non-executable preference, never an authorization to reopen a saved path.
     pub fn preference_key(&self) -> Option<String> {
         use sha2::{Digest, Sha256};
@@ -70,6 +126,7 @@ pub enum AppState {
     Review,
     Broken,
     Hidden,
+    FileOnly,
 }
 
 #[derive(Default, Clone, Debug, Eq, PartialEq)]

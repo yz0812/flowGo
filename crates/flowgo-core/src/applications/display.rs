@@ -240,7 +240,14 @@ impl Application {
                     _ => false,
                 }))
         {
-            (AppState::Review, None)
+            if !self.sources.is_empty()
+                && self.sources.iter().all(|s| s.artifact_reason().is_some())
+                && !p.bound(id)
+            {
+                (AppState::FileOnly, None)
+            } else {
+                (AppState::Review, None)
+            }
         } else {
             (AppState::Included, None)
         }

@@ -428,7 +428,7 @@ impl Settings {
             |ui| {
                 let desc = match self.draft.discovery {
                     Discovery::Basic => "使用已启用的来源和手动目录",
-                    Discovery::Smart => "主程序自动收录，匹配度较低的候选待确认",
+                    Discovery::Smart => "高分收录，中分待审，低分仅作为普通文件",
                     Discovery::Review => "所有新候选都需手动确认",
                     Discovery::Custom => "按目录控制智能识别和文件过滤",
                 };

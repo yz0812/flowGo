@@ -303,6 +303,8 @@ fn classify(app: &mut Application, scope: &Scope) {
     let product = normalized(&app.metadata.product);
     let (recommended, reason) = if scope.kind == K::Manual {
         (true, "已手动指定并核对文件身份")
+    } else if let Some(reason) = src.artifact_reason().filter(|_| scope.rule.smart) {
+        (false, reason)
     } else if weak && scope.rule.smart {
         (false, "可能是辅助程序、更新工具或构建产物")
     } else if scope.kind == K::Running {
@@ -690,6 +692,57 @@ pub fn monitor_sources(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn smart_discovery_keeps_build_outputs_as_files_until_an_explicit_decision() -> io::Result<()> {
+        use flowgo_core::{
+            Discovery,
+            applications::{AppState, Condition, DisplayRule, Visibility},
+        };
+        let root = env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+        let output = root.join("bin").join("Release");
+        fs::create_dir_all(&output)?;
+        let exe = output.join("demo.exe");
+        fs::write(&exe, b"fixture")?;
+        let mut p = Preferences {
+            discovery: Discovery::Smart,
+            ..Default::default()
+        };
+        let app = indexed_program(&root, &exe).unwrap();
+        let id = &app.target.id;
+        assert_eq!(app.state(&p), AppState::FileOnly);
+        assert!(!app.batch_eligible(&p));
+        assert_eq!(inspect_program(&exe)?.state(&p), AppState::Included);
+        let mut other = app.clone();
+        other.sources.push(Source {
+            kind: K::Folder,
+            root: output.clone(),
+            path: exe.clone(),
+        });
+        assert_eq!(other.state(&p), AppState::Review);
+        p.discovery = Discovery::Review;
+        assert_eq!(app.state(&p), AppState::Review);
+        p.discovery = Discovery::Smart;
+        p.display_rules = vec![DisplayRule {
+            name: "显示构建工具".into(),
+            condition: Condition::Application(id.clone()),
+            action: Visibility::Show,
+            enabled: true,
+            expires: Some(100),
+        }]
+        .try_into()
+        .unwrap();
+        assert_eq!(app.state_at(&p, 99), AppState::Included);
+        assert_eq!(app.state_at(&p, 100), AppState::FileOnly);
+        p.approved_apps.insert(id.clone());
+        assert_eq!(app.state_at(&p, 100), AppState::Included);
+        p.hidden_apps.insert(id.clone());
+        assert_eq!(app.state_at(&p, 100), AppState::Hidden);
+        fs::remove_file(exe)?;
+        fs::remove_dir(output)?;
+        fs::remove_dir(root.join("bin"))?;
+        fs::remove_dir(root)
+    }
+
     #[test]
     fn nested_rules_share_entries_and_respect_limits_and_revocation() -> io::Result<()> {
         use flowgo_core::{Discovery, Generation, applications::AppState};

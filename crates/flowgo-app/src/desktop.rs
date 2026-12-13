@@ -257,8 +257,12 @@ impl Desktop {
         } else {
             self.source_warning = None;
         }
-        self.app_cache
-            .reconcile(&mut batch.apps, &batch.scopes, &batch.unavailable);
+        self.app_cache.reconcile(
+            &mut batch.apps,
+            &batch.scopes,
+            &batch.unavailable,
+            &self.prefs,
+        );
         if !self.read_only
             && let Err(e) = self.app_cache.save(&self.root)
         {
@@ -1186,7 +1190,10 @@ impl Desktop {
                 let valid = self.applications.iter().any(|app| {
                     app.target.id == id
                         && !self.prefs.hidden_apps.contains(&id)
-                        && app.state(&self.prefs) != AppState::Broken
+                        && !matches!(
+                            app.state(&self.prefs),
+                            AppState::Broken | AppState::FileOnly
+                        )
                         && self.check_app_source(&app.target).is_ok()
                         && flowgo_providers::verify(&app.target).is_ok()
                 });

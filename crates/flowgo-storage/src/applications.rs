@@ -57,6 +57,7 @@ impl AppCache {
         live: &mut Vec<Application>,
         roots: &[Scope],
         unavailable: &HashSet<PathBuf>,
+        prefs: &flowgo_core::Preferences,
     ) {
         for known in &mut self.items {
             known
@@ -134,9 +135,13 @@ impl AppCache {
                 changed: known.changed,
             });
         }
+        let stamp = flowgo_core::now();
         self.items = live
             .iter()
-            .filter(|app| app.health != Health::Unsupported)
+            .filter(|app| {
+                app.health != Health::Unsupported
+                    && app.state_at(prefs, stamp) != flowgo_core::applications::AppState::FileOnly
+            })
             .map(|app| Known {
                 id: app.target.id.clone(),
                 program_id: app.program_id.clone(),
@@ -199,7 +204,12 @@ mod tests {
         let mut app = example(root, "app:sample");
         app.sources[0].kind = SourceKind::Running;
         let mut cache = AppCache::default();
-        cache.reconcile(&mut vec![app.clone()], &[], &HashSet::new());
+        cache.reconcile(
+            &mut vec![app.clone()],
+            &[],
+            &HashSet::new(),
+            &Preferences::default(),
+        );
         assert!(cache.items.is_empty());
         let mut mixed = app.clone();
         mixed.sources.push(Source {
@@ -207,7 +217,12 @@ mod tests {
             root: root.to_path_buf(),
             path: app.program.clone(),
         });
-        cache.reconcile(&mut vec![mixed], &[], &HashSet::new());
+        cache.reconcile(
+            &mut vec![mixed],
+            &[],
+            &HashSet::new(),
+            &Preferences::default(),
+        );
         assert_eq!(cache.items[0].sources.len(), 1);
         assert_eq!(cache.items[0].sources[0].kind, SourceKind::Folder);
     }
@@ -222,27 +237,42 @@ mod tests {
             rule: Default::default(),
         }];
         let mut cache = AppCache::load(&dir)?;
-        cache.reconcile(&mut vec![example(&dir, "app:old")], &roots, &HashSet::new());
+        cache.reconcile(
+            &mut vec![example(&dir, "app:old")],
+            &roots,
+            &HashSet::new(),
+            &Preferences::default(),
+        );
         cache.save(&dir)?;
         let path = dir.join("applications-v1.cache");
         assert!(!std::fs::read_to_string(&path)?.contains("do-not-store"));
         let mut cache = AppCache::load(&dir)?;
         let mut live = vec![example(&dir, "app:new")];
-        cache.reconcile(&mut live, &roots, &HashSet::new());
+        cache.reconcile(&mut live, &roots, &HashSet::new(), &Preferences::default());
         assert_eq!(live[0].state(&Preferences::default()), AppState::Review);
         assert_eq!(live[1].health, Health::Missing);
         let mut offline = vec![];
-        cache.reconcile(&mut offline, &roots, &HashSet::from([dir.clone()]));
+        cache.reconcile(
+            &mut offline,
+            &roots,
+            &HashSet::from([dir.clone()]),
+            &Preferences::default(),
+        );
         assert_eq!(offline.len(), 2);
         assert!(offline.iter().all(|i| i.health == Health::Unavailable));
         let mut filtered = roots.clone();
         filtered[0].rule.exclude = "demo.*".into();
         let mut to_filter = AppCache::load(&dir)?;
         let mut blocked = Vec::new();
-        to_filter.reconcile(&mut blocked, &filtered, &HashSet::new());
+        to_filter.reconcile(
+            &mut blocked,
+            &filtered,
+            &HashSet::new(),
+            &Preferences::default(),
+        );
         assert!(blocked.is_empty() && to_filter.items.is_empty());
         let mut revoked = vec![];
-        cache.reconcile(&mut revoked, &[], &HashSet::new());
+        cache.reconcile(&mut revoked, &[], &HashSet::new(), &Preferences::default());
         cache.save(&dir)?;
         assert!(revoked.is_empty() && AppCache::load(&dir)?.items.is_empty());
         std::fs::remove_file(path)?;

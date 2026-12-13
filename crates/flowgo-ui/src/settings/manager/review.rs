@@ -1,6 +1,6 @@
 use super::{
-    Application, Destination, Manager, Preferences, SettingEvent, Status, TABS, Ui, divider,
-    evidence,
+    AppState, Application, Destination, Manager, Preferences, SettingEvent, Status, TABS, Ui,
+    divider, evidence,
 };
 use crate::settings::Settings;
 use std::collections::BTreeMap;
@@ -16,15 +16,18 @@ const FILTERS: [(usize, &str); 7] = [
 ];
 
 pub(super) fn matches(tab: usize, app: &Application, p: &Preferences, stamp: u64) -> bool {
+    let state = app.state_at(p, stamp);
+    state != AppState::FileOnly && matches_state(tab, app, state, stamp)
+}
+
+fn matches_state(tab: usize, app: &Application, state: AppState, stamp: u64) -> bool {
     match tab {
         4 => true,
         5 => app.portable(),
         6 => {
             app.metadata.first_seen > 0 && stamp.saturating_sub(app.metadata.first_seen) < 7 * 86400
         }
-        _ => TABS
-            .get(tab)
-            .is_some_and(|(state, _)| *state == app.state_at(p, stamp)),
+        _ => TABS.get(tab).is_some_and(|(s, _)| *s == state),
     }
 }
 
@@ -60,11 +63,14 @@ impl Manager {
         let mut dirs = BTreeMap::new();
         for app in s.applications {
             let state = app.state_at(p, stamp);
+            if state == AppState::FileOnly {
+                continue;
+            }
             if let Some(i) = TABS.iter().position(|v| v.0 == state) {
                 counts[i] += 1;
             }
             for (i, count) in counts.iter_mut().enumerate().skip(4) {
-                *count += usize::from(matches(i, app, p, stamp));
+                *count += usize::from(matches_state(i, app, state, stamp));
             }
             for src in &app.sources {
                 dirs.insert(

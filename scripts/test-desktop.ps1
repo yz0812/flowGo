@@ -1,13 +1,13 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules)
+param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart)
 if($MeasureMcp){$Mcp=$true}
 if($Mcp -or $Portable){$Files=$true}
 if($Portable -and $Mcp){throw 'Run portable and MCP tests separately'}
 $ErrorActionPreference="Stop"
-if(([int]$Review.IsPresent+[int]$Grouping.IsPresent+[int]$SingleSource.IsPresent+[int]$AutoVersions.IsPresent+[int]$Rules.IsPresent) -gt 1){throw 'Run app scenarios separately'}
-if($Review -or $Grouping -or $SingleSource -or $AutoVersions -or $Rules){$Apps=$true}
+if(([int]$Review.IsPresent+[int]$Grouping.IsPresent+[int]$SingleSource.IsPresent+[int]$AutoVersions.IsPresent+[int]$Rules.IsPresent+[int]$Smart.IsPresent) -gt 1){throw 'Run app scenarios separately'}
+if($Review -or $Grouping -or $SingleSource -or $AutoVersions -or $Rules -or $Smart){$Apps=$true}
 if($Apps -and $Files){throw 'Run the isolated app and file scenarios separately'}
 Add-Type @"
 using System;
@@ -77,6 +77,17 @@ if($Apps){
     $seed=@{version=1;preferences=@{onboarded=$true;folders=@($custom);source_options=@{
         system=$true;path=$false;program_files=$false;user_programs=$true;pinned=$true
     }}}
+    if($Smart){
+        $smartRoot=Join-Path $custom 'DemoTool'
+        New-Item -ItemType Directory -Path $smartRoot | Out-Null
+        foreach($name in @('DemoTool','DemoToolHelper','DemoToolCrashReporter')){
+            Copy-Item -LiteralPath "$root/Desktop/微信.exe" -Destination "$smartRoot/$name.exe"
+        }
+        $seed.preferences.folders=@($smartRoot)
+        $seed.preferences.shortcuts=$false
+        $seed.preferences.source_options=@{system=$false}
+        $seed.preferences.discovery='Smart'
+    }
     if($Rules){
         Copy-Item -LiteralPath "$root/Desktop/微信.exe" -Destination "$custom/DemoA.exe"
         $seed.preferences.display_rules=@(@{
@@ -311,6 +322,30 @@ try{
         $launcher=Find-FlowWindow 'flowGo'
         Invoke-FlowLaunch @('--settings')
         $settings=Find-FlowWindow 'flowGo 设置'
+        if($Smart){
+            Invoke-FlowButton $settings '应用管理'
+            $node=[System.Windows.Automation.AutomationElement]::FromHandle($settings)
+            for($i=0;$i -lt 40;$i++){
+                $children=$node.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+                $names=@($children | ForEach-Object { $_.Current.Name })
+                if(($names -match '^全部\s+2$') -and ($names -match '^已收录\s+1$') -and ($names -match '^待确认\s+1$')){break}
+                Start-Sleep -Milliseconds 100
+            }
+            if($i -eq 40 -or 'DemoTool' -notin $names){throw 'unexpected smart application groups'}
+            $items=(Get-Content -LiteralPath $cache -Raw | ConvertFrom-Json).items
+            if($items.Count -ne 2 -or 'DemoToolCrashReporter' -in $items.name){throw 'low confidence executable stored in app repair cache'}
+            Invoke-FlowButton $settings '批量审核'
+            Save-FlowWindow $settings 'smart-review'
+            $children=$node.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+            $names=@($children | ForEach-Object { $_.Current.Name })
+            if('DemoToolHelper' -notin $names -or 'DemoToolCrashReporter' -in $names){throw 'incorrect smart review candidates'}
+            if(!(Test-Path "$smartRoot/DemoToolCrashReporter.exe") -or (Test-Path "$root/started.txt") -or (Test-Path "$root/flowGo/file-index-v1.cache")){throw 'unexpected effect on files'}
+            Invoke-FlowButton $settings '常规'
+            Invoke-FlowButton $settings '彻底退出 flowGo'
+            if(!$app.WaitForExit(3500) -or $app.ExitCode -ne 0){throw 'shutdown failure'}
+            Write-Output 'smart discovery included main, queued helper and left reporter as a file only'
+            return
+        }
         if($Rules){
             Invoke-FlowButton $settings '应用管理'
             Invoke-FlowButton $settings '展示规则'
