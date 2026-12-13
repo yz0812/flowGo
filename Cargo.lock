@@ -984,6 +984,7 @@ name = "flowgo-storage"
 version = "0.1.0"
 dependencies = [
  "flowgo-core",
+ "flowgo-platform",
  "serde",
  "serde_json",
  "uuid",

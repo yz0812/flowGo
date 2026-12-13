@@ -1,6 +1,7 @@
 //! Single writer and replace-on-commit preferences in the current user's data directory.
 #![forbid(unsafe_code)]
 pub mod applications;
+pub mod clipboard;
 use flowgo_core::Preferences;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -59,6 +60,7 @@ fn parse(bytes: &[u8]) -> io::Result<Document> {
     let p = &doc.preferences;
     if !p.files.valid()
         || !p.bookmarks.valid()
+        || !p.clipboard.valid()
         || !p.valid_app_display()
         || !p.valid_profiles()
         || p.alias_defaults.iter().any(|(name, id)| {
@@ -269,6 +271,7 @@ impl Store {
                     prior.preferences.quick_aliases.clear();
                     prior.preferences.search.windows = false;
                     prior.preferences.bookmarks = Default::default();
+                    prior.preferences.clipboard = Default::default();
                     prior.preferences.parameter_aliases.clear();
                     prior.preferences.launch_profiles.clear();
                     prior.preferences.environment_groups.clear();
@@ -557,6 +560,9 @@ mod tests {
         p.arguments
             .insert("notepad".into(), vec!["private-arg".into()]);
         p.search.windows = true;
+        p.clipboard.history = true;
+        p.clipboard.suggestions = true;
+        p.clipboard.excluded.push(dir.join("private-exclude.exe"));
         p.bookmarks.enabled = true;
         p.bookmarks.sources.push(flowgo_core::bookmarks::Grant {
             browser: flowgo_core::bookmarks::Browser::Chrome,
@@ -587,6 +593,8 @@ mod tests {
             "app:split",
             "private-history",
             "private-profile",
+            "private-exclude.exe",
+            "clipboard",
             "Bookmarks",
             "windows",
             "private-arg",
@@ -605,7 +613,10 @@ mod tests {
         p.private = true;
         p.search.windows = false;
         p.bookmarks = Default::default();
+        p.clipboard = Default::default();
         store.save(&p)?;
+        assert!(store.previous()?.clipboard.is_default());
+        assert!(store.restore_candidate(&p)?.clipboard.is_default());
         assert!(store.previous()?.bookmarks.is_default());
         assert!(store.restore_candidate(&p)?.bookmarks.is_default());
         let restored = store.restore_candidate(&p)?;
