@@ -398,6 +398,7 @@ impl Preferences {
             || self.separate_versions.contains(id)
             || self.version_group(id).is_some()
             || self.arguments.contains_key(id)
+            || self.profiles_for(id).next().is_some()
             || self.aliases.values().any(|ids| ids.iter().any(|s| s == id))
             || self.history.iter().any(|row| row.id == id)
     }
@@ -406,6 +407,9 @@ impl Preferences {
     pub fn rebind_conflict(&self, old: &str, new: &str) -> Option<&'static str> {
         if old == new {
             return None;
+        }
+        if self.profiles_for(new).next().is_some() {
+            return Some("候选已有启动配置");
         }
         if self.arguments.contains_key(new) {
             return Some("候选已有独立启动参数");
@@ -433,6 +437,9 @@ impl Preferences {
         if next.health != Health::Available
             || prior.health == Health::Available
             || !prior.same_program(next)
+            || self
+                .profiles_for(old)
+                .any(|(_, v)| !v.matches(prior) || next.elevated)
             || self.hidden_apps.contains(new)
             || self.rebind_conflict(old, new).is_some()
             || (old != new
@@ -458,6 +465,13 @@ impl Preferences {
                     *slot = new.clone();
                 }
             }
+        }
+        for profile in self
+            .launch_profiles
+            .values_mut()
+            .filter(|v| &v.application == old)
+        {
+            profile.application.clone_from(new);
         }
         if let Some(args) = self.arguments.remove(old) {
             self.arguments.insert(new.clone(), args);
@@ -517,6 +531,70 @@ mod tests {
             recommended: false,
             changed: false,
         }
+    }
+
+    #[test]
+    fn launch_bindings_follow_only_a_confirmed_program_and_are_cleaned_on_delete() {
+        use crate::launch::*;
+        let mut p = Preferences::default();
+        let mut app = example();
+        let old = app.target.id.clone();
+        p.approved_apps.insert(old.clone());
+        let id = new_id();
+        let mut profile = LaunchProfile {
+            application: old.clone(),
+            program_id: app.program_id.clone().unwrap(),
+            name: "项目甲".into(),
+            arguments: vec!["".into(), "a b".into()],
+            working_dir: Some(r"C:\test".into()),
+            environment: ProcessEnvironment::default(),
+            independent: true,
+        };
+        assert!(profile.validate().is_ok());
+        assert_eq!(profile.target(&id, &app, &p).unwrap().id, id);
+        app.elevated = true;
+        assert!(profile.target(&id, &app, &p).is_none());
+        app.elevated = false;
+        p.approved_apps.clear();
+        p.hidden_apps.insert(old.clone());
+        assert!(profile.target(&id, &app, &p).is_none());
+        p.hidden_apps.clear();
+        profile.environment.variables = vec![
+            Variable {
+                name: "TEST".into(),
+                value: None,
+            },
+            Variable {
+                name: "test".into(),
+                value: Some("".into()),
+            },
+        ];
+        assert!(profile.validate().is_err());
+        profile.environment.variables.pop();
+        for dir in [r"\\host\test", r"C:\a\..\b", "relative", "C:relative"] {
+            profile.environment.append = vec![dir.into()];
+            assert!(profile.validate().is_err());
+        }
+        profile.environment.append.clear();
+        p.launch_profiles.insert(id.clone(), profile.clone());
+        assert!(p.valid_profiles() && p.bound(&old));
+        p.toggle_favorite(&id);
+        p.aliases
+            .insert("term".into(), vec![id.clone(), "other".into()]);
+        p.record_success(&id, 3);
+        let mut next = app.clone();
+        next.target.id = "app:moved".into();
+        app.health = Health::Missing;
+        let second = new_id();
+        profile.application = next.target.id.clone();
+        p.launch_profiles.insert(second.clone(), profile);
+        assert!(!p.rebind(&app, &next));
+        p.remove_profile(&second);
+        assert!(p.rebind(&app, &next));
+        assert!(p.launch_profiles[&id].matches(&next));
+        assert!(p.remove_profile(&id) && !p.favorite(&id));
+        assert_eq!(p.aliases["term"], ["other"]);
+        assert!(p.history.is_empty() && p.valid_profiles());
     }
 
     fn filter(condition: Condition, action: Visibility) -> DisplayRule {

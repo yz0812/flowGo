@@ -3,6 +3,7 @@
 pub mod applications;
 pub mod diagnostics;
 pub mod index;
+pub mod launch;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -93,6 +94,7 @@ pub struct Preferences {
     pub history: Vec<Usage>,
     /// Ordered target ids. The first binding has priority for exact matches.
     pub aliases: BTreeMap<String, Vec<String>>,
+    pub launch_profiles: BTreeMap<String, launch::LaunchProfile>,
     pub arguments: BTreeMap<String, Vec<String>>,
     pub hidden_apps: BTreeSet<String>,
     pub approved_apps: BTreeSet<String>,
@@ -142,6 +144,7 @@ impl Default for Preferences {
             .to_vec(),
             history: vec![],
             aliases: BTreeMap::new(),
+            launch_profiles: BTreeMap::new(),
             arguments: BTreeMap::new(),
             hidden_apps: BTreeSet::new(),
             approved_apps: BTreeSet::new(),

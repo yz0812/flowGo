@@ -57,6 +57,7 @@ fn parse(bytes: &[u8]) -> io::Result<Document> {
     let p = &doc.preferences;
     if !p.files.valid()
         || !p.valid_app_display()
+        || !p.valid_profiles()
         || p.saved_searches
             .iter()
             .any(|r| r.limit != 250 || r.offset != 0 || r.input.len() > 4096)
@@ -189,7 +190,19 @@ impl Store {
         Ok(parse(&read(&self.path.with_extension("previous"))?)?.preferences)
     }
     pub fn restore_candidate(&self, p: &Preferences) -> io::Result<Preferences> {
-        let old = self.previous()?;
+        let mut old = self.previous()?;
+        // Profile bindings are local to the current document. Never restore stale ids.
+        old.favorites.extend(
+            p.favorites
+                .iter()
+                .filter(|id| p.launch_profiles.contains_key(*id))
+                .cloned(),
+        );
+        for (name, ids) in &p.aliases {
+            if ids.iter().any(|id| p.launch_profiles.contains_key(id)) {
+                old.aliases.insert(name.clone(), ids.clone());
+            }
+        }
         // Restore presentation and bindings only. User-granted scopes, startup,
         // arguments, privacy settings and history stay with the running instance.
         Ok(Preferences {
@@ -224,6 +237,15 @@ impl Store {
                     prior.preferences.folders.clear();
                     prior.preferences.folder_rules.clear();
                     prior.preferences.arguments.clear();
+                    prior.preferences.launch_profiles.clear();
+                    prior
+                        .preferences
+                        .favorites
+                        .retain(|id| !flowgo_core::launch::is_profile(id));
+                    prior.preferences.aliases.retain(|_, ids| {
+                        ids.retain(|id| !flowgo_core::launch::is_profile(id));
+                        !ids.is_empty()
+                    });
                     prior.preferences.approved_apps.clear();
                     prior.preferences.display_rules = Default::default();
                     prior.preferences.app_names.clear();
@@ -250,6 +272,62 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn launch_data_stays_local_and_recovery_keeps_live_bindings() -> io::Result<()> {
+        use flowgo_core::launch::*;
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let store = Store::new(&dir);
+        let id = new_id();
+        let mut p = Preferences::default();
+        let mut environment = ProcessEnvironment::default();
+        environment.variables.push(Variable {
+            name: "SAMPLE".into(),
+            value: Some("local-sample-value".into()),
+        });
+        p.launch_profiles.insert(
+            id.clone(),
+            LaunchProfile {
+                application: "app:owner".into(),
+                program_id: "app:program".into(),
+                name: "local-profile".into(),
+                arguments: vec!["local-arg".into()],
+                working_dir: None,
+                environment,
+                independent: false,
+            },
+        );
+        p.toggle_favorite(&id);
+        p.aliases.insert("localalias".into(), vec![id.clone()]);
+        p.record_success(&id, 5);
+        store.save(&p)?;
+        assert_eq!(store.load()?, p);
+        p.hide_on_blur = !p.hide_on_blur;
+        store.save(&p)?;
+        let export = dir.join("export.json");
+        export_settings(&p, &export)?;
+        for path in [export, store.path.with_extension("previous")] {
+            let text = fs::read_to_string(path)?;
+            for data in [
+                &id,
+                "localalias",
+                "local-sample-value",
+                "local-arg",
+                "local-profile",
+            ] {
+                assert!(!text.contains(data));
+            }
+        }
+        let restored = store.restore_candidate(&p)?;
+        assert!(restored.favorite(&id) && restored.valid_profiles());
+        assert_eq!(restored.aliases, p.aliases);
+        assert_eq!(restored.launch_profiles, p.launch_profiles);
+        p.arguments.insert(id.clone(), vec![]);
+        assert!(store.save(&p).is_err());
+        p.arguments.clear();
+        p.launch_profiles.clear();
+        assert!(store.save(&p).is_err());
+        fs::remove_dir_all(dir)
+    }
     #[test]
     fn failed_and_cancelled_streams_keep_the_last_commit() -> io::Result<()> {
         let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
@@ -282,6 +360,7 @@ mod tests {
             parse(br#"{"version":1,"preferences":{"folders":["C:\\Tools"],"shortcuts":false}}"#)
                 .unwrap()
                 .preferences;
+        assert!(old.launch_profiles.is_empty());
         assert_eq!(old.folder_rule(&old.folders[0]).depth, 4);
         assert!(!old.shortcuts && !old.source_options.program_files && !old.source_options.path);
         assert!(old.source_options.system);

@@ -111,6 +111,9 @@ fn distinct<'a>(prefs: &'a Preferences) -> impl FnMut(&&'a Target) -> bool {
         if !ids.insert(t.id.as_str()) {
             return false;
         }
+        if prefs.launch_profiles.contains_key(&t.id) {
+            return true;
+        }
         if let D::Program(path) = &t.destination {
             let args = prefs.arguments.get(&t.id).map_or(&[][..], Vec::as_slice);
             programs.insert((path.as_path(), args))
@@ -224,6 +227,9 @@ impl Catalog {
                 continue;
             }
             let bound = aliases.and_then(|v| v.iter().position(|id| id == &t.id));
+            if bound.is_none() && !p.listed(&t.id) {
+                continue;
+            }
             let score = if let Some(i) = bound {
                 (0, i, 0)
             } else {
@@ -295,7 +301,11 @@ impl Catalog {
             items.extend(
                 p.history
                     .iter()
-                    .filter(|h| now.saturating_sub(h.last) < 30 * 86400 && !p.favorite(&h.id))
+                    .filter(|h| {
+                        now.saturating_sub(h.last) < 30 * 86400
+                            && !p.favorite(&h.id)
+                            && p.listed(&h.id)
+                    })
                     .filter_map(|h| self.get(&h.id))
                     .filter(&mut keep)
                     .take(3)
@@ -304,7 +314,14 @@ impl Catalog {
         }
         if p.home == Home::List {
             let fixed = items.len();
-            items.extend(self.entries.iter().map(|r| &r.target).filter(keep).cloned());
+            items.extend(
+                self.entries
+                    .iter()
+                    .map(|r| &r.target)
+                    .filter(|t| p.listed(&t.id))
+                    .filter(keep)
+                    .cloned(),
+            );
             fold_groups(&mut items, p, &self.inferred, fixed, "", now);
         }
         Matches {
@@ -416,6 +433,50 @@ mod tests {
             ["记事本", "记事本 Plus", "微信", "向导"]
                 .map(|s| Target::new(s, s, Glyph::Application, D::Program(s.into()), "")),
         )
+    }
+    #[test]
+    fn distinct_launch_profiles_respect_menu_only_alias_and_favorite_visibility() {
+        use flowgo_core::launch::*;
+        let mut p = Preferences {
+            home: Home::List,
+            ..Default::default()
+        };
+        let make = |id: &str| {
+            Target::new(
+                id,
+                "demo",
+                Glyph::Application,
+                D::Program(r"C:\test.exe".into()),
+                "",
+            )
+        };
+        let ids = [new_id(), new_id(), new_id()];
+        let mut items = vec![make("app:demo")];
+        for (i, id) in ids.iter().enumerate() {
+            p.launch_profiles.insert(
+                id.clone(),
+                LaunchProfile {
+                    application: "app:demo".into(),
+                    program_id: "app:demo".into(),
+                    name: "demo".into(),
+                    arguments: vec![],
+                    working_dir: None,
+                    environment: Default::default(),
+                    independent: i < 2,
+                },
+            );
+            items.push(make(id));
+        }
+        let c = Catalog::new(items);
+        let last = &ids[2];
+        p.aliases.insert("pick".into(), vec![last.clone()]);
+        p.record_success(last, 1);
+        assert_eq!(c.query("demo", &p, 2).items.len(), 3);
+        assert_eq!(c.query("", &p, 2).items.len(), 3);
+        assert_eq!(c.query("pick", &p, 2).items[0].id, *last);
+        p.toggle_favorite(last);
+        assert_eq!(c.query("", &p, 2).items.len(), 4);
+        assert_eq!(c.query("demo", &p, 2).items.len(), 3);
     }
     #[test]
     fn folder_weight_only_breaks_ties_after_alias_favorite_and_match_rank() {
