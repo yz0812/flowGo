@@ -275,6 +275,7 @@ fn classify(app: &mut Application, scope: &Scope) {
         (false, "未找到与程序名匹配的产品或目录")
     };
     if scope.kind == K::Path {
+        app.target.path_command = true;
         app.target.glyph = G::Terminal;
         app.target.keywords.push_str(" 命令 PATH");
     }
@@ -474,6 +475,7 @@ fn combine(watches: &[Watch]) -> Batch {
                     item.metadata.reason = app.metadata.reason;
                 }
                 item.recommended |= app.recommended;
+                item.target.path_command |= app.target.path_command;
                 let prefer = (item.health != Health::Available && app.health == Health::Available)
                     || (app.health == Health::Available
                         && ((matches!(item.target.destination, D::Link(_))

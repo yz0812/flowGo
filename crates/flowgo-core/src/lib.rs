@@ -225,6 +225,8 @@ pub struct Target {
     pub id: String,
     pub title: String,
     pub glyph: Glyph,
+    /// This entry was verified as a direct executable in an enabled PATH directory.
+    pub path_command: bool,
     pub destination: Destination,
     pub keywords: String,
 }
@@ -240,6 +242,7 @@ impl Target {
             id: id.into(),
             title: title.into(),
             glyph,
+            path_command: false,
             destination,
             keywords: keywords.into(),
         }

@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use flowgo_core::{Destination as D, Glyph, Home, Preferences, Target};
 use pinyin::ToPinyin;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 mod math;
 
@@ -100,6 +100,24 @@ pub struct Matches {
     pub tiles: usize,
     pub warning: Option<String>,
 }
+// Keep all bindings in the catalog. Deduplicate only after ranking, so an
+// explicit alias selects its own id. Links may have independent launch options.
+fn distinct<'a>(prefs: &'a Preferences) -> impl FnMut(&&'a Target) -> bool {
+    let mut programs = HashSet::new();
+    let mut ids = HashSet::new();
+    move |t| {
+        if !ids.insert(t.id.as_str()) {
+            return false;
+        }
+        if let D::Program(path) = &t.destination {
+            let args = prefs.arguments.get(&t.id).map_or(&[][..], Vec::as_slice);
+            programs.insert((path.as_path(), args))
+        } else {
+            true
+        }
+    }
+}
+
 impl Catalog {
     pub fn new(targets: impl IntoIterator<Item = Target>) -> Self {
         let mut catalog = Self::default();
@@ -165,7 +183,13 @@ impl Catalog {
         if raw.starts_with('@') {
             return warning("未找到可用的目录别名");
         }
-        if raw.starts_with(['>', ':']) {
+        if let Some(command) = folded.strip_prefix('>') {
+            if !p.source_options.path {
+                return warning("请先在应用来源中启用 PATH 命令");
+            }
+            kind = ">";
+            term = command;
+        } else if raw.starts_with(':') {
             return warning("此模式尚未启用");
         }
         let term = term.trim();
@@ -181,7 +205,11 @@ impl Catalog {
         for record in &self.entries {
             let t = &record.target;
             if !match kind {
-                "app" => matches!(t.destination, D::Program(_) | D::Link(_)),
+                ">" => t.path_command && matches!(t.destination, D::Program(_)),
+                "app" => {
+                    matches!(t.destination, D::Program(_) | D::Link(_))
+                        && !(t.path_command && t.glyph == Glyph::Terminal)
+                }
                 "d" => matches!(t.destination, D::Folder(_)),
                 "f" => matches!(t.destination, D::Document(_)),
                 "set" => matches!(t.destination, D::Settings),
@@ -208,7 +236,12 @@ impl Catalog {
             hits.push((score, &t.title, &t.id, t));
         }
         hits.sort_unstable_by_key(|v| (v.0, v.1, v.2));
-        let mut items: Vec<_> = hits.into_iter().map(|x| x.3.clone()).collect();
+        let mut items: Vec<_> = hits
+            .into_iter()
+            .map(|x| x.3)
+            .filter(distinct(p))
+            .cloned()
+            .collect();
         if items.is_empty() && kind.is_empty() {
             if term == "gh" {
                 items.push(Target::new(
@@ -240,10 +273,13 @@ impl Catalog {
         if p.home == Home::Minimal {
             return Matches::default();
         }
+        let mut keep = distinct(p);
         let mut items: Vec<_> = p
             .favorites
             .iter()
-            .filter_map(|id| self.get(id).cloned())
+            .filter_map(|id| self.get(id))
+            .filter(&mut keep)
+            .cloned()
             .collect();
         let tiles = if p.home == Home::Grid { items.len() } else { 0 };
         if !p.private {
@@ -251,16 +287,14 @@ impl Catalog {
                 p.history
                     .iter()
                     .filter(|h| now.saturating_sub(h.last) < 30 * 86400 && !p.favorite(&h.id))
-                    .filter_map(|h| self.get(&h.id).cloned())
-                    .take(3),
+                    .filter_map(|h| self.get(&h.id))
+                    .filter(&mut keep)
+                    .take(3)
+                    .cloned(),
             );
         }
         if p.home == Home::List {
-            for record in &self.entries {
-                if !items.iter().any(|x| x.id == record.target.id) {
-                    items.push(record.target.clone());
-                }
-            }
+            items.extend(self.entries.iter().map(|r| &r.target).filter(keep).cloned());
         }
         Matches {
             items,
@@ -335,6 +369,41 @@ mod tests {
             assert!(c.query(q, &p, 0).items.is_empty());
         }
     }
+    #[test]
+    fn path_commands_are_scoped_and_results_preserve_distinct_arguments() {
+        let make = |id, dest| Target::new(id, "demo", Glyph::Application, dest, "");
+        let path = D::Program(r"C:\Tools\demo.exe".into());
+        let mut cmd = make("app:cli", path.clone());
+        cmd.path_command = true;
+        cmd.glyph = Glyph::Terminal;
+        let catalog = Catalog::new([
+            make("builtin", path),
+            cmd,
+            make("app:other", D::Program(r"D:\Tools\demo.exe".into())),
+            make("app:link", D::Link(r"C:\Start\demo.lnk".into())),
+        ]);
+        let mut p = Preferences {
+            home: Home::List,
+            ..Default::default()
+        };
+        p.aliases.insert("pick".into(), vec!["app:cli".into()]);
+        for q in ["", "demo", "app demo"] {
+            assert_eq!(catalog.query(q, &p, 0).items.len(), 3);
+        }
+        assert_eq!(catalog.query("pick", &p, 0).items[0].id, "app:cli");
+        for q in [">", "> demo", ">demo"] {
+            let hits = catalog.query(q, &p, 0);
+            assert_eq!(hits.items.len(), 1);
+            assert_eq!(hits.items[0].id, "app:cli");
+        }
+        assert!(catalog.query("> unknown & demo", &p, 0).items.is_empty());
+        p.arguments.insert("app:cli".into(), vec!["--other".into()]);
+        assert_eq!(catalog.query("demo", &p, 0).items.len(), 4);
+        assert_eq!(catalog.query("", &p, 0).items.len(), 4);
+        p.source_options.path = false;
+        assert!(catalog.query(">demo", &p, 0).items.is_empty());
+    }
+
     #[test]
     fn home_respects_privacy_and_dedup() {
         let mut p = Preferences {

@@ -213,7 +213,13 @@ pub(super) fn result_row(
                     .font_semibold()
                     .text_color(t.accent);
             } else {
-                ui.text(item.destination.label()).text_size(12).muted();
+                ui.text(if item.path_command && item.glyph == Glyph::Terminal {
+                    "命令"
+                } else {
+                    item.destination.label()
+                })
+                .text_size(12)
+                .muted();
             }
             if search && active {
                 keycap(ui, "Enter");

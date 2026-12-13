@@ -16,6 +16,7 @@ cargo build --release --locked --bin flowgo
 | 入口 | 用法 |
 |---|---|
 | 搜索应用 | 输入应用名称、拼音或别名。回车启动，`Ctrl+K` 打开操作菜单，`Ctrl+D` 切换收藏 |
+| 查询 PATH 命令 | 启用该来源后输入 `> demo`，仅筛选已收录的程序，按回车确认启动 |
 | 打开设置 | 按 `Ctrl+,` 或执行 `flowgo.exe --settings` |
 | 预填查询 | `flowgo.exe --query "wx"` 填入搜索框，等待用户确认 |
 | 文件搜索 | 在启动器按 `Ctrl+F` 或执行 `flowgo.exe --files` |
