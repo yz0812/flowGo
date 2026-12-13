@@ -82,6 +82,14 @@ cargo build --release --locked --bin flowgo
 
 预览只显示占位符。缺少值时停止启动。测试草稿没有启动器查询或选区，验证此类变量需保存后在启动器手动运行。临时参数覆盖配置参数，保持字面内容。动态参数仅支持普通权限的本机程序。命令行参数可能被目标程序和系统工具看到，请勿将密码、令牌或其他敏感内容放入参数。
 
+### 空格传参
+
+在「设置 → 搜索与启动 → 别名与参数」打开单个别名的「管理绑定」，开启「空格后输入临时参数」并保存。默认关闭。只有绑定到唯一普通本机程序或可新建进程的普通启动配置时才能开启。该别名会切换为手动回车。更换绑定、增加冲突目标或恢复备份后需要重新开启。
+
+- 输入 `vm --project "Demo App"` 后按回车，程序会收到两个参数 `--project` 和 `Demo App`。临时参数覆盖本次启动的配置参数，保留字面花括号。也可继续使用 `vm -- --project "Demo App"`。
+- `gh` 回车打开 GitHub 首页，`gh rust cpui` 回车后才会打开编码后的 GitHub 搜索地址。
+- 只输入别名加空格时等待输入。清空后按退格，或点击标签上的关闭按钮，可返回普通搜索。临时参数不会写入历史，隐藏窗口后也不会恢复。
+
 ### 别名极速执行
 
 在「设置 → 搜索与启动 → 别名与参数」找到已保存的别名，点击「管理绑定」。默认使用手动回车。选择「延迟执行」或「立即执行」后，核对程序路径，勾选授权并保存绑定。授权只在本机生效，改回手动即可撤销。恢复备份后需重新授权。
@@ -127,6 +135,7 @@ cargo run --locked -p flowgo-ui --example screens
 ./scripts/test-desktop.ps1 -Release -LaunchProfiles
 ./scripts/test-desktop.ps1 -Release -DynamicArguments
 ./scripts/test-desktop.ps1 -Release -EnvironmentGroups
+./scripts/test-desktop.ps1 -Release -ParameterAlias
 ./scripts/test-desktop.ps1 -Release -QuickAlias
 ./scripts/test-desktop.ps1 -Release -WindowPicker
 ./scripts/test-desktop.ps1 -Release -Grouping

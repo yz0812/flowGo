@@ -1,11 +1,11 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles,[switch]$DynamicArguments,[switch]$EnvironmentGroups,[switch]$QuickAlias,[switch]$WindowPicker,[switch]$ExpectFocusDenied)
+param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles,[switch]$DynamicArguments,[switch]$EnvironmentGroups,[switch]$ParameterAlias,[switch]$QuickAlias,[switch]$WindowPicker,[switch]$ExpectFocusDenied)
 if($ExpectFocusDenied -and !$WindowPicker){throw 'Use -ExpectFocusDenied only with -WindowPicker on a non-foreground desktop'}
 if($MeasureMcp){$Mcp=$true}
-if($DynamicArguments -and $EnvironmentGroups){throw 'Run profile scenarios separately'}
-if($DynamicArguments -or $EnvironmentGroups){$LaunchProfiles=$true}
+if(([int]$DynamicArguments.IsPresent + [int]$EnvironmentGroups.IsPresent + [int]$ParameterAlias.IsPresent) -gt 1){throw 'Run profile scenarios separately'}
+if($DynamicArguments -or $EnvironmentGroups -or $ParameterAlias){$LaunchProfiles=$true}
 if($Mcp -or $Portable){$Files=$true}
 if($Portable -and $Mcp){throw 'Run portable and MCP tests separately'}
 $ErrorActionPreference="Stop"
@@ -27,12 +27,15 @@ public static class FlowSmoke {
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, int msg, IntPtr wp, IntPtr lp, int flags, int ms, out IntPtr result);
     public static bool HeaderIsClient(int pid,IntPtr h) {
+        return HeaderIsClient(pid,h,new int[]{44,590,658});
+    }
+    public static bool HeaderIsClient(int pid,IntPtr h,int[] positions) {
         if (Find(pid, "flowGo") != h || h == IntPtr.Zero) return false;
         RECT outer, client;
         if (!GetWindowRect(h, out outer) || !GetClientRect(h, out client) ||
             client.r != outer.r - outer.l || client.b != outer.b - outer.t) return false;
         // Probe the top of each button via WM_NCHITTEST, no mouse or keyboard events.
-        foreach (int x in new int[]{44,590,658}) {
+        foreach (int x in positions) {
             int dpi=GetDpiForWindow(h);
             int pt=((outer.l + x*dpi/96) & 65535) | ((outer.t + 18*dpi/96)<<16);
             IntPtr hit;

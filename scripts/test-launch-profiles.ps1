@@ -32,6 +32,10 @@ function Read-FlowProbe {
     }
     throw 'profile fixture was not started'
 }
+if($ParameterAlias){
+    . "$PSScriptRoot/test-parameter-alias.ps1"
+    return
+}
 if($EnvironmentGroups){
     . "$PSScriptRoot/test-environment-groups.ps1"
     return
