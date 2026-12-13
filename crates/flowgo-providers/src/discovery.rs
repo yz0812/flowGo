@@ -1,11 +1,14 @@
 use super::*;
-use flowgo_core::applications::{AppMetadata, Application, Health, Source, SourceReport};
+use flowgo_core::applications::{
+    AppMetadata, Application, Health, Source, SourceKey, SourceReport,
+};
 use flowgo_platform::windows::{
     ChangeSignal, LinkInfo, directory_identity, fixed_path, read_link, version_info,
 };
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
+    sync::mpsc::{Receiver, RecvTimeoutError},
     time::Duration,
 };
 
@@ -31,6 +34,7 @@ pub fn indexed_program(root: &Path, path: &Path) -> Option<Application> {
 }
 #[derive(Default)]
 pub struct Batch {
+    pub requested: Option<SourceKey>,
     pub scopes: Vec<Scope>,
     pub reports: Vec<SourceReport>,
     pub apps: Vec<Application>,
@@ -578,7 +582,18 @@ fn combine(watches: &[Watch]) -> Batch {
 }
 
 /// Subscribe before enumeration. A cancelled sweep cannot publish an incomplete snapshot.
-pub fn monitor(p: &Preferences, ticket: &Ticket, mut emit: impl FnMut(Batch) -> bool) {
+pub fn monitor(p: &Preferences, ticket: &Ticket, emit: impl FnMut(Batch) -> bool) {
+    monitor_sources(p, ticket, None, emit);
+}
+
+/// Manual refresh uses the current generation's authorized roots and snapshots.
+/// A request is a lookup key, never a grant to enumerate a new path.
+pub fn monitor_sources(
+    p: &Preferences,
+    ticket: &Ticket,
+    requests: Option<Receiver<SourceKey>>,
+    mut emit: impl FnMut(Batch) -> bool,
+) {
     let mut watches: Vec<_> = roots(p)
         .into_iter()
         .map(|scope| {
@@ -594,16 +609,41 @@ pub fn monitor(p: &Preferences, ticket: &Ticket, mut emit: impl FnMut(Batch) -> 
     let mut dirty = (0..watches.len()).collect();
     let mut retry = 0;
     let mut intervals = 0;
+    let mut requested = None;
+    let needs_watch = watches.iter().any(|w| w.scope.rule.track);
+    let poll = Duration::from_millis(250);
     loop {
-        if refresh(&mut watches, &mut dirty, p, ticket).is_none()
-            || !ticket.current()
-            || !emit(combine(&watches))
-            || watches.iter().all(|w| !w.scope.rule.track)
+        if refresh(&mut watches, &mut dirty, p, ticket).is_none() || !ticket.current() {
+            return;
+        }
+        let mut batch = combine(&watches);
+        batch.requested = requested.take();
+        if !ticket.current()
+            || !emit(batch)
+            || watches.is_empty()
+            || (!needs_watch && requests.is_none())
         {
             return;
         }
         while dirty.is_empty() && ticket.current() {
-            std::thread::sleep(Duration::from_millis(250));
+            if let Some(rx) = &requests {
+                match rx.recv_timeout(poll) {
+                    Ok(key) => {
+                        if let Some(i) = watches
+                            .iter()
+                            .position(|w| w.scope.kind == key.0 && w.scope.root == key.1)
+                        {
+                            dirty.insert(i);
+                            requested = Some(key);
+                        }
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => return,
+                    Err(RecvTimeoutError::Timeout) => (),
+                }
+            } else {
+                std::thread::sleep(poll);
+            }
             retry = (retry + 1) % 120;
             if retry == 0 {
                 intervals = (intervals + 1) % 10;
@@ -778,6 +818,76 @@ mod tests {
         assert_eq!(count(), Some(0));
         fs::remove_file(a)?;
         fs::remove_dir(dir)
+    }
+
+    #[test]
+    fn explicit_refresh_uses_only_one_existing_scope_without_tracking() -> io::Result<()> {
+        use flowgo_core::Generation;
+        use std::sync::mpsc::{channel, sync_channel};
+        let root = env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+        let a = root.join("one");
+        let b = root.join("two");
+        fs::create_dir_all(&a)?;
+        fs::create_dir_all(&b)?;
+        let mut prefs = Preferences {
+            folders: vec![a.clone(), b.clone()],
+            source_options: Default::default(),
+            shortcuts: false,
+            ..Default::default()
+        };
+        for dir in [&a, &b] {
+            prefs.folder_rules.insert(
+                dir.clone(),
+                FolderRule {
+                    track: false,
+                    ..Default::default()
+                },
+            );
+        }
+        let generation = Generation::default();
+        let ticket = generation.begin();
+        let (requests, inbox) = sync_channel(2);
+        let (send, recv) = channel();
+        let worker = std::thread::spawn(move || {
+            monitor_sources(&prefs, &ticket, Some(inbox), |batch| {
+                send.send(batch).is_ok()
+            })
+        });
+        let next = || recv.recv_timeout(Duration::from_secs(4)).unwrap();
+        let before = next();
+        assert!(before.apps.is_empty());
+        let first = a.join("first.exe");
+        let second = b.join("second.exe");
+        fs::write(&first, b"fixture")?;
+        fs::write(&second, b"fixture")?;
+        // Unregistered kinds and roots must never trigger fallback enumeration.
+        requests.send((K::Path, b.clone())).unwrap();
+        requests.send((K::Folder, root.clone())).unwrap();
+        requests.send((K::Folder, a.clone())).unwrap();
+        let one = next();
+        assert_eq!(one.requested, Some((K::Folder, a.clone())));
+        assert_eq!(one.apps.len(), 1);
+        assert_eq!(one.apps[0].program, first);
+        assert_eq!(one.reports[1].refreshed, before.reports[1].refreshed);
+        fs::remove_file(&first)?;
+        requests.send((K::Folder, b.clone())).unwrap();
+        let two = next();
+        assert_eq!(two.apps.len(), 2);
+        assert_eq!(two.apps[0].target.id, one.apps[0].target.id);
+        assert!(verify(&two.apps[0].target).is_err());
+        fs::remove_dir(&a)?;
+        requests.send((K::Folder, a.clone())).unwrap();
+        let offline = next();
+        assert!(offline.unavailable.contains(&a));
+        assert_eq!(offline.apps.len(), 1);
+        assert_eq!(offline.apps[0].program, second);
+        generation.cancel();
+        drop(requests);
+        worker.join().unwrap();
+        assert!(recv.try_recv().is_err());
+        fs::remove_file(second)?;
+        fs::remove_dir(b)?;
+        fs::remove_dir(root)
     }
 
     #[test]

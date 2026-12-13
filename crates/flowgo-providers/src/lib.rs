@@ -243,7 +243,7 @@ pub fn roots(p: &Preferences) -> Vec<Scope> {
 }
 
 mod discovery;
-pub use discovery::{Batch, indexed_program, inspect_program, monitor, verify};
+pub use discovery::{Batch, indexed_program, inspect_program, monitor, monitor_sources, verify};
 
 #[cfg(test)]
 mod tests {

@@ -38,6 +38,9 @@ pub struct AppMetadata {
     pub first_seen: u64,
 }
 
+/// The same path can belong to distinct sources with independent filters.
+pub type SourceKey = (SourceKind, PathBuf);
+
 #[derive(Default, Clone, Debug)]
 pub struct SourceReport {
     pub kind: SourceKind,
@@ -46,6 +49,19 @@ pub struct SourceReport {
     pub errors: usize,
     pub refreshed: u64,
     pub limited: bool,
+}
+
+impl SourceReport {
+    pub fn supports_rescan(&self) -> bool {
+        !self.root.as_os_str().is_empty()
+            && !matches!(
+                self.kind,
+                SourceKind::Legacy
+                    | SourceKind::ControlPanel
+                    | SourceKind::System
+                    | SourceKind::Indexed
+            )
+    }
 }
 
 #[derive(Clone)]
