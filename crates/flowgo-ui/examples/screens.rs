@@ -260,8 +260,74 @@ impl App for PreferencesScreen {
         }
     }
 }
+fn choice_fixture() -> Screens {
+    let mut view = Screens::new("SynthTerm");
+    let mut app = applications().remove(0);
+    app.program = r"C:\Program Files\SynthTerm\2.4.1\SynthTerm.exe".into();
+    app.target.destination = D::Program(app.program.clone());
+    app.arguments.clear();
+    profile_fixture(&mut view.prefs, &app);
+    view.launcher.results.items = vec![
+        app.launch_target(&view.prefs),
+        Target::new(
+            "portable",
+            "SynthTerm 便携版",
+            G::Application,
+            D::Program(r"D:\Tools\Portable\sterm.exe".into()),
+            "",
+        ),
+        Target::new(
+            "config",
+            "SynthTerm_config.json",
+            G::File,
+            D::Document(r"D:\Workspace\SynthTerm_config.json".into()),
+            "",
+        ),
+        Target::new(
+            "log",
+            "项目甲终端日志.log",
+            G::File,
+            D::Document(r"D:\Work\项目甲\logs\launch.log".into()),
+            "",
+        ),
+        Target::new(
+            "web",
+            "网页搜索 “SynthTerm”",
+            G::Globe,
+            D::Website("https://example.org/".into()),
+            "",
+        ),
+    ];
+    view
+}
+
+fn enter_action(ctx: &mut Context, surface: &mut Offscreen, view: &mut Screens, n: usize) {
+    for _ in 0..3 {
+        ctx.frame(surface, view);
+    }
+    ctx.input.shortcuts.push(Shortcut::command('k'));
+    ctx.frame(surface, view);
+    for _ in 0..n {
+        ctx.input.push_key(cpui::Key::Down);
+        ctx.frame(surface, view);
+    }
+    ctx.input.push_key(cpui::Key::Enter);
+    for _ in 0..3 {
+        ctx.frame(surface, view);
+    }
+    assert!(view.launcher.menu_open());
+    assert_eq!(view.intent, None);
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all("target/screens")?;
+    for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
+        let mut app = choice_fixture();
+        let mut ctx = Context::new(palette(dark));
+        let mut surface = Offscreen::new(720., 442., scale)?;
+        enter_action(&mut ctx, &mut surface, &mut app, 1);
+        save(&surface, &format!("choose-launch-{}", scale * 100.))?;
+    }
     file_screens()?;
     for (name, query) in [
         ("home", ""),
@@ -934,6 +1000,68 @@ mod tests {
             ctx.frame(&mut surface, &mut app);
         }
         (ctx, surface, app)
+    }
+    #[test]
+    fn profile_choices_support_nested_escape_enter_ime_and_management() {
+        let (mut c, mut s, _) = setup();
+        let mut a = choice_fixture();
+        enter_action(&mut c, &mut s, &mut a, 1);
+        c.input.push_key(Key::Escape);
+        c.frame(&mut s, &mut a);
+        assert!(a.launcher.menu_open());
+        c.input.push_key(Key::Enter);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.intent, None);
+        c.input.preedit = "ji".into();
+        c.input.push_key(Key::Enter);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.intent, None);
+        c.input.preedit.clear();
+        c.frame(&mut s, &mut a);
+        c.input.shortcuts.push(Shortcut::command('m'));
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.intent.take(), Some(Intent::ManageProfiles(0, None)));
+        c.input.push_key(Key::Down);
+        c.frame(&mut s, &mut a);
+        c.input.push_key(Key::Enter);
+        c.frame(&mut s, &mut a);
+        assert_eq!(
+            a.intent.take(),
+            Some(Intent::LaunchProfile(a.prefs.aliases["termd"][0].clone()))
+        );
+        c.input.push_key(Key::Escape);
+        c.frame(&mut s, &mut a);
+        c.input.push_key(Key::Escape);
+        c.frame(&mut s, &mut a);
+        assert!(!a.launcher.menu_open());
+        assert_eq!(a.launcher.query, "SynthTerm");
+    }
+    #[test]
+    fn profile_menu_preserves_structured_parameters_when_saving_as_a_new_draft() {
+        let (mut c, mut s, _) = setup();
+        let mut a = choice_fixture();
+        let id = &a.prefs.aliases["terma"][0];
+        let profile = &a.prefs.launch_profiles[id];
+        let expected = flowgo_actions::display_arguments(&profile.arguments);
+        let app = applications().remove(0);
+        a.launcher.results.items[0] = profile.target(id, &app, &a.prefs).unwrap();
+        enter_action(&mut c, &mut s, &mut a, 5);
+        c.input.shortcuts.push(Shortcut::command('s'));
+        c.frame(&mut s, &mut a);
+        assert_eq!(
+            a.intent.take(),
+            Some(Intent::ManageProfiles(0, Some(expected)))
+        );
+    }
+    #[test]
+    fn no_profiles_offers_management_without_starting_the_base_app() {
+        let (mut c, mut s, _) = setup();
+        let mut a = choice_fixture();
+        a.prefs = Preferences::default();
+        enter_action(&mut c, &mut s, &mut a, 1);
+        c.input.push_key(Key::Enter);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.intent, Some(Intent::ManageProfiles(0, None)));
     }
     #[test]
     fn shortcut_preserves_file_scope_and_ime_blocks_open() {

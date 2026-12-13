@@ -23,6 +23,8 @@ pub enum Intent {
     Settings,
     Act(Action, usize),
     Run(usize, String, bool),
+    LaunchProfile(String),
+    ManageProfiles(usize, Option<String>),
 }
 #[derive(Default)]
 pub struct Results {
@@ -36,6 +38,8 @@ struct Menu {
     query: String,
     index: usize,
     args: Option<String>,
+    temporary: Option<String>,
+    profiles: Option<usize>,
     focus: bool,
 }
 
@@ -130,6 +134,7 @@ impl Launcher {
     fn open_menu(&mut self) {
         if self.results.items.get(self.selected).is_some() {
             self.menu = Some(Menu {
+                temporary: self.query.split_once(" -- ").map(|(_, v)| v.to_owned()),
                 focus: true,
                 ..Default::default()
             });
@@ -225,7 +230,7 @@ impl Launcher {
         let preedit = !ui.input().preedit.is_empty();
         let gated = self.composing || preedit || !ui.input().text.is_empty();
         self.composing = preedit;
-        let keys = Keys::read(ui, gated);
+        let mut keys = Keys::read(ui, gated);
         let menu_at_start = self.menu.is_some();
         let mut changed = false;
         let mut selected_text = false;
@@ -259,7 +264,11 @@ impl Launcher {
                     self.open_menu()
                 }
             } else if keys.escape {
-                if self.menu.as_mut().is_some_and(|m| m.args.take().is_some()) {
+                if self
+                    .menu
+                    .as_mut()
+                    .is_some_and(|m| m.args.take().is_some() || m.profiles.take().is_some())
+                {
                     self.menu.as_mut().unwrap().focus = true;
                 } else if menu_at_start {
                     self.close_menu()
@@ -420,6 +429,7 @@ impl Launcher {
                     flowgo_files::query::Request::shortcut(&self.effective_query()).is_some();
                 let tiles = self.results.tiles.min(self.results.items.len());
                 let n = self.results.items.len();
+                let choosing = self.menu.as_ref().is_some_and(|m| m.profiles.is_some());
                 let scroll = std::mem::take(&mut self.scroll);
                 let mut hover = None;
                 let mut respond = |index: usize, r: Response| {
@@ -543,8 +553,14 @@ impl Launcher {
                                 .show(|ui, i| {
                                     let index = tiles + i;
                                     let item = &self.results.items[index];
-                                    let r =
-                                        result_row(ui, item, self.selected == index, !home, i == 0);
+                                    let r = result_row(
+                                        ui,
+                                        item,
+                                        self.selected == index,
+                                        !home,
+                                        i == 0,
+                                        choosing,
+                                    );
                                     respond(index, r);
                                 });
                             if scroll && self.selected >= tiles {
@@ -567,7 +583,9 @@ impl Launcher {
                         intent = Some(Intent::Act(Action::Open, i));
                     }
                 }
-                let action = if self
+                let action = if choosing {
+                    "启动配置"
+                } else if self
                     .results
                     .items
                     .get(self.selected)
@@ -577,13 +595,31 @@ impl Launcher {
                 } else {
                     "打开"
                 };
-                let (open, menu, more) =
-                    footer(ui, p.private, self.notice.as_deref(), n > 0, action, files);
+                let (open, menu, more) = footer(
+                    ui,
+                    p.private,
+                    self.notice.as_deref(),
+                    n > 0,
+                    action,
+                    files,
+                    choosing,
+                );
                 if !gated && more {
-                    intent = Some(Intent::Files);
+                    if let Some(m) = &mut self.menu
+                        && choosing
+                    {
+                        m.profiles = None;
+                        m.focus = true;
+                    } else {
+                        intent = Some(Intent::Files);
+                    }
                 }
                 if !gated && open {
-                    intent = Some(Intent::Act(Action::Open, self.selected));
+                    if choosing {
+                        keys.enter = true;
+                    } else {
+                        intent = Some(Intent::Act(Action::Open, self.selected));
+                    }
                 }
                 if !gated && menu {
                     if self.menu.is_some() {
@@ -612,6 +648,8 @@ struct Keys {
     enter: bool,
     escape: bool,
     menu: bool,
+    manage: bool,
+    save: bool,
 }
 impl Keys {
     fn read(ui: &mut Ui<'_>, gated: bool) -> Self {
@@ -621,9 +659,12 @@ impl Keys {
             enter: !gated && ui.take_key(Key::Enter),
             escape: !gated && ui.take_key(Key::Escape),
             menu: !gated && ui.shortcut_pressed(Shortcut::command('k')),
+            manage: !gated && ui.shortcut_pressed(Shortcut::command('m')),
+            save: !gated && ui.shortcut_pressed(Shortcut::command('s')),
         }
     }
 }
 
 mod parts;
+mod profiles;
 use parts::*;

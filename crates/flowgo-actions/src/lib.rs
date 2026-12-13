@@ -14,6 +14,7 @@ pub enum Action {
     Copy,
     Favorite,
     Arguments,
+    Profiles,
 }
 
 #[derive(Debug, PartialEq, Eq)]

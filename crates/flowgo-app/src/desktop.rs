@@ -40,6 +40,7 @@ fn guide_window() -> Window {
 
 enum Message {
     McpReview,
+    ManageProfiles(String, Option<String>),
     File(Ticket, files::Answer),
     Event(DesktopEvent),
     Hotkey,
@@ -693,6 +694,11 @@ impl Desktop {
         let indexed_changed = self.prefs.indexed_apps != next.indexed_apps
             || self.prefs.discovery != next.discovery
             || self.prefs.onboarded != next.onboarded;
+        if self.prefs.launch_profiles != next.launch_profiles
+            || self.prefs.favorites != next.favorites
+        {
+            self.launcher.close_menu();
+        }
         self.prefs = next;
         self.log.configure(self.prefs.errors, self.prefs.private);
         self.settings.draft = self.prefs.clone();
@@ -905,6 +911,31 @@ impl Desktop {
                     && let Err(e) = self.action(ui, &item, action, None)
                 {
                     self.launcher.notice = Some(e);
+                }
+            }
+            Some(Intent::LaunchProfile(id)) => {
+                if let Some(item) = self.catalog.get(&id).cloned() {
+                    if let Err(e) = self.action(ui, &item, Action::Open, None) {
+                        self.launcher.notice = Some(e);
+                    }
+                } else {
+                    self.launcher.close_menu();
+                    self.launcher.notice = Some("该启动配置已不可用，请重新选择。".into());
+                }
+            }
+            Some(Intent::ManageProfiles(i, args)) => {
+                if let Some(item) = self
+                    .launcher
+                    .results
+                    .items
+                    .get(i)
+                    .filter(|t| t.configurable)
+                {
+                    self.port
+                        .as_ref()
+                        .unwrap()
+                        .send(Message::ManageProfiles(item.id.clone(), args));
+                    self.launcher.close_menu();
                 }
             }
             Some(Intent::Run(i, args, save)) => {
@@ -1499,6 +1530,30 @@ impl App for Desktop {
                 }
                 Message::Batch(ticket, batch) if ticket.current() => self.publish(batch),
                 Message::Indexed(ticket, batch) if ticket.current() => self.publish_indexed(batch),
+                Message::ManageProfiles(id, args) => {
+                    let profile = self.prefs.launch_profiles.get(&id);
+                    let owner = profile.map_or(id.as_str(), |v| v.application.as_str());
+                    let Some(application) = self
+                        .applications
+                        .iter()
+                        .find(|a| {
+                            a.target.id == owner
+                                && a.can_configure(&self.prefs)
+                                && profile.is_none_or(|v| v.matches(a))
+                        })
+                        .cloned()
+                    else {
+                        self.launcher.notice = Some("应用已变化，请重新选择。".into());
+                        continue;
+                    };
+                    self.open_settings(app);
+                    self.settings.open_launch_profiles(
+                        &application,
+                        is_profile(&id).then_some(id.as_str()),
+                        args,
+                        false,
+                    );
+                }
                 Message::Event(event) => self.event(app, event),
                 Message::Hotkey if !self.paused => self.event(app, DesktopEvent::Toggle),
                 Message::Hide => {

@@ -1,4 +1,20 @@
 # Dot-sourced by test-desktop.ps1 only in its isolated profile fixture.
+function Open-FlowProfileList([IntPtr]$window) {
+    # Use the accessible menu button on this instance only.
+    if([FlowSmoke]::Find($app.Id,'flowGo') -ne $window){throw 'unexpected test launcher'}
+    Invoke-FlowButton $window '操作'
+    Save-FlowWindow $window 'profile-actions'
+    Move-FlowChoice $window
+    Invoke-FlowEnter $window
+    Start-Sleep -Milliseconds 400
+    Save-FlowWindow $window 'choose-profile'
+}
+function Move-FlowChoice([IntPtr]$window) {
+    if([FlowSmoke]::Find($app.Id,'flowGo') -ne $window){throw 'unexpected test launcher'}
+    [void][FlowSmoke]::PostMessage($window,256,40,0x01500001)
+    [void][FlowSmoke]::PostMessage($window,257,40,-1051721727)
+    Start-Sleep -Milliseconds 200
+}
 function Read-FlowPreferences {
     (Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json -AsHashtable).preferences
 }
@@ -56,6 +72,13 @@ $p=Read-FlowPreferences
 $copy=$p.aliases.termd[0]
 if($p.launch_profiles.Count -ne 2 -or $copy -eq $id -or $p.favorites -contains $copy -or $p.launch_profiles[$copy].independent){throw 'profile copy bindings leaked'}
 Save-FlowWindow $settings 'profile-list'
+Invoke-FlowLaunch @('--query','terma')
+$launcher=Find-FlowWindow 'flowGo'
+Open-FlowProfileList $launcher
+Move-FlowChoice $launcher
+Invoke-FlowEnter $launcher
+$probe=Read-FlowProbe
+if($probe[7] -cne '--debug'){throw "menu did not launch the selected configuration $probe"}
 Invoke-FlowLaunch @('--query','termd')
 $launcher=Find-FlowWindow 'flowGo'
 Invoke-FlowEnter $launcher

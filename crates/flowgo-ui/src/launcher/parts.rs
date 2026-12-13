@@ -143,6 +143,7 @@ pub(super) fn result_row(
     active: bool,
     search: bool,
     best: bool,
+    choosing: bool,
 ) -> Response {
     let t = ui.theme();
     ui.row()
@@ -207,6 +208,9 @@ pub(super) fn result_row(
                             .tooltip(path.display());
                     }
                 });
+            if choosing {
+                return;
+            }
             if search && best {
                 ui.text("最佳匹配")
                     .text_size(12)
@@ -228,7 +232,7 @@ pub(super) fn result_row(
         .1
 }
 
-fn keycap(ui: &mut Ui<'_>, key: &str) {
+pub(super) fn keycap(ui: &mut Ui<'_>, key: &str) {
     let t = ui.theme();
     ui.row()
         .h(22)
@@ -253,6 +257,7 @@ pub(super) fn footer(
     enabled: bool,
     action: &str,
     files: bool,
+    choosing: bool,
 ) -> (bool, bool, bool) {
     let t = ui.theme();
     ui.column()
@@ -289,18 +294,20 @@ pub(super) fn footer(
                         return (false, false, false);
                     }
                     let mut hint = |label: &str, key: &str| {
-                        ui.row()
-                            .items_center()
-                            .gap(6)
-                            .children_with_response(|ui| {
-                                ui.text(label).text_size(12).muted();
+                        let (clicked, area) =
+                            ui.row().items_center().gap(2).children_with_response(|ui| {
+                                let pressed = ui.button(label).small().ghost().clicked();
                                 keycap(ui, key);
-                            })
-                            .1
-                            .clicked()
+                                pressed
+                            });
+                        clicked || area.clicked()
                     };
                     let open = hint(action, "Enter");
-                    let more = files && hint("查看全部", "Ctrl F");
+                    let more = if choosing {
+                        hint("返回操作", "Esc")
+                    } else {
+                        files && hint("查看全部", "Ctrl F")
+                    };
                     (open, hint("操作", "Ctrl K"), more)
                 })
         })
@@ -316,6 +323,9 @@ pub(super) fn action_menu(
 ) -> Option<Intent> {
     let t = ui.theme();
     let (w, h) = ui.window_size();
+    if m.profiles.is_some() {
+        return super::profiles::choose(ui, m, item, index, p, keys);
+    }
     let mut actions = vec![(
         Action::Open,
         if matches!(item.destination, Destination::Copy(_)) {
@@ -327,6 +337,15 @@ pub(super) fn action_menu(
         Icon::ExternalLink,
         "dk open",
     )];
+    if item.configurable {
+        actions.push((
+            Action::Profiles,
+            "启动配置",
+            "›",
+            Icon::Edit,
+            "qdpz launch profiles",
+        ));
+    }
     if matches!(item.destination, Destination::Packaged(_)) {
         actions.push((
             Action::Copy,
@@ -399,7 +418,7 @@ pub(super) fn action_menu(
                     let r = ui
                         .text_input(args)
                         .w_fill()
-                        .max_length(2048)
+                        .max_length(8192)
                         .placeholder("输入参数，用空格分隔")
                         .response();
                     if m.focus {
@@ -407,8 +426,15 @@ pub(super) fn action_menu(
                         m.focus = false;
                     }
                     ui.row().w_fill().items_center().gap(8).children(|ui| {
-                        let save = ui.button("保存配置").small().clicked()
-                            || ui.shortcut_pressed(Shortcut::command('s'));
+                        let profile = p.launch_profiles.contains_key(&item.id);
+                        if item.configurable
+                            && (ui.button("另存配置").small().clicked() || keys.save)
+                        {
+                            output = Some(Intent::ManageProfiles(index, Some(args.clone())));
+                        }
+                        let save = !profile
+                            && (ui.button("保存参数").small().clicked()
+                                || (!item.configurable && keys.save));
                         ui.spacer();
                         if ui.button("启动").primary().small().clicked() || keys.enter || save {
                             output = Some(Intent::Run(index, args.clone(), save));
@@ -478,8 +504,18 @@ pub(super) fn action_menu(
                         ui.text(key).text_size(11).mono().muted();
                     });
                 if r.clicked() || (active && keys.enter) {
-                    if *action == Action::Arguments {
-                        m.args = Some(String::new());
+                    if *action == Action::Profiles {
+                        m.profiles = Some(0);
+                        ui.request_repaint();
+                    } else if *action == Action::Arguments {
+                        let saved = p
+                            .launch_profiles
+                            .get(&item.id)
+                            .map(|v| &v.arguments)
+                            .or_else(|| p.arguments.get(&item.id));
+                        m.args = Some(m.temporary.clone().unwrap_or_else(|| {
+                            saved.map_or_else(String::new, |v| flowgo_actions::display_arguments(v))
+                        }));
                         m.focus = true;
                         ui.request_repaint();
                     } else {
