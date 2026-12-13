@@ -98,7 +98,8 @@ impl LaunchPolicy {
 }
 impl LaunchProfile {
     pub fn has_process_settings(&self) -> bool {
-        !self.arguments.is_empty()
+        self.dynamic
+            || !self.arguments.is_empty()
             || self.working_dir.is_some()
             || self.environment != ProcessEnvironment::default()
     }

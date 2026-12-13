@@ -40,6 +40,7 @@ fn paths(text: &str) -> Vec<PathBuf> {
 impl Draft {
     fn new(app: &Application, p: &Preferences) -> Self {
         let profile = LaunchProfile {
+            dynamic: false,
             application: app.target.id.clone(),
             program_id: app.program_id.clone().unwrap_or_default(),
             name: String::new(),
@@ -304,6 +305,7 @@ mod tests {
         p.launch_profiles.insert(
             id.clone(),
             LaunchProfile {
+                dynamic: false,
                 application: "app:a".into(),
                 program_id: "app:exe".into(),
                 name: "工作区".into(),

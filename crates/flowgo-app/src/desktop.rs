@@ -1725,6 +1725,7 @@ mod tests {
         let app = flowgo_providers::inspect_program(&path)?;
         let owner = app.target.id.clone();
         let profile = LaunchProfile {
+            dynamic: false,
             application: owner.clone(),
             program_id: app.program_id.clone().unwrap(),
             name: "项目甲".into(),

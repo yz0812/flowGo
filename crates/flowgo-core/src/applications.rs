@@ -603,6 +603,7 @@ mod tests {
         p.launch_profiles.insert(
             profile_id.clone(),
             LaunchProfile {
+                dynamic: false,
                 application: id.clone(),
                 program_id: id,
                 name: "普通配置".into(),
@@ -659,6 +660,7 @@ mod tests {
         p.approved_apps.insert(old.clone());
         let id = new_id();
         let mut profile = LaunchProfile {
+            dynamic: false,
             application: old.clone(),
             program_id: app.program_id.clone().unwrap(),
             name: "项目甲".into(),

@@ -167,6 +167,7 @@ fn profile_fixture(p: &mut Preferences, app: &Application) -> String {
     use flowgo_core::launch::*;
     let id = new_id();
     let profile = LaunchProfile {
+        dynamic: false,
         application: app.target.id.clone(),
         program_id: app.program_id.clone().unwrap(),
         name: "项目甲工作区".into(),

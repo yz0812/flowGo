@@ -1,5 +1,6 @@
 //! Launch profiles refer to identities from live discovery, never to executable paths in settings.
 mod policy;
+pub mod template;
 use crate::{
     Destination, Preferences, Target,
     applications::{AppState, Application},
@@ -96,6 +97,8 @@ pub struct LaunchProfile {
     pub program_id: String,
     pub name: String,
     pub arguments: Vec<String>,
+    #[serde(default)]
+    pub dynamic: bool,
     pub working_dir: Option<PathBuf>,
     pub environment: ProcessEnvironment,
     pub independent: bool,
@@ -146,6 +149,9 @@ impl LaunchProfile {
             .is_some_and(|p| !local_directory(p))
         {
             return Err("工作目录必须是本机绝对路径。");
+        }
+        if self.dynamic {
+            template::validate(&self.arguments)?;
         }
         self.policy.validate(&self.environment)?;
         self.environment.validate()

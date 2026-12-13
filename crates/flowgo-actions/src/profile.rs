@@ -123,6 +123,9 @@ pub fn spawn_profile(
     p: &Preferences,
     profile: &LaunchProfile,
 ) -> Result<Option<ProcessStamp>, Failure> {
+    if profile.dynamic {
+        return Err(("启动前需要先解析动态参数。", invalid()));
+    }
     verify_launch(app, p, profile)?;
     if profile.policy.mode == WindowMode::Only {
         return Err(("仅激活不允许新建进程，请先更改窗口策略。", invalid()));
@@ -192,6 +195,7 @@ mod tests {
         let app = flowgo_providers::inspect_program(&env::current_exe()?)?;
         let root = env::current_dir()?;
         let v = LaunchProfile {
+            dynamic: false,
             application: app.target.id.clone(),
             program_id: app.program_id.clone().unwrap(),
             name: "样本".into(),
@@ -244,6 +248,7 @@ mod tests {
         let mut p = Preferences::default();
         p.approved_apps.insert(app.target.id.clone());
         let mut profile = LaunchProfile {
+            dynamic: false,
             application: app.target.id.clone(),
             program_id: app.program_id.clone().unwrap(),
             name: "样本".into(),

@@ -114,6 +114,7 @@ impl Desktop {
                 })
                 .ok_or(CHANGED)?;
             LaunchProfile {
+                dynamic: false,
                 application: item.id.clone(),
                 program_id: app.program_id.clone().ok_or(CHANGED)?,
                 name: "默认启动".into(),
@@ -404,6 +405,7 @@ mod tests {
         let id = new_id();
         let mut p = desk.prefs.clone();
         let mut v = LaunchProfile {
+            dynamic: false,
             application: app.target.id.clone(),
             program_id: app.program_id.clone().unwrap(),
             name: "样本".into(),

@@ -488,6 +488,7 @@ mod tests {
             p.launch_profiles.insert(
                 id.clone(),
                 LaunchProfile {
+                    dynamic: false,
                     application: "app:demo".into(),
                     program_id: "app:demo".into(),
                     name: "demo".into(),

@@ -376,6 +376,7 @@ mod tests {
         p.launch_profiles.insert(
             id.clone(),
             LaunchProfile {
+                dynamic: false,
                 application: "app:owner".into(),
                 program_id: "app:program".into(),
                 name: "local-profile".into(),
@@ -386,6 +387,16 @@ mod tests {
                 policy: Default::default(),
             },
         );
+        let mut legacy = serde_json::to_value(&p.launch_profiles[&id])?;
+        legacy.as_object_mut().unwrap().remove("dynamic");
+        legacy["arguments"] = serde_json::json!(["{clipboard}"]);
+        let literal: LaunchProfile = serde_json::from_value(legacy)?;
+        assert!(!literal.dynamic);
+        assert_eq!(
+            literal.expand(|_| unreachable!()).unwrap().arguments,
+            ["{clipboard}"]
+        );
+        p.launch_profiles.get_mut(&id).unwrap().dynamic = true;
         p.toggle_favorite(&id);
         p.aliases.insert("localalias".into(), vec![id.clone()]);
         p.record_success(&id, 5);
