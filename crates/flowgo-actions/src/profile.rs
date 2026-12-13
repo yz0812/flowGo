@@ -3,9 +3,12 @@ use super::{Action, Outcome, invalid, perform};
 use flowgo_core::{
     Preferences,
     applications::Application,
-    launch::{LaunchProfile, ProcessEnvironment},
+    launch::{LaunchProfile, ProcessEnvironment, WindowMode, WindowState},
 };
-use flowgo_platform::windows::{directory_identity, file_identity};
+use flowgo_platform::windows::{
+    directory_identity, file_identity,
+    tasks::{ProcessStamp, ShowState, elevate_program},
+};
 use std::{env, ffi::OsString, io, process::Command};
 
 type Failure = (&'static str, io::Error);
@@ -53,7 +56,6 @@ fn command(app: &Application, profile: &LaunchProfile) -> Result<Command, Failur
     let mut child = Command::new(&app.program);
     child.args(&profile.arguments);
     if let Some(dir) = &profile.working_dir {
-        directory_identity(dir).map_err(|e| ("工作目录不可用，请重新选择本机目录。", e))?;
         child.current_dir(dir);
     }
     let settings = &profile.environment;
@@ -76,9 +78,6 @@ fn command(app: &Application, profile: &LaunchProfile) -> Result<Command, Failur
         }
     }
     if !settings.prepend.is_empty() || !settings.append.is_empty() {
-        for dir in settings.prepend.iter().chain(&settings.append) {
-            directory_identity(dir).map_err(|e| (PATH_ERROR, e))?;
-        }
         child.env(
             "PATH",
             joined_path(settings, base).map_err(|e| (PATH_ERROR, e))?,
@@ -87,20 +86,83 @@ fn command(app: &Application, profile: &LaunchProfile) -> Result<Command, Failur
     Ok(child)
 }
 
+/// Validate the input directories before either switching windows or starting a new process.
+pub fn verify_launch(
+    app: &Application,
+    p: &Preferences,
+    profile: &LaunchProfile,
+) -> Result<(), Failure> {
+    verify_profile(app, p, profile)?;
+    if let Some(dir) = &profile.working_dir {
+        directory_identity(dir).map_err(|e| ("工作目录不可用，请重新选择本机目录。", e))?;
+    }
+    for dir in profile
+        .environment
+        .prepend
+        .iter()
+        .chain(&profile.environment.append)
+    {
+        directory_identity(dir).map_err(|e| (PATH_ERROR, e))?;
+    }
+    Ok(())
+}
+
+fn elevation_failure(error: io::Error) -> Failure {
+    let hint = match error.raw_os_error() {
+        Some(1223) => "已取消管理员启动，未重试。",
+        Some(5) => "系统拒绝管理员启动，请核对程序权限。",
+        _ => "管理员启动失败，请核对目标程序和工作目录。",
+    };
+    (hint, error)
+}
+
+/// Explicit test launches and the coordinator's Start decision both use the
+/// same validation. Neither path writes settings or records history here.
+pub fn spawn_profile(
+    app: &Application,
+    p: &Preferences,
+    profile: &LaunchProfile,
+) -> Result<Option<ProcessStamp>, Failure> {
+    verify_launch(app, p, profile)?;
+    if profile.policy.mode == WindowMode::Only {
+        return Err(("仅激活不允许新建进程，请先更改窗口策略。", invalid()));
+    }
+    let state = match profile.policy.state {
+        WindowState::Default => ShowState::Default,
+        WindowState::Minimized => ShowState::Minimized,
+        WindowState::Maximized => ShowState::Maximized,
+    };
+    if profile.policy.administrator {
+        return elevate_program(
+            &app.program,
+            &profile.program_id,
+            &super::display_arguments(&profile.arguments),
+            profile.working_dir.as_deref(),
+            state,
+        )
+        .map_err(elevation_failure);
+    }
+    let child = command(app, profile)?
+        .spawn()
+        .map_err(|e| ("启动失败，请核对程序权限、参数和进程环境。", e))?;
+    let stamp = ProcessStamp::of_child(&child);
+    if let Some(process) = stamp {
+        process.request_state(state);
+    }
+    Ok(stamp)
+}
+
 pub fn perform_profile(
     app: &Application,
     p: &Preferences,
     profile: &LaunchProfile,
     action: Action,
 ) -> Result<Outcome, Failure> {
-    verify_profile(app, p, profile)?;
     if action == Action::Open {
-        let mut child = command(app, profile)?;
-        child
-            .spawn()
-            .map_err(|e| ("启动失败，请核对程序权限、参数和进程环境。", e))?;
+        spawn_profile(app, p, profile)?;
         return Ok(Outcome::Opened);
     }
+    verify_profile(app, p, profile)?;
     // Copy and locate the actual program, including when discovered via a shortcut.
     let mut program = app.target.clone();
     program.id.clone_from(&profile.program_id);
@@ -198,12 +260,30 @@ mod tests {
             policy: Default::default(),
         };
         assert!(verify_profile(&app, &p, &profile).is_ok());
-        assert!(command(&app, &profile).is_err());
+        assert!(verify_launch(&app, &p, &profile).is_err());
         profile.working_dir = Some(root.clone());
         profile.environment.append.push(root.join("absent"));
-        assert!(command(&app, &profile).is_err());
+        assert!(verify_launch(&app, &p, &profile).is_err());
         profile.environment.append.clear();
-        assert!(command(&app, &profile).is_ok());
+        assert!(verify_launch(&app, &p, &profile).is_ok());
+        profile.policy.mode = WindowMode::Only;
+        assert!(matches!(spawn_profile(&app,&p,&profile),Err((s,_)) if s.starts_with("仅激活")));
+        profile.policy.mode = WindowMode::Smart;
+        profile.policy.administrator = true;
+        profile.environment.inherit = false;
+        assert!(matches!(verify_launch(&app,&p,&profile),Err((s,_)) if s.contains("不能覆盖")));
+        profile.policy.administrator = false;
+        profile.environment.inherit = true;
+        assert!(
+            elevation_failure(io::Error::from_raw_os_error(1223))
+                .0
+                .contains("取消")
+        );
+        assert!(
+            elevation_failure(io::Error::from_raw_os_error(5))
+                .0
+                .contains("拒绝")
+        );
         let target = profile
             .target(&flowgo_core::launch::new_id(), &app, &p)
             .unwrap();
