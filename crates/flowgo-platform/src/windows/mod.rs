@@ -1,6 +1,7 @@
 //! Windows 桌面和文件系统，所有注册的资源由持有者释放。
 mod desktop;
 mod directory;
+mod keyboard;
 mod packages;
 mod pipe;
 mod registrations;
@@ -12,6 +13,7 @@ mod tray;
 mod version;
 pub use desktop::{Hotkey, WorkArea, place_window, process_memory};
 pub use directory::{ChangeSignal, JournalWindow, journal_window};
+pub use keyboard::{KeyboardFrame, keyboard_current, keyboard_frame};
 pub use packages::{activate_package, packaged_apps, valid_package_id, verify_package};
 pub use pipe::{LocalListener, connect_local, local_pipe_ready, require_unelevated};
 pub use registrations::{Registrations, registered_programs};
