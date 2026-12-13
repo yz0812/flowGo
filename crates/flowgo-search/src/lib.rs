@@ -495,6 +495,7 @@ mod tests {
                     working_dir: None,
                     environment: Default::default(),
                     independent: i < 2,
+                    policy: Default::default(),
                 },
             );
             items.push(make(id));

@@ -199,6 +199,7 @@ fn profile_fixture(p: &mut Preferences, app: &Application) -> String {
             ..Default::default()
         },
         independent: true,
+        policy: Default::default(),
     };
     p.approved_apps.insert(app.target.id.clone());
     p.aliases.insert("terma".into(), vec![id.clone()]);

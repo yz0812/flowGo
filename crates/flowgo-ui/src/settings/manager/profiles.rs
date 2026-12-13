@@ -47,6 +47,7 @@ impl Draft {
             working_dir: None,
             environment: ProcessEnvironment::default(),
             independent: true,
+            policy: Default::default(),
         };
         // A configured launch runs the verified EXE. Seed the explicit fields from the shortcut.
         let args = p
@@ -313,6 +314,7 @@ mod tests {
                     ..Default::default()
                 },
                 independent: false,
+                policy: Default::default(),
             },
         );
         p.aliases.insert("term".into(), vec![id.clone()]);

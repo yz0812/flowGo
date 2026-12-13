@@ -1658,6 +1658,7 @@ mod tests {
             working_dir: None,
             environment: Default::default(),
             independent: false,
+            policy: Default::default(),
         };
         let mut d = Desktop::new(
             root.clone(),

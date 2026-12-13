@@ -556,6 +556,7 @@ mod tests {
             working_dir: Some(r"C:\test".into()),
             environment: ProcessEnvironment::default(),
             independent: true,
+            policy: Default::default(),
         };
         assert!(profile.validate().is_ok());
         assert_eq!(profile.target(&id, &app, &p).unwrap().id, id);

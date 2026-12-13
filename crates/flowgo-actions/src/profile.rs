@@ -142,6 +142,7 @@ mod tests {
             arguments: vec![],
             working_dir: None,
             independent: false,
+            policy: Default::default(),
             environment: ProcessEnvironment {
                 variables: vec![
                     Variable {
@@ -194,6 +195,7 @@ mod tests {
             working_dir: Some(root.join("absent")),
             environment: Default::default(),
             independent: true,
+            policy: Default::default(),
         };
         assert!(verify_profile(&app, &p, &profile).is_ok());
         assert!(command(&app, &profile).is_err());

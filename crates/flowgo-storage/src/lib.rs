@@ -335,6 +335,7 @@ mod tests {
                 working_dir: None,
                 environment,
                 independent: false,
+                policy: Default::default(),
             },
         );
         p.toggle_favorite(&id);

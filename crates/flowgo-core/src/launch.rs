@@ -1,8 +1,10 @@
 //! Launch profiles refer to identities from live discovery, never to executable paths in settings.
+mod policy;
 use crate::{
     Destination, Preferences, Target,
     applications::{AppState, Application},
 };
+pub use policy::{LaunchPolicy, WindowDecision, WindowMode, WindowState};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
@@ -97,6 +99,8 @@ pub struct LaunchProfile {
     pub working_dir: Option<PathBuf>,
     pub environment: ProcessEnvironment,
     pub independent: bool,
+    #[serde(default)]
+    pub policy: LaunchPolicy,
 }
 
 pub fn new_id() -> String {
@@ -143,6 +147,7 @@ impl LaunchProfile {
         {
             return Err("工作目录必须是本机绝对路径。");
         }
+        self.policy.validate(&self.environment)?;
         self.environment.validate()
     }
 
