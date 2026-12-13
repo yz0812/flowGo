@@ -204,6 +204,23 @@ impl Preferences {
             || self.history.iter().any(|row| row.id == id)
     }
 
+    /// Conflicts must be resolved explicitly in the destination's own editor.
+    pub fn rebind_conflict(&self, old: &str, new: &str) -> Option<&'static str> {
+        if old == new {
+            return None;
+        }
+        if self.arguments.contains_key(new) {
+            return Some("候选已有独立启动参数");
+        }
+        if self.app_names.contains_key(new) {
+            return Some("候选已有自定义名称");
+        }
+        if self.version_group(new).is_some() {
+            return Some("候选已加入版本分组");
+        }
+        None
+    }
+
     /// Reassign explicit bindings only after the coordinator has checked both identities.
     /// Keep usage under the original id: the new program has not yet been launched.
     pub fn rebind(&mut self, prior: &Application, next: &Application) -> bool {
@@ -213,10 +230,10 @@ impl Preferences {
             || prior.health == Health::Available
             || !prior.same_program(next)
             || self.hidden_apps.contains(new)
+            || self.rebind_conflict(old, new).is_some()
             || (old != new
-                && (self.arguments.contains_key(new)
-                    || (self.arguments.contains_key(old)
-                        && !matches!(next.target.destination, Destination::Program(_)))))
+                && self.arguments.contains_key(old)
+                && !matches!(next.target.destination, Destination::Program(_)))
         {
             return false;
         }
@@ -238,6 +255,17 @@ impl Preferences {
         }
         if let Some(args) = self.arguments.remove(old) {
             self.arguments.insert(new.clone(), args);
+        }
+        if let Some(name) = self.app_names.remove(old) {
+            self.app_names.insert(new.clone(), name);
+        }
+        if let Some(key) = self.version_group(old).map(|(key, _)| key.to_owned())
+            && let Some(mut members) = self.version_groups.remove(&key)
+        {
+            members.remove(old);
+            members.insert(new.clone());
+            let preferred = if &key == old { new.clone() } else { key };
+            self.version_groups.insert(preferred, members);
         }
         self.approved_apps.remove(old);
         self.manual_apps.remove(old);
@@ -328,6 +356,50 @@ mod tests {
         assert_eq!(app.state(&p), AppState::Broken);
         p.hidden_apps.insert("app:new".into());
         assert_eq!(app.state(&p), AppState::Hidden);
+    }
+
+    #[test]
+    fn repair_keeps_custom_name_group_role_and_separate_history() {
+        use std::collections::BTreeSet;
+        let mut old = example();
+        old.target.id = "old".into();
+        old.health = Health::Missing;
+        let next = example();
+        for preferred in ["old", "other"] {
+            let mut p = Preferences::default();
+            p.version_groups.insert(
+                preferred.into(),
+                BTreeSet::from(["old".into(), "other".into()]),
+            );
+            p.record_success("old", 1);
+            p.app_names.insert("old".into(), "旧版终端".into());
+            p.app_names.insert("app:new".into(), "其他配置".into());
+            let before = p.clone();
+            assert!(!p.rebind(&old, &next));
+            assert_eq!(p, before);
+            p.app_names.remove("app:new");
+            p.version_groups.insert(
+                "app:new".into(),
+                BTreeSet::from(["app:new".into(), "fourth".into()]),
+            );
+            let before = p.clone();
+            assert!(!p.rebind(&old, &next));
+            assert_eq!(p, before);
+            p.version_groups.remove("app:new");
+            assert!(p.rebind(&old, &next));
+            assert!(p.valid_app_display());
+            assert_eq!(
+                p.version_group("app:new").unwrap().0,
+                if preferred == "old" {
+                    "app:new"
+                } else {
+                    "other"
+                }
+            );
+            assert_eq!(p.app_names["app:new"], "旧版终端");
+            assert!(!p.app_names.contains_key("old") && p.version_group("old").is_none());
+            assert_eq!(p.history[0].id, "old");
+        }
     }
 
     #[test]

@@ -245,7 +245,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for wizard in [true, false] {
-        for i in 0..if wizard { 5 } else { 17 } {
+        for i in 0..if wizard { 5 } else { 18 } {
             for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
                 let mut app = PreferencesScreen {
                     guide: Guide::new(&Preferences::default()),
@@ -274,7 +274,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 app.guide.step = i;
                 app.settings.page = i;
-                if i == 16 {
+                if i == 17 {
+                    app.settings.page = 5;
+                    let p = &mut app.settings.draft;
+                    p.app_names
+                        .insert("app:4".into(), "科学计算器 CalcPro".into());
+                    p.app_names
+                        .insert("app:conflict".into(), "工程计算器".into());
+                    p.version_groups
+                        .insert("app:4".into(), ["app:4".into(), "app:older".into()].into());
+                    p.aliases.insert("calc".into(), vec!["app:4".into()]);
+                    p.arguments.insert(
+                        "app:4".into(),
+                        vec!["--precision=high".into(), "--stay-open".into()],
+                    );
+                    let old = &mut app.applications[4];
+                    old.program = r"C:\Program Files\CalcPro\calcpro.exe".into();
+                    let mut dest = old.clone();
+                    dest.health = Health::Available;
+                    dest.program = r"D:\Tools\CalcPro\calcpro.exe".into();
+                    dest.target.id = "app:other".into();
+                    dest.target.destination = D::Program(dest.program.clone());
+                    app.applications.push(dest.clone());
+                    dest.program = r"D:\Portable\CalcPro_v4\calcpro.exe".into();
+                    dest.target.id = "app:conflict".into();
+                    dest.target.destination = D::Program(dest.program.clone());
+                    app.settings.start_repair("app:4");
+                    app.settings.located(Ok(dest));
+                } else if i == 16 {
                     use flowgo_core::applications::{FolderRule, SourceKind as K, SourceReport};
                     app.settings.open_source_status();
                     app.reports.clear();
@@ -457,6 +484,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut ctx = Context::new(palette(dark));
                 let (name, w, h) = if wizard {
                     ("guide", 720., 494.)
+                } else if i == 17 {
+                    ("repair-version", 860., 726.)
                 } else if i == 16 {
                     ("source-status", 1000., 720.)
                 } else if i == 15 {

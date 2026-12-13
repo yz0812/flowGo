@@ -893,6 +893,9 @@ impl Desktop {
             return Err("目标已经改变，请重新定位。".into());
         }
         let mut next = self.prefs.clone();
+        if let Some(conflict) = next.rebind_conflict(old, id) {
+            return Err(format!("{conflict}，请先处理冲突。原绑定未改变。"));
+        }
         let params = arguments(text).map_err(|_| "请检查启动参数")?;
         if params.is_empty() {
             next.arguments.remove(old);

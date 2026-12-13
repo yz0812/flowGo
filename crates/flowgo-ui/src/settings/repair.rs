@@ -110,24 +110,27 @@ impl Repair {
         let selected = rows.iter().copied().find(|a| a.target.id == self.selected);
         let verified =
             selected.is_some_and(|a| old.same_program(a) && !p.hidden_apps.contains(&a.target.id));
+        let conflict = selected
+            .filter(|_| verified)
+            .and_then(|a| p.rebind_conflict(&self.id, &a.target.id));
         let t = ui.theme();
         let mut event = None;
         ui.column().fill().bg(t.background).children(|ui| {
             ui.row()
                 .w_fill()
-                .h(72)
+                .h(66)
                 .px(24)
                 .items_center()
                 .gap(12)
                 .children(|ui| {
-                    badge(ui, &old.target.title, 38);
+                    badge(ui, old.display(p), 38);
                     ui.column().w_fill().gap(4).children(|ui| {
-                        ui.text(format!("失效修复与快捷方式确认 · {}", old.target.title))
+                        ui.text(format!("失效修复与版本绑定 · {}", old.display(p)))
                             .font_bold()
                             .text_size(17)
                             .w_fill()
                             .truncate();
-                        ui.text("应用管理 · 请选择候选目标，核对原别名与启动参数")
+                        ui.text("应用管理 · 核对文件身份、名称、版本分组与启动参数")
                             .text_size(12)
                             .muted();
                     });
@@ -140,8 +143,14 @@ impl Repair {
                 });
             divider(ui);
             ui.scroll().fill().children(|ui| {
-                ui.column().w_fill().px(24).py(16).gap(14).children(|ui| {
-                    let msg = if verified {
+                ui.column().w_fill().px(24).py(12).gap(10).children(|ui| {
+                    let warning;
+                    let msg = if let Some(reason) = conflict {
+                        warning = format!(
+                            "{reason}，无法直接覆盖。请选择其他目标，或先在应用管理中处理冲突。"
+                        );
+                        &warning
+                    } else if verified {
                         "已核实同一文件的卷标识、文件编号和创建时间，请核对启动参数。"
                     } else if selected.is_some() {
                         "无法核实为同一程序，禁止重绑。请选择原程序移动后的位置。"
@@ -150,15 +159,30 @@ impl Repair {
                     };
                     ui.row()
                         .w_fill()
-                        .bg(if verified { t.secondary } else { t.muted })
+                        .bg(if verified && conflict.is_none() {
+                            t.secondary
+                        } else {
+                            t.muted
+                        })
+                        .border(
+                            1,
+                            if conflict.is_some() {
+                                t.danger
+                            } else {
+                                t.border
+                            },
+                        )
                         .rounded(10)
-                        .p(13)
+                        .p(11)
                         .children(|ui| {
                             ui.text(self.problem.as_deref().unwrap_or(msg))
                                 .text_size(13)
                                 .w_fill()
                                 .text_color(
-                                    if self.problem.is_some() || selected.is_some() && !verified {
+                                    if self.problem.is_some()
+                                        || conflict.is_some()
+                                        || selected.is_some() && !verified
+                                    {
                                         t.danger
                                     } else {
                                         t.accent
@@ -180,6 +204,8 @@ impl Repair {
                                         .show(|ui, i| {
                                             let app = rows[i];
                                             let active = app.target.id == self.selected;
+                                            let invalid =
+                                                active && (!verified || conflict.is_some());
                                             let (_, response) = ui
                                                 .row()
                                                 .w_fill()
@@ -188,8 +214,27 @@ impl Repair {
                                                 .gap(12)
                                                 .items_center()
                                                 .rounded(10)
-                                                .border(1, if active { t.accent } else { t.border })
-                                                .bg(if active { t.secondary } else { t.background })
+                                                .border(
+                                                    1,
+                                                    if invalid {
+                                                        t.danger
+                                                    } else if active {
+                                                        t.accent
+                                                    } else {
+                                                        t.border
+                                                    },
+                                                )
+                                                .bg(if invalid {
+                                                    cpui::Color::hex(if t.is_dark() {
+                                                        0x432626
+                                                    } else {
+                                                        0xffeded
+                                                    })
+                                                } else if active {
+                                                    t.secondary
+                                                } else {
+                                                    t.background
+                                                })
                                                 .children_with_response(|ui| {
                                                     ui.column().w_fill().gap(3).children(|ui| {
                                                         let label = format!(
@@ -203,17 +248,23 @@ impl Repair {
                                                             .w_fill()
                                                             .truncate()
                                                             .tooltip(&label);
-                                                        ui.text(if old.same_program(app) {
-                                                            "同一文件 · 标识一致"
+                                                        let issue = p.rebind_conflict(
+                                                            &self.id,
+                                                            &app.target.id,
+                                                        );
+                                                        let same = old.same_program(app);
+                                                        let hint = if same {
+                                                            issue.unwrap_or("同一文件 · 标识一致")
                                                         } else {
                                                             "身份不能核实"
-                                                        })
-                                                        .text_size(12)
-                                                        .text_color(if old.same_program(app) {
-                                                            t.accent
-                                                        } else {
-                                                            t.danger
-                                                        });
+                                                        };
+                                                        ui.text(hint).text_size(12).text_color(
+                                                            if same && issue.is_none() {
+                                                                t.accent
+                                                            } else {
+                                                                t.danger
+                                                            },
+                                                        );
                                                     });
                                                     if ui
                                                         .button(if active {
@@ -225,17 +276,19 @@ impl Repair {
                                                         .clicked()
                                                     {
                                                         self.selected = app.target.id.clone();
+                                                        self.problem = None;
                                                     }
                                                 });
                                             if response.clicked() {
                                                 self.selected = app.target.id.clone();
+                                                self.problem = None;
                                             }
                                         });
                                 });
                         }
                     });
 
-                    card(ui, "目标对比与路径变化", |ui| {
+                    card(ui, "原目标与候选对比", |ui| {
                         field(ui, "原目标", &old.program.to_string_lossy());
                         if let Some(app) = selected {
                             field(ui, "新候选", &app.program.to_string_lossy());
@@ -250,6 +303,25 @@ impl Repair {
                             if app.elevated {
                                 field(ui, "启动权限", "此快捷方式请求管理员权限");
                             }
+                        }
+                        if let Some(name) = p.app_names.get(&self.id) {
+                            field(ui, "自定义名称", name);
+                        }
+                        if let Some((preferred, members)) = p.version_group(&self.id) {
+                            let role = if preferred == self.id {
+                                "首选版本"
+                            } else {
+                                "备选版本"
+                            };
+                            field(
+                                ui,
+                                "版本分组",
+                                &format!("{} 个版本 · {role}", members.len()),
+                            );
+                        }
+                        field(ui, "历史归属", "启动次数和最近使用时间仍保留在原身份下。");
+                        if let Some(reason) = conflict {
+                            field(ui, "绑定冲突", reason);
                         }
                         let names = p.aliases_for(&self.id).collect::<Vec<_>>().join("、");
                         field(ui, "原别名", if names.is_empty() { "无" } else { &names });
@@ -275,7 +347,7 @@ impl Repair {
             divider(ui);
             ui.row()
                 .w_fill()
-                .h(60)
+                .h(56)
                 .px(24)
                 .gap(10)
                 .items_center()
@@ -285,10 +357,12 @@ impl Repair {
                             matches!(a.target.destination, Destination::Link(_))
                                 && !self.args.trim().is_empty()
                         });
-                    let note = if !valid {
+                    let note = if conflict.is_some() {
+                        "请先处理候选绑定冲突，原配置未改变"
+                    } else if !valid {
                         "请核对引号，快捷方式须清除额外参数"
                     } else if verified {
-                        "确认后保留原别名和收藏，不会启动程序"
+                        "保留别名、收藏、名称和版本角色，不会启动程序"
                     } else {
                         "未核实身份前无法绑定"
                     };
@@ -299,7 +373,7 @@ impl Repair {
                     if ui
                         .button("确认绑定")
                         .primary()
-                        .disabled(!valid || !verified || status.read_only)
+                        .disabled(!valid || !verified || conflict.is_some() || status.read_only)
                         .clicked()
                         && let Some(app) = selected
                     {
