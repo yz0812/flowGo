@@ -83,7 +83,17 @@ impl Manager {
             .iter()
             .find(|(v, _)| *v == state)
             .map_or("", |(_, name)| *name);
-        let program = app.program.to_string_lossy();
+        let package = matches!(app.target.destination, super::Destination::Packaged(_));
+        let copy_label = if package {
+            "复制标识"
+        } else {
+            "复制路径"
+        };
+        let program = if let super::Destination::Packaged(value) = &app.target.destination {
+            std::borrow::Cow::Borrowed(value.as_str())
+        } else {
+            app.program.to_string_lossy()
+        };
         let args = p
             .arguments
             .get(&id)
@@ -197,7 +207,7 @@ impl Manager {
                                         }
                                     }
                                     if ui
-                                        .button("复制路径")
+                                        .button(copy_label)
                                         .outline()
                                         .disabled(program.is_empty())
                                         .clicked()
@@ -214,7 +224,15 @@ impl Manager {
                         |ui| {
                             ui.column().w_fill().px(14).py(10).gap(8).children(|ui| {
                                 field(ui, "应用名称", &app.target.title);
-                                field(ui, "实际目标", &program);
+                                field(
+                                    ui,
+                                    if package {
+                                        "系统应用标识"
+                                    } else {
+                                        "实际目标"
+                                    },
+                                    &program,
+                                );
                                 field(ui, "当前状态", status);
                                 field(ui, "产品名称", &app.metadata.product);
                                 field(ui, "版本号", &app.metadata.version);
@@ -235,16 +253,28 @@ impl Manager {
                     );
                     section(
                         ui,
-                        &format!("全部发现来源与真实路径（{} 处）", app.sources.len()),
-                        "按文件身份和启动配置合并",
+                        &format!(
+                            "全部发现来源与{}（{} 处）",
+                            if package {
+                                "应用标识"
+                            } else {
+                                "真实路径"
+                            },
+                            app.sources.len()
+                        ),
+                        if package {
+                            "按系统应用标识识别"
+                        } else {
+                            "按文件身份和启动配置合并"
+                        },
                         |ui| {
                             for (i, src) in app.sources.iter().enumerate() {
                                 if i > 0 {
                                     divider(ui);
                                 }
                                 let path = src.path.to_string_lossy();
-                                let preferred = app.target.destination.path()
-                                    == Some(src.path.as_path())
+                                let preferred = (package
+                                    || app.target.destination.path() == Some(src.path.as_path()))
                                     && app.health == Health::Available;
                                 ui.row()
                                     .w_fill()
@@ -273,7 +303,7 @@ impl Manager {
                                                 .line_clamp(2)
                                                 .tooltip(path.as_ref());
                                         });
-                                        if ui.button("复制路径").outline().clicked() {
+                                        if ui.button(copy_label).outline().clicked() {
                                             ui.copy_text(path.as_ref());
                                         }
                                     });

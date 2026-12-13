@@ -228,6 +228,14 @@ pub fn roots(p: &Preferences) -> Vec<Scope> {
     for root in &p.folders {
         add(K::Folder, root.clone(), p.folder_rule(root));
     }
+    for (on, kind) in [
+        (options.packaged, K::Packaged),
+        (options.running, K::Running),
+    ] {
+        if on {
+            add(kind, kind.label().into(), FolderRule::default());
+        }
+    }
     for path in p.manual_apps.values() {
         add(K::Manual, path.clone(), FolderRule::default());
     }

@@ -430,6 +430,7 @@ impl Manager {
         let mut event = None;
         let state = app.state(p);
         let link = matches!(app.target.destination, Destination::Link(_));
+        let package = matches!(app.target.destination, Destination::Packaged(_));
         ui.row().w_fill().gap(10).items_center().children(|ui| {
             badge(ui, &app.target.title, 42);
             ui.column().w_fill().gap(3).children(|ui| {
@@ -439,7 +440,9 @@ impl Manager {
                     .truncate()
                     .w_fill()
                     .tooltip(&app.target.title);
-                ui.text(if link {
+                ui.text(if package {
+                    "Windows 打包应用"
+                } else if link {
                     "Windows 快捷方式"
                 } else {
                     "本机应用程序"
@@ -549,7 +552,9 @@ impl Manager {
             for src in &app.sources {
                 field(
                     ui,
-                    if src
+                    if package {
+                        "应用标识"
+                    } else if src
                         .path
                         .extension()
                         .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
@@ -571,6 +576,7 @@ impl Manager {
                 ui,
                 "身份核实",
                 match app.health {
+                    Health::Available if package => "启动时重新核对系统应用标识",
                     Health::Available => "已记录本机文件标识，启动前再次核对",
                     Health::Missing => "目标已移除或路径改变，已暂停启动",
                     Health::Unavailable => "来源或工作目录暂不可访问",
@@ -585,7 +591,12 @@ impl Manager {
             ui.text(msg).text_size(12).w_fill().text_color(t.danger);
         }
         card(ui, "启动参数与别名设置", |ui| {
-            if link {
+            if package {
+                ui.text("使用 Windows 应用标识启动，不附加参数。")
+                    .text_size(12)
+                    .muted()
+                    .w_fill();
+            } else if link {
                 field(
                     ui,
                     "原始参数",

@@ -161,7 +161,7 @@ fn reports() -> Vec<flowgo_core::applications::SourceReport> {
     use flowgo_core::applications::{SourceKind, SourceReport};
     SourceKind::SWITCHES
         .into_iter()
-        .zip([64, 42, 6, 112, 19, 50, 9, 6, 8])
+        .zip([64, 42, 19, 6, 112, 19, 50, 9, 11, 6, 8])
         .map(|(kind, entries)| SourceReport {
             kind,
             entries,

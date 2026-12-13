@@ -2,7 +2,7 @@
 use super::{MAX_BYTES, atomic_write, invalid, read};
 use flowgo_core::{
     Destination, Glyph, Target,
-    applications::{Application, Health, Scope, Source},
+    applications::{Application, Health, Scope, Source, SourceKind},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -130,9 +130,20 @@ impl AppCache {
                 program_id: app.program_id.clone(),
                 name: app.target.title.clone(),
                 program: app.program.clone(),
-                sources: app.sources.clone(),
+                sources: app
+                    .sources
+                    .iter()
+                    .filter(|src| {
+                        !matches!(
+                            src.kind,
+                            SourceKind::Running | SourceKind::Packaged | SourceKind::Indexed
+                        )
+                    })
+                    .cloned()
+                    .collect(),
                 changed: app.changed,
             })
+            .filter(|known| !known.sources.is_empty())
             .collect();
     }
 }
@@ -167,6 +178,25 @@ mod tests {
             changed: false,
             health: Health::Available,
         }
+    }
+
+    #[test]
+    fn transient_sources_do_not_enter_repair_metadata() {
+        let root = Path::new(r"C:\Fixture");
+        let mut app = example(root, "app:sample");
+        app.sources[0].kind = SourceKind::Running;
+        let mut cache = AppCache::default();
+        cache.reconcile(&mut vec![app.clone()], &[], &HashSet::new());
+        assert!(cache.items.is_empty());
+        let mut mixed = app.clone();
+        mixed.sources.push(Source {
+            kind: SourceKind::Folder,
+            root: root.to_path_buf(),
+            path: app.program.clone(),
+        });
+        cache.reconcile(&mut vec![mixed], &[], &HashSet::new());
+        assert_eq!(cache.items[0].sources.len(), 1);
+        assert_eq!(cache.items[0].sources[0].kind, SourceKind::Folder);
     }
 
     #[test]

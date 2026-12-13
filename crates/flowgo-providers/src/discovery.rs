@@ -185,7 +185,47 @@ pub fn inspect_program(path: &Path) -> io::Result<Application> {
     candidate(path, true, true).ok_or(io::ErrorKind::InvalidData.into())
 }
 
+fn package_key(id: &str) -> String {
+    format!("appx:{:x}", Sha256::digest(id.as_bytes()))
+}
+
+fn packaged(id: String, title: String) -> Application {
+    let key = package_key(&id);
+    Application {
+        target: Target::new(
+            &key,
+            title,
+            G::Application,
+            D::Packaged(id.clone()),
+            "打包应用 Microsoft Store",
+        ),
+        program_id: Some(key),
+        program: PathBuf::new(),
+        arguments: String::new(),
+        working_dir: PathBuf::new(),
+        elevated: false,
+        sources: vec![Source {
+            kind: K::Packaged,
+            root: K::Packaged.label().into(),
+            path: id.into(),
+        }],
+        health: Health::Available,
+        recommended: true,
+        changed: false,
+        metadata: AppMetadata {
+            reason: "来自 Windows 应用目录，使用系统应用标识",
+            ..Default::default()
+        },
+    }
+}
+
 pub fn verify(target: &Target) -> io::Result<()> {
+    if let D::Packaged(id) = &target.destination {
+        if target.id != package_key(id) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        return flowgo_platform::windows::verify_package(id);
+    }
     let Some(path) = target.destination.path() else {
         return Ok(());
     };
@@ -259,6 +299,8 @@ fn classify(app: &mut Application, scope: &Scope) {
         (true, "已手动指定并核对文件身份")
     } else if weak && scope.rule.smart {
         (false, "可能是辅助程序、更新工具或构建产物")
+    } else if scope.kind == K::Running {
+        (true, "来自当前桌面上有可见窗口的程序")
     } else if scope.kind == K::Registered {
         (true, "与本机 App Paths 中登记的程序名称和路径一致")
     } else if matches!(scope.kind, K::Shortcuts | K::Pinned) {
@@ -301,7 +343,10 @@ impl Watch {
     fn subscribe(&mut self) {
         let root = &self.scope.root;
         if self.scope.rule.track
-            && !matches!(self.scope.kind, K::Manual | K::Registered)
+            && !matches!(
+                self.scope.kind,
+                K::Manual | K::Registered | K::Running | K::Packaged
+            )
             && directory_identity(root).is_ok()
         {
             self.signal = ChangeSignal::watch_tree(root, self.scope.rule.depth > 0).ok();
@@ -327,8 +372,29 @@ fn refresh(
         let watch = &mut watches[i];
         watch.snapshot = Snapshot::default();
         let root = &watch.scope.root;
-        if watch.scope.kind == K::Registered {
-            let registry = flowgo_platform::windows::registered_programs(|| ticket.current());
+        if watch.scope.kind == K::Packaged {
+            match flowgo_platform::windows::packaged_apps(|| ticket.current()) {
+                Ok(entries) => watch
+                    .snapshot
+                    .items
+                    .extend(entries.into_iter().map(|(id, name)| packaged(id, name))),
+                Err(_) => watch.snapshot.errors += 1,
+            }
+        } else if matches!(watch.scope.kind, K::Registered | K::Running) {
+            let registry = if watch.scope.kind == K::Registered {
+                flowgo_platform::windows::registered_programs(|| ticket.current())
+            } else {
+                match flowgo_platform::windows::running_programs() {
+                    Ok(programs) => flowgo_platform::windows::Registrations {
+                        programs,
+                        ..Default::default()
+                    },
+                    Err(_) => flowgo_platform::windows::Registrations {
+                        errors: 1,
+                        ..Default::default()
+                    },
+                }
+            };
             watch.snapshot.errors = registry.errors;
             watch.snapshot.limited = registry.limited;
             for path in registry.programs {
@@ -476,13 +542,14 @@ fn combine(watches: &[Watch]) -> Batch {
                 }
                 item.recommended |= app.recommended;
                 item.target.path_command |= app.target.path_command;
-                let prefer = (item.health != Health::Available && app.health == Health::Available)
-                    || (app.health == Health::Available
-                        && ((matches!(item.target.destination, D::Link(_))
-                            && matches!(app.target.destination, D::Program(_)))
-                            || (item.target.glyph == G::Terminal
-                                && app.target.glyph != G::Terminal
-                                && matches!(app.target.destination, D::Program(_)))));
+                let prefer = scope.kind != K::Running
+                    && ((item.health != Health::Available && app.health == Health::Available)
+                        || (app.health == Health::Available
+                            && ((matches!(item.target.destination, D::Link(_))
+                                && matches!(app.target.destination, D::Program(_)))
+                                || (item.target.glyph == G::Terminal
+                                    && app.target.glyph != G::Terminal
+                                    && matches!(app.target.destination, D::Program(_))))));
                 if prefer {
                     item.target.destination = app.target.destination.clone();
                     item.target.glyph = app.target.glyph;
@@ -557,7 +624,7 @@ pub fn monitor(p: &Preferences, ticket: &Ticket, mut emit: impl FnMut(Batch) -> 
                 }
                 if watch.signal.is_none()
                     && retry == 0
-                    && (watch.scope.kind != K::Registered || intervals == 0)
+                    && (!matches!(watch.scope.kind, K::Registered | K::Packaged) || intervals == 0)
                 {
                     watch.subscribe();
                     dirty.insert(i);
@@ -643,6 +710,17 @@ mod tests {
         }
         fs::remove_dir(bin)?;
         fs::remove_dir(base)
+    }
+
+    #[test]
+    fn package_identity_is_separate_from_title_and_paths() {
+        let mut a = packaged("A_abcdefghijklm!One".into(), "Demo".into());
+        let b = packaged("B_abcdefghijklm!One".into(), "Demo".into());
+        assert_ne!(a.target.id, b.target.id);
+        assert!(a.target.destination.path().is_none());
+        assert!(!a.target.id.contains("abcdefghijklm"));
+        a.target.destination = b.target.destination;
+        assert!(verify(&a.target).is_err());
     }
 
     #[test]

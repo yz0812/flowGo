@@ -207,7 +207,7 @@ impl Catalog {
             if !match kind {
                 ">" => t.path_command && matches!(t.destination, D::Program(_)),
                 "app" => {
-                    matches!(t.destination, D::Program(_) | D::Link(_))
+                    matches!(t.destination, D::Program(_) | D::Link(_) | D::Packaged(_))
                         && !(t.path_command && t.glyph == Glyph::Terminal)
                 }
                 "d" => matches!(t.destination, D::Folder(_)),

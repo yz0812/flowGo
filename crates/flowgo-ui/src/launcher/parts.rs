@@ -327,6 +327,15 @@ pub(super) fn action_menu(
         Icon::ExternalLink,
         "dk open",
     )];
+    if matches!(item.destination, Destination::Packaged(_)) {
+        actions.push((
+            Action::Copy,
+            "复制应用标识",
+            "Ctrl+Shift+C",
+            Icon::Copy,
+            "fzyybs copy",
+        ));
+    }
     if item.destination.path().is_some() {
         actions.push((
             Action::Locate,

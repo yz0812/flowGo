@@ -9,6 +9,8 @@ pub enum SourceKind {
     Legacy,
     Shortcuts,
     Registered,
+    Packaged,
+    Running,
     System,
     ControlPanel,
     ProgramFiles,
@@ -21,14 +23,16 @@ pub enum SourceKind {
 }
 
 impl SourceKind {
-    pub const SWITCHES: [Self; 9] = [
+    pub const SWITCHES: [Self; 11] = [
         Self::Shortcuts,
         Self::Registered,
+        Self::Packaged,
         Self::System,
         Self::ProgramFiles,
         Self::UserPrograms,
         Self::Path,
         Self::Pinned,
+        Self::Running,
         Self::ControlPanel,
         Self::Indexed,
     ];
@@ -37,6 +41,8 @@ impl SourceKind {
             Self::Legacy => "原有来源",
             Self::Shortcuts => "开始菜单与桌面",
             Self::Registered => "安装记录",
+            Self::Packaged => "打包应用",
+            Self::Running => "已运行应用",
             Self::System => "系统工具",
             Self::ControlPanel => "控制面板与管理工具",
             Self::ProgramFiles => "Program Files",
@@ -55,6 +61,8 @@ impl SourceKind {
 pub struct SourceOptions {
     pub system: bool,
     pub registered: bool,
+    pub packaged: bool,
+    pub running: bool,
     pub control_panel: bool,
     pub program_files: bool,
     pub user_programs: bool,
@@ -68,6 +76,8 @@ impl Default for SourceOptions {
         Self {
             system: true,
             registered: false,
+            packaged: false,
+            running: false,
             control_panel: false,
             program_files: false,
             user_programs: false,
@@ -82,6 +92,8 @@ impl SourceOptions {
         Self {
             system: true,
             registered: true,
+            packaged: true,
+            running: true,
             control_panel: true,
             program_files: true,
             user_programs: true,
@@ -97,6 +109,8 @@ impl Preferences {
             SourceKind::Shortcuts => &mut self.shortcuts,
             SourceKind::System => &mut self.source_options.system,
             SourceKind::Registered => &mut self.source_options.registered,
+            SourceKind::Packaged => &mut self.source_options.packaged,
+            SourceKind::Running => &mut self.source_options.running,
             SourceKind::ControlPanel => &mut self.source_options.control_panel,
             SourceKind::ProgramFiles => &mut self.source_options.program_files,
             SourceKind::UserPrograms => &mut self.source_options.user_programs,
@@ -248,6 +262,12 @@ impl Scope {
         if self.root != source.root
             || !(source.kind == self.kind || source.kind == SourceKind::Legacy)
         {
+            return false;
+        }
+        if matches!(
+            self.kind,
+            SourceKind::Running | SourceKind::Packaged | SourceKind::Indexed
+        ) {
             return false;
         }
         if self.kind == SourceKind::Registered {

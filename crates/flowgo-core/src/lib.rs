@@ -195,6 +195,7 @@ pub enum Glyph {
 pub enum Destination {
     Settings,
     Program(PathBuf),
+    Packaged(String),
     Link(PathBuf),
     Folder(PathBuf),
     Document(PathBuf),
@@ -212,6 +213,7 @@ impl Destination {
         match self {
             Self::Settings => "设置",
             Self::Program(_) | Self::Link(_) => "应用",
+            Self::Packaged(_) => "打包应用",
             Self::Folder(_) => "文件夹",
             Self::Document(_) => "文件",
             Self::Website(_) => "网页",

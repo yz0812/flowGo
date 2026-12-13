@@ -26,6 +26,7 @@ pub enum Outcome {
 enum Plan {
     Immediate(Outcome),
     Program(PathBuf, Vec<String>),
+    Package(String),
     Shell(OsString),
 }
 
@@ -113,7 +114,9 @@ fn plan(target: &Target, action: Action, params: &[String]) -> io::Result<Plan> 
         Action::Favorite if target.persistent() => return Ok(Plan::Immediate(Outcome::Favorite)),
         Action::Copy => {
             let text = match d {
-                Destination::Website(url) | Destination::Copy(url) => url.clone(),
+                Destination::Website(url) | Destination::Copy(url) | Destination::Packaged(url) => {
+                    url.clone()
+                }
                 Destination::Settings => target.title.clone(),
                 _ => d
                     .path()
@@ -147,6 +150,9 @@ fn plan(target: &Target, action: Action, params: &[String]) -> io::Result<Plan> 
         {
             Plan::Program(path.clone(), params.to_vec())
         }
+        Destination::Packaged(id) if flowgo_platform::windows::valid_package_id(id) => {
+            Plan::Package(id.clone())
+        }
         Destination::Folder(path) | Destination::Document(path) | Destination::Link(path)
             if path.is_absolute() =>
         {
@@ -170,6 +176,7 @@ pub fn perform(target: &Target, action: Action, params: &[String]) -> io::Result
         Plan::Program(path, args) => {
             Command::new(path).args(args).spawn()?;
         }
+        Plan::Package(id) => flowgo_platform::windows::activate_package(&id)?,
         Plan::Shell(value) => shell_open(&value)?,
     }
     Ok(Outcome::Opened)
@@ -180,6 +187,25 @@ mod tests {
     use super::*;
     use flowgo_core::Glyph;
 
+    #[test]
+    fn packages_accept_an_identity_only() {
+        let name = "Example_abcdefghijklm!Main";
+        let mut item = Target::new(
+            "fixture",
+            "test",
+            Glyph::Application,
+            Destination::Packaged(name.into()),
+            "",
+        );
+        assert_eq!(
+            plan(&item, Action::Open, &[]).unwrap(),
+            Plan::Package(name.into())
+        );
+        assert!(plan(&item, Action::Open, &["--flag".into()]).is_err());
+        assert!(plan(&item, Action::Locate, &[]).is_err());
+        item.destination = Destination::Packaged("test.exe".into());
+        assert!(plan(&item, Action::Open, &[]).is_err());
+    }
     #[test]
     fn editing_a_profile_is_lossless() {
         let args = [
