@@ -24,7 +24,7 @@ use windows_sys::{
     core::w,
 };
 
-fn wide(value: &OsStr) -> io::Result<Vec<u16>> {
+pub(super) fn wide(value: &OsStr) -> io::Result<Vec<u16>> {
     let mut v: Vec<_> = value.encode_wide().collect();
     if v.contains(&0) {
         return Err(io::ErrorKind::InvalidInput.into());
