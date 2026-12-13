@@ -43,7 +43,7 @@ const PAGES: [(&str, &str, &str); 8] = [
     (
         "搜索与启动",
         "管理应用来源、手动目录、别名与启动参数",
-        "应用 开始菜单 别名 alias 文件 目录 参数 搜索 来源 识别 规则 PATH 固定项",
+        "应用 开始菜单 别名 alias 文件 目录 参数 搜索 来源 来源状态 重新扫描 识别 规则 PATH 固定项",
     ),
     (
         "隐私与诊断",
@@ -86,6 +86,7 @@ pub enum SettingEvent {
     },
     CancelRepair,
     Rescan,
+    RescanSource(flowgo_core::applications::SourceKey),
     Approve(String),
     ReviewBatch {
         entries: std::collections::BTreeMap<String, flowgo_core::Destination>,
@@ -130,6 +131,7 @@ pub struct Status<'a> {
     pub applications: &'a [flowgo_core::applications::Application],
     pub reports: &'a [flowgo_core::applications::SourceReport],
     pub scanning: bool,
+    pub rescanning: Option<&'a flowgo_core::applications::SourceKey>,
     pub indexed_busy: bool,
 }
 
@@ -348,7 +350,7 @@ impl Settings {
                         .border(1, t.border)
                         .children(|ui| {
                             if self.page == 3 {
-                                self.sources.summary(ui, &mut self.draft);
+                                self.sources.summary(ui, &mut self.draft, status.reports);
                                 return;
                             }
                             if self.page == 5

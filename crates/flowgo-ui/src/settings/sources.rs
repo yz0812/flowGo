@@ -7,11 +7,24 @@ use flowgo_core::{
 };
 use std::path::{Path, PathBuf};
 
+mod status;
+
 impl Sources {
-    pub(super) fn summary(&self, ui: &mut Ui<'_>, prefs: &mut Preferences) {
+    pub(super) fn summary(
+        &self,
+        ui: &mut Ui<'_>,
+        prefs: &mut Preferences,
+        reports: &[SourceReport],
+    ) {
         let kinds = SourceKind::SWITCHES;
         let (title, hint) = if self.edit.is_some() {
             ("规则作用域", "仅应用发现".to_owned())
+        } else if self.tab == 3 {
+            let issues = reports
+                .iter()
+                .filter(|r| r.limited || r.errors != 0)
+                .count();
+            ("来源状态", format!("{} 项 · 异常 {issues}", reports.len()))
         } else {
             let active = kinds
                 .iter()
@@ -127,6 +140,18 @@ fn row(ui: &mut Ui<'_>, title: &str, desc: &str, content: impl FnOnce(&mut Ui<'_
     settings_row(ui, title, desc, 54, content);
 }
 
+fn age(refreshed: u64) -> String {
+    if refreshed == 0 {
+        return "未刷新".into();
+    }
+    match now().saturating_sub(refreshed) {
+        0..60 => "刚刚".to_owned(),
+        s @ 60..3600 => format!("{} 分钟前", s / 60),
+        s @ 3600..86400 => format!("{} 小时前", s / 3600),
+        s => format!("{} 天前", s / 86400),
+    }
+}
+
 fn report<'a>(
     reports: impl Iterator<Item = &'a SourceReport>,
     on: bool,
@@ -148,12 +173,7 @@ fn report<'a>(
     if refreshed == 0 {
         return ("不可用", "未找到可用的本机目录".into());
     }
-    let age = match now().saturating_sub(refreshed) {
-        0..60 => "刚刚".to_owned(),
-        s @ 60..3600 => format!("{} 分钟前", s / 60),
-        s @ 3600..86400 => format!("{} 小时前", s / 3600),
-        s => format!("{} 天前", s / 86400),
-    };
+    let age = age(refreshed);
     let mut info = format!("{entries} 项 · 最近刷新 {age}");
     if limited {
         info.push_str(" · 达到单目录扫描上限");
@@ -236,6 +256,7 @@ impl Settings {
                     g.item(0, "应用来源");
                     g.item(1, "目录规则");
                     g.item(2, "别名与参数");
+                    g.item(3, "来源状态");
                 });
             });
             divider(ui);
@@ -244,6 +265,12 @@ impl Settings {
                     ui.column().w_fill().px(22).py(14).gap(12).children(|ui| {
                         if s.read_only { ui.text("只读模式，无法保存更改。").text_color(t.danger); }
                         if let Some(problem) = &self.error { ui.text(problem).w_fill().text_color(t.danger); }
+                        if self.sources.tab == 3 {
+                            if let Some(action) = self.source_status(ui, s) {
+                                event = Some(action);
+                            }
+                            return;
+                        }
                         notice(ui, "应用发现只读取本机信息，不运行候选程序。关闭来源只移除该入口，不改变文件索引和 MCP 授权。");
                         match self.sources.tab {
                             1 => self.folders(ui, s),
@@ -340,7 +367,11 @@ impl Settings {
                         report(
                             s.reports.iter().filter(|r| r.kind == kind),
                             *on,
-                            if indexed { s.indexed_busy } else { s.scanning },
+                            if indexed {
+                                s.indexed_busy
+                            } else {
+                                s.scanning && s.rescanning.is_none_or(|key| key.0 == kind)
+                            },
                         )
                     };
                     let t = ui.theme();
@@ -409,7 +440,9 @@ impl Settings {
                             .iter()
                             .filter(|r| r.kind == SourceKind::Folder && &r.root == path),
                         rule.enabled,
-                        s.scanning,
+                        s.scanning
+                            && s.rescanning
+                                .is_none_or(|key| key.0 == SourceKind::Folder && &key.1 == path),
                     );
                     let title = if rule.name.is_empty() {
                         path.display().to_string()

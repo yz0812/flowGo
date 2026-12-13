@@ -4,7 +4,7 @@ mod portable;
 use files::{FileOps, file_window};
 use flowgo_actions::{Action, Outcome, arguments, perform};
 use flowgo_app::logging::Log;
-use flowgo_core::applications::{AppState, Application, SourceReport};
+use flowgo_core::applications::{AppState, Application, SourceKey, SourceReport};
 use flowgo_core::{
     Appearance, Generation, Preferences, Shortcut, Target, Ticket, diagnostics::*, now,
 };
@@ -73,6 +73,8 @@ pub struct Desktop {
     inbox: Option<Receiver<Message>>,
     scan: Generation,
     scanning: bool,
+    rescan_tx: Option<SyncSender<SourceKey>>,
+    rescanning: Option<SourceKey>,
     indexed: portable::Indexed,
     applications: Vec<Application>,
     reports: Vec<SourceReport>,
@@ -178,6 +180,8 @@ impl Desktop {
             inbox: None,
             scan: Generation::default(),
             scanning: false,
+            rescan_tx: None,
+            rescanning: None,
             indexed: Default::default(),
             applications: vec![],
             reports: vec![],
@@ -230,6 +234,10 @@ impl Desktop {
     }
     fn publish(&mut self, mut batch: Batch) {
         self.scanning = false;
+        // An earlier automatic update may be in flight ahead of the requested scan.
+        if self.rescanning == batch.requested {
+            self.rescanning = None;
+        }
         if batch.failed > 0 {
             if self.source_warning.is_none() {
                 self.source_warning = Some(self.failure(
@@ -330,12 +338,35 @@ impl Desktop {
             self.query_files(true);
         }
     }
+    fn rescan_source(&mut self, key: SourceKey) {
+        if self.scanning || self.rescanning.is_some() {
+            return;
+        }
+        let current = self
+            .reports
+            .iter()
+            .any(|r| r.supports_rescan() && r.kind == key.0 && r.root == key.1);
+        if current
+            && self
+                .rescan_tx
+                .as_ref()
+                .is_some_and(|tx| tx.try_send(key.clone()).is_ok())
+        {
+            self.rescanning = Some(key);
+            self.settings.error = None;
+        } else {
+            self.settings.error = Some("此来源已变化或扫描服务不可用，请刷新来源后再试。".into());
+        }
+    }
     fn rescan(&mut self) {
         let ticket = self.scan.begin();
         let Some(port) = self.port.clone() else {
             return;
         };
         self.scanning = true;
+        self.rescanning = None;
+        let (tx, requests) = mpsc::sync_channel(1);
+        self.rescan_tx = Some(tx);
         let p = Preferences {
             folders: self.prefs.folders.clone(),
             folder_rules: self.prefs.folder_rules.clone(),
@@ -351,7 +382,7 @@ impl Desktop {
         let result = thread::Builder::new()
             .name("flowgo-discovery".into())
             .spawn(move || {
-                flowgo_providers::monitor(&p, &ticket, |batch| {
+                flowgo_providers::monitor_sources(&p, &ticket, Some(requests), |batch| {
                     if port.tx.send(Message::Batch(ticket.clone(), batch)).is_err() {
                         return false;
                     }
@@ -941,7 +972,8 @@ impl Desktop {
             applications: &self.applications,
             reports: &self.reports,
             indexed_busy: self.indexed.busy,
-            scanning: self.scanning,
+            scanning: self.scanning || self.rescanning.is_some(),
+            rescanning: self.rescanning.as_ref(),
         };
         match self.settings.show(ui, status) {
             Some(SettingEvent::McpStart { port, stdio })
@@ -1014,7 +1046,9 @@ impl Desktop {
                 self.settings.finish_repair(result);
             }
             Some(SettingEvent::CancelRepair | SettingEvent::CancelVersions) => (),
+            Some(SettingEvent::RescanSource(key)) => self.rescan_source(key),
             Some(SettingEvent::Rescan) => {
+                self.settings.error = None;
                 self.rescan();
                 self.refresh_indexed_apps(false);
             }

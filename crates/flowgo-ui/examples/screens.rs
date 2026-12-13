@@ -91,6 +91,8 @@ struct PreferencesScreen {
     settings: Settings,
     wizard: bool,
     applications: Vec<Application>,
+    reports: Vec<flowgo_core::applications::SourceReport>,
+    rescanning: Option<flowgo_core::applications::SourceKey>,
 }
 fn applications() -> Vec<Application> {
     [
@@ -194,9 +196,10 @@ impl App for PreferencesScreen {
                     level: None,
                     programs: &[("notepad".to_owned(), "记事本".to_owned())],
                     applications: &self.applications,
-                    reports: &reports(),
+                    reports: &self.reports,
                     indexed_busy: false,
-                    scanning: false,
+                    scanning: self.rescanning.is_some(),
+                    rescanning: self.rescanning.as_ref(),
                 },
             );
         }
@@ -242,13 +245,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for wizard in [true, false] {
-        for i in 0..if wizard { 5 } else { 16 } {
+        for i in 0..if wizard { 5 } else { 17 } {
             for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
                 let mut app = PreferencesScreen {
                     guide: Guide::new(&Preferences::default()),
                     settings: Settings::default(),
                     wizard,
                     applications: applications(),
+                    reports: reports(),
+                    rescanning: None,
                 };
                 if i == 5 {
                     app.settings.draft.hidden_apps.insert("app:5".into());
@@ -269,7 +274,50 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 app.guide.step = i;
                 app.settings.page = i;
-                if i == 15 {
+                if i == 16 {
+                    use flowgo_core::applications::{FolderRule, SourceKind as K, SourceReport};
+                    app.settings.open_source_status();
+                    app.reports.clear();
+                    for (kind, root, name, entries, errors, limited) in [
+                        (
+                            K::Shortcuts,
+                            r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs",
+                            "",
+                            148,
+                            0,
+                            false,
+                        ),
+                        (K::Shortcuts, r"C:\Demo\Desktop", "", 14, 0, false),
+                        (K::Registered, "App Paths", "", 68, 0, false),
+                        (K::Folder, r"D:\Tools", "便携工具目录", 32, 0, false),
+                        (K::Folder, r"E:\Offline\项目甲", "离线工具箱", 0, 1, false),
+                        (K::Folder, r"D:\Archive", "历史工具归档", 500, 0, true),
+                        (K::Folder, r"D:\Manual", "手动维护目录", 9, 0, false),
+                        (K::System, "", "", 8, 0, false),
+                        (K::Indexed, r"D:\Project", "", 14, 0, false),
+                    ] {
+                        if kind == K::Folder {
+                            app.settings.draft.folders.push(root.into());
+                            app.settings.draft.folder_rules.insert(
+                                root.into(),
+                                FolderRule {
+                                    name: name.into(),
+                                    track: name != "手动维护目录",
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        app.reports.push(SourceReport {
+                            kind,
+                            root: root.into(),
+                            entries,
+                            errors,
+                            limited,
+                            refreshed: flowgo_core::now().saturating_sub(120),
+                        });
+                    }
+                    app.rescanning = Some((K::Shortcuts, r"C:\Demo\Desktop".into()));
+                } else if i == 15 {
                     use flowgo_core::applications::SourceKind;
                     let p = &mut app.settings.draft;
                     for (n, (version, alias, suffix)) in [
@@ -409,6 +457,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut ctx = Context::new(palette(dark));
                 let (name, w, h) = if wizard {
                     ("guide", 720., 494.)
+                } else if i == 16 {
+                    ("source-status", 1000., 720.)
                 } else if i == 15 {
                     ("versions", 1000., 720.)
                 } else if i == 14 {

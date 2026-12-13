@@ -1,13 +1,13 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping)
+param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource)
 if($MeasureMcp){$Mcp=$true}
 if($Mcp -or $Portable){$Files=$true}
 if($Portable -and $Mcp){throw 'Run portable and MCP tests separately'}
 $ErrorActionPreference="Stop"
-if($Review -and $Grouping){throw 'Run grouping and review separately'}
-if($Review -or $Grouping){$Apps=$true}
+if(([int]$Review.IsPresent+[int]$Grouping.IsPresent+[int]$SingleSource.IsPresent) -gt 1){throw 'Run app scenarios separately'}
+if($Review -or $Grouping -or $SingleSource){$Apps=$true}
 if($Apps -and $Files){throw 'Run the isolated app and file scenarios separately'}
 Add-Type @"
 using System;
@@ -83,6 +83,17 @@ if($Apps){
             Copy-Item -LiteralPath "$root/Desktop/微信.exe" -Destination "$custom/$name.exe"
         }
     }
+    if($SingleSource){
+        $second=Join-Path $root 'Second'
+        New-Item -ItemType Directory -Path $second | Out-Null
+        $seed.preferences.folders=@($custom,$second)
+        $seed.preferences.folder_rules=@{
+            $custom=@{name='Scope A';track=$false}
+            $second=@{name='Scope B';track=$false}
+        }
+        $seed.preferences.shortcuts=$false
+        $seed.preferences.source_options=@{system=$false}
+    }
     if($Grouping){
         # Synthetic version resources. The targets should never be launched by the editor.
         $compiler=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
@@ -116,6 +127,11 @@ function Invoke-FlowButton([IntPtr]$window,[string]$label) {
             $invoke=$null
             if($Review -and $child.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$invoke)){
                 $invoke.Toggle()
+                Start-Sleep -Milliseconds 450
+                return
+            }
+            if($SingleSource -and $child.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$invoke)){
+                $invoke.Select()
                 Start-Sleep -Milliseconds 450
                 return
             }
@@ -262,6 +278,31 @@ try{
         $launcher=Find-FlowWindow 'flowGo'
         Invoke-FlowLaunch @('--settings')
         $settings=Find-FlowWindow 'flowGo 设置'
+        if($SingleSource){
+            Invoke-FlowButton $settings '搜索与启动'
+            Invoke-FlowButton $settings '来源状态'
+            $items=(Get-Content -LiteralPath $cache -Raw | ConvertFrom-Json).items
+            if($items.Count -ne 1 -or $items[0].sources.Count -ne 1){throw 'unexpected starting sources'}
+            Copy-Item -LiteralPath "$root/Desktop/微信.exe" -Destination "$custom/AddedA.exe"
+            Copy-Item -LiteralPath "$root/Desktop/微信.exe" -Destination "$second/AddedB.exe"
+            Invoke-FlowButton $settings '重新扫描'
+            for($i=0;$i -lt 40;$i++){
+                $items=(Get-Content -LiteralPath $cache -Raw | ConvertFrom-Json).items
+                if($items.Count -ge 2){break}
+                Start-Sleep -Milliseconds 100
+            }
+            Save-FlowWindow $settings 'source-status'
+            if($items.Count -ne 2 -or 'AddedA' -notin $items.name -or 'AddedB' -in $items.name){throw 'refresh escaped source'}
+            Invoke-FlowButton $settings '刷新来源'
+            $items=(Get-Content -LiteralPath $cache -Raw | ConvertFrom-Json).items
+            if($items.Count -ne 3 -or 'AddedB' -notin $items.name){throw 'full source refresh did not recover second scope'}
+            if((Test-Path "$root/started.txt") -or (Test-Path "$root/flowGo/file-index-v1.cache")){throw 'unexpected app launch or file indexing'}
+            Invoke-FlowButton $settings '常规'
+            Invoke-FlowButton $settings '彻底退出 flowGo'
+            if(!$app.WaitForExit(3500) -or $app.ExitCode -ne 0){throw 'shutdown failure'}
+            Write-Output 'two untracked roots, independent rescan and full refresh passed'
+            return
+        }
         if($Grouping){
             $items=(Get-Content -LiteralPath $cache -Raw | ConvertFrom-Json).items
             $one=($items | Where-Object name -eq 'Version1').id
