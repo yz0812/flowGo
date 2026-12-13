@@ -32,6 +32,10 @@ function Read-FlowProbe {
     }
     throw 'profile fixture was not started'
 }
+if($DynamicArguments){
+    . "$PSScriptRoot/test-dynamic-arguments.ps1"
+    return
+}
 Invoke-FlowButton $settings '应用管理'
 Invoke-FlowButton $settings '启动配置'
 $before=Get-Content -LiteralPath $settingsFile -Raw

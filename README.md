@@ -60,6 +60,20 @@ cargo build --release --locked --bin flowgo
 
 普通环境变量以明文保存在本机，请勿填写令牌或密码。管理员启动要求使用默认继承环境。多个目标共用一个别名时，可在「管理绑定」中排序并选择「首项优先」，或保留手动选择。
 
+### 动态参数
+
+在启动配置的「基本与参数」中勾选「启用动态参数」，可手写占位符或点「插入」追加一个参数。例如 `--project "{app_dir}" --date={date}` 会传入三个独立参数。原有配置默认关闭，花括号按字面传递。启用后使用 `{{` 和 `}}` 表示字面花括号，替换结果只处理一次。
+
+| 占位符 | 运行时取值 |
+| --- | --- |
+| `{query}`、`{input}`、`{text}`、`{selection}` | 去掉两端空白的查询、原始输入、原始文本、搜索框选中文本 |
+| `{url}`、`{uri}` | 编码后的查询分量、目标程序的文件 URI |
+| `{path}`、`{parent}`、`{app_dir}`、`{name}`、`{filename}`、`{ext}` | 程序路径、上级目录、应用所在目录、不含扩展名的文件名、完整文件名、扩展名 |
+| `{desktop}`、`{documents}`、`{downloads}`、`{date}`、`{time}` | Windows 用户目录和本地日期、时间 |
+| `{env:NAME}`、`{clipboard}` | 本次子进程的普通环境变量、剪贴板文本。隐私模式不读取剪贴板 |
+
+预览只显示占位符。缺少值时停止启动。测试草稿没有启动器查询或选区，验证此类变量需保存后在启动器手动运行。临时参数覆盖配置参数，保持字面内容。动态参数仅支持普通权限的本机程序。命令行参数可能被目标程序和系统工具看到，请勿将密码、令牌或其他敏感内容放入参数。
+
 ### 别名极速执行
 
 在「设置 → 搜索与启动 → 别名与参数」找到已保存的别名，点击「管理绑定」。默认使用手动回车。选择「延迟执行」或「立即执行」后，核对程序路径，勾选授权并保存绑定。授权只在本机生效，改回手动即可撤销。恢复备份后需重新授权。
@@ -103,6 +117,7 @@ cargo run --locked -p flowgo-ui --example screens
 ./scripts/test-desktop.ps1 -Release -Smart
 ./scripts/test-desktop.ps1 -Release -Manual
 ./scripts/test-desktop.ps1 -Release -LaunchProfiles
+./scripts/test-desktop.ps1 -Release -DynamicArguments
 ./scripts/test-desktop.ps1 -Release -QuickAlias
 ./scripts/test-desktop.ps1 -Release -WindowPicker
 ./scripts/test-desktop.ps1 -Release -Grouping
