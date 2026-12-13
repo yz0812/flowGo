@@ -408,7 +408,7 @@ fn window_fixture() -> Screens {
     );
     a
 }
-fn click(ctx: &mut Context, surface: &mut Offscreen, app: &mut Screens, x: f32, y: f32) {
+fn click(ctx: &mut Context, surface: &mut Offscreen, app: &mut impl App, x: f32, y: f32) {
     ctx.input.pointer = Some((x, y));
     ctx.frame(surface, app);
     ctx.input.pressed = true;
@@ -525,7 +525,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for wizard in [true, false] {
-        for i in 0..if wizard { 5 } else { 38 } {
+        for i in 0..if wizard { 5 } else { 42 } {
             for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
                 let mut app = PreferencesScreen {
                     guide: Guide::new(&Preferences::default()),
@@ -554,7 +554,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 app.guide.step = i;
                 app.settings.page = i;
-                if i == 34 || i == 35 {
+                if i >= 38 {
+                    let sample = &mut app.applications[0];
+                    sample.program = r"D:\Samples\SynthTerm.exe".into();
+                    sample.target.destination = D::Program(sample.program.clone());
+                    sample.arguments.clear();
+                    let p = &mut app.settings.draft;
+                    p.aliases
+                        .insert("vm".into(), vec![sample.target.id.clone()]);
+                    let name = if i >= 40 {
+                        p.aliases.insert("v".into(), vec![sample.target.id.clone()]);
+                        "v"
+                    } else {
+                        "vm"
+                    };
+                    app.settings.open_alias_bindings(name, None);
+                } else if i == 34 || i == 35 {
                     let id = profile_fixture(&mut app.settings.draft, &app.applications[0]);
                     app.applications[1].target.title = "便携终端 SynthPortable".into();
                     app.applications[1].program = r"D:\Tools\Portable\sterm.exe".into();
@@ -914,6 +929,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut ctx = Context::new(palette(dark));
                 let (name, w, h) = if wizard {
                     ("guide", 720., 494.)
+                } else if i >= 38 {
+                    let name = if i >= 40 {
+                        "quick-blocked"
+                    } else {
+                        "quick-alias"
+                    };
+                    if i % 2 == 0 {
+                        (name, 1000., 720.)
+                    } else {
+                        (name, 780., 500.)
+                    }
                 } else if i == 36 {
                     ("launch-policy", 1000., 720.)
                 } else if i == 37 {
@@ -971,6 +997,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 };
                 let mut surface = Offscreen::new(w, h, scale)?;
                 for _ in 0..4 {
+                    ctx.frame(&mut surface, &mut app);
+                }
+                if i == 38 || i == 39 {
+                    click(&mut ctx, &mut surface, &mut app, w - 150., 256.);
+                    ctx.input.time = Some(Instant::now() + std::time::Duration::from_millis(400));
                     ctx.frame(&mut surface, &mut app);
                 }
                 if i == 26 || i == 27 {

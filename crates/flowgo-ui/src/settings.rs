@@ -380,7 +380,9 @@ impl Settings {
                         .children(|ui| {
                             if self.manager.bindings.is_some() && matches!(self.page, 3 | 5) {
                                 ui.text("别名与参数").text_size(12).font_semibold();
-                                ui.text("冲突处理 · 目标顺序").text_size(12).muted();
+                                ui.text(if self.manager.bindings.as_ref().is_some_and(|b| b.single_target()) {
+                                    "极速执行"
+                                } else {"冲突处理 · 目标顺序"}).text_size(12).muted();
                                 return;
                             }
                             if self.page == 3 {
@@ -520,7 +522,7 @@ impl Settings {
                             if let Some(confirm) = self.confirm {
                                 let msg = match confirm {
                                     Confirm::Restore => {
-                                        "恢复上一版布局、热键、收藏和别名？当前配置会保留为恢复点。"
+                                        "恢复上一版布局、热键、收藏和别名？极速执行将恢复为手动，当前配置会保留为恢复点。"
                                     }
                                     Confirm::Reset => "恢复默认设置？保留收藏、别名和历史。",
                                     Confirm::History => "清空本地使用历史？收藏不会被删除。",
@@ -772,8 +774,13 @@ impl Settings {
                 row(
                     ui,
                     &format!("{alias}  →  {}", names.join("、")),
-                    if ids.len() == 1 {
-                        "单个目标"
+                    if let Some(grant) = self.draft.quick_aliases.get(alias) {
+                        match grant.trigger {
+                            flowgo_core::quick::Trigger::Immediate => "立即执行",
+                            flowgo_core::quick::Trigger::Delay(_) => "延迟执行",
+                        }
+                    } else if ids.len() == 1 {
+                        "手动回车"
                     } else if self.draft.alias_default(alias).is_some() {
                         "首项优先"
                     } else {

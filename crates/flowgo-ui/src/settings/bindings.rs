@@ -1,4 +1,5 @@
 //! One transaction for ordering, merging or replacing exact alias targets.
+mod quick;
 mod view;
 use super::{SettingEvent, Settings, Status, manager};
 use flowgo_core::{Preferences, applications::Application};
@@ -19,6 +20,7 @@ struct Decision {
     added: Option<String>,
     mode: usize,
     behavior: usize,
+    quick: Option<quick::Options>,
 }
 
 impl Decision {
@@ -39,6 +41,8 @@ impl Decision {
             added,
             mode: 0,
             behavior,
+            quick: (candidate.is_none() && p.aliases[name].len() == 1)
+                .then(|| quick::Options::new(p.quick_aliases.get(name))),
         })
     }
     fn selected(&self) -> &[String] {
@@ -62,6 +66,9 @@ impl Decision {
         let targets = self.selected();
         if targets.is_empty() || targets.iter().collect::<BTreeSet<_>>().len() != targets.len() {
             return Err("请至少保留一个目标，并移除重复项。".into());
+        }
+        if targets != self.original {
+            p.quick_aliases.remove(&self.name);
         }
         p.aliases.insert(self.name.clone(), targets.to_vec());
         p.alias_defaults.remove(&self.name);
@@ -119,6 +126,9 @@ impl Bindings {
             error: None,
         })
     }
+    pub(super) fn single_target(&self) -> bool {
+        self.decisions[self.index].quick.is_some()
+    }
     pub(super) fn profile_id(&self) -> Option<&str> {
         if self.origin != Origin::Profile {
             return None;
@@ -150,7 +160,11 @@ impl Settings {
     ) -> Result<Preferences, String> {
         let page = self.manager.bindings.as_ref().ok_or("请选择别名。")?;
         let mut next = page.merge(p)?;
-        let added = page.decisions[0].added.as_deref();
+        let decision = &page.decisions[0];
+        if let Some(options) = &decision.quick {
+            options.apply(&decision.name, &mut next, apps)?;
+        }
+        let added = decision.added.as_deref();
         if let Some(id) = added
             && !programs.iter().any(|(key, _)| key == id)
         {

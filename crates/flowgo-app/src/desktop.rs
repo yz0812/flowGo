@@ -1,6 +1,7 @@
 use cpui::{App, AppControl, Options, Ui, Waker, Window};
 mod files;
 mod portable;
+mod quick;
 mod task_windows;
 use files::{FileOps, file_window};
 use flowgo_actions::{Action, Outcome, arguments, perform};
@@ -627,6 +628,10 @@ impl Desktop {
         self.commit(next)
     }
     fn commit(&mut self, next: Preferences) -> Result<(), String> {
+        self.commit_settings(next, false)
+    }
+    fn commit_settings(&mut self, mut next: Preferences, binding: bool) -> Result<(), String> {
+        self.prepare_grants(&mut next, binding)?;
         if self.read_only {
             return Err("配置损坏或版本过高，已保留原文件，当前只读。".into());
         }
@@ -703,8 +708,9 @@ impl Desktop {
         let indexed_changed = self.prefs.indexed_apps != next.indexed_apps
             || self.prefs.discovery != next.discovery
             || self.prefs.onboarded != next.onboarded;
-        let alias_changed =
-            self.prefs.aliases != next.aliases || self.prefs.alias_defaults != next.alias_defaults;
+        let alias_changed = self.prefs.aliases != next.aliases
+            || self.prefs.alias_defaults != next.alias_defaults
+            || self.prefs.quick_aliases != next.quick_aliases;
         if alias_changed
             || self.prefs.launch_profiles != next.launch_profiles
             || self.prefs.favorites != next.favorites
@@ -1384,7 +1390,7 @@ impl Desktop {
                 let result = self
                     .settings
                     .binding_candidate(&self.prefs, &self.applications, &self.programs)
-                    .and_then(|next| self.commit(next));
+                    .and_then(|next| self.commit_settings(next, true));
                 self.settings.finish_bindings(result);
             }
             Some(SettingEvent::TestLaunch) => {

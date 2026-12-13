@@ -115,10 +115,17 @@ impl Decision {
         }
         let rows = self.selected();
         let n = rows.len();
-        let title = format!("目标顺序（共 {n} 项）");
+        let (title, hint) = if self.quick.is_some() {
+            ("目标顺序".to_owned(), "当前别名仅绑定单个目标")
+        } else {
+            (
+                format!("目标顺序（共 {n} 项）"),
+                "按序号从上到下展示候选目标",
+            )
+        };
         let mut swap = None;
         let mut remove = None;
-        section(ui, &title, "按序号从上到下展示候选目标", |ui| {
+        section(ui, &title, hint, |ui| {
             ui.column()
                 .w_fill()
                 .h((n.min(5) * 56) as i32)
@@ -148,6 +155,9 @@ impl Decision {
                                         .mono()
                                         .muted();
                                     identity(ui, &info(id), tag);
+                                    if self.quick.is_some() {
+                                        return;
+                                    }
                                     if ui.button("上移").outline().disabled(i == 0).clicked() {
                                         swap = Some((i, i - 1));
                                     }
@@ -169,6 +179,9 @@ impl Decision {
                     });
                 });
         });
+        if let Some(options) = &mut self.quick {
+            options.fields(ui, &self.name, p, s.applications);
+        }
         if let Some((a, b)) = swap {
             self.targets.swap(a, b);
         }
@@ -258,6 +271,8 @@ impl Bindings {
                 } else {
                     let note = if total > 1 {
                         format!("第 {} / {} 个冲突，最后一起保存。", self.index + 1, total)
+                    } else if d.quick.is_some() {
+                        "保存后仅在本机生效".into()
                     } else if self.origin == Origin::Profile {
                         "保存绑定时同时保存启动配置。".into()
                     } else {
