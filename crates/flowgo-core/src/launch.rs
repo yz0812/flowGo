@@ -1,5 +1,7 @@
 //! Launch profiles refer to identities from live discovery, never to executable paths in settings.
+mod groups;
 mod policy;
+pub use groups::{CredentialRef, EnvironmentGroup};
 pub mod template;
 use crate::{
     Destination, Preferences, Target,
@@ -23,6 +25,10 @@ pub struct Variable {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProcessEnvironment {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub credentials: Vec<CredentialRef>,
     pub inherit: bool,
     pub variables: Vec<Variable>,
     pub prepend: Vec<PathBuf>,
@@ -32,6 +38,8 @@ pub struct ProcessEnvironment {
 impl Default for ProcessEnvironment {
     fn default() -> Self {
         Self {
+            group: None,
+            credentials: vec![],
             inherit: true,
             variables: vec![],
             prepend: vec![],
@@ -52,7 +60,7 @@ fn local_directory(path: &Path) -> bool {
 
 impl ProcessEnvironment {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.variables.len() > 64 {
+        if self.variables.len() + self.credentials.len() > 64 {
             return Err("每个配置最多设置 64 个变量。");
         }
         let mut names = BTreeSet::new();
@@ -77,6 +85,7 @@ impl ProcessEnvironment {
                 return Err("变量值过长或含换行、空字符。");
             }
         }
+        self.validate_references(&mut names)?;
         if self.prepend.len() + self.append.len() > 64
             || self
                 .prepend
@@ -243,16 +252,18 @@ impl Preferences {
         !is_profile(id) || self.launch_profiles.get(id).is_some_and(|v| v.independent)
     }
     pub fn valid_profiles(&self) -> bool {
-        self.favorites
-            .iter()
-            .chain(self.aliases.values().flatten())
-            .chain(self.history.iter().map(|h| &h.id))
-            .all(|id| !is_profile(id) || self.launch_profiles.contains_key(id))
+        self.valid_groups()
+            && self
+                .favorites
+                .iter()
+                .chain(self.aliases.values().flatten())
+                .chain(self.history.iter().map(|h| &h.id))
+                .all(|id| !is_profile(id) || self.launch_profiles.contains_key(id))
             && !self.arguments.keys().any(|id| is_profile(id))
             && self.launch_profiles.iter().all(|(id, profile)| {
                 id.strip_prefix("launch:").is_some_and(|key| {
                     key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit())
-                }) && profile.validate().is_ok()
+                }) && profile.effective(self).is_ok()
             })
     }
     pub fn remove_profile(&mut self, id: &str) -> bool {

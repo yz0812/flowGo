@@ -546,6 +546,7 @@ impl Settings {
                                                         .alias_defaults
                                                         .clone(),
                                                     arguments: self.draft.arguments.clone(),
+                                                    environment_groups: self.draft.environment_groups.clone(),
                                                     launch_profiles: self
                                                         .draft
                                                         .launch_profiles

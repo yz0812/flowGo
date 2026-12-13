@@ -259,6 +259,7 @@ mod tests {
                 prepend: vec![root.clone()],
                 append: vec![root.clone()],
                 inherit: true,
+                ..Default::default()
             },
         };
         let child = command(&app, &v).unwrap();

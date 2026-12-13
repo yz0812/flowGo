@@ -263,6 +263,7 @@ impl Store {
                     prior.preferences.arguments.clear();
                     prior.preferences.quick_aliases.clear();
                     prior.preferences.launch_profiles.clear();
+                    prior.preferences.environment_groups.clear();
                     prior
                         .preferences
                         .favorites
@@ -397,6 +398,23 @@ mod tests {
             ["{clipboard}"]
         );
         p.launch_profiles.get_mut(&id).unwrap().dynamic = true;
+        let key = EnvironmentGroup::new_id();
+        let group = EnvironmentGroup {
+            name: "local-environment".into(),
+            ..Default::default()
+        };
+        p.save_group(key.clone(), group.clone()).unwrap();
+        assert!(p.save_group(EnvironmentGroup::new_id(), group).is_err());
+        let env = &mut p.launch_profiles.get_mut(&id).unwrap().environment;
+        env.group = Some(key.clone());
+        env.credentials.push(CredentialRef {
+            name: "DEMO_AUTH".into(),
+            reference: "local-credential".into(),
+        });
+        assert!(p.delete_group(&key).is_err());
+        let mut invalid = p.clone();
+        invalid.environment_groups.clear();
+        assert!(store.save(&invalid).is_err());
         p.toggle_favorite(&id);
         p.aliases.insert("localalias".into(), vec![id.clone()]);
         p.record_success(&id, 5);
@@ -414,6 +432,8 @@ mod tests {
                 "local-sample-value",
                 "local-arg",
                 "local-profile",
+                "local-environment",
+                "local-credential",
             ] {
                 assert!(!text.contains(data));
             }
@@ -422,6 +442,7 @@ mod tests {
         assert!(restored.favorite(&id) && restored.valid_profiles());
         assert_eq!(restored.aliases, p.aliases);
         assert_eq!(restored.launch_profiles, p.launch_profiles);
+        assert_eq!(restored.environment_groups, p.environment_groups);
         p.arguments.insert(id.clone(), vec![]);
         assert!(store.save(&p).is_err());
         p.arguments.clear();

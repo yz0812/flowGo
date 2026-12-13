@@ -99,6 +99,8 @@ pub struct Preferences {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub quick_aliases: BTreeMap<String, quick::Grant>,
     pub launch_profiles: BTreeMap<String, launch::LaunchProfile>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub environment_groups: BTreeMap<String, launch::EnvironmentGroup>,
     pub arguments: BTreeMap<String, Vec<String>>,
     pub hidden_apps: BTreeSet<String>,
     pub approved_apps: BTreeSet<String>,
@@ -151,6 +153,7 @@ impl Default for Preferences {
             quick_aliases: BTreeMap::new(),
             alias_defaults: BTreeMap::new(),
             launch_profiles: BTreeMap::new(),
+            environment_groups: BTreeMap::new(),
             arguments: BTreeMap::new(),
             hidden_apps: BTreeSet::new(),
             approved_apps: BTreeSet::new(),
