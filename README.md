@@ -45,7 +45,7 @@ cargo build --release --locked --bin flowgo
 
 ## 启动配置与已有窗口
 
-在「设置 → 应用管理」选择已收录的本机程序，打开「启动配置」。同一个程序可以保存多套参数、工作目录、进程环境和窗口策略，每套配置可以有独立别名和收藏。「测试启动」会实际运行草稿，不保存改动，也不记录历史。仅激活模式无法测试新建进程。
+在「设置 → 应用管理」选择已收录的普通本机程序，打开「启动配置」。同一个程序可以保存多套参数、工作目录、进程环境和窗口策略，每套配置可以有独立别名和收藏。「测试启动」会实际运行草稿，不保存改动，也不记录历史。仅激活模式无法测试新建进程。
 
 | 操作 | 用法 |
 |---|---|
@@ -59,6 +59,14 @@ cargo build --release --locked --bin flowgo
 智能模式遇到临时参数、配置参数、工作目录或自定义环境时会请求新建进程。切换已有窗口不会改变它的参数或环境。选中「仅激活」后，找不到已有窗口或输入了临时参数时会停止并提示。窗口选择只读取目标程序的可见主窗口，配置归属不明确时需手选。标题不会写入使用历史。
 
 普通环境变量以明文保存在本机，请勿填写令牌或密码。管理员启动要求使用默认继承环境。多个目标共用一个别名时，可在「管理绑定」中排序并选择「首项优先」，或保留手动选择。
+
+### 别名极速执行
+
+在「设置 → 搜索与启动 → 别名与参数」找到已保存的别名，点击「管理绑定」。默认使用手动回车。选择「延迟执行」或「立即执行」后，核对程序路径，勾选授权并保存绑定。授权只在本机生效，改回手动即可撤销。恢复备份后需重新授权。
+
+- 延迟默认为 400 毫秒，可设为 100 至 10000 毫秒。按一次 `Esc` 取消倒计时并保留查询，再按一次清空。继续输入、换选、失焦、隐藏或撤权均会取消原计时。
+- `v` 和 `vm` 同时存在时，`v` 只能手动或延迟执行。多个目标共用一个别名时始终手动，即使设置了首项优先。
+- 仅支持直接键入并精确命中的普通本机程序或其无参启动配置。快捷方式、PATH 命令、管理员运行、自定义工作目录或进程环境等仍需手动确认。粘贴、输入法组合、预填、恢复查询和来源不明的输入不会触发自动执行。
 
 ## 用一个目录试用文件搜索
 
@@ -95,6 +103,7 @@ cargo run --locked -p flowgo-ui --example screens
 ./scripts/test-desktop.ps1 -Release -Smart
 ./scripts/test-desktop.ps1 -Release -Manual
 ./scripts/test-desktop.ps1 -Release -LaunchProfiles
+./scripts/test-desktop.ps1 -Release -QuickAlias
 ./scripts/test-desktop.ps1 -Release -WindowPicker
 ./scripts/test-desktop.ps1 -Release -Grouping
 ./scripts/test-desktop.ps1 -Release -AutoVersions
@@ -103,6 +112,8 @@ cargo run --locked -p flowgo-ui --example screens
 ./scripts/test-desktop.ps1 -Release -Files
 ./scripts/test-desktop.ps1 -Release -Mcp
 ```
+
+`-QuickAlias` 使用隔离的合成程序验证授权、冲突、延迟、预填和自动化输入、手动启动和撤权。倒计时和立即执行的正向用例在离屏测试中使用可控输入和时钟，桌面脚本不会向全局发送按键。
 
 `-WindowPicker` 使用临时双窗口程序验证最小化恢复、切换、关闭确认和新建。正常切换场景需要可取得前台焦点的桌面。在系统拒绝切换前台窗口的环境中，可另运行 `./scripts/test-desktop.ps1 -Release -WindowPicker -ExpectFocusDenied`，检查失败后保留筛选条件、未启动其他进程且未增加使用次数。两种场景都不会发起管理员启动。
 
