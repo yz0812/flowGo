@@ -99,6 +99,8 @@ pub struct Catalog {
 #[derive(Default)]
 pub struct Matches {
     pub items: Vec<Target>,
+    pub require_choice: bool,
+    pub exact_alias: bool,
     pub tiles: usize,
     pub warning: Option<String>,
 }
@@ -279,8 +281,18 @@ impl Catalog {
                 ));
             }
         }
+        let warning = aliases.and_then(|_| match p.alias_default(term) {
+            None => Some("别名匹配多个目标，请先用方向键或点选目标，再按回车。".into()),
+            Some(id) if items.first().is_none_or(|t| t.id != id) => {
+                Some("别名首选目标不可用，请手动选择其他目标。".into())
+            }
+            _ => None,
+        });
         Matches {
             items,
+            exact_alias: aliases.is_some(),
+            require_choice: warning.is_some(),
+            warning,
             ..Default::default()
         }
     }
@@ -327,6 +339,8 @@ impl Catalog {
         Matches {
             items,
             tiles,
+            require_choice: false,
+            exact_alias: false,
             warning: None,
         }
     }
@@ -433,6 +447,24 @@ mod tests {
             ["记事本", "记事本 Plus", "微信", "向导"]
                 .map(|s| Target::new(s, s, Glyph::Application, D::Program(s.into()), "")),
         )
+    }
+    #[test]
+    fn multiple_targets_and_missing_defaults_require_an_explicit_choice() {
+        let c = catalog();
+        let mut p = Preferences::default();
+        p.aliases
+            .insert("wx".into(), vec!["记事本".into(), "微信".into()]);
+        let r = c.query("WX -- demo", &p, 0);
+        assert!(r.require_choice && r.exact_alias && r.warning.is_some());
+        p.alias_defaults.insert("wx".into(), "记事本".into());
+        let r = c.query("app wx", &p, 0);
+        assert!(!r.require_choice && r.exact_alias && r.warning.is_none());
+        assert_eq!(r.items[0].id, "记事本");
+        let filtered = Catalog::new([c.get("微信").unwrap().clone()]);
+        let r = filtered.query("wx", &p, 0);
+        assert!(r.require_choice && r.warning.is_some());
+        assert_eq!(r.items[0].id, "微信");
+        assert!(!filtered.query("微", &p, 0).require_choice);
     }
     #[test]
     fn distinct_launch_profiles_respect_menu_only_alias_and_favorite_visibility() {

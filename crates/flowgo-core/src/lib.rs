@@ -92,7 +92,8 @@ pub struct Preferences {
     pub folders: Vec<PathBuf>,
     pub favorites: Vec<String>,
     pub history: Vec<Usage>,
-    /// Ordered target ids. The first binding has priority for exact matches.
+    /// Ordered targets. Multiple bindings require a choice unless a default was confirmed.
+    pub alias_defaults: BTreeMap<String, String>,
     pub aliases: BTreeMap<String, Vec<String>>,
     pub launch_profiles: BTreeMap<String, launch::LaunchProfile>,
     pub arguments: BTreeMap<String, Vec<String>>,
@@ -144,6 +145,7 @@ impl Default for Preferences {
             .to_vec(),
             history: vec![],
             aliases: BTreeMap::new(),
+            alias_defaults: BTreeMap::new(),
             launch_profiles: BTreeMap::new(),
             arguments: BTreeMap::new(),
             hidden_apps: BTreeSet::new(),
@@ -161,6 +163,18 @@ impl Default for Preferences {
     }
 }
 impl Preferences {
+    pub fn alias_default(&self, name: &str) -> Option<&str> {
+        let ids = self.aliases.get(name)?;
+        let first = ids.first()?;
+        (ids.len() == 1 || self.alias_defaults.get(name) == Some(first)).then_some(first.as_str())
+    }
+    pub fn prune_alias_defaults(&mut self) {
+        self.alias_defaults.retain(|name, id| {
+            self.aliases
+                .get(name)
+                .is_some_and(|ids| ids.len() > 1 && ids.first() == Some(id))
+        });
+    }
     pub fn favorite(&self, id: &str) -> bool {
         self.favorites.iter().any(|x| x == id)
     }

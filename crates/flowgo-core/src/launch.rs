@@ -219,6 +219,7 @@ impl Preferences {
             ids.retain(|v| v != id);
             !ids.is_empty()
         });
+        self.prune_alias_defaults();
         true
     }
 }

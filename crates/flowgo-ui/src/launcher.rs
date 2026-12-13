@@ -29,6 +29,8 @@ pub enum Intent {
 #[derive(Default)]
 pub struct Results {
     pub items: Vec<Target>,
+    pub require_choice: bool,
+    pub exact_alias: bool,
     pub tiles: usize,
     pub warning: Option<String>,
 }
@@ -51,6 +53,7 @@ pub struct Launcher {
     pub results: Results,
     pub notice: Option<String>,
     menu: Option<Menu>,
+    user_selected: bool,
     composing: bool,
     focus: bool,
     select_all: bool,
@@ -104,9 +107,13 @@ impl Launcher {
     pub fn replace(&mut self, results: Results, preserve: bool) {
         let selected = self.results.items.get(self.selected);
         let stable = selected
-            .filter(|_| preserve)
+            .filter(|_| {
+                preserve
+                    && (!results.exact_alias || (self.results.exact_alias && self.user_selected))
+            })
             .and_then(|old| results.items.iter().position(|x| x.id == old.id));
         if stable.is_none() {
+            self.user_selected = false;
             self.close_menu();
         }
         self.selected = stable.unwrap_or(0);
@@ -131,7 +138,13 @@ impl Launcher {
         self.menu = None;
         self.focus = true;
     }
+    fn waiting_for_choice(&self) -> bool {
+        self.results.require_choice && !self.user_selected
+    }
     fn open_menu(&mut self) {
+        if self.waiting_for_choice() {
+            return;
+        }
         if self.results.items.get(self.selected).is_some() {
             self.menu = Some(Menu {
                 temporary: self.query.split_once(" -- ").map(|(_, v)| v.to_owned()),
@@ -148,6 +161,7 @@ impl Launcher {
         self.notice = None;
         self.composing = false;
         self.results = Results::default();
+        self.user_selected = false;
         self.hidden = Some(at);
         if !restore
             || self.query.contains(" -- ")
@@ -209,6 +223,7 @@ impl Launcher {
     }
 
     fn move_by(&mut self, by: isize) {
+        self.user_selected = true;
         self.selected = self
             .selected
             .saturating_add_signed(by)
@@ -395,7 +410,7 @@ impl Launcher {
                     if ui.take_key(Key::PageUp) {
                         self.move_by(-8)
                     }
-                    if keys.enter {
+                    if keys.enter && !self.waiting_for_choice() {
                         intent = Some(Intent::Act(
                             if ui.input().command {
                                 Action::Locate
@@ -440,12 +455,17 @@ impl Launcher {
                         pick = Some((index, true));
                     } else if r.clicked() {
                         pick = Some((index, false));
-                    } else if pointer_moved && r.hovered() {
+                    } else if !self.results.exact_alias && pointer_moved && r.hovered() {
                         hover = Some(index);
                     }
                 };
                 ui.column().fill().p(16).gap(16).children(|ui| {
                     if let Some(warning) = &self.results.warning {
+                        let warning = if self.results.require_choice && self.user_selected {
+                            "已选择目标，按回车打开。"
+                        } else {
+                            warning
+                        };
                         ui.text(warning)
                             .text_size(12)
                             .text_color(theme.danger)
@@ -576,10 +596,12 @@ impl Launcher {
                     ui.request_repaint();
                 }
                 if let Some((i, menu)) = pick {
+                    let pending = self.waiting_for_choice();
                     self.selected = i;
+                    self.user_selected = true;
                     if menu {
                         self.open_menu()
-                    } else {
+                    } else if !pending {
                         intent = Some(Intent::Act(Action::Open, i));
                     }
                 }
@@ -614,7 +636,7 @@ impl Launcher {
                         intent = Some(Intent::Files);
                     }
                 }
-                if !gated && open {
+                if !gated && open && !self.waiting_for_choice() {
                     if choosing {
                         keys.enter = true;
                     } else {

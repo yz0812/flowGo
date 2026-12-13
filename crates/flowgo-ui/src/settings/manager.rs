@@ -1,3 +1,4 @@
+use super::bindings::{Bindings, Origin};
 use super::{Icon, SettingEvent, Status, divider};
 use cpui::Ui;
 use flowgo_core::{
@@ -22,6 +23,7 @@ const TABS: [(AppState, &str); 4] = [
 
 #[derive(Default)]
 pub(super) struct Manager {
+    pub(super) bindings: Option<Bindings>,
     pub(super) profiles: Option<profiles::Profiles>,
     pub(super) evidence: Option<String>,
     pub(super) filters: Option<filters::RulesPage>,
@@ -180,6 +182,7 @@ fn bind_aliases(p: &mut Preferences, id: &str, alias: &str) -> Result<(), String
         }
         !ids.is_empty()
     });
+    p.prune_alias_defaults();
     for value in values {
         let ids = p.aliases.entry(value).or_default();
         if !ids.iter().any(|v| v == id) {
@@ -190,6 +193,20 @@ fn bind_aliases(p: &mut Preferences, id: &str, alias: &str) -> Result<(), String
 }
 
 impl Manager {
+    pub(super) fn apply_binding(
+        &self,
+        next: &mut Preferences,
+        apps: &[Application],
+        id: &str,
+    ) -> Result<(), String> {
+        let app = apps
+            .iter()
+            .find(|a| {
+                a.target.id == id && self.selected == id && a.state(next) == AppState::Included
+            })
+            .ok_or("应用已变化，请重新选择。")?;
+        edited(next, app, &self.alias, &self.args)
+    }
     fn select(&mut self, app: &Application, p: &Preferences) {
         self.selected = app.target.id.clone();
         self.alias = aliases(app, p);
@@ -474,6 +491,7 @@ impl Manager {
                             ids.retain(|v| v != id);
                         }
                         p.aliases.insert(alternate, vec![id.clone()]);
+                        p.prune_alias_defaults();
                         self.alias = aliases(app, p);
                         self.problem = None;
                     }
@@ -659,7 +677,13 @@ impl Manager {
                     .disabled(s.read_only || state != AppState::Included)
                     .clicked()
                 {
-                    self.problem = edited(p, app, &self.alias, &self.args).err();
+                    self.bindings =
+                        Bindings::conflicts(p, &self.alias, id, Origin::Application, None);
+                    self.problem = if self.bindings.is_none() {
+                        edited(p, app, &self.alias, &self.args).err()
+                    } else {
+                        None
+                    };
                 }
             });
             if state != AppState::Included {

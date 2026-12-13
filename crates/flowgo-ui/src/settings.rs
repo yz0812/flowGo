@@ -4,6 +4,7 @@ use flowgo_core::diagnostics::Level;
 use flowgo_core::{Appearance, Discovery, Home, Preferences, Shortcut};
 use std::{path::PathBuf, time::Duration};
 
+mod bindings;
 mod guide;
 mod index;
 mod manager;
@@ -105,6 +106,7 @@ pub enum SettingEvent {
     },
     Save,
     SaveFolder,
+    SaveBindings,
     SaveLaunch,
     TestLaunch,
     DeleteLaunch,
@@ -369,6 +371,11 @@ impl Settings {
                         .rounded(10)
                         .border(1, t.border)
                         .children(|ui| {
+                            if self.manager.bindings.is_some() {
+                                ui.text("别名与参数").text_size(12).font_semibold();
+                                ui.text("冲突处理 · 目标顺序").text_size(12).muted();
+                                return;
+                            }
                             if self.page == 3 {
                                 self.sources.summary(ui, &mut self.draft, status.reports);
                                 return;
@@ -407,6 +414,12 @@ impl Settings {
                         });
                 });
             ui.column().w(1).h_fill().bg(t.border).children(|_| {});
+            if self.manager.bindings.is_some() {
+                ui.column().fill().children(|ui| {
+                    event = self.bindings_page(ui, &status);
+                });
+                return;
+            }
             if self.page == 3 {
                 event = self.sources_page(ui, &status);
                 return;
@@ -430,6 +443,9 @@ impl Settings {
                         ui.text(problem).w_fill().text_color(t.danger).line_clamp(2);
                     }
                     event = self.manager.show(ui, &status, &mut self.draft, self.saved);
+                    if event == Some(SettingEvent::SaveLaunch) && self.stage_launch_conflicts() {
+                        event = None;
+                    }
                     if matches!(
                         event,
                         Some(
@@ -516,6 +532,10 @@ impl Settings {
                                                     onboarded: true,
                                                     favorites: self.draft.favorites.clone(),
                                                     aliases: self.draft.aliases.clone(),
+                                                    alias_defaults: self
+                                                        .draft
+                                                        .alias_defaults
+                                                        .clone(),
                                                     arguments: self.draft.arguments.clone(),
                                                     launch_profiles: self
                                                         .draft
@@ -730,6 +750,7 @@ impl Settings {
     fn aliases(&mut self, ui: &mut Ui<'_>, status: &Status<'_>) {
         group(ui, "别名与启动参数", |ui| {
             let mut remove = None;
+            let mut manage = None;
             for (alias, ids) in &self.draft.aliases {
                 let names: Vec<_> = ids
                     .iter()
@@ -744,8 +765,17 @@ impl Settings {
                 row(
                     ui,
                     &format!("{alias}  →  {}", names.join("、")),
-                    "第一项优先",
+                    if ids.len() == 1 {
+                        "单个目标"
+                    } else if self.draft.alias_default(alias).is_some() {
+                        "首项优先"
+                    } else {
+                        "手动选择"
+                    },
                     |ui| {
+                        if ui.button("管理绑定").outline().clicked() {
+                            manage = Some((alias.clone(), None));
+                        }
                         if ui.button("移除").outline().clicked() {
                             remove = Some(alias.clone());
                         }
@@ -754,6 +784,7 @@ impl Settings {
             }
             if let Some(name) = remove {
                 self.draft.aliases.remove(&name);
+                self.draft.prune_alias_defaults();
             }
             ui.row()
                 .w_fill()
@@ -772,17 +803,22 @@ impl Settings {
                     let invalid = !manager::valid_alias(&alias) || self.target.is_empty();
                     let exists = self.draft.aliases.contains_key(&alias);
                     if ui
-                        .button(if exists { "追加并优先" } else { "添加" })
+                        .button(if exists { "管理冲突" } else { "添加" })
                         .disabled(invalid)
                         .primary()
                         .clicked()
                     {
-                        let list = self.draft.aliases.entry(alias).or_default();
-                        list.retain(|v| v != &self.target);
-                        list.insert(0, self.target.clone());
-                        self.alias.clear();
+                        if exists {
+                            manage = Some((alias, Some(self.target.clone())));
+                        } else if status.programs.iter().any(|(id, _)| id == &self.target) {
+                            self.draft.aliases.insert(alias, vec![self.target.clone()]);
+                            self.alias.clear();
+                        }
                     }
                 });
+            if let Some((name, added)) = manage {
+                self.open_alias_bindings(&name, added.as_deref());
+            }
             let mut cleared = None;
             for (id, args) in &self.draft.arguments {
                 let name = status

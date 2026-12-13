@@ -474,6 +474,12 @@ impl Preferences {
         {
             profile.application.clone_from(new);
         }
+        for preferred in self.alias_defaults.values_mut() {
+            if preferred == old {
+                preferred.clone_from(new);
+            }
+        }
+        self.prune_alias_defaults();
         if let Some(args) = self.arguments.remove(old) {
             self.arguments.insert(new.clone(), args);
         }

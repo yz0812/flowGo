@@ -58,6 +58,11 @@ fn parse(bytes: &[u8]) -> io::Result<Document> {
     if !p.files.valid()
         || !p.valid_app_display()
         || !p.valid_profiles()
+        || p.alias_defaults.iter().any(|(name, id)| {
+            !p.aliases
+                .get(name)
+                .is_some_and(|ids| ids.len() > 1 && ids.first() == Some(id))
+        })
         || p.saved_searches
             .iter()
             .any(|r| r.limit != 250 || r.offset != 0 || r.input.len() > 4096)
@@ -158,10 +163,19 @@ pub fn export_settings(p: &Preferences, path: &Path) -> io::Result<()> {
             (!ids.is_empty()).then_some((key, ids))
         })
         .collect::<std::collections::BTreeMap<_, _>>();
+    let alias_defaults = p
+        .alias_defaults
+        .iter()
+        .filter(|(name, id)| {
+            aliases
+                .get(name)
+                .is_some_and(|ids| ids.len() > 1 && ids.first() == Some(id))
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
     let payload = serde_json::json!({
         "format":"flowGo-settings","version":1,"appearance":p.appearance,"home":p.home,
         "shortcut":p.shortcut,"hide_on_blur":p.hide_on_blur,"private":p.private,"errors":p.errors,
-        "favorites":p.favorites.iter().filter(|id|allowed(id)).collect::<Vec<_>>(),"aliases":aliases
+        "favorites":p.favorites.iter().filter(|id|allowed(id)).collect::<Vec<_>>(),"aliases":aliases,"alias_defaults":alias_defaults
     });
     let bytes = serde_json::to_vec_pretty(&payload)?;
     let mut file = File::create_new(path)?;
@@ -201,6 +215,10 @@ impl Store {
         for (name, ids) in &p.aliases {
             if ids.iter().any(|id| p.launch_profiles.contains_key(id)) {
                 old.aliases.insert(name.clone(), ids.clone());
+                old.alias_defaults.remove(name);
+                if let Some(id) = p.alias_defaults.get(name) {
+                    old.alias_defaults.insert(name.clone(), id.clone());
+                }
             }
         }
         // Restore presentation and bindings only. User-granted scopes, startup,
@@ -212,6 +230,7 @@ impl Store {
             shortcut: old.shortcut,
             favorites: old.favorites,
             aliases: old.aliases,
+            alias_defaults: old.alias_defaults,
             ..p.clone()
         })
     }
@@ -246,6 +265,7 @@ impl Store {
                         ids.retain(|id| !flowgo_core::launch::is_profile(id));
                         !ids.is_empty()
                     });
+                    prior.preferences.prune_alias_defaults();
                     prior.preferences.approved_apps.clear();
                     prior.preferences.display_rules = Default::default();
                     prior.preferences.app_names.clear();
@@ -272,6 +292,27 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explicit_alias_defaults_must_match_the_first_binding() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let store = Store::new(&dir);
+        let mut p = Preferences::default();
+        p.aliases
+            .insert("run".into(), vec!["terminal".into(), "notepad".into()]);
+        p.alias_defaults.insert("run".into(), "notepad".into());
+        assert!(store.save(&p).is_err());
+        p.alias_defaults.insert("run".into(), "terminal".into());
+        store.save(&p)?;
+        let saved = store.load()?;
+        assert_eq!(saved.alias_default("run"), Some("terminal"));
+        p.alias_defaults.clear();
+        store.save(&p)?;
+        assert_eq!(
+            store.restore_candidate(&p)?.alias_defaults,
+            saved.alias_defaults
+        );
+        fs::remove_dir_all(dir)
+    }
     #[test]
     fn launch_data_stays_local_and_recovery_keeps_live_bindings() -> io::Result<()> {
         use flowgo_core::launch::*;

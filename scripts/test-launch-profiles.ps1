@@ -64,16 +64,36 @@ $id=$p.aliases.terma[0]
 if(!$id -or !$p.launch_profiles.ContainsKey($id) -or $p.favorites -notcontains $id -or $p.history.Count){throw 'saved profile mismatch'}
 Invoke-FlowButton $settings '复制'
 Set-FlowValue $settings '显示名称' '离线调试模式'
-Set-FlowValue $settings '触发别名' 'termd'
+Set-FlowValue $settings '触发别名' 'termd,terma'
 Set-FlowValue $settings '启动参数' '--debug'
 Invoke-FlowButton $settings '在启动列表单独显示'
 Invoke-FlowButton $settings '保存'
-$p=Read-FlowPreferences
+Save-FlowWindow $settings 'alias-conflict'
+Invoke-FlowButton $settings '替换原绑定'
+Invoke-FlowButton $settings '取消'
+if((Read-FlowPreferences).launch_profiles.Count -ne 1){throw 'conflict cancellation leaked partial data'}
+Invoke-FlowButton $settings '保存'
+Invoke-FlowButton $settings '保存绑定'
+for($i=0;$i -lt 40;$i++){
+    $p=Read-FlowPreferences
+    if($p.aliases.ContainsKey('termd')){break}
+    Start-Sleep -Milliseconds 120
+}
+if($i -eq 40){
+    Save-FlowWindow $settings 'binding-failure'
+    throw 'profile and merged aliases were not committed'
+}
 $copy=$p.aliases.termd[0]
 if($p.launch_profiles.Count -ne 2 -or $copy -eq $id -or $p.favorites -contains $copy -or $p.launch_profiles[$copy].independent){throw 'profile copy bindings leaked'}
+if($p.aliases.terma.Count -ne 2 -or $p.alias_defaults.ContainsKey('terma')){throw 'merge must require a manual choice'}
 Save-FlowWindow $settings 'profile-list'
 Invoke-FlowLaunch @('--query','terma')
 $launcher=Find-FlowWindow 'flowGo'
+Save-FlowWindow $launcher 'manual-alias'
+Invoke-FlowEnter $launcher
+Start-Sleep -Milliseconds 410
+if((Test-Path -LiteralPath "$root/launch-report.txt") -or [FlowSmoke]::Find($app.Id,'flowGo') -ne $launcher){throw 'ambiguous Enter executed a target'}
+Move-FlowChoice $launcher
 Open-FlowProfileList $launcher
 Move-FlowChoice $launcher
 Invoke-FlowEnter $launcher
@@ -85,20 +105,37 @@ Invoke-FlowEnter $launcher
 $probe=Read-FlowProbe
 if($probe[0] -cne 'child-only' -or $probe[7] -cne '--debug'){throw "alias launched wrong profile $probe"}
 if((Read-FlowPreferences).history[0].id -ne $copy){throw 'profile history was not independent'}
+Invoke-FlowLaunch @('--settings')
+$settings=Find-FlowWindow 'flowGo 设置'
+Invoke-FlowButton $settings '搜索与启动'
+Invoke-FlowButton $settings '别名与参数'
+Invoke-FlowButton $settings '管理绑定'
+Invoke-FlowButton $settings '上移' 1
+Invoke-FlowButton $settings '首项优先'
+Invoke-FlowButton $settings '保存绑定'
+$p=Read-FlowPreferences
+if($p.alias_defaults.terma -ne $copy -or $p.aliases.terma[0] -ne $copy){throw 'preferred alias order not saved'}
+Invoke-FlowLaunch @('--query','terma')
+$launcher=Find-FlowWindow 'flowGo'
+Invoke-FlowEnter $launcher
+$probe=Read-FlowProbe
+if($probe[7] -cne '--debug'){throw 'preferred profile did not launch'}
 Invoke-FlowLaunch @('--query','"terma -- --temporary"')
 $launcher=Find-FlowWindow 'flowGo'
 Invoke-FlowEnter $launcher
 $probe=Read-FlowProbe
-if($probe[7] -cne '--temporary' -or (Read-FlowPreferences).launch_profiles[$id].arguments.Count -ne 4){throw "temporary arguments persisted or were dropped $probe"}
+if($probe[7] -cne '--temporary' -or (Read-FlowPreferences).launch_profiles[$copy].arguments[0] -ne '--debug'){throw "temporary arguments persisted or were dropped $probe"}
 Invoke-FlowLaunch @('--settings')
 $settings=Find-FlowWindow 'flowGo 设置'
+Invoke-FlowButton $settings '应用管理'
+Invoke-FlowButton $settings '启动配置'
 Invoke-FlowButton $settings '删除' 1
 Invoke-FlowButton $settings '取消删除'
 if((Read-FlowPreferences).launch_profiles.Count -ne 2){throw 'cancel mutated live profiles'}
 Invoke-FlowButton $settings '删除' 1
 Invoke-FlowButton $settings '确认删除'
 $p=Read-FlowPreferences
-if($p.launch_profiles.Count -ne 1 -or $p.aliases.ContainsKey('termd') -or $p.history.id -contains $copy){throw 'profile deletion left stale bindings'}
+if($p.launch_profiles.Count -ne 1 -or $p.alias_defaults.ContainsKey('terma') -or $p.aliases.terma[0] -ne $id -or $p.aliases.ContainsKey('termd') -or $p.history.id -contains $copy){throw 'profile deletion left stale bindings'}
 Invoke-FlowButton $settings '删除'
 Invoke-FlowButton $settings '确认删除'
 $p=Read-FlowPreferences

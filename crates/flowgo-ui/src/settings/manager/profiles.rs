@@ -2,7 +2,10 @@
 mod view;
 
 use super::{Application, Manager, Preferences, bind_aliases};
-use crate::settings::Settings;
+use crate::settings::{
+    Settings,
+    bindings::{Bindings, Origin},
+};
 use flowgo_actions::{arguments, display_arguments};
 use flowgo_core::launch::{LaunchProfile, ProcessEnvironment, Variable, new_id};
 use std::path::PathBuf;
@@ -97,6 +100,9 @@ impl Draft {
         Ok(v)
     }
     fn apply(&self, p: &Preferences) -> Result<(Preferences, String), String> {
+        self.apply_as(p, self.id.clone().unwrap_or_else(new_id))
+    }
+    fn apply_as(&self, p: &Preferences, id: String) -> Result<(Preferences, String), String> {
         let v = self.value()?;
         if let Some(id) = &self.id
             && !p.launch_profiles.get(id).is_some_and(|old| {
@@ -105,7 +111,6 @@ impl Draft {
         {
             return Err("原配置已变化，请重新选择。".into());
         }
-        let id = self.id.clone().unwrap_or_else(new_id);
         if p.profiles_for(&v.application)
             .any(|(key, x)| key != id && x.name.to_lowercase() == v.name.to_lowercase())
         {
@@ -213,7 +218,31 @@ impl Settings {
         self.launch_page()?.draft.value()
     }
     pub fn launch_candidate(&self, p: &Preferences) -> Result<(Preferences, String), String> {
-        self.launch_page()?.draft.apply(p)
+        let draft = &self.launch_page()?.draft;
+        if let Some(page) = &self.manager.bindings
+            && let Some(id) = page.profile_id()
+        {
+            if draft.id.as_ref().is_some_and(|old| old != id) {
+                return Err("启动配置已变化，请重新选择。".into());
+            }
+            draft.apply_as(&page.merge(p)?, id.into())
+        } else {
+            draft.apply(p)
+        }
+    }
+    pub(in crate::settings) fn stage_launch_conflicts(&mut self) -> bool {
+        let Some(page) = &self.manager.profiles else {
+            return false;
+        };
+        let draft = &page.draft;
+        let Ok(v) = draft.value() else {
+            return false;
+        };
+        let id = draft.id.clone().unwrap_or_else(new_id);
+        let label = Some((v.name, format!("启动配置 · {} 个参数", v.arguments.len())));
+        self.manager.bindings =
+            Bindings::conflicts(&self.draft, &draft.aliases, &id, Origin::Profile, label);
+        self.manager.bindings.is_some()
     }
     pub fn delete_candidate(&self, p: &Preferences) -> Result<(Preferences, String), String> {
         let page = self.launch_page()?;
@@ -230,6 +259,13 @@ impl Settings {
         Ok((next, id.clone()))
     }
     pub fn finish_launch(&mut self, result: Result<Option<String>, String>, apps: &[Application]) {
+        if let Some(binding) = &mut self.manager.bindings {
+            if let Err(e) = &result {
+                binding.error = Some(e.clone());
+                return;
+            }
+            self.manager.bindings = None;
+        }
         let Some(page) = &mut self.manager.profiles else {
             return;
         };
@@ -305,6 +341,36 @@ mod tests {
         assert!(next.valid_profiles() && next.remove_profile(&id));
         assert!(Draft::edit(&id, v, &p, false).apply(&next).is_err());
     }
+    #[test]
+    fn conflicting_copy_can_cancel_or_commit_the_whole_profile_and_alias() {
+        let (p, id) = sample();
+        let mut settings = Settings::for_prefs(&p);
+        let mut draft = Draft::edit(&id, &p.launch_profiles[&id], &p, true);
+        draft.aliases = "term,copy".into();
+        settings.manager.profiles = Some(Profiles {
+            draft,
+            tab: 0,
+            delete: None,
+            note: None,
+            error: None,
+        });
+        settings.page = 5;
+        assert!(settings.stage_launch_conflicts());
+        assert!(settings.leave_subpage());
+        assert_eq!(settings.draft, p);
+        assert!(settings.manager.profiles.is_some() && settings.manager.bindings.is_none());
+        assert!(settings.stage_launch_conflicts());
+        let (candidate, key) = settings.launch_candidate(&p).unwrap();
+        assert_ne!(id, key);
+        assert!(candidate.valid_profiles());
+        assert_eq!(candidate.aliases["term"], [id, key.clone()]);
+        assert_eq!(candidate.aliases["copy"], [key]);
+        assert_eq!(candidate.alias_default("term"), None);
+        settings.finish_launch(Err("写入失败".into()), &[]);
+        assert!(settings.manager.bindings.is_some());
+        assert_eq!(settings.draft, p);
+    }
+
     #[test]
     fn drafts_keep_empty_values_separate_from_removals() {
         let (p, id) = sample();

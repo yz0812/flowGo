@@ -44,6 +44,8 @@ fn fixture(query: &str) -> Results {
     Results {
         items,
         tiles: if query.is_empty() { 6 } else { 0 },
+        require_choice: false,
+        exact_alias: false,
         warning: None,
     }
 }
@@ -249,7 +251,11 @@ impl App for PreferencesScreen {
                     read_only: false,
                     damaged: false,
                     level: None,
-                    programs: &[("notepad".to_owned(), "记事本".to_owned())],
+                    programs: &[
+                        ("notepad".to_owned(), "记事本".to_owned()),
+                        ("app:0".into(), "合成终端 SynthTerm".into()),
+                        ("app:1".into(), "便携终端".into()),
+                    ],
                     applications: &self.applications,
                     reports: &self.reports,
                     indexed_busy: false,
@@ -366,7 +372,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for wizard in [true, false] {
-        for i in 0..if wizard { 5 } else { 34 } {
+        for i in 0..if wizard { 5 } else { 36 } {
             for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
                 let mut app = PreferencesScreen {
                     guide: Guide::new(&Preferences::default()),
@@ -395,7 +401,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 app.guide.step = i;
                 app.settings.page = i;
-                if i >= 30 {
+                if i >= 34 {
+                    let id = profile_fixture(&mut app.settings.draft, &app.applications[0]);
+                    app.applications[1].target.title = "便携终端 SynthPortable".into();
+                    app.applications[1].program = r"D:\Tools\Portable\sterm.exe".into();
+                    app.settings
+                        .draft
+                        .aliases
+                        .insert("term".into(), vec!["app:0".into(), "app:1".into()]);
+                    app.settings.open_alias_bindings("term", Some(&id));
+                } else if i >= 30 {
                     let sample = &mut app.applications[0];
                     sample.program = r"C:\Program Files\SynthTerm\2.4.1\SynthTerm.exe".into();
                     let id = profile_fixture(&mut app.settings.draft, sample);
@@ -736,6 +751,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut ctx = Context::new(palette(dark));
                 let (name, w, h) = if wizard {
                     ("guide", 720., 494.)
+                } else if i == 34 {
+                    ("alias-bindings", 1000., 720.)
+                } else if i == 35 {
+                    ("alias-bindings", 780., 500.)
                 } else if i >= 32 {
                     ("launch", 780., 500.)
                 } else if i >= 30 {
@@ -1000,6 +1019,40 @@ mod tests {
             ctx.frame(&mut surface, &mut app);
         }
         (ctx, surface, app)
+    }
+    #[test]
+    fn ambiguous_alias_needs_a_manual_selection_and_resets_after_refresh() {
+        let (mut c, mut s, mut a) = setup();
+        let choices = || Results {
+            exact_alias: true,
+            require_choice: true,
+            warning: Some("手动选择".into()),
+            ..fixture("记")
+        };
+        a.launcher.prefill("wx".into());
+        a.launcher.replace(choices(), false);
+        c.input.push_key(Key::Enter);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.intent, None);
+        c.input.shortcuts.push(Shortcut::command('k'));
+        c.frame(&mut s, &mut a);
+        assert!(!a.launcher.menu_open());
+        c.input.push_key(Key::Down);
+        c.frame(&mut s, &mut a);
+        c.input.push_key(Key::Enter);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.intent.take(), Some(Intent::Act(Action::Open, 1)));
+        let mut next = choices();
+        next.items.remove(1);
+        a.launcher.replace(next, true);
+        c.input.push_key(Key::Enter);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.intent, None);
+        c.input.push_key(Key::Up);
+        c.frame(&mut s, &mut a);
+        c.input.push_key(Key::Enter);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.intent.take(), Some(Intent::Act(Action::Open, 0)));
     }
     #[test]
     fn profile_choices_support_nested_escape_enter_ime_and_management() {

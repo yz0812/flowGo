@@ -126,6 +126,8 @@ fn view(catalog: &Catalog, q: &str, p: &Preferences, problem: &Option<String>) -
     Results {
         items: m.items,
         tiles: m.tiles,
+        require_choice: m.require_choice,
+        exact_alias: m.exact_alias,
         warning: m.warning.or_else(|| problem.clone()),
     }
 }
@@ -694,7 +696,10 @@ impl Desktop {
         let indexed_changed = self.prefs.indexed_apps != next.indexed_apps
             || self.prefs.discovery != next.discovery
             || self.prefs.onboarded != next.onboarded;
-        if self.prefs.launch_profiles != next.launch_profiles
+        let alias_changed =
+            self.prefs.aliases != next.aliases || self.prefs.alias_defaults != next.alias_defaults;
+        if alias_changed
+            || self.prefs.launch_profiles != next.launch_profiles
             || self.prefs.favorites != next.favorites
         {
             self.launcher.close_menu();
@@ -719,7 +724,7 @@ impl Desktop {
         } else if rules {
             self.rebuild();
         } else {
-            self.refresh(true);
+            self.refresh(!alias_changed);
         }
         Ok(())
     }
@@ -1320,6 +1325,13 @@ impl Desktop {
                     self.settings.error = Some("应用已改变，请刷新后重新核对。".into());
                     self.rescan();
                 }
+            }
+            Some(SettingEvent::SaveBindings) => {
+                let result = self
+                    .settings
+                    .binding_candidate(&self.prefs, &self.applications, &self.programs)
+                    .and_then(|next| self.commit(next));
+                self.settings.finish_bindings(result);
             }
             Some(SettingEvent::TestLaunch) => {
                 let result = self

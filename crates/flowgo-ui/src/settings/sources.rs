@@ -11,6 +11,9 @@ mod single;
 mod status;
 
 impl Sources {
+    pub(super) fn alias_tab(&mut self) {
+        self.tab = 2;
+    }
     pub(super) fn summary(
         &self,
         ui: &mut Ui<'_>,
@@ -359,6 +362,9 @@ impl Settings {
     }
 
     pub(super) fn leave_subpage(&mut self) -> bool {
+        if self.manager.bindings.take().is_some() {
+            return true;
+        }
         if self.page == 3
             && (self.sources.edit.take().is_some() || self.sources.single.take().is_some())
         {
