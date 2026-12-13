@@ -7,6 +7,7 @@ mod registrations;
 mod running;
 mod shell;
 mod shortcut;
+pub mod tasks;
 mod tray;
 mod version;
 pub use desktop::{Hotkey, WorkArea, place_window, process_memory};

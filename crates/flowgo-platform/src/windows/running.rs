@@ -32,7 +32,7 @@ unsafe extern "system" fn window(hwnd: HWND, state: LPARAM) -> i32 {
     1
 }
 
-fn image(pid: u32) -> Option<PathBuf> {
+pub(super) fn image(pid: u32) -> Option<PathBuf> {
     let mut path = vec![0u16; 32768];
     let mut len = path.len() as u32;
     // SAFETY: query-only handle closed on both success and failure, no handle inheritance.

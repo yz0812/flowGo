@@ -198,7 +198,7 @@ fn identity(path: &Path, directory: bool) -> io::Result<String> {
     let info = file_info(&file)?;
     identity_from_info(info, directory)
 }
-fn file_info(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
+pub(super) fn file_info(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: we hold a valid file until the synchronous metadata call has completed.
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
@@ -206,7 +206,10 @@ fn file_info(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     }
     Ok(info)
 }
-fn identity_from_info(info: BY_HANDLE_FILE_INFORMATION, directory: bool) -> io::Result<String> {
+pub(super) fn identity_from_info(
+    info: BY_HANDLE_FILE_INFORMATION,
+    directory: bool,
+) -> io::Result<String> {
     if directory && info.dwFileAttributes & (0x400 | 0x10) != 0x10 {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
