@@ -87,6 +87,10 @@ pub enum SettingEvent {
     CancelRepair,
     Rescan,
     Approve(String),
+    ReviewBatch {
+        entries: std::collections::BTreeMap<String, flowgo_core::Destination>,
+        approve: bool,
+    },
     Save,
     SaveFolder,
     Guide,

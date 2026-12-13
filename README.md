@@ -30,6 +30,7 @@ cargo build --release --locked --bin flowgo
 - 「从已授权索引发现便携应用」默认关闭。在智能发现、手动确认或自定义模式下可单独启用。只检查已授权且核验通过的索引快照中每个目录根的前 4,096 个可执行文件候选，不解析索引内的快捷方式。暂停、停用或撤销索引后，相应来源移出启动列表，其他来源保留。
 - 打包应用按系统应用标识核对和启动，不附加命令行参数。已运行应用只读取当前桌面可见主窗口对应的程序路径，单独由这个来源发现的程序只保留在会话内。运行状态约每 30 秒更新，安装登记和打包应用约每 5 分钟刷新，也可手动刷新。
 - 同一启动配置可有多个入口，关闭一个来源不影响其他入口。规则不授予文件索引或 MCP 权限。关闭变化跟踪后可手动刷新。
+- 应用管理支持按来源、版本、路径、便携应用和近七天新增记录筛选。批量审核只接受权限和身份无异常的待确认项，保存前逐项复核，任一入口变化会取消整批写入。
 - 从「应用管理 → 来源与版本详情」查看识别依据、版本、参数和全部来源。产品和公司名来自本机文件，数字签名未验证。白名单只影响收录，隐藏和失效状态仍优先，启动前会再次核对目标。
 
 ## 用一个目录试用文件搜索
@@ -61,6 +62,7 @@ cargo run --locked -p flowgo-ui --example screens
 ```powershell
 ./scripts/test-desktop.ps1 -Release
 ./scripts/test-desktop.ps1 -Release -Apps
+./scripts/test-desktop.ps1 -Release -Review
 ./scripts/test-desktop.ps1 -Release -Portable
 ./scripts/test-desktop.ps1 -Release -Files
 ./scripts/test-desktop.ps1 -Release -Mcp

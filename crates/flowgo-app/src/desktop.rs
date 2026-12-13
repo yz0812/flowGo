@@ -885,6 +885,40 @@ impl Desktop {
         }
         Ok(())
     }
+    fn review_batch(
+        &mut self,
+        entries: &std::collections::BTreeMap<String, flowgo_core::Destination>,
+        approve: bool,
+    ) -> Result<(), String> {
+        if entries.is_empty() || self.read_only {
+            return Err("未选择可审核的候选。".into());
+        }
+        let eligible: std::collections::HashMap<_, _> = self
+            .applications
+            .iter()
+            .filter(|app| app.batch_eligible(&self.prefs))
+            .map(|a| (&a.target.id, a))
+            .collect();
+        let mut next = self.prefs.clone();
+        for (id, destination) in entries {
+            let Some(app) = eligible.get(id) else {
+                return Err("候选状态已变化，请重新选择。".into());
+            };
+            if &app.target.destination != destination
+                || self.check_app_source(&app.target).is_err()
+                || flowgo_providers::verify(&app.target).is_err()
+            {
+                return Err("候选入口已变化，未保存本次审核。请刷新后重新核对。".into());
+            }
+            if approve {
+                next.approved_apps.insert(id.clone());
+            } else {
+                next.hidden_apps.insert(id.clone());
+            }
+        }
+        self.commit(next)
+    }
+
     fn settings(&mut self, ui: &mut Ui<'_>) {
         let (failed, dropped) = self.log.status();
         let status = Status {
@@ -981,6 +1015,10 @@ impl Desktop {
             Some(SettingEvent::Rescan) => {
                 self.rescan();
                 self.refresh_indexed_apps(false);
+            }
+            Some(SettingEvent::ReviewBatch { entries, approve }) => {
+                let result = self.review_batch(&entries, approve);
+                self.settings.finish_batch_review(result);
             }
             Some(SettingEvent::Approve(id)) => {
                 let valid = self.applications.iter().any(|app| {
@@ -1219,6 +1257,59 @@ impl Drop for Desktop {
 mod tests {
     use super::*;
     use std::fs;
+    #[test]
+    fn batch_review_rechecks_every_entry_before_committing() -> io::Result<()> {
+        let root = std::env::temp_dir().join(Operation::begin().id());
+        fs::create_dir(&root)?;
+        let prefs = Preferences {
+            discovery: flowgo_core::Discovery::Review,
+            ..Default::default()
+        };
+        let mut desktop = Desktop::new(
+            root.clone(),
+            Log::open(root.join("logs")),
+            Store::new(&root),
+            prefs,
+            None,
+            None,
+        );
+        let mut entries = std::collections::BTreeMap::new();
+        for name in ["one.exe", "two.exe"] {
+            let path = root.join(name);
+            fs::write(&path, b"fixture")?;
+            let app = flowgo_providers::inspect_program(&path)?;
+            entries.insert(app.target.id.clone(), app.target.destination.clone());
+            desktop.applications.push(app);
+        }
+        desktop.applications[1].changed = true;
+        assert!(desktop.review_batch(&entries, true).is_err());
+        desktop.applications[1].changed = false;
+        desktop.applications[1].elevated = true;
+        assert!(desktop.review_batch(&entries, false).is_err());
+        desktop.applications[1].elevated = false;
+        fs::rename(root.join("two.exe"), root.join("moved.tmp"))?;
+        fs::write(root.join("two.exe"), b"changed")?;
+        assert!(desktop.review_batch(&entries, true).is_err());
+        assert!(desktop.prefs.approved_apps.is_empty() && desktop.prefs.hidden_apps.is_empty());
+        assert!(!root.join("config/settings.json").exists());
+        fs::remove_file(root.join("two.exe"))?;
+        fs::rename(root.join("moved.tmp"), root.join("two.exe"))?;
+        desktop.review_batch(&entries, true).unwrap();
+        let saved = Store::new(&root).load()?;
+        assert_eq!(saved.approved_apps.len(), 2);
+        assert!(saved.history.is_empty());
+        drop(desktop);
+        for file in ["one.exe", "two.exe", "config/settings.json"] {
+            fs::remove_file(root.join(file))?;
+        }
+        for folder in [root.join("config"), root.join("logs"), root] {
+            if folder.exists() {
+                fs::remove_dir(folder)?;
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn relocation_rechecks_the_file_and_only_persists_a_confirmed_match() -> io::Result<()> {
         let root = std::env::temp_dir().join(Operation::begin().id());

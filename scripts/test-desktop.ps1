@@ -1,11 +1,12 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable)
+param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review)
 if($MeasureMcp){$Mcp=$true}
 if($Mcp -or $Portable){$Files=$true}
 if($Portable -and $Mcp){throw 'Run portable and MCP tests separately'}
 $ErrorActionPreference="Stop"
+if($Review){$Apps=$true}
 if($Apps -and $Files){throw 'Run the isolated app and file scenarios separately'}
 Add-Type @"
 using System;
@@ -75,6 +76,12 @@ if($Apps){
     $seed=@{version=1;preferences=@{onboarded=$true;folders=@($custom);source_options=@{
         system=$true;path=$false;program_files=$false;user_programs=$true;pinned=$true
     }}}
+    if($Review){
+        $seed.preferences.discovery='Review'
+        foreach($name in @('DemoA','DemoB')){
+            Copy-Item -LiteralPath "$root/Desktop/微信.exe" -Destination "$custom/$name.exe"
+        }
+    }
     $seed | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $settingsFile -Encoding utf8NoBOM
 }
 Add-Type -AssemblyName UIAutomationClient
@@ -84,6 +91,11 @@ function Invoke-FlowButton([IntPtr]$window,[string]$label) {
     foreach($child in $children){
         if ($child.Current.Name -eq $label){
             $invoke=$null
+            if($Review -and $child.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$invoke)){
+                $invoke.Toggle()
+                Start-Sleep -Milliseconds 450
+                return
+            }
             if($child.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)){
                 $invoke.Invoke()
                 Start-Sleep -Milliseconds 600
@@ -227,6 +239,26 @@ try{
         $launcher=Find-FlowWindow 'flowGo'
         Invoke-FlowLaunch @('--settings')
         $settings=Find-FlowWindow 'flowGo 设置'
+        if($Review){
+            Invoke-FlowButton $settings '应用管理'
+            Invoke-FlowButton $settings '批量审核'
+            Invoke-FlowButton $settings 'DemoA'
+            Invoke-FlowButton $settings 'DemoB'
+            Save-FlowWindow $settings 'selected-review'
+            Invoke-FlowButton $settings '批量收录'
+            $state=(Get-Content -LiteralPath $settingsFile -Raw|ConvertFrom-Json).preferences
+            if($state.approved_apps.Count -ne 2 -or $state.hidden_apps.Count){throw 'invalid approval batch'}
+            Invoke-FlowButton $settings '批量审核'
+            Invoke-FlowButton $settings '微信'
+            Invoke-FlowButton $settings '批量隐藏'
+            $state=(Get-Content -LiteralPath $settingsFile -Raw|ConvertFrom-Json).preferences
+            if($state.hidden_apps.Count -ne 1 -or $state.approved_apps.Count -ne 2 -or (Test-Path "$root/started.txt")){throw 'unexpected batch results'}
+            Invoke-FlowButton $settings '常规'
+            Invoke-FlowButton $settings '彻底退出 flowGo'
+            if(!$app.WaitForExit(3500) -or $app.ExitCode -ne 0){throw 'shutdown failure'}
+            Write-Output 'review batch approved two, hid one and did not launch any candidate'
+            return
+        }
         Invoke-FlowButton $settings '搜索与启动'
         Invoke-FlowButton $settings '刷新来源'
         Save-FlowWindow $settings 'sources'

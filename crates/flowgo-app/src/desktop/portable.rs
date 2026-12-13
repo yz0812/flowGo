@@ -116,7 +116,16 @@ impl Indexed {
                     .map(move |src| (&src.path, (&app.target.id, app.changed)))
             })
             .collect();
+        let seen: HashMap<_, _> = self
+            .current
+            .apps
+            .iter()
+            .map(|a| (&a.target.id, a.metadata.first_seen))
+            .collect();
         for app in &mut next.apps {
+            if let Some(stamp) = seen.get(&app.target.id) {
+                app.metadata.first_seen = *stamp;
+            }
             app.changed = app.sources.iter().any(|s| {
                 known
                     .get(&s.path)

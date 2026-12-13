@@ -7,6 +7,7 @@ use flowgo_core::{
 use std::{collections::BTreeSet, path::Path};
 
 mod evidence;
+mod review;
 
 const TABS: [(AppState, &str); 4] = [
     (AppState::Included, "已收录"),
@@ -20,6 +21,8 @@ pub(super) struct Manager {
     pub(super) evidence: Option<String>,
     pub(super) repair: Option<String>,
     tab: usize,
+    reviewing: bool,
+    checked: std::collections::BTreeMap<String, Destination>,
     filter: String,
     root: String,
     selected: String,
@@ -188,110 +191,18 @@ impl Manager {
         saved: bool,
     ) -> Option<SettingEvent> {
         let t = ui.theme();
-        let mut event = None;
         if self.evidence.is_some() {
             return self.evidence_page(ui, s, p);
         }
         let width = ui.window_size().0;
-        let mut counts = [0; 4];
-        let mut dirs = BTreeSet::new();
-        for app in s.applications {
-            if let Some(i) = TABS.iter().position(|(state, _)| *state == app.state(p)) {
-                counts[i] += 1;
-            }
-            for src in &app.sources {
-                dirs.insert(src.root.clone());
-            }
-        }
-        let mut choices = vec![(String::new(), String::from("全部目录"))];
-        for path in dirs {
-            choices.push((path.display().to_string(), root_name(&path)));
-        }
-        if !choices.iter().any(|(key, _)| *key == self.root) {
-            self.root.clear();
-        }
-        ui.row()
-            .w_fill()
-            .px(20)
-            .pt(16)
-            .items_center()
-            .gap(8)
-            .children(|ui| {
-                ui.text("应用管理").text_size(19).font_bold();
-                ui.spacer();
-                if s.read_only {
-                    ui.text("只读安全模式").text_color(t.danger).text_size(12);
-                } else if saved {
-                    ui.text("已保存").text_color(t.accent).text_size(12);
-                }
-                if ui
-                    .button(if s.scanning {
-                        "正在刷新…"
-                    } else {
-                        "手动刷新"
-                    })
-                    .disabled(s.scanning)
-                    .outline()
-                    .clicked()
-                {
-                    event = Some(SettingEvent::Rescan);
-                }
-            });
-        ui.row()
-            .w_fill()
-            .px(20)
-            .py(12)
-            .gap(6)
-            .items_center()
-            .children(|ui| {
-                if width < 960. {
-                    let opts = TABS
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (_, name))| (i, format!("{name}  {}", counts[i])))
-                        .collect::<Vec<_>>();
-                    ui.select(&mut self.tab, &opts)
-                        .w(112)
-                        .aria_label("应用状态");
-                } else {
-                    for (i, (_, name)) in TABS.iter().enumerate() {
-                        let active = self.tab == i;
-                        let (_, r) = ui
-                            .row()
-                            .h(30)
-                            .rounded(15)
-                            .border(1, t.border)
-                            .px(10)
-                            .items_center()
-                            .bg(if active { t.secondary } else { t.surface })
-                            .children_with_response(|ui| {
-                                ui.text(format!("{name}  {}", counts[i]))
-                                    .font_semibold()
-                                    .text_size(12)
-                                    .text_color(if active { t.accent } else { t.foreground });
-                            });
-                        if r.clicked() {
-                            self.tab = i;
-                        }
-                    }
-                }
-                ui.spacer();
-                ui.select(&mut self.root, &choices)
-                    .w(112)
-                    .aria_label("筛选来源目录");
-                ui.text_input(&mut self.filter)
-                    .w(176)
-                    .placeholder("名称、路径、版本…")
-                    .icon(Icon::Search)
-                    .clearable();
-            });
-        divider(ui);
+        let stamp = flowgo_core::now();
+        let mut event = self.toolbar(ui, s, p, saved, stamp);
         let term = self.filter.trim().to_lowercase();
         let rows: Vec<_> = s
             .applications
             .iter()
             .filter(|a| {
-                a.state(p) == TABS[self.tab].0
+                review::matches(self.tab, a, p, stamp)
                     && (self.root.is_empty()
                         || a.sources.iter().any(|s| s.root == Path::new(&self.root)))
                     && (term.is_empty()
@@ -311,6 +222,9 @@ impl Manager {
                         }))
             })
             .collect();
+        if let Some(decision) = self.review_bar(ui, &rows, p) {
+            event = Some(decision);
+        }
         if rows.is_empty() {
             ui.column().fill().center().gap(10).children(|ui| {
                 ui.icon(Icon::Search)
@@ -326,6 +240,9 @@ impl Manager {
                         "没有待确认的应用",
                         "没有失效应用",
                         "没有隐藏的应用",
+                        "尚未发现应用",
+                        "未发现便携应用",
+                        "过去七天没有新增应用",
                     ][self.tab]
                 })
                 .muted();
@@ -350,7 +267,7 @@ impl Manager {
             ui.column().w(list_width).h_fill().p(10).children(|ui| {
                 ui.list(rows.len())
                     .fill()
-                    .row_height(60)
+                    .row_height(if self.reviewing { 88 } else { 60 })
                     .row_key(|i| &rows[i].target.id)
                     .show(|ui, i| {
                         let app = rows[i];
@@ -358,7 +275,7 @@ impl Manager {
                         let (_, r) = ui
                             .row()
                             .w_fill()
-                            .h(55)
+                            .h(if self.reviewing { 82 } else { 55 })
                             .rounded(10)
                             .items_center()
                             .gap(10)
@@ -366,6 +283,10 @@ impl Manager {
                             .when(active, |c| c.bg(t.secondary).border(1, t.border))
                             .when(!active, |c| c.hover(|s| s.bg(t.muted)))
                             .children_with_response(|ui| {
+                                if self.reviewing {
+                                    self.review_row(ui, app, p);
+                                    return;
+                                }
                                 badge(ui, &app.target.title, 34);
                                 ui.column().w_fill().gap(2).children(|ui| {
                                     ui.text(&app.target.title)
@@ -450,6 +371,16 @@ impl Manager {
                 .text_size(12)
                 .muted();
             });
+            if self.reviewing
+                && state == AppState::Review
+                && ui
+                    .button("单项收录")
+                    .primary()
+                    .disabled(s.read_only)
+                    .clicked()
+            {
+                event = Some(SettingEvent::Approve(id.clone()));
+            }
             let hidden = state == AppState::Hidden;
             if ui
                 .button(if hidden { "取消隐藏" } else { "隐藏" })
@@ -515,7 +446,7 @@ impl Manager {
                 }
             });
         }
-        if state == AppState::Review {
+        if !self.reviewing && state == AppState::Review {
             card(ui, "确认应用来源", |ui| {
                 ui.text(if app.elevated {
                     "快捷方式请求管理员权限，请核对目标与参数。"
@@ -549,6 +480,9 @@ impl Manager {
                     self.evidence = Some(id.clone());
                 }
             });
+            if self.reviewing {
+                field(ui, "识别理由", evidence::explanation(app));
+            }
             for src in &app.sources {
                 field(
                     ui,

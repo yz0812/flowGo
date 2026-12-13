@@ -155,6 +155,7 @@ fn candidate(path: &Path, manual: bool, metadata: bool) -> Option<Application> {
             company: info.company,
             version: info.version,
             reason: "已手动指定并核对文件身份",
+            first_seen: flowgo_core::now(),
         },
         target: Target::new(id, title, G::Application, dest, keywords),
         program_id,
@@ -214,6 +215,7 @@ fn packaged(id: String, title: String) -> Application {
         changed: false,
         metadata: AppMetadata {
             reason: "来自 Windows 应用目录，使用系统应用标识",
+            first_seen: flowgo_core::now(),
             ..Default::default()
         },
     }

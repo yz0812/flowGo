@@ -1,0 +1,278 @@
+use super::{
+    Application, Destination, Manager, Preferences, SettingEvent, Status, TABS, Ui, divider,
+    evidence,
+};
+use crate::settings::Settings;
+use std::collections::BTreeMap;
+
+const FILTERS: [(usize, &str); 7] = [
+    (4, "全部"),
+    (0, "已收录"),
+    (1, "待确认"),
+    (3, "已隐藏"),
+    (2, "失效"),
+    (5, "便携"),
+    (6, "最近新增"),
+];
+
+pub(super) fn matches(tab: usize, app: &Application, p: &Preferences, stamp: u64) -> bool {
+    match tab {
+        4 => true,
+        5 => app.portable(),
+        6 => {
+            app.metadata.first_seen > 0 && stamp.saturating_sub(app.metadata.first_seen) < 7 * 86400
+        }
+        _ => TABS
+            .get(tab)
+            .is_some_and(|(state, _)| *state == app.state(p)),
+    }
+}
+
+impl Settings {
+    pub fn start_batch_review(&mut self) {
+        self.page = 5;
+        self.manager.tab = 1;
+        self.manager.reviewing = true;
+        self.manager.checked.clear();
+    }
+
+    pub fn finish_batch_review(&mut self, result: Result<(), String>) {
+        self.error = result.err();
+        self.saved = self.error.is_none();
+        if self.saved {
+            self.manager.checked.clear();
+            self.manager.reviewing = false;
+        }
+    }
+}
+
+impl Manager {
+    pub(super) fn toolbar(
+        &mut self,
+        ui: &mut Ui<'_>,
+        s: &Status<'_>,
+        p: &Preferences,
+        saved: bool,
+        stamp: u64,
+    ) -> Option<SettingEvent> {
+        let mut event = None;
+        let mut counts = [0usize; 7];
+        let mut dirs = BTreeMap::new();
+        for app in s.applications {
+            for (i, count) in counts.iter_mut().enumerate() {
+                *count += usize::from(matches(i, app, p, stamp));
+            }
+            for src in &app.sources {
+                dirs.insert(
+                    src.root.display().to_string(),
+                    evidence::source_label(src, p),
+                );
+            }
+        }
+        let mut choices = vec![(String::new(), String::from("全部来源"))];
+        choices.extend(dirs);
+        if !choices.iter().any(|(key, _)| *key == self.root) {
+            self.root.clear();
+        }
+        let t = ui.theme();
+        ui.column().w_fill().px(18).py(12).gap(9).children(|ui| {
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                ui.text(if self.reviewing {
+                    "应用管理筛选与批量审核"
+                } else {
+                    "应用管理"
+                })
+                .text_size(18)
+                .font_bold();
+                ui.spacer();
+                if s.read_only {
+                    ui.text("只读安全模式").text_color(t.danger).text_size(12);
+                } else if saved {
+                    ui.text("已保存").text_color(t.accent).text_size(12);
+                }
+                let button = ui
+                    .button(if self.reviewing {
+                        "退出批量审核"
+                    } else {
+                        "批量审核"
+                    })
+                    .disabled(s.read_only || (counts[1] == 0 && !self.reviewing));
+                let clicked = if self.reviewing {
+                    button.primary().clicked()
+                } else {
+                    button.outline().clicked()
+                };
+                if clicked {
+                    self.reviewing = !self.reviewing;
+                    self.checked.clear();
+                    self.tab = 1;
+                }
+                if ui
+                    .button(if s.scanning {
+                        "正在刷新…"
+                    } else {
+                        "手动刷新"
+                    })
+                    .disabled(s.scanning)
+                    .outline()
+                    .clicked()
+                {
+                    event = Some(SettingEvent::Rescan);
+                }
+            });
+            let previous = self.tab;
+            ui.row().w_fill().gap(5).items_center().children(|ui| {
+                if ui.window_size().0 < 950. || counts[4] >= 1000 {
+                    let filters = FILTERS.map(|(i, label)| (i, format!("{label}  {}", counts[i])));
+                    ui.select(&mut self.tab, &filters)
+                        .w(160)
+                        .aria_label("应用筛选");
+                } else {
+                    for (i, label) in FILTERS {
+                        let active = self.tab == i;
+                        let (_, r) = ui
+                            .row()
+                            .h(28)
+                            .rounded(14)
+                            .px(8)
+                            .border(1, t.border)
+                            .bg(if active { t.secondary } else { t.surface })
+                            .items_center()
+                            .children_with_response(|ui| {
+                                ui.text(format!("{label} {}", counts[i]))
+                                    .font_semibold()
+                                    .text_size(12)
+                                    .text_color(if active { t.accent } else { t.foreground });
+                            });
+                        if r.clicked() {
+                            self.tab = i;
+                        }
+                    }
+                }
+            });
+            if previous != self.tab || s.read_only {
+                self.reviewing = false;
+                self.checked.clear();
+            }
+            ui.row().w_fill().items_center().gap(9).children(|ui| {
+                ui.text_input(&mut self.filter)
+                    .w_fill()
+                    .placeholder("筛选名称、别名、路径或版本号…")
+                    .icon(super::Icon::Search)
+                    .clearable();
+                ui.select(&mut self.root, &choices)
+                    .w(156)
+                    .aria_label("筛选来源目录");
+            });
+        });
+        divider(ui);
+        event
+    }
+
+    pub(super) fn review_bar(
+        &mut self,
+        ui: &mut Ui<'_>,
+        rows: &[&Application],
+        p: &Preferences,
+    ) -> Option<SettingEvent> {
+        if !self.reviewing {
+            return None;
+        }
+        let selectable: BTreeMap<_, _> = rows
+            .iter()
+            .filter(|a| a.batch_eligible(p))
+            .map(|a| (&a.target.id, &a.target.destination))
+            .collect();
+        self.checked
+            .retain(|id, target| selectable.get(id).is_some_and(|d| *d == target));
+        let mut event = None;
+        let t = ui.theme();
+        ui.row()
+            .w_fill()
+            .min_h(46)
+            .px(16)
+            .py(6)
+            .items_center()
+            .gap(8)
+            .bg(t.secondary)
+            .children(|ui| {
+                ui.text(format!(
+                    "已勾选 {} 项 · 仅普通权限且身份未变化的候选可批量审核，不会启动程序",
+                    self.checked.len()
+                ))
+                .text_size(12)
+                .text_color(t.accent)
+                .w_fill()
+                .line_clamp(2);
+                let empty = self.checked.is_empty();
+                let approve = ui.button("批量收录").primary().disabled(empty).clicked();
+                let hide = ui.button("批量隐藏").outline().disabled(empty).clicked();
+                if approve || hide {
+                    event = Some(SettingEvent::ReviewBatch {
+                        entries: self.checked.clone(),
+                        approve,
+                    });
+                }
+                if ui.button("取消").outline().clicked() {
+                    self.checked.clear();
+                    self.reviewing = false;
+                }
+            });
+        divider(ui);
+        event
+    }
+
+    pub(super) fn review_row(&mut self, ui: &mut Ui<'_>, app: &Application, p: &Preferences) {
+        let t = ui.theme();
+        let id = &app.target.id;
+        let allowed = app.batch_eligible(p);
+        let mut selected = self.checked.contains_key(id);
+        if ui
+            .checkbox(&mut selected, "")
+            .aria_label(&app.target.title)
+            .disabled(!allowed)
+            .changed()
+        {
+            if selected {
+                self.checked
+                    .insert(id.clone(), app.target.destination.clone());
+            } else {
+                self.checked.remove(id);
+            }
+        }
+        ui.column().w_fill().gap(3).children(|ui| {
+            ui.row().w_fill().items_center().gap(4).children(|ui| {
+                ui.text(&app.target.title)
+                    .w_fill()
+                    .truncate()
+                    .font_semibold()
+                    .text_size(13)
+                    .tooltip(&app.target.title);
+                ui.text(if allowed {
+                    "可批量"
+                } else {
+                    "需单独核对"
+                })
+                .text_size(11)
+                .text_color(if allowed { t.accent } else { t.danger });
+            });
+            let reason = evidence::explanation(app);
+            ui.text(reason)
+                .w_fill()
+                .text_size(12)
+                .muted()
+                .line_clamp(2)
+                .tooltip(reason);
+            let path = match &app.target.destination {
+                Destination::Packaged(value) => value.as_str(),
+                _ => app.program.to_str().unwrap_or("未提供"),
+            };
+            ui.text(path)
+                .w_fill()
+                .text_size(11)
+                .mono()
+                .truncate()
+                .tooltip(path);
+        });
+    }
+}

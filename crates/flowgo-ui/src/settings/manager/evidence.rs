@@ -39,7 +39,7 @@ pub(super) fn source_label(source: &Source, p: &Preferences) -> String {
     source.kind.label().to_string()
 }
 
-fn explanation(app: &Application) -> &'static str {
+pub(super) fn explanation(app: &Application) -> &'static str {
     if app.health != Health::Available {
         return "此入口当前不可启动，请返回应用管理检查或修复";
     }

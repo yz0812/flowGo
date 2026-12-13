@@ -17,6 +17,8 @@ struct Known {
     #[serde(default)]
     program_id: Option<String>,
     name: String,
+    #[serde(default)]
+    first_seen: u64,
     program: PathBuf,
     sources: Vec<Source>,
     changed: bool,
@@ -25,6 +27,8 @@ struct Known {
 #[derive(Default, Serialize, Deserialize)]
 pub struct AppCache {
     items: Vec<Known>,
+    #[serde(skip)]
+    seen: HashMap<String, u64>,
 }
 
 impl AppCache {
@@ -81,6 +85,10 @@ impl AppCache {
         for app in live.iter_mut() {
             let id = &app.target.id;
             current.insert(id.clone());
+            let initial = by_id
+                .get(id)
+                .map_or(app.metadata.first_seen, |i| i.first_seen);
+            app.metadata.first_seen = *self.seen.entry(id.clone()).or_insert(initial);
             app.changed = by_id.get(id).map_or_else(
                 || {
                     app.sources
@@ -90,6 +98,7 @@ impl AppCache {
                 |i| i.changed,
             );
         }
+        self.seen.retain(|id, _| current.contains(id));
         for known in &self.items {
             if current.contains(&known.id) {
                 continue;
@@ -105,7 +114,10 @@ impl AppCache {
             };
             let offline = known.sources.iter().any(|s| unavailable.contains(&s.root));
             live.push(Application {
-                metadata: Default::default(),
+                metadata: flowgo_core::applications::AppMetadata {
+                    first_seen: known.first_seen,
+                    ..Default::default()
+                },
                 target: Target::new(&known.id, &known.name, Glyph::Application, dest, ""),
                 program_id: known.program_id.clone(),
                 program: known.program.clone(),
@@ -129,6 +141,7 @@ impl AppCache {
                 id: app.target.id.clone(),
                 program_id: app.program_id.clone(),
                 name: app.target.title.clone(),
+                first_seen: app.metadata.first_seen,
                 program: app.program.clone(),
                 sources: app
                     .sources

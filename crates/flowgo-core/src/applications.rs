@@ -35,6 +35,7 @@ pub struct AppMetadata {
     pub company: String,
     pub version: String,
     pub reason: &'static str,
+    pub first_seen: u64,
 }
 
 #[derive(Default, Clone, Debug)]
@@ -63,6 +64,28 @@ pub struct Application {
 }
 
 impl Application {
+    pub fn portable(&self) -> bool {
+        self.sources
+            .iter()
+            .any(|s| matches!(s.kind, SourceKind::Folder | SourceKind::Indexed))
+            && !self.sources.iter().any(|s| {
+                matches!(
+                    s.kind,
+                    SourceKind::Registered
+                        | SourceKind::ProgramFiles
+                        | SourceKind::UserPrograms
+                        | SourceKind::Packaged
+                )
+            })
+    }
+
+    pub fn batch_eligible(&self, p: &Preferences) -> bool {
+        self.state(p) == AppState::Review
+            && !self.changed
+            && !self.elevated
+            && self.program_id.is_some()
+    }
+
     pub fn same_program(&self, other: &Self) -> bool {
         self.program_id.is_some() && self.program_id == other.program_id
     }

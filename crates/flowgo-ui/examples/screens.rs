@@ -127,6 +127,7 @@ fn applications() -> Vec<Application> {
         Application {
             metadata: flowgo_core::applications::AppMetadata {
                 product: "SynthTerm Desktop".into(),
+                first_seen: flowgo_core::now(),
                 company: String::new(),
                 version: "2.4.1.4102".into(),
                 reason: "开始菜单快捷方式指向此程序",
@@ -241,7 +242,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for wizard in [true, false] {
-        for i in 0..if wizard { 5 } else { 14 } {
+        for i in 0..if wizard { 5 } else { 15 } {
             for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
                 let mut app = PreferencesScreen {
                     guide: Guide::new(&Preferences::default()),
@@ -268,7 +269,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 app.guide.step = i;
                 app.settings.page = i;
-                if i == 13 {
+                if i == 14 {
+                    app.settings.draft.discovery = flowgo_core::Discovery::Review;
+                    app.settings.start_batch_review();
+                    app.applications[2].elevated = true;
+                } else if i == 13 {
                     let app0 = &mut app.applications[0];
                     app0.sources[0].kind = flowgo_core::applications::SourceKind::Shortcuts;
                     app0.working_dir = PathBuf::from(r"C:\Program Files\SynthTerm");
@@ -360,6 +365,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut ctx = Context::new(palette(dark));
                 let (name, w, h) = if wizard {
                     ("guide", 720., 494.)
+                } else if i == 14 {
+                    ("review", 1000., 720.)
                 } else if i == 13 {
                     ("evidence", 1000., 720.)
                 } else if i == 12 {
