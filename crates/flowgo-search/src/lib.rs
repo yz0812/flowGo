@@ -1,5 +1,6 @@
 //! Local launcher lookup. No I/O or action execution while typing.
 #![forbid(unsafe_code)]
+use flowgo_core::applications::VersionFamily;
 use flowgo_core::{Destination as D, Glyph, Home, Preferences, Target};
 use pinyin::ToPinyin;
 use std::collections::{HashMap, HashSet};
@@ -92,6 +93,7 @@ fn near(a: &[u8], b: &[u8]) -> bool {
 #[derive(Default)]
 pub struct Catalog {
     entries: Vec<Record>,
+    inferred: Vec<VersionFamily>,
     by_id: HashMap<String, usize>,
 }
 #[derive(Default)]
@@ -131,6 +133,10 @@ impl Catalog {
             catalog.entries.push(Record::new(target));
         }
         catalog
+    }
+    pub fn with_versions(mut self, groups: Vec<VersionFamily>) -> Self {
+        self.inferred = groups;
+        self
     }
     pub fn get(&self, id: &str) -> Option<&Target> {
         self.by_id.get(id).map(|&i| &self.entries[i].target)
@@ -242,8 +248,8 @@ impl Catalog {
             .filter(distinct(p))
             .cloned()
             .collect();
-        if kind != ">" && aliases.is_none() && !p.version_groups.is_empty() {
-            fold_groups(&mut items, p, 0, term);
+        if kind != ">" && aliases.is_none() {
+            fold_groups(&mut items, p, &self.inferred, 0, term, now);
         }
         if items.is_empty() && kind.is_empty() {
             if term == "gh" {
@@ -299,7 +305,7 @@ impl Catalog {
         if p.home == Home::List {
             let fixed = items.len();
             items.extend(self.entries.iter().map(|r| &r.target).filter(keep).cloned());
-            fold_groups(&mut items, p, fixed, "");
+            fold_groups(&mut items, p, &self.inferred, fixed, "", now);
         }
         Matches {
             items,
@@ -310,8 +316,15 @@ impl Catalog {
 }
 // Folding only removes redundant rows. Never redirect a binding or choose a
 // fallback when a preferred version is missing, hidden or outside the query.
-fn fold_groups(items: &mut Vec<Target>, p: &Preferences, fixed: usize, term: &str) {
-    if p.version_groups.is_empty() {
+fn fold_groups(
+    items: &mut Vec<Target>,
+    p: &Preferences,
+    inferred: &[VersionFamily],
+    fixed: usize,
+    term: &str,
+    now: u64,
+) {
+    if p.version_groups.is_empty() && (!p.auto_versions || inferred.is_empty()) {
         return;
     }
     let exact: HashMap<_, _> = items
@@ -319,18 +332,37 @@ fn fold_groups(items: &mut Vec<Target>, p: &Preferences, fixed: usize, term: &st
         .map(|t| {
             let specific = !term.is_empty()
                 && (t.title.to_lowercase() == term
-                    || t.keywords
-                        .split_whitespace()
-                        .any(|s| s == term && s.chars().any(|c| c.is_ascii_digit())));
+                    || t.keywords.split_whitespace().any(|s| {
+                        s.chars().any(|c| c.is_ascii_digit())
+                            && term
+                                .split_whitespace()
+                                .any(|word| s.eq_ignore_ascii_case(word))
+                    }));
             (t.id.as_str(), specific)
         })
         .collect();
     let mut collapsed = HashSet::new();
-    for (preferred, members) in &p.version_groups {
-        if let Some(preferred_exact) = exact.get(preferred.as_str()) {
+    let automatic = inferred
+        .iter()
+        .filter(|_| p.auto_versions)
+        .map(|family| (family.preferred(p, now).0, &family.members));
+    for (preferred, members) in p
+        .version_groups
+        .iter()
+        .map(|(id, members)| (id.as_str(), members))
+        .chain(automatic)
+    {
+        if let Some(preferred_exact) = exact.get(preferred) {
+            let specific = !preferred_exact
+                && members
+                    .iter()
+                    .any(|id| exact.get(id.as_str()) == Some(&true));
             collapsed.extend(members.iter().filter(|id| {
-                *id != preferred
-                    && (*preferred_exact || !exact.get(id.as_str()).copied().unwrap_or(false))
+                if specific {
+                    exact.get(id.as_str()) != Some(&true)
+                } else {
+                    *id != preferred
+                }
             }));
         }
     }
@@ -472,6 +504,43 @@ mod tests {
         assert_eq!(partial.query("demo", &p, 0).items, [b]);
         p.version_groups.clear();
         assert_eq!(cat.query("demo", &p, 0).items.len(), 2);
+    }
+
+    #[test]
+    fn inferred_groups_observe_recent_use_and_exact_multiword_versions() {
+        let a = Target::new(
+            "a",
+            "Demo",
+            Glyph::Application,
+            D::Program(r"C:\Demo\2.1\demo.exe".into()),
+            "2.1",
+        );
+        let b = Target::new(
+            "b",
+            "Demo",
+            Glyph::Application,
+            D::Program(r"C:\Demo\2.10\demo.exe".into()),
+            "2.10",
+        );
+        let cat = Catalog::new([a.clone(), b.clone()]).with_versions(vec![VersionFamily {
+            newest: "b".into(),
+            members: ["a".into(), "b".into()].into(),
+        }]);
+        let mut p = Preferences {
+            favorites: vec!["b".into()],
+            ..Default::default()
+        };
+        assert_eq!(cat.query("demo", &p, 10).items, std::slice::from_ref(&b));
+        assert_eq!(
+            cat.query("demo 2.1", &p, 10).items,
+            std::slice::from_ref(&a)
+        );
+        p.record_success("a", 10);
+        assert_eq!(cat.query("demo", &p, 11).items, [a]);
+        p.private = true;
+        assert_eq!(cat.query("demo", &p, 11).items, [b]);
+        p.auto_versions = false;
+        assert_eq!(cat.query("demo", &p, 11).items.len(), 2);
     }
 
     #[test]

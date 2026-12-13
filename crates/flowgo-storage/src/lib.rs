@@ -227,6 +227,7 @@ impl Store {
                     prior.preferences.approved_apps.clear();
                     prior.preferences.app_names.clear();
                     prior.preferences.version_groups.clear();
+                    prior.preferences.separate_versions.clear();
                     prior.preferences.primary_sources.clear();
                     prior.preferences.hidden_apps.clear();
                     prior.preferences.manual_apps.clear();
@@ -283,6 +284,7 @@ mod tests {
         assert_eq!(old.folder_rule(&old.folders[0]).depth, 4);
         assert!(!old.shortcuts && !old.source_options.program_files && !old.source_options.path);
         assert!(old.source_options.system);
+        assert!(!old.auto_versions && old.separate_versions.is_empty());
         assert!(parse(br#"{"version":1,"preferences":{"folders":["C:\\Tools"],"folder_rules":{"C:\\Tools":{"depth":99}}}}"#).is_err());
         assert!(
             parse(br#"{"version":1,"preferences":{"folder_rules":{"C:\\Tools":{}}}}"#).is_err()
@@ -310,6 +312,7 @@ mod tests {
             ["app:1".to_owned(), "app:2".to_owned()].into(),
         );
         p.primary_sources.insert("app:1".into(), "a".repeat(64));
+        p.separate_versions.insert("app:split".into());
         p.record_success("private-history", 1);
         p.aliases.insert("np".into(), vec!["notepad".into()]);
         p.arguments
@@ -328,6 +331,7 @@ mod tests {
             "private-rule",
             "private-name",
             "primary_sources",
+            "app:split",
             "private-history",
             "private-arg",
             "folders",
@@ -353,6 +357,8 @@ mod tests {
             store.previous()?.app_names.is_empty() && store.previous()?.version_groups.is_empty()
         );
         assert!(store.previous()?.primary_sources.is_empty());
+        assert!(store.previous()?.separate_versions.is_empty());
+        assert_eq!(restored.separate_versions, p.separate_versions);
         assert_eq!(restored.primary_sources, p.primary_sources);
         assert_eq!(restored.version_groups, p.version_groups);
         assert_eq!(restored.app_names, p.app_names);

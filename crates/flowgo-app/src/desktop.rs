@@ -315,7 +315,9 @@ impl Desktop {
             .iter()
             .map(|t| (t.id.clone(), t.title.clone()))
             .collect();
-        self.catalog = Catalog::new(all);
+        self.catalog = Catalog::new(all).with_versions(
+            flowgo_core::applications::inferred_versions(&self.applications, &self.prefs),
+        );
         self.refresh(true);
     }
     fn refresh(&mut self, preserve: bool) {
@@ -644,6 +646,9 @@ impl Desktop {
         let rules = self.prefs.discovery != next.discovery
             || self.prefs.app_names != next.app_names
             || self.prefs.version_groups != next.version_groups
+            || self.prefs.auto_versions != next.auto_versions
+            || self.prefs.separate_versions != next.separate_versions
+            || self.prefs.arguments != next.arguments
             || self.prefs.hidden_apps != next.hidden_apps
             || self.prefs.approved_apps != next.approved_apps;
         let index_changed = self.prefs.files != next.files

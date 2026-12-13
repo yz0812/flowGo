@@ -98,6 +98,10 @@ pub struct Preferences {
     pub approved_apps: BTreeSet<String>,
     /// Display overrides only. They never change a launch target or its bindings.
     pub app_names: BTreeMap<String, String>,
+    /// Existing configurations predate persistent split decisions.
+    #[serde(default)]
+    pub auto_versions: bool,
+    pub separate_versions: BTreeSet<String>,
     /// The key is the explicit preferred entry and is also in the member set.
     pub version_groups: BTreeMap<String, BTreeSet<String>>,
     /// Application identity to a fingerprint of one of its existing durable sources.
@@ -141,6 +145,8 @@ impl Default for Preferences {
             hidden_apps: BTreeSet::new(),
             approved_apps: BTreeSet::new(),
             app_names: BTreeMap::new(),
+            auto_versions: true,
+            separate_versions: BTreeSet::new(),
             version_groups: BTreeMap::new(),
             primary_sources: BTreeMap::new(),
             manual_apps: BTreeMap::new(),

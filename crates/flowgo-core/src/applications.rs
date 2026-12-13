@@ -3,7 +3,9 @@ use crate::{Destination, Discovery, Preferences, Target};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 mod rules;
+mod versions;
 pub use rules::{FolderRule, Scope, SourceKind, SourceOptions};
+pub use versions::{VersionFamily, inferred_versions};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
@@ -238,23 +240,28 @@ impl Application {
 impl Preferences {
     pub fn valid_app_display(&self) -> bool {
         let mut used = std::collections::BTreeSet::new();
-        self.primary_sources.iter().all(|(id, key)| {
-            id.starts_with("app:")
-                && id.len() > 4
-                && key.len() == 64
-                && key
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        }) && self.app_names.iter().all(|(id, name)| {
-            !id.is_empty()
-                && !name.trim().is_empty()
-                && name.chars().count() <= 64
-                && !name.chars().any(char::is_control)
-        }) && self.version_groups.iter().all(|(preferred, members)| {
-            members.len() >= 2
-                && members.contains(preferred)
-                && members.iter().all(|id| !id.is_empty() && used.insert(id))
-        })
+        self.separate_versions
+            .iter()
+            .all(|id| !id.is_empty() && used.insert(id))
+            && self.primary_sources.iter().all(|(id, key)| {
+                id.starts_with("app:")
+                    && id.len() > 4
+                    && key.len() == 64
+                    && key
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+            && self.app_names.iter().all(|(id, name)| {
+                !id.is_empty()
+                    && !name.trim().is_empty()
+                    && name.chars().count() <= 64
+                    && !name.chars().any(char::is_control)
+            })
+            && self.version_groups.iter().all(|(preferred, members)| {
+                members.len() >= 2
+                    && members.contains(preferred)
+                    && members.iter().all(|id| !id.is_empty() && used.insert(id))
+            })
     }
 
     pub fn version_group(&self, id: &str) -> Option<(&str, &std::collections::BTreeSet<String>)> {
@@ -270,6 +277,7 @@ impl Preferences {
             || self.approved_apps.contains(id)
             || self.app_names.contains_key(id)
             || self.primary_sources.contains_key(id)
+            || self.separate_versions.contains(id)
             || self.version_group(id).is_some()
             || self.arguments.contains_key(id)
             || self.aliases.values().any(|ids| ids.iter().any(|s| s == id))
@@ -289,6 +297,9 @@ impl Preferences {
         }
         if self.app_names.contains_key(new) {
             return Some("候选已有自定义名称");
+        }
+        if self.separate_versions.contains(new) {
+            return Some("候选已设置为独立展示");
         }
         if self.version_group(new).is_some() {
             return Some("候选已加入版本分组");
@@ -332,6 +343,9 @@ impl Preferences {
         }
         if let Some(args) = self.arguments.remove(old) {
             self.arguments.insert(new.clone(), args);
+        }
+        if self.separate_versions.remove(old) {
+            self.separate_versions.insert(new.clone());
         }
         if let Some(name) = self.app_names.remove(old) {
             self.app_names.insert(new.clone(), name);
