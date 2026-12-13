@@ -14,6 +14,7 @@ const FILTERS: [(&str, &str); 5] = [
 
 pub use flowgo_actions::Action;
 mod directory;
+mod parameters;
 mod quick;
 use flowgo_platform::windows::KeyboardFrame;
 pub use quick::QuickRequest;
@@ -71,6 +72,7 @@ pub struct Launcher {
     composing: bool,
     focus: bool,
     select_all: bool,
+    cursor_end: bool,
     hidden: Option<Instant>,
     scroll: bool,
     pointer: Option<(f32, f32)>,
@@ -166,13 +168,16 @@ impl Launcher {
     fn waiting_for_choice(&self) -> bool {
         self.results.require_choice && !self.user_selected
     }
-    fn open_menu(&mut self) {
+    fn open_menu(&mut self, p: &Preferences) {
         if self.waiting_for_choice() {
             return;
         }
         if self.results.items.get(self.selected).is_some() {
             self.menu = Some(Menu {
-                temporary: self.query.split_once(" -- ").map(|(_, v)| v.to_owned()),
+                temporary: match self.parameter_input(p) {
+                    Some(scope) => scope.arguments().map(str::to_owned),
+                    None => self.query.split_once(" -- ").map(|(_, v)| v.to_owned()),
+                },
                 focus: true,
                 ..Default::default()
             });
@@ -265,6 +270,9 @@ impl Launcher {
                 }
             };
         }
+        if let Some(scope) = self.parameter_input(p) {
+            h = if scope.target.is_none() { 442 } else { h + 32 };
+        }
         if self.menu.is_some() {
             let extended = self
                 .results
@@ -348,7 +356,7 @@ impl Launcher {
         let mut changed = false;
         let mut selected_text = false;
         if !gated {
-            if !menu_at_start && ui.take_key(Key::Tab) {
+            if !menu_at_start && self.parameter_input(p).is_none() && ui.take_key(Key::Tab) {
                 self.filter = (self.filter
                     + if ui.input().shift {
                         FILTERS.len() - 1
@@ -357,6 +365,14 @@ impl Launcher {
                     })
                     % FILTERS.len();
                 self.focus = true;
+                changed = true;
+            }
+            if !menu_at_start
+                && let Some(header) = self.parameter_header(p)
+                && self.parameter_input(p).is_some_and(|v| v.text.is_empty())
+                && ui.take_key(Key::Backspace)
+            {
+                self.leave_parameters(&header);
                 changed = true;
             }
             if self.filter != 0
@@ -374,7 +390,7 @@ impl Launcher {
                 if menu_at_start {
                     self.close_menu()
                 } else {
-                    self.open_menu()
+                    self.open_menu(p)
                 }
             } else if keys.escape {
                 if self
@@ -405,6 +421,7 @@ impl Launcher {
                 return Some(Intent::Pin);
             }
         }
+        let parameters = self.parameter_header(p);
         let split_header =
             (self.results.require_choice || self.quick.waiting()) && self.menu.is_none();
         let compact_header = split_header
@@ -440,33 +457,15 @@ impl Launcher {
                     .items_center()
                     .children(|ui| {
                         ui.icon(Icon::Search).size(22).text_color(theme.accent);
-                        let mut search_theme = theme;
-                        search_theme.font_size = 18.;
-                        let input = ui.with_theme(search_theme, |ui| {
-                            ui.text_input(&mut self.query)
-                                .placeholder("搜索应用、文件或命令")
-                                .aria_label("搜索应用、文件或命令")
-                                .w_fill()
-                                .large()
-                                .unframed()
-                                .when(self.menu.is_some(), |input| input.read_only())
-                                .autofocus()
-                                .max_length(1024)
-                                .response()
-                        });
-                        if self.focus && self.menu.is_none() {
-                            ui.focus(&input);
-                            if self.select_all {
-                                ui.select_text(&input, 0..self.query.len());
-                            }
-                            self.select_all = false;
-                            self.focus = false;
-                        }
-                        search_focused = input.focused();
-                        self.selection = ui.text_selection(&input).map(|s| s.range());
+                        let (focused, edited) = self.search_input(ui, parameters.as_ref());
+                        search_focused = focused;
                         selected_text = self.selected_text().is_some();
-                        changed |= input.changed();
-                        if !compact_header && !self.home() && self.menu.is_none() {
+                        changed |= edited;
+                        if parameters.is_none()
+                            && !compact_header
+                            && !self.home()
+                            && self.menu.is_none()
+                        {
                             let before = self.filter;
                             filter_bar(ui, &mut self.filter);
                             changed |= self.filter != before;
@@ -520,6 +519,7 @@ impl Launcher {
                     || selected_text
                     || intent.is_some()
                     || self.filter != 0
+                    || self.parameter_input(p).is_some()
                     || (changed != matches!(edit, Edit::Typed(_)))
                 {
                     self.interrupt_quick();
@@ -637,6 +637,11 @@ impl Launcher {
                                 .truncate()
                                 .tooltip(note);
                         });
+                }
+                if self.menu.is_none()
+                    && let Some(header) = &parameters
+                {
+                    header.hint(ui);
                 }
                 if let Some(directory) = &self.results.directory {
                     directory.hint(ui);
@@ -783,7 +788,9 @@ impl Launcher {
                                             item,
                                             !pending && self.selected == index,
                                             !home,
-                                            i == 0 && !self.results.require_choice,
+                                            i == 0
+                                                && !self.results.require_choice
+                                                && parameters.is_none(),
                                             choosing,
                                             self.quick.name(),
                                         );
@@ -812,7 +819,7 @@ impl Launcher {
                     self.selected = i;
                     self.user_selected = true;
                     if menu {
-                        self.open_menu()
+                        self.open_menu(p)
                     } else if !pending {
                         intent = Some(Intent::Act(Action::Open, i));
                     }
@@ -873,7 +880,7 @@ impl Launcher {
                     if self.menu.is_some() {
                         self.close_menu()
                     } else {
-                        self.open_menu()
+                        self.open_menu(p)
                     }
                 }
             });

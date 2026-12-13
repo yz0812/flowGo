@@ -107,6 +107,33 @@ impl Desktop {
         binding: bool,
     ) -> Result<(), String> {
         next.prune_quick();
+        let previous = &self.prefs.parameter_aliases;
+        let mut params = std::mem::take(&mut next.parameter_aliases);
+        params.retain(|name, id| binding || previous.get(name) == Some(id));
+        if binding {
+            for (name, id) in &params {
+                if previous.get(name) == Some(id) {
+                    continue;
+                }
+                const STALE: &str = "空格传参目标已变化，请重新核对绑定。";
+                if next.parameter_target(name, &self.applications)? != id {
+                    return Err(STALE.into());
+                }
+                let program = self
+                    .catalog
+                    .get(id)
+                    .filter(|t| t.configurable)
+                    .ok_or(STALE)?;
+                self.check_app_source(program)?;
+                if let Some(profile) = next.launch_profiles.get(id) {
+                    let app = self.profile_app(profile)?;
+                    flowgo_actions::verify_profile(app, next, profile).map_err(|(hint, _)| hint)?;
+                } else {
+                    flowgo_providers::verify(program).map_err(|_| STALE)?;
+                }
+            }
+        }
+        next.parameter_aliases = params;
         if next.quick_aliases.is_empty() {
             return Ok(());
         }
@@ -168,7 +195,15 @@ mod tests {
         );
         desk.applications.push(app);
         desk.rebuild();
+        let mut consent = desk.prefs.clone();
+        consent.parameter_aliases.insert("vm".into(), id.clone());
+        desk.commit(consent.clone()).unwrap();
+        assert!(desk.prefs.parameter_aliases.is_empty());
+        desk.commit_settings(consent.clone(), true).unwrap();
+        assert_eq!(desk.store.load()?.parameter_aliases["vm"], id);
         let mut next = desk.prefs.clone();
+        next.parameter_aliases.clear();
+        desk.commit(next.clone()).unwrap();
         let grant = Grant {
             target: next.quick_target("vm", &desk.applications).unwrap(),
             trigger: Trigger::Immediate,
@@ -189,6 +224,7 @@ mod tests {
         fs::rename(&path, root.join("old.exe"))?;
         fs::write(&path, b"replacement")?;
         assert!(desk.commit_settings(next, true).is_err());
+        assert!(desk.commit_settings(consent, true).is_err());
         assert!(desk.store.load()?.quick_aliases.is_empty());
         assert!(desk.prefs.history.is_empty());
         drop(desk);

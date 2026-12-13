@@ -10,7 +10,7 @@ use flowgo_app::logging::Log;
 use flowgo_core::applications::{AppState, Application, Source, SourceKey, SourceReport};
 use flowgo_core::launch::{LaunchProfile, is_profile};
 use flowgo_core::{
-    Appearance, Generation, Preferences, Shortcut, Target, Ticket, diagnostics::*, now,
+    Appearance, Destination, Generation, Preferences, Shortcut, Target, Ticket, diagnostics::*, now,
 };
 use flowgo_files::query::Request;
 use flowgo_files::{Controller, FileView};
@@ -555,8 +555,9 @@ impl Desktop {
         self.file_ops.hide();
         self.active = false;
         self.was_focused = false;
-        self.launcher
-            .suspend(Instant::now(), restore && !self.prefs.private);
+        let restore =
+            restore && !self.prefs.private && self.launcher.parameter_input(&self.prefs).is_none();
+        self.launcher.suspend(Instant::now(), restore);
     }
     fn event(&mut self, app: &mut AppControl<'_>, event: DesktopEvent) {
         self.launcher.interrupt_quick();
@@ -714,13 +715,19 @@ impl Desktop {
             || self.prefs.onboarded != next.onboarded;
         let alias_changed = self.prefs.aliases != next.aliases
             || self.prefs.alias_defaults != next.alias_defaults
-            || self.prefs.quick_aliases != next.quick_aliases;
+            || self.prefs.quick_aliases != next.quick_aliases
+            || self.prefs.parameter_aliases != next.parameter_aliases;
         if alias_changed
             || groups_changed
             || self.prefs.launch_profiles != next.launch_profiles
             || self.prefs.favorites != next.favorites
         {
             self.launcher.close_menu();
+        }
+        if alias_changed
+            && self.launcher.parameter_input(&self.prefs) != self.launcher.parameter_input(&next)
+        {
+            self.launcher.prefill(String::new());
         }
         self.sessions.on_commit(&self.prefs, &next);
         if groups_changed || self.prefs.private != next.private {
@@ -827,15 +834,32 @@ impl Desktop {
         } else {
             None
         };
-        let input = manual.or_else(|| {
-            if item.id.starts_with("temporary:file:") {
-                return None;
+        let inferred = match self.launcher.parameter_input(&p) {
+            Some(scope) if scope.target.is_some() => {
+                let current =
+                    p.parameter_target(&scope.alias.to_lowercase(), &self.applications)?;
+                if scope.target != Some(item.id.as_str())
+                    || current != item.id
+                    || !item.configurable
+                {
+                    return Err("空格传参目标已变化，请重新选择。".into());
+                }
+                if action == Action::Administrator {
+                    return Err("空格传参仅支持普通权限启动。".into());
+                }
+                scope.arguments()
             }
-            self.launcher
-                .query
-                .split_once(" -- ")
-                .map(|(_, args)| (args.to_owned(), false))
-        });
+            Some(_) => None,
+            None if matches!(
+                item.destination,
+                Destination::Program(_) | Destination::Link(_)
+            ) =>
+            {
+                self.launcher.query.split_once(" -- ").map(|(_, text)| text)
+            }
+            None => None,
+        };
+        let input = manual.or_else(|| inferred.map(|text| (text.to_owned(), false)));
         let temporary = input.is_some();
         let (args, save) = match input {
             Some((params, save)) => (

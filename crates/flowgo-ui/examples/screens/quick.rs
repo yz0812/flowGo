@@ -112,6 +112,40 @@ mod tests {
     use cpui::Key;
 
     #[test]
+    fn argument_editing_keeps_the_scope_until_backspace_on_empty_text() -> io::Result<()> {
+        for alias in ["gh", "vm"] {
+            let mut d = Demo::new(false, 1., Trigger::Immediate)?;
+            d.app.prefs.quick_aliases.clear();
+            d.app
+                .prefs
+                .parameter_aliases
+                .insert("vm".into(), d.app.item.id.clone());
+            d.type_at(alias, 5);
+            d.type_at(" ", 10);
+            d.frame(15);
+            assert_eq!(
+                d.app.launcher.parameter_input(&d.app.prefs).unwrap().text,
+                ""
+            );
+            d.type_at("x", 20);
+            d.frame(25);
+            assert_eq!(d.app.launcher.query, format!("{alias} x"));
+            d.ctx.input.push_key(Key::Backspace);
+            d.frame(30);
+            assert_eq!(d.app.launcher.query, format!("{alias} "));
+            d.ctx.input.push_key(Key::Backspace);
+            d.frame(40);
+            assert_eq!(d.app.launcher.query, alias);
+            assert!(d.app.launcher.parameter_input(&d.app.prefs).is_none());
+            d.type_at(" y", 50);
+            d.frame(900);
+            assert_eq!(d.app.launcher.query, format!("{alias} y"));
+            assert!(d.app.intents.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn exact_direct_keypresses_emit_once_at_the_deadline_or_immediately() -> io::Result<()> {
         let mut demo = Demo::new(false, 1., Trigger::Delay(400))?;
         demo.countdown();

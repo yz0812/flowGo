@@ -165,6 +165,25 @@ pub(super) fn result_row(
             } else {
                 badge(ui, item, true);
             }
+            if item.id == "temporary:web"
+                && let Destination::Website(url) = &item.destination
+                && url.starts_with("https://github.com/search?")
+            {
+                ui.column().w_fill().gap(2).children(|ui| {
+                    ui.text("搜索 GitHub").text_size(14).font_semibold();
+                    ui.text(url)
+                        .mono()
+                        .text_size(12)
+                        .w_fill()
+                        .truncate()
+                        .tooltip(url);
+                });
+                ui.text("网页搜索").text_size(12).text_color(t.accent);
+                if active {
+                    keycap(ui, "Enter");
+                }
+                return;
+            }
             if item.id.starts_with("temporary:file:") {
                 ui.column().w_fill().gap(2).children(|ui| {
                     ui.text(&item.title)

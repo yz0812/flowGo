@@ -41,8 +41,9 @@ impl Decision {
             added,
             mode: 0,
             behavior,
-            quick: (candidate.is_none() && p.aliases[name].len() == 1)
-                .then(|| quick::Options::new(p.quick_aliases.get(name))),
+            quick: (candidate.is_none() && p.aliases[name].len() == 1).then(|| {
+                quick::Options::new(p.quick_aliases.get(name), p.parameter_aliases.get(name))
+            }),
         })
     }
     fn selected(&self) -> &[String] {
@@ -69,6 +70,7 @@ impl Decision {
         }
         if targets != self.original {
             p.quick_aliases.remove(&self.name);
+            p.parameter_aliases.remove(&self.name);
         }
         p.aliases.insert(self.name.clone(), targets.to_vec());
         p.alias_defaults.remove(&self.name);
@@ -126,8 +128,12 @@ impl Bindings {
             error: None,
         })
     }
-    pub(super) fn single_target(&self) -> bool {
-        self.decisions[self.index].quick.is_some()
+    pub(super) fn section(&self) -> &'static str {
+        match &self.decisions[self.index].quick {
+            Some(options) if options.parameters => "空格传参",
+            Some(_) => "极速执行",
+            None => "冲突处理 · 目标顺序",
+        }
     }
     pub(super) fn profile_id(&self) -> Option<&str> {
         if self.origin != Origin::Profile {

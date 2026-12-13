@@ -484,6 +484,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     directory_screens()?;
     for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
         quick::render(dark, scale)?;
+        for (name, query, height) in [
+            ("github-scope", "gh rust cpui", 442.),
+            ("parameter-scope", "vm --project \"Demo App\"", 218.),
+        ] {
+            let mut view = Screens::default();
+            let mut program = applications().remove(0);
+            program.program = r"D:\Samples\SynthTerm.exe".into();
+            program.target.destination = D::Program(program.program.clone());
+            let id = program.target.id.clone();
+            view.prefs.aliases.insert("vm".into(), vec![id.clone()]);
+            view.prefs.parameter_aliases.insert("vm".into(), id);
+            view.launcher.query = query.into();
+            let target = if name == "github-scope" {
+                Target::new(
+                    "temporary:web",
+                    "搜索 GitHub · rust cpui",
+                    G::Globe,
+                    D::Website("https://github.com/search?q=rust%20cpui".into()),
+                    "",
+                )
+            } else {
+                program.launch_target(&view.prefs)
+            };
+            view.launcher.replace(
+                Results {
+                    items: vec![target],
+                    ..Default::default()
+                },
+                false,
+            );
+            assert_eq!(view.launcher.height(&view.prefs), height as i32);
+            let mut ctx = Context::new(palette(dark));
+            let mut canvas = Offscreen::new(720., height, scale)?;
+            for _ in 0..4 {
+                ctx.frame(&mut canvas, &mut view);
+            }
+            save(&canvas, &format!("{name}-{}", scale * 100.))?;
+        }
         let mut menu = choice_fixture();
         let mut context = Context::new(palette(dark));
         let mut canvas = Offscreen::new(720., 460., scale)?;
@@ -567,7 +605,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for wizard in [true, false] {
-        for i in 0..if wizard { 5 } else { 52 } {
+        for i in 0..if wizard { 5 } else { 54 } {
             for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
                 let mut app = PreferencesScreen {
                     guide: Guide::new(&Preferences::default()),
@@ -596,7 +634,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 app.guide.step = i;
                 app.settings.page = i;
-                if i >= 46 {
+                if i >= 52 {
+                    let sample = &mut app.applications[0];
+                    sample.program = r"D:\Samples\SynthTerm.exe".into();
+                    sample.target.destination = D::Program(sample.program.clone());
+                    sample.arguments.clear();
+                    let p = &mut app.settings.draft;
+                    p.aliases
+                        .insert("vm".into(), vec![sample.target.id.clone()]);
+                    p.parameter_aliases
+                        .insert("vm".into(), sample.target.id.clone());
+                    app.settings.open_alias_bindings("vm", None);
+                } else if i >= 46 {
                     let sample = &mut app.applications[0];
                     sample.program = r"C:\Program Files\SynthTerm\2.4.1\SynthTerm.exe".into();
                     sample.target.destination = D::Program(sample.program.clone());
@@ -1007,7 +1056,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let (name, w, h) = if wizard {
                     ("guide", 720., 494.)
                 } else if i >= 42 {
-                    let name = if i >= 50 {
+                    let name = if i >= 52 {
+                        "parameter-alias"
+                    } else if i >= 50 {
                         "environment-delete"
                     } else if i >= 48 {
                         "environment-editor"
@@ -1094,11 +1145,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ctx.frame(&mut surface, &mut app);
                 }
                 if i == 38 || i == 39 {
-                    click(&mut ctx, &mut surface, &mut app, w - 150., 256.);
+                    click(&mut ctx, &mut surface, &mut app, w - 150., 367.);
                     ctx.input.time = Some(Instant::now() + std::time::Duration::from_millis(400));
                     ctx.frame(&mut surface, &mut app);
                 }
-                if i >= 48 {
+                if (48..52).contains(&i) {
                     click(&mut ctx, &mut surface, &mut app, w - 82., 352.);
                     if i >= 50 {
                         click(&mut ctx, &mut surface, &mut app, w - 64., 196.);

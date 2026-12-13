@@ -12,13 +12,15 @@ enum Mode {
 
 pub(super) struct Options {
     original: Option<Grant>,
+    previous_target: Option<String>,
+    pub(super) parameters: bool,
     mode: Mode,
     delay: String,
     consent: Option<QuickTarget>,
 }
 
 impl Options {
-    pub(super) fn new(saved: Option<&Grant>) -> Self {
+    pub(super) fn new(saved: Option<&Grant>, target: Option<&String>) -> Self {
         let (mode, ms) = match saved.map(|v| v.trigger) {
             Some(Trigger::Immediate) => (Mode::Immediate, Trigger::DEFAULT_MS),
             Some(Trigger::Delay(ms)) => (Mode::Delay, ms),
@@ -26,6 +28,8 @@ impl Options {
         };
         Self {
             original: saved.cloned(),
+            previous_target: target.cloned(),
+            parameters: target.is_some(),
             mode,
             delay: ms.to_string(),
             consent: saved.map(|v| v.target.clone()),
@@ -41,6 +45,16 @@ impl Options {
         if p.quick_aliases.get(name) != self.original.as_ref() {
             return Err("极速执行授权已变化，请重新打开绑定。".into());
         }
+        if p.parameter_aliases.get(name) != self.previous_target.as_ref() {
+            return Err("空格传参设置已变化，请重新打开绑定。".into());
+        }
+        if self.parameters {
+            let id = p.parameter_target(name, apps)?.to_owned();
+            p.quick_aliases.remove(name);
+            p.parameter_aliases.insert(name.into(), id);
+            return Ok(());
+        }
+        p.parameter_aliases.remove(name);
         let trigger = match self.mode {
             Mode::Manual => {
                 p.quick_aliases.remove(name);
@@ -74,9 +88,37 @@ impl Options {
         p: &Preferences,
         apps: &[Application],
     ) {
+        let available = p.parameter_target(name, apps).is_ok();
+        if available || self.previous_target.is_some() {
+            section(ui, "空格传参", "单个别名的参数模式", |ui| {
+                settings_row(
+                    ui,
+                    "空格后输入临时参数",
+                    &format!("输入 {name} 加空格，按回车运行一次。"),
+                    60,
+                    |ui| {
+                        let disabled = !available && !self.parameters;
+                        ui.switch(&mut self.parameters, "")
+                            .aria_label("空格后输入临时参数")
+                            .disabled(disabled);
+                    },
+                );
+                if self.parameters {
+                    divider(ui);
+                    hint(
+                        ui,
+                        if available {
+                            "仅传给当前程序，不会自动启动。"
+                        } else {
+                            "目标已不可用，请关闭空格传参或重新核对绑定。"
+                        },
+                    );
+                }
+            });
+        }
         let current = p.quick_target(name, apps);
         let longer = p.longer_alias(name);
-        let blocked = current.is_err();
+        let blocked = self.parameters || current.is_err();
         if blocked
             || (self.mode == Mode::Immediate && longer.is_some())
             || self
@@ -89,13 +131,20 @@ impl Options {
         }
         let t = ui.theme();
         let narrow = ui.window_size().0 < 870.;
-        section(ui, "极速执行", "仅对当前别名生效", |ui| {
+        let hint_text = if self.parameters {
+            "空格传参需要手动确认"
+        } else {
+            "仅对当前别名生效"
+        };
+        section(ui, "极速执行", hint_text, |ui| {
             let before = self.mode;
             settings_row(
                 ui,
                 "触发方式",
                 if narrow {
                     ""
+                } else if self.parameters {
+                    "空格传参开启时仅支持手动回车运行"
                 } else {
                     "精确匹配唯一目标时的运行方式"
                 },
@@ -112,6 +161,21 @@ impl Options {
             if before != self.mode {
                 self.consent = None;
             }
+            if self.parameters {
+                divider(ui);
+                ui.row()
+                    .w_fill()
+                    .px(14)
+                    .h(36)
+                    .items_center()
+                    .bg(t.muted)
+                    .children(|ui| {
+                        ui.text("关闭空格传参后可设置极速执行。")
+                            .text_size(12)
+                            .muted();
+                    });
+                return;
+            }
             if let Err(reason) = current.as_ref() {
                 hint(ui, reason);
             } else if let Some(alias) = longer {
@@ -123,7 +187,7 @@ impl Options {
                 ui,
                 "等待时间",
                 "停止键入后等待 100 至 10000 毫秒再启动目标",
-                62,
+                54,
                 |ui| {
                     ui.text_input(&mut self.delay)
                         .w(86)
@@ -138,7 +202,7 @@ impl Options {
                 ui,
                 "中断与取消",
                 "输入其他字符、切换目标、失焦或按 Esc 可取消。",
-                60,
+                52,
                 |_| {},
             );
             divider(ui);
@@ -235,7 +299,7 @@ mod tests {
         }];
         let mut p = Preferences::default();
         p.aliases.insert("vm".into(), vec![id.into()]);
-        let mut options = Options::new(None);
+        let mut options = Options::new(None, None);
         options.mode = Mode::Delay;
         assert!(options.apply("vm", &mut p, &apps).is_err());
         options.consent = p.quick_target("vm", &apps).ok();
@@ -249,9 +313,18 @@ mod tests {
         options.apply("vm", &mut p, &apps).unwrap();
         assert_eq!(p.quick_aliases["vm"].trigger, Trigger::Delay(400));
         assert!(options.apply("vm", &mut p, &apps).is_err());
-        let mut edit = Options::new(p.quick_aliases.get("vm"));
+        let mut edit = Options::new(p.quick_aliases.get("vm"), None);
         edit.mode = Mode::Manual;
         edit.apply("vm", &mut p, &apps).unwrap();
         assert!(p.quick_aliases.is_empty());
+        let mut space = Options::new(None, None);
+        space.parameters = true;
+        space.apply("vm", &mut p, &apps).unwrap();
+        assert_eq!(p.parameter_aliases["vm"], id);
+        assert!(space.apply("vm", &mut p, &apps).is_err());
+        let mut revoke = Options::new(None, p.parameter_aliases.get("vm"));
+        revoke.parameters = false;
+        revoke.apply("vm", &mut p, &apps).unwrap();
+        assert!(p.parameter_aliases.is_empty());
     }
 }
