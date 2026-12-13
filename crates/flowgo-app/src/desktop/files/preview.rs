@@ -12,6 +12,7 @@ struct Task {
     ticket: Ticket,
     deadline: Instant,
     view: FileView,
+    scope: Option<Request>,
     subject: Subject,
 }
 
@@ -53,6 +54,7 @@ impl Reader {
                             ticket,
                             deadline,
                             view,
+                            scope,
                             subject,
                         }) = task
                         else {
@@ -62,10 +64,19 @@ impl Reader {
                             continue;
                         }
                         let timed = ticket.clone().until(deadline);
-                        let result = match &subject {
-                            Subject::File(hit) => view.read_preview(hit, &timed),
-                            Subject::Root(root) => view.preview_root(root, &timed),
+                        let check = || {
+                            if let Some(request) = &scope {
+                                view.verify_folder(request)
+                                    .map_err(|_| io::ErrorKind::PermissionDenied)?;
+                            }
+                            io::Result::Ok(())
                         };
+                        let result = check()
+                            .and_then(|_| match &subject {
+                                Subject::File(hit) => view.read_preview(hit, &timed),
+                                Subject::Root(root) => view.preview_root(root, &timed),
+                            })
+                            .and_then(|value| check().map(|_| value));
                         if !ticket.current() {
                             continue;
                         }
@@ -191,6 +202,12 @@ impl Desktop {
             ticket,
             deadline,
             view: self.files.clone(),
+            scope: if quick {
+                self.launcher.location.as_ref().map(|loc| loc.request(""))
+            } else {
+                let req = &self.file_ops.browser.request;
+                req.folder.is_some().then(|| req.clone())
+            },
             subject: subject.clone(),
         };
         let reader = if quick {

@@ -2,6 +2,17 @@ use super::*;
 use flowgo_files::text::{Content, Report};
 use std::path::Path;
 
+fn scope_label(spec: &Content) -> String {
+    if let Some(folder) = &spec.filter.folder {
+        format!(
+            "{} · 仅当前层",
+            spec.directory.join(&folder.relative).display()
+        )
+    } else {
+        spec.directory.display().to_string()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Session {
     regex: bool,
@@ -123,11 +134,11 @@ impl Browser {
                     .children(|ui| {
                         heading(ui, "限定索引目录");
                         if let Ok(spec) = &spec {
-                            ui.text(spec.directory.display())
+                            ui.text(scope_label(spec))
                                 .text_size(12)
                                 .w_fill()
                                 .line_clamp(4)
-                                .tooltip(spec.directory.display());
+                                .tooltip(scope_label(spec));
                             heading(ui, "匹配规则");
                             ui.text(&spec.filter.input)
                                 .text_size(12)
@@ -238,7 +249,7 @@ impl Browser {
                                                 .children(|ui| {
                                                     ui.text(format!(
                                                         "查询范围   {}",
-                                                        spec.directory.display()
+                                                        scope_label(spec)
                                                     ))
                                                     .w_fill()
                                                     .line_clamp(3)

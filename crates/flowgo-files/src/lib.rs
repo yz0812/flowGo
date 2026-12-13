@@ -1,5 +1,6 @@
 //! 由桌面实例持有的单写者文件快照；不依赖外部搜索服务。
 #![forbid(unsafe_code)]
+mod browse;
 mod engine;
 mod preview;
 pub use preview::{Child, DirectoryPreview, Preview, Thumbnail};

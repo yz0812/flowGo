@@ -68,7 +68,7 @@ impl Header {
 
 impl Launcher {
     pub fn parameter_input<'a>(&'a self, p: &'a Preferences) -> Option<ParameterInput<'a>> {
-        if self.filter != 0 {
+        if self.filter != 0 || self.location.is_some() {
             return None;
         }
         p.parameter_input(&self.query)
@@ -110,6 +110,7 @@ impl Launcher {
         let label = match scope {
             Some(header) if header.github => "搜索 GitHub",
             Some(_) => "输入临时参数",
+            None if self.location.is_some() => "仅在当前目录筛选名称",
             None => "搜索应用、文件或命令",
         };
         let mut theme = ui.theme();

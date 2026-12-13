@@ -1,4 +1,5 @@
-//! Queries are evaluated only against an immutable, already-scoped view.
+//! Entries come from a scoped snapshot. Explicit folder views also recheck
+//! the live identities of the authorized root and current directory.
 use super::{Entry, FileView, Phase};
 use flowgo_core::{Ticket, index::Root};
 use std::{
@@ -136,6 +137,7 @@ impl FileView {
         if !(1..=2000).contains(&request.limit) {
             return Err(Error::Limit);
         }
+        self.verify_folder(request)?;
         let (alias, expr) = syntax::parse(&request.input, clock)?;
         let today = chrono::DateTime::<chrono::Local>::from(clock).date_naive();
         let absolute = expr.needs_path();
@@ -160,9 +162,22 @@ impl FileView {
                 continue;
             }
             usable += 1;
-            for (path, entry) in range.entries.iter() {
+            let parent = request.folder.as_ref().map(|v| v.relative.as_path());
+            let start_path = parent.unwrap_or_else(|| Path::new(""));
+            for (path, entry) in range.entries.range::<Path, _>((
+                std::ops::Bound::Excluded(start_path),
+                std::ops::Bound::Unbounded,
+            )) {
                 if !ticket.current() {
                     return Err(Error::Cancelled);
+                }
+                if let Some(parent) = parent {
+                    if !path.starts_with(parent) {
+                        break;
+                    }
+                    if path.parent() != Some(parent) {
+                        continue;
+                    }
                 }
                 if entry.size < request.min_bytes {
                     continue;
@@ -208,6 +223,12 @@ impl FileView {
                     .cmp(&b.root.path)
                     .then_with(|| a.path.cmp(b.path))
             };
+            if request.folder.is_some()
+                && request.sort == Sort::Name
+                && a.entry.directory != b.entry.directory
+            {
+                return b.entry.directory.cmp(&a.entry.directory);
+            }
             let primary = match request.sort {
                 Sort::Name => compare(a.path.file_name(), b.path.file_name(), rev),
                 Sort::Size => compare(
@@ -238,6 +259,7 @@ impl FileView {
         if !ticket.current() {
             return Err(Error::Cancelled);
         }
+        self.verify_folder(request)?;
         let items = visible
             .iter()
             .map(|m| Hit {

@@ -161,8 +161,31 @@ pub enum Sort {
     Created,
 }
 
+/// A single folder level is always relative to the request's authorized root.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Folder {
+    pub relative: PathBuf,
+    pub identity: String,
+}
+
+impl Folder {
+    pub fn valid(&self) -> bool {
+        self.identity.starts_with("dir:")
+            && self.identity.len() <= 160
+            && self.relative.components().all(|part| match part {
+                Component::Normal(name) => name
+                    .to_str()
+                    .is_some_and(|s| !s.contains([':', '\0']) && !s.ends_with([' ', '.'])),
+                _ => false,
+            })
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Request {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<Folder>,
     pub input: String,
     pub category: Category,
     pub root: Option<String>,
@@ -177,6 +200,7 @@ impl Default for Request {
     fn default() -> Self {
         Self {
             input: String::new(),
+            folder: None,
             category: Category::All,
             root: None,
             sort: Sort::Name,
@@ -189,6 +213,28 @@ impl Default for Request {
     }
 }
 impl Request {
+    pub fn valid_scope(&self) -> bool {
+        self.folder
+            .as_ref()
+            .is_none_or(|f| f.valid() && self.root.as_ref().is_some_and(|r| r.starts_with("dir:")))
+    }
+
+    /// Keep relative time filters, sort and the scope, never the current page.
+    pub fn bookmark(&self) -> Self {
+        Self {
+            offset: 0,
+            limit: 250,
+            ..self.clone()
+        }
+    }
+    pub fn has_conditions(&self) -> bool {
+        !self.input.trim().is_empty()
+            || self.category != Category::All
+            || self.root.is_some()
+            || self.min_bytes != 0
+            || self.modified_days != 0
+    }
+
     /// Explicit launcher syntax keeps application lookups independent of the index.
     pub fn shortcut(input: &str) -> Option<Self> {
         let text = input.trim_start();

@@ -546,7 +546,7 @@ impl Desktop {
         self.launcher.batch = Default::default();
         self.launcher.preview = Default::default();
         self.launcher.resume(Instant::now());
-        if !input.is_empty() {
+        if !input.is_empty() || self.launcher.location.is_some() {
             self.launcher.notice = None;
             self.launcher.prefill(input);
         }
@@ -804,6 +804,7 @@ impl Desktop {
             files::verify_directory_target(&self.prefs, &self.launcher.effective_query(), item)?;
         }
         if item.id.starts_with("temporary:file:") {
+            self.current_folder(true)?;
             let hit = self
                 .file_ops
                 .quick
@@ -996,6 +997,12 @@ impl Desktop {
             self.query_files(true);
         }
         match event {
+            Some(Intent::Navigate(nav)) => {
+                if let Err(message) = self.navigate(true, nav) {
+                    self.launcher.notice = Some(message);
+                }
+                ui.request_repaint();
+            }
             Some(Intent::Batch(op)) => {
                 if let Err(e) = self.start_batch(true, op) {
                     self.launcher.notice = Some(e);

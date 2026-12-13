@@ -1,4 +1,5 @@
 use super::*;
+mod browse;
 mod preview;
 use flowgo_core::index::{DirectoryQuery, Root};
 use flowgo_files::query::{Error, Hit, Page, Request};
@@ -197,7 +198,13 @@ impl Desktop {
             let ticket = ops.short.begin();
             ops.quick = None;
             let input = self.launcher.effective_query();
-            let Some(mut request) = Request::shortcut(&input) else {
+            let Some(mut request) = self
+                .launcher
+                .location
+                .as_ref()
+                .map(|loc| loc.request(&self.launcher.query))
+                .or_else(|| Request::shortcut(&input))
+            else {
                 return;
             };
             match self.prefs.files.directory_query(&input) {
@@ -262,6 +269,9 @@ impl Desktop {
                     directory: self.launcher.results.directory.clone(),
                     ..Default::default()
                 };
+                if let Some(loc) = &mut self.launcher.location {
+                    loc.total = page.as_ref().map_or(0, |p| p.total);
+                }
                 match page {
                     Ok(page) => {
                         result.items = page.items.iter().map(Hit::as_target).collect();
@@ -304,7 +314,13 @@ impl Desktop {
     }
     pub(super) fn open_files(&mut self, ui: &mut Ui<'_>) {
         let text = self.launcher.effective_query();
-        let request = match browser_request(&self.prefs, &text) {
+        let request = match self
+            .launcher
+            .location
+            .as_ref()
+            .map(|loc| Ok(loc.request(&self.launcher.query)))
+            .unwrap_or_else(|| browser_request(&self.prefs, &text))
+        {
             Ok(request) => request,
             Err(hint) => {
                 self.launcher.notice = Some(hint);
@@ -315,10 +331,21 @@ impl Desktop {
             .file_ops
             .quick
             .as_ref()
-            .and_then(|page| page.items.get(self.launcher.selected))
+            .and_then(|page| {
+                let selected = self.launcher.results.items.get(self.launcher.selected)?;
+                page.items.iter().find(|hit| hit.as_target() == *selected)
+            })
             .map(|h| h.path.clone());
         self.file_ops.shown = true;
         self.file_ops.browser.begin(request, wanted);
+        if let Some(loc) = &self.launcher.location {
+            self.file_ops.browser.parents.clone_from(&loc.parents);
+        }
+        if let Some((input, path)) = &self.launcher.origin
+            && let Ok(original) = browser_request(&self.prefs, input)
+        {
+            self.file_ops.browser.origin = Some((original, path.clone()));
+        }
         self.query_files(false);
         ui.open_window(
             file_window(),
@@ -370,6 +397,10 @@ impl Desktop {
     }
     fn file_intent(&mut self, ui: &mut Ui<'_>, event: FileIntent) -> Result<(), String> {
         let (i, action) = match event {
+            FileIntent::Navigate(nav) => {
+                ui.request_repaint();
+                return self.navigate(false, nav);
+            }
             FileIntent::Batch(op) => return self.start_batch(false, op),
             FileIntent::ReadText(regex) => {
                 let browser = &mut self.file_ops.browser;
@@ -400,6 +431,14 @@ impl Desktop {
                 if p.saved_searches.contains(&text) {
                     p.saved_searches.retain(|s| s != &text);
                 } else {
+                    self.current_folder(false)?;
+                    if !text.has_conditions()
+                        || !text.valid_scope()
+                        || text
+                            != flowgo_ui::browse::bookmark(&self.file_ops.browser.request, &p.files)
+                    {
+                        return Err("搜索条件已变化，请重新检索。".into());
+                    }
                     p.saved_searches.push(text);
                 }
                 return self.commit(p);
@@ -408,6 +447,7 @@ impl Desktop {
             FileIntent::Locate(i) => (i, Action::Locate),
             FileIntent::Copy(i) => (i, Action::Copy),
         };
+        self.current_folder(false)?;
         let hit = self.file_ops.browser.hit(i).ok_or("选择已失效")?;
         self.files
             .verify_hit(hit)

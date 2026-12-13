@@ -67,7 +67,7 @@ fn parse(bytes: &[u8]) -> io::Result<Document> {
         })
         || p.saved_searches
             .iter()
-            .any(|r| r.limit != 250 || r.offset != 0 || r.input.len() > 4096)
+            .any(|r| !r.valid_scope() || r.limit != 250 || r.offset != 0 || r.input.len() > 4096)
         || p.folders.iter().any(|x| !x.is_absolute())
         || p.folder_rules
             .iter()

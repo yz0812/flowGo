@@ -13,6 +13,7 @@ impl Desktop {
         }
     }
     pub(super) fn start_batch(&mut self, quick: bool, op: BatchOp) -> Result<(), String> {
+        self.current_folder(quick)?;
         let mut frozen = vec![];
         let missing = "目标已变化，请重新选择。";
         if quick {
@@ -46,6 +47,7 @@ impl Desktop {
 
     fn verify_batch(
         &self,
+        quick: bool,
         op: BatchOp,
         target: &Target,
         snapshot: &Option<Hit>,
@@ -54,6 +56,7 @@ impl Desktop {
             return Err("不支持此操作");
         }
         if let Some(hit) = snapshot {
+            self.current_folder(quick).map_err(|_| "目录身份已变化")?;
             if hit.as_target() != *target
                 || !self.prefs.files.enabled
                 || self.prefs.files.excludes(&hit.path)
@@ -114,7 +117,7 @@ impl Desktop {
             let start = Instant::now();
             while plan.phase == phase {
                 plan.advance(
-                    |t, hit| self.verify_batch(op, t, hit),
+                    |t, hit| self.verify_batch(quick, op, t, hit),
                     |operation, target| {
                         if operation == BatchOp::Open {
                             perform(target, Action::Open, &[])
@@ -130,7 +133,7 @@ impl Desktop {
                 }
             }
             if phase == Phase::Running && plan.phase == Phase::Done && op != BatchOp::Open {
-                self.finish_batch(ui, &mut plan);
+                self.finish_batch(ui, quick, &mut plan);
             }
             if plan.phase == Phase::Running && op == BatchOp::Open {
                 ui.request_repaint_after(Duration::from_millis(90));
@@ -141,14 +144,14 @@ impl Desktop {
         self.selection(quick).plan = Some(plan);
     }
 
-    fn finish_batch(&mut self, ui: &mut Ui<'_>, plan: &mut Review) {
+    fn finish_batch(&mut self, ui: &mut Ui<'_>, quick: bool, plan: &mut Review) {
         let mut paths = Vec::new();
         let mut prefs = self.prefs.clone();
         for item in &mut plan.items {
             if item.status != ItemStatus::Prepared {
                 continue;
             }
-            if let Err(e) = self.verify_batch(plan.op, &item.target, &item.snapshot) {
+            if let Err(e) = self.verify_batch(quick, plan.op, &item.target, &item.snapshot) {
                 item.status = ItemStatus::Skipped(e);
                 continue;
             }

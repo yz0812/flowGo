@@ -1,4 +1,5 @@
 //! Independent file window. All actions return to the coordinator for a fresh scope check.
+use crate::browse::{self, Navigation};
 use chrono::{DateTime, Local};
 use cpui::{IconName as Icon, Key, SortDirection, TableColumn, Ui};
 use flowgo_actions::batch::Operation;
@@ -15,6 +16,7 @@ mod panel;
 pub enum Intent {
     ReadText(bool),
     Query,
+    Navigate(Navigation),
     Batch(Operation),
     Settings,
     Open(usize),
@@ -26,6 +28,8 @@ pub enum Intent {
 pub struct Browser {
     content: content::Session,
     pub request: Request,
+    pub origin: Option<(Request, Option<PathBuf>)>,
+    pub parents: Vec<Request>,
     pub result: Option<Result<Page, Error>>,
     pub selected: Option<usize>,
     pub notice: Option<String>,
@@ -41,6 +45,8 @@ impl Default for Browser {
         Self {
             content: Default::default(),
             request: Default::default(),
+            origin: None,
+            parents: vec![],
             result: None,
             selected: None,
             notice: None,
@@ -119,7 +125,10 @@ const SORTS: [Sort; 5] = [
 
 impl Browser {
     pub fn begin(&mut self, mut request: Request, wanted: Option<PathBuf>) {
+        self.origin = None;
+        self.parents.clear();
         request.limit = 250;
+        request.offset -= request.offset % request.limit;
         self.request = request;
         self.wanted = wanted;
         self.focus = true;
@@ -186,6 +195,8 @@ impl Browser {
                 self.preview.toggle();
             } else if self.batch.active() {
                 self.batch.escape();
+            } else if self.request.folder.is_some() {
+                return Some(Intent::Navigate(Navigation::Up));
             } else {
                 ui.close_window();
                 return None;
@@ -210,6 +221,12 @@ impl Browser {
             && let Some(i) = self.selected
             && let Some(current_page) = page
         {
+            if browse::enter_key(ui)
+                && !self.batch.active()
+                && self.hit(i).is_some_and(|hit| hit.entry.directory)
+            {
+                return Some(Intent::Navigate(Navigation::Enter(i)));
+            }
             if ui.input().shift && !current_page.items.is_empty() {
                 let extend_to = if ui.take_key(Key::Down) {
                     Some((i + 1).min(current_page.items.len() - 1))
@@ -273,7 +290,11 @@ impl Browser {
                         let input = ui
                             .text_input(&mut self.request.input)
                             .icon(Icon::Search)
-                            .placeholder("文件名、@目录别名 或 ext:rs;toml")
+                            .placeholder(if self.request.folder.is_some() {
+                                "仅在当前目录筛选名称"
+                            } else {
+                                "文件名、@目录别名 或 ext:rs;toml"
+                            })
                             .w_fill()
                             .clearable()
                             .max_length(1024)
@@ -306,14 +327,16 @@ impl Browser {
                         }
                     });
                     ui.row().w_fill().items_center().gap(7).children(|ui| {
-                        for (title, value) in [
-                            ("ext:rs;toml", "ext:rs;toml"),
-                            ("ext:md;txt", "ext:md;txt"),
-                            ("全部文件", ""),
-                        ] {
-                            if ui.button(title).outline().small().clicked() {
-                                self.request.input = value.into();
-                                self.request.category = Category::All;
+                        if width >= 950. {
+                            for (title, value) in [
+                                ("ext:rs;toml", "ext:rs;toml"),
+                                ("ext:md;txt", "ext:md;txt"),
+                                ("全部文件", ""),
+                            ] {
+                                if ui.button(title).outline().small().clicked() {
+                                    self.request.input = value.into();
+                                    self.request.category = Category::All;
+                                }
                             }
                         }
                         ui.select(
@@ -339,22 +362,25 @@ impl Browser {
                         .w(168)
                         .aria_label("修改时间");
                         ui.spacer();
-                        let mut bookmark = self.request.clone();
-                        bookmark.offset = 0;
+                        let bookmark =
+                            browse::toggle_key(&self.request, &p.files, &p.saved_searches);
                         let saved = p.saved_searches.contains(&bookmark);
-                        if width >= 1020.
-                            && ui
-                                .button(if saved {
-                                    "取消保存"
-                                } else {
-                                    "保存搜索"
-                                })
-                                .outline()
-                                .small()
-                                .disabled(
-                                    self.request.input.trim().is_empty() || p.private || !enabled,
-                                )
-                                .clicked()
+                        if ui
+                            .button(if saved {
+                                "取消保存"
+                            } else {
+                                "保存搜索"
+                            })
+                            .outline()
+                            .small()
+                            .disabled(
+                                p.private
+                                    || (!saved
+                                        && (!enabled
+                                            || !self.request.has_conditions()
+                                            || !matches!(self.result, Some(Ok(_))))),
+                            )
+                            .clicked()
                         {
                             event = Some(Intent::Save(bookmark));
                         }
@@ -363,6 +389,16 @@ impl Browser {
                         }
                     });
                 });
+            if let Some(folder) = &self.request.folder {
+                let root = p
+                    .files
+                    .roots
+                    .iter()
+                    .find(|r| self.request.root.as_ref() == Some(&r.identity));
+                if let Some(nav) = browse::path(ui, root, folder, None) {
+                    event = Some(Intent::Navigate(nav));
+                }
+            }
             ui.row().w_fill().h(1).bg(t.border).children(|_| {});
             ui.row().fill().children(|ui| {
                 ui.column()
@@ -392,6 +428,9 @@ impl Browser {
                                 heading(ui, "目录");
                                 if side(ui, "全部目录", self.request.root.is_none()) {
                                     self.request.root = None;
+                                    self.request.folder = None;
+                                    self.origin = None;
+                                    self.parents.clear();
                                 }
                                 for root in &p.files.roots {
                                     if side(
@@ -400,6 +439,9 @@ impl Browser {
                                         self.request.root.as_ref() == Some(&root.identity),
                                     ) {
                                         self.request.root = Some(root.identity.clone());
+                                        self.request.folder = None;
+                                        self.origin = None;
+                                        self.parents.clear();
                                     }
                                 }
                                 if !p.private {
@@ -407,9 +449,20 @@ impl Browser {
                                     if p.saved_searches.is_empty() {
                                         ui.text("还没有保存的条件").text_size(12).muted();
                                     }
+                                    let current = browse::toggle_key(
+                                        &self.request,
+                                        &p.files,
+                                        &p.saved_searches,
+                                    );
                                     for saved in &p.saved_searches {
-                                        if side(ui, &saved.input, &self.request == saved) {
-                                            self.request = saved.clone();
+                                        if side(
+                                            ui,
+                                            &browse::label(saved, &p.files),
+                                            &current == saved,
+                                        ) {
+                                            self.origin = None;
+                                            self.parents.clear();
+                                            self.request = browse::bookmark(saved, &p.files);
                                         }
                                     }
                                 }
@@ -477,10 +530,30 @@ impl Browser {
                                             checkbox = Some(i);
                                         }
                                     });
-                                    row.text(hit.name())
-                                        .text_size(13)
-                                        .font_semibold()
-                                        .truncate();
+                                    if hit.entry.directory && !self.batch.active() {
+                                        row.cell(|ui| {
+                                            ui.row().w_fill().items_center().gap(4).children(
+                                                |ui| {
+                                                    ui.text(hit.name())
+                                                        .w_fill()
+                                                        .text_size(13)
+                                                        .font_semibold()
+                                                        .truncate()
+                                                        .tooltip(hit.name());
+                                                    if browse::enter_button(ui, hit.name(), false) {
+                                                        event = Some(Intent::Navigate(
+                                                            Navigation::Enter(i),
+                                                        ));
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    } else {
+                                        row.text(hit.name())
+                                            .text_size(13)
+                                            .font_semibold()
+                                            .truncate();
+                                    }
                                     let label =
                                         p.files
                                             .roots
@@ -534,6 +607,7 @@ impl Browser {
                             if !gated
                                 && !ui.input().command
                                 && !ui.input().shift
+                                && event.is_none()
                                 && checkbox.is_none()
                                 && let Some(i) = table.activated()
                             {

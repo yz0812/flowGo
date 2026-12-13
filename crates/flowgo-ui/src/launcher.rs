@@ -1,4 +1,5 @@
 //! UI02–04. Only the desktop coordinator can dispatch an intent to the OS.
+use crate::browse::{self, Location, Navigation};
 use cpui::{Color, IconName as Icon, Key, Place, Response, Shortcut, Ui};
 use flowgo_core::{Destination, Glyph, Home, Preferences, Target};
 use std::borrow::Cow;
@@ -25,6 +26,7 @@ pub use windows::{WindowAction, WindowRow};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Intent {
+    Navigate(Navigation),
     Batch(flowgo_actions::batch::Operation),
     Files,
     FileSettings,
@@ -67,6 +69,8 @@ pub struct Launcher {
     pub notice: Option<String>,
     pub preview: crate::preview::Pane,
     pub batch: crate::batch::Selection,
+    pub location: Option<Location>,
+    pub origin: Option<(String, Option<std::path::PathBuf>)>,
     quick: Quick,
     selection: Option<std::ops::Range<usize>>,
     menu: Option<Menu>,
@@ -86,7 +90,9 @@ pub struct Launcher {
 
 impl Launcher {
     pub fn effective_query(&self) -> Cow<'_, str> {
-        if self.filter == 0 {
+        if self.location.is_some() {
+            Cow::Owned(format!("es {}", self.query))
+        } else if self.filter == 0 {
             Cow::Borrowed(&self.query)
         } else {
             let rest = self
@@ -108,6 +114,8 @@ impl Launcher {
             .filter(|s| !s.is_empty())
     }
     pub fn prefill(&mut self, q: String) {
+        self.location = None;
+        self.origin = None;
         self.selection = None;
         self.interrupt_quick();
         self.filter = 0;
@@ -117,7 +125,7 @@ impl Launcher {
         self.close_menu();
     }
     fn home(&self) -> bool {
-        self.filter == 0 && self.query.is_empty()
+        self.location.is_none() && self.filter == 0 && self.query.is_empty()
     }
     fn visible_index(&self, slot: usize) -> Option<usize> {
         let tiles = self.results.tiles;
@@ -195,6 +203,10 @@ impl Launcher {
     pub fn suspend(&mut self, at: Instant, restore: bool) {
         self.interrupt_quick();
         self.picker = None;
+        if self.location.take().is_some() {
+            self.query.clear();
+        }
+        self.origin = None;
         self.preview = Default::default();
         self.batch = Default::default();
         self.close_menu();
@@ -290,6 +302,9 @@ impl Launcher {
                         }
                 }
             };
+        }
+        if self.location.is_some() {
+            h = (198 + rows * 52).max(370);
         }
         if let Some(scope) = self.parameter_input(p) {
             h = if scope.target.is_none() { 442 } else { h + 32 };
@@ -431,7 +446,22 @@ impl Launcher {
                 self.preview.toggle();
                 self.focus = true;
             }
-            if !menu_at_start && self.parameter_input(p).is_none() && ui.take_key(Key::Tab) {
+            if !menu_at_start
+                && !self.batch.active()
+                && browse::enter_key(ui)
+                && self.results.items.get(self.selected).is_some_and(|t| {
+                    matches!(t.destination, Destination::Folder(_))
+                        && (t.id.starts_with("temporary:file:")
+                            || t.id.starts_with("temporary:directory:"))
+                })
+            {
+                return Some(Intent::Navigate(Navigation::Enter(self.selected)));
+            }
+            if !menu_at_start
+                && self.location.is_none()
+                && self.parameter_input(p).is_none()
+                && ui.take_key(Key::Tab)
+            {
                 self.filter = (self.filter
                     + if ui.input().shift {
                         FILTERS.len() - 1
@@ -483,6 +513,8 @@ impl Launcher {
                     self.focus = true;
                 } else if self.batch.active() {
                     self.batch.escape();
+                } else if self.location.is_some() {
+                    return Some(Intent::Navigate(Navigation::Up));
                 } else if self.notice.take().is_some() {
                 } else if !self.home() {
                     self.query.clear();
@@ -504,10 +536,11 @@ impl Launcher {
             }
         }
         let parameters = self.parameter_header(p);
-        let split_header = (self.results.require_choice
-            || self.quick.waiting()
-            || self.batch.active()
-            || (self.preview.open && !self.home() && parameters.is_none()))
+        let split_header = self.location.is_none()
+            && (self.results.require_choice
+                || self.quick.waiting()
+                || self.batch.active()
+                || (self.preview.open && !self.home() && parameters.is_none()))
             && self.menu.is_none();
         let side = self.preview.open && ui.window_size().0 >= 1039.;
         let inline = self.preview.open && !side;
@@ -545,11 +578,15 @@ impl Launcher {
                         .items_center()
                         .children(|ui| {
                             ui.icon(Icon::Search).size(22).text_color(theme.accent);
+                            if let Some(loc) = &self.location {
+                                loc.chip(ui);
+                            }
                             let (focused, edited) = self.search_input(ui, parameters.as_ref());
                             search_focused = focused;
                             selected_text = self.selected_text().is_some();
                             changed |= edited;
                             if parameters.is_none()
+                                && self.location.is_none()
                                 && !compact_header
                                 && !self.home()
                                 && self.menu.is_none()
@@ -605,11 +642,16 @@ impl Launcher {
                     if changed {
                         self.notice = None;
                         self.quick.changed();
+                        if let Some(location) = &mut self.location {
+                            location.offset = 0;
+                            location.total = 0;
+                        }
                         self.set_results(refresh(&self.effective_query()), false);
                     }
                     if menu_at_start
                         || self.preview.open
                         || self.batch.active()
+                        || self.location.is_some()
                         || self.menu.is_some()
                         || !search_focused
                         || selected_text
@@ -750,7 +792,17 @@ impl Launcher {
                     {
                         header.hint(ui);
                     }
-                    if let Some(directory) = &self.results.directory {
+                    if let Some(location) = &self.location {
+                        if let Some(nav) = browse::path(
+                            ui,
+                            Some(&location.root),
+                            &location.folder,
+                            Some((location.offset, location.total)),
+                        ) && !blocked
+                        {
+                            intent = Some(Intent::Navigate(nav));
+                        }
+                    } else if let Some(directory) = &self.results.directory {
                         directory.hint(ui);
                     }
                     ui.column()
@@ -795,11 +847,15 @@ impl Launcher {
                                             intent = Some(Intent::Files);
                                         }
                                     } else {
-                                        ui.text(if home {
-                                            "暂无收藏，搜索后按 Ctrl+D 添加"
-                                        } else {
-                                            "没有找到匹配的结果"
-                                        })
+                                        ui.text(
+                                            if self.location.is_some() && self.query.is_empty() {
+                                                "当前目录没有可显示的子项"
+                                            } else if home {
+                                                "暂无收藏，搜索后按 Ctrl+D 添加"
+                                            } else {
+                                                "没有找到匹配的结果"
+                                            },
+                                        )
                                         .muted();
                                     }
                                 });
@@ -858,7 +914,10 @@ impl Launcher {
                             }
                             if tiles < n {
                                 ui.column().fill().gap(8).children(|ui| {
-                                    if files && self.results.directory.is_none() {
+                                    if files
+                                        && self.results.directory.is_none()
+                                        && self.location.is_none()
+                                    {
                                         heading(ui, "快捷文件与目录结果");
                                     }
                                     if home {
@@ -891,6 +950,51 @@ impl Launcher {
                                                     self.batch.rows.contains(&index),
                                                 );
                                                 respond(index, r);
+                                                return;
+                                            }
+                                            if matches!(item.destination, Destination::Folder(_))
+                                                && (item.id.starts_with("temporary:file:")
+                                                    || item.id.starts_with("temporary:directory:"))
+                                                && self.menu.is_none()
+                                            {
+                                                ui.row().w_fill().gap(6).items_center().children(
+                                                    |ui| {
+                                                        ui.column().w_fill().children(|ui| {
+                                                            let r = if let Some(dir) =
+                                                                &self.results.directory
+                                                            {
+                                                                dir.row(
+                                                                    ui,
+                                                                    item,
+                                                                    self.selected == index,
+                                                                )
+                                                            } else {
+                                                                result_row(
+                                                                    ui,
+                                                                    item,
+                                                                    self.selected == index,
+                                                                    true,
+                                                                    false,
+                                                                    false,
+                                                                    None,
+                                                                )
+                                                            };
+                                                            respond(index, r);
+                                                        });
+                                                        if browse::enter_button(
+                                                            ui,
+                                                            &item.title,
+                                                            self.selected == index,
+                                                        ) && !blocked
+                                                            && !ui.input().command
+                                                            && !ui.input().shift
+                                                        {
+                                                            intent = Some(Intent::Navigate(
+                                                                Navigation::Enter(index),
+                                                            ));
+                                                        }
+                                                    },
+                                                );
                                                 return;
                                             }
                                             if let Some(dir) = &self.results.directory {

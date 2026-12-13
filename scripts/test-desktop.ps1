@@ -377,6 +377,34 @@ try{
         Assert-FlowPreview $launcher 'flowGo' 'main.rs' $false
         Save-FlowWindow $launcher 'quick-folder-preview'
         Invoke-FlowButton $launcher '关闭预览'
+        Invoke-FlowButton $launcher '进入 Project'
+        Assert-FlowPreview $launcher 'flowGo' '进入 src' $true
+        Assert-FlowPreview $launcher 'flowGo' 'readme.txt' $true
+        Assert-FlowPreview $launcher 'flowGo' 'main.rs' $false
+        Save-FlowWindow $launcher 'browse-root'
+        Invoke-FlowButton $launcher '进入 src'
+        Assert-FlowPreview $launcher 'flowGo' 'main.rs' $true
+        Assert-FlowPreview $launcher 'flowGo' 'readme.txt' $false
+        Save-FlowWindow $launcher 'browse-src'
+        Invoke-FlowButton $launcher '上一级'
+        Assert-FlowPreview $launcher 'flowGo' '进入 src' $true
+        Invoke-FlowButton $launcher '进入 src'
+        Invoke-FlowButton $launcher '查看全部'
+        $view=Find-FlowWindow 'flowGo 文件搜索'
+        Assert-FlowPreview $view 'flowGo 文件搜索' 'main.rs' $true
+        Assert-FlowPreview $view 'flowGo 文件搜索' 'readme.txt' $false
+        Invoke-FlowButton $view '保存搜索'
+        $saved=(Get-Content -Raw -LiteralPath "$root/flowGo/config/settings.json"|ConvertFrom-Json).preferences.saved_searches
+        if($saved.Count -ne 1 -or $saved[0].folder.relative -ne 'src' -or !$saved[0].folder.identity -or !$saved[0].root -or $saved[0].offset -ne 0){throw 'saved folder scope mismatch'}
+        Save-FlowWindow $view 'browse-full'
+        Invoke-FlowButton $view '取消保存'
+        Invoke-FlowButton $view '上一级'
+        Assert-FlowPreview $view 'flowGo 文件搜索' '进入 src' $true
+        Invoke-FlowButton $view '进入 src'
+        Assert-FlowPreview $view 'flowGo 文件搜索' 'main.toml' $true
+        Invoke-FlowButton $view '返回搜索'
+        Assert-FlowPreview $view 'flowGo 文件搜索' '仅当前层' $false
+        Write-Output 'direct children, navigation, handoff and saved folder identity passed'
         Assert-FlowDirectory '@DEMO ext:rs' 'main.rs' @('main.toml','readme.txt','打开目录') 'scope-query'
         Assert-FlowDirectory '@missing' '文件索引设置' @('打开目录','main.rs','main.toml','readme.txt') 'scope-error'
         Invoke-FlowLaunch @('--query','"f @demo ext:rs"')
