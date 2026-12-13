@@ -64,6 +64,43 @@ pub struct Application {
 }
 
 impl Application {
+    pub fn display<'a>(&'a self, p: &'a Preferences) -> &'a str {
+        p.app_names
+            .get(&self.target.id)
+            .map_or(&self.target.title, String::as_str)
+    }
+
+    pub fn launch_target(&self, p: &Preferences) -> Target {
+        let mut target = self.target.clone();
+        if let Some(name) = p.app_names.get(&target.id) {
+            target.keywords.push(' ');
+            target.keywords.push_str(&target.title);
+            target.title.clone_from(name);
+        }
+        target.keywords.push(' ');
+        target.keywords.push_str(&self.metadata.version);
+        target
+    }
+
+    pub fn same_product(&self, other: &Self) -> bool {
+        self.target.id != other.target.id
+            && !self.same_program(other)
+            && self.health == Health::Available
+            && other.health == Health::Available
+            && !self.metadata.product.trim().is_empty()
+            && !self.metadata.company.trim().is_empty()
+            && self
+                .metadata
+                .product
+                .trim()
+                .eq_ignore_ascii_case(other.metadata.product.trim())
+            && self
+                .metadata
+                .company
+                .trim()
+                .eq_ignore_ascii_case(other.metadata.company.trim())
+    }
+
     pub fn portable(&self) -> bool {
         self.sources
             .iter()
@@ -119,10 +156,33 @@ impl Application {
 }
 
 impl Preferences {
+    pub fn valid_app_display(&self) -> bool {
+        let mut used = std::collections::BTreeSet::new();
+        self.app_names.iter().all(|(id, name)| {
+            !id.is_empty()
+                && !name.trim().is_empty()
+                && name.chars().count() <= 64
+                && !name.chars().any(char::is_control)
+        }) && self.version_groups.iter().all(|(preferred, members)| {
+            members.len() >= 2
+                && members.contains(preferred)
+                && members.iter().all(|id| !id.is_empty() && used.insert(id))
+        })
+    }
+
+    pub fn version_group(&self, id: &str) -> Option<(&str, &std::collections::BTreeSet<String>)> {
+        self.version_groups
+            .iter()
+            .find(|(_, members)| members.contains(id))
+            .map(|(key, members)| (key.as_str(), members))
+    }
+
     pub fn bound(&self, id: &str) -> bool {
         self.favorite(id)
             || self.hidden_apps.contains(id)
             || self.approved_apps.contains(id)
+            || self.app_names.contains_key(id)
+            || self.version_group(id).is_some()
             || self.arguments.contains_key(id)
             || self.aliases.values().any(|ids| ids.iter().any(|s| s == id))
             || self.history.iter().any(|row| row.id == id)
@@ -204,6 +264,35 @@ mod tests {
             recommended: false,
             changed: false,
         }
+    }
+
+    #[test]
+    fn grouping_is_explicit_and_does_not_rebind() {
+        let mut a = example();
+        let mut b = example();
+        b.target.id = "app:b".into();
+        b.program_id = Some("app:other".into());
+        assert!(!a.same_product(&b));
+        a.metadata.product = "Demo".into();
+        a.metadata.company = "Publisher".into();
+        a.metadata.version = "1.2".into();
+        b.metadata = a.metadata.clone();
+        assert!(a.same_product(&b));
+        b.metadata.company = "Other".into();
+        assert!(!a.same_product(&b));
+        let mut prefs = Preferences::default();
+        let key = &a.target.id;
+        let members = std::collections::BTreeSet::from([key.clone(), b.target.id.clone()]);
+        prefs.app_names.insert(key.clone(), "自定义".into());
+        prefs.version_groups.insert(key.clone(), members.clone());
+        assert!(prefs.valid_app_display());
+        let item = a.launch_target(&prefs);
+        assert_eq!(item.title, "自定义");
+        assert!(item.keywords.contains("1.2"));
+        assert_eq!(item.id, a.target.id);
+        assert_eq!(item.destination, a.target.destination);
+        prefs.version_groups.insert(b.target.id.clone(), members);
+        assert!(!prefs.valid_app_display());
     }
 
     #[test]

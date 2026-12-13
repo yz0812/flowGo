@@ -286,7 +286,7 @@ impl Desktop {
             .applications
             .iter()
             .filter(|a| a.state(&self.prefs) == AppState::Included)
-            .map(|a| a.target.clone());
+            .map(|a| a.launch_target(&self.prefs));
         let all: Vec<_> = builtin()
             .into_iter()
             .filter(|t| {
@@ -609,6 +609,8 @@ impl Desktop {
             || self.prefs.shortcuts != next.shortcuts
             || self.prefs.manual_apps != next.manual_apps;
         let rules = self.prefs.discovery != next.discovery
+            || self.prefs.app_names != next.app_names
+            || self.prefs.version_groups != next.version_groups
             || self.prefs.hidden_apps != next.hidden_apps
             || self.prefs.approved_apps != next.approved_apps;
         let index_changed = self.prefs.files != next.files

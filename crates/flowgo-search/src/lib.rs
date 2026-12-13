@@ -242,6 +242,9 @@ impl Catalog {
             .filter(distinct(p))
             .cloned()
             .collect();
+        if kind != ">" && aliases.is_none() && !p.version_groups.is_empty() {
+            fold_groups(&mut items, p, 0, term);
+        }
         if items.is_empty() && kind.is_empty() {
             if term == "gh" {
                 items.push(Target::new(
@@ -294,7 +297,9 @@ impl Catalog {
             );
         }
         if p.home == Home::List {
+            let fixed = items.len();
             items.extend(self.entries.iter().map(|r| &r.target).filter(keep).cloned());
+            fold_groups(&mut items, p, fixed, "");
         }
         Matches {
             items,
@@ -303,6 +308,39 @@ impl Catalog {
         }
     }
 }
+// Folding only removes redundant rows. Never redirect a binding or choose a
+// fallback when a preferred version is missing, hidden or outside the query.
+fn fold_groups(items: &mut Vec<Target>, p: &Preferences, fixed: usize, term: &str) {
+    if p.version_groups.is_empty() {
+        return;
+    }
+    let exact: HashMap<_, _> = items
+        .iter()
+        .map(|t| {
+            let specific = !term.is_empty()
+                && (t.title.to_lowercase() == term
+                    || t.keywords
+                        .split_whitespace()
+                        .any(|s| s == term && s.chars().any(|c| c.is_ascii_digit())));
+            (t.id.as_str(), specific)
+        })
+        .collect();
+    let mut collapsed = HashSet::new();
+    for (preferred, members) in &p.version_groups {
+        if let Some(preferred_exact) = exact.get(preferred.as_str()) {
+            collapsed.extend(members.iter().filter(|id| {
+                *id != preferred
+                    && (*preferred_exact || !exact.get(id.as_str()).copied().unwrap_or(false))
+            }));
+        }
+    }
+    let mut index = 0;
+    items.retain(|item| {
+        index += 1;
+        index <= fixed || !collapsed.contains(&item.id)
+    });
+}
+
 fn warning(s: &str) -> Matches {
     Matches {
         warning: Some(s.into()),
@@ -402,6 +440,38 @@ mod tests {
         assert_eq!(catalog.query("", &p, 0).items.len(), 4);
         p.source_options.path = false;
         assert!(catalog.query(">demo", &p, 0).items.is_empty());
+    }
+
+    #[test]
+    fn groups_do_not_replace_aliases_versions_or_fixed_tiles() {
+        let a = Target::new(
+            "one",
+            "Demo Stable",
+            Glyph::Application,
+            D::Program(r"C:\A.exe".into()),
+            "1.2",
+        );
+        let b = Target::new(
+            "two",
+            "Demo Preview",
+            Glyph::Application,
+            D::Program(r"D:\A.exe".into()),
+            "2.0",
+        );
+        let cat = Catalog::new([a.clone(), b.clone()]);
+        let mut p = Preferences::default();
+        p.version_groups
+            .insert("one".into(), ["one".to_owned(), "two".to_owned()].into());
+        p.aliases.insert("prev".into(), vec!["two".into()]);
+        p.favorites = vec!["two".into()];
+        assert_eq!(cat.query("demo", &p, 0).items, [a]);
+        for query in ["", "prev", "2.0", "demo preview"] {
+            assert_eq!(cat.query(query, &p, 0).items, std::slice::from_ref(&b));
+        }
+        let partial = Catalog::new([b.clone()]);
+        assert_eq!(partial.query("demo", &p, 0).items, [b]);
+        p.version_groups.clear();
+        assert_eq!(cat.query("demo", &p, 0).items.len(), 2);
     }
 
     #[test]

@@ -56,6 +56,7 @@ fn parse(bytes: &[u8]) -> io::Result<Document> {
     }
     let p = &doc.preferences;
     if !p.files.valid()
+        || !p.valid_app_display()
         || p.saved_searches
             .iter()
             .any(|r| r.limit != 250 || r.offset != 0 || r.input.len() > 4096)
@@ -224,6 +225,8 @@ impl Store {
                     prior.preferences.folder_rules.clear();
                     prior.preferences.arguments.clear();
                     prior.preferences.approved_apps.clear();
+                    prior.preferences.app_names.clear();
+                    prior.preferences.version_groups.clear();
                     prior.preferences.hidden_apps.clear();
                     prior.preferences.manual_apps.clear();
                     prior.preferences.files = Default::default();
@@ -300,6 +303,11 @@ mod tests {
                 ..Default::default()
             },
         );
+        p.app_names.insert("app:1".into(), "private-name".into());
+        p.version_groups.insert(
+            "app:1".into(),
+            ["app:1".to_owned(), "app:2".to_owned()].into(),
+        );
         p.record_success("private-history", 1);
         p.aliases.insert("np".into(), vec!["notepad".into()]);
         p.arguments
@@ -316,6 +324,7 @@ mod tests {
         for value in [
             "private-dir",
             "private-rule",
+            "private-name",
             "private-history",
             "private-arg",
             "folders",
@@ -337,6 +346,11 @@ mod tests {
         assert_eq!(restored.home, flowgo_core::Home::Grid);
         assert!(store.previous()?.history.is_empty());
         assert!(store.previous()?.folder_rules.is_empty());
+        assert!(
+            store.previous()?.app_names.is_empty() && store.previous()?.version_groups.is_empty()
+        );
+        assert_eq!(restored.version_groups, p.version_groups);
+        assert_eq!(restored.app_names, p.app_names);
         store.save(&restored)?;
         assert_eq!(store.restore_candidate(&restored)?.home, p.home);
         fs::remove_file(dest)?;
