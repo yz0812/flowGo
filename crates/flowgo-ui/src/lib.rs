@@ -6,6 +6,31 @@ pub mod settings;
 
 use cpui::{Color, Theme};
 
+fn app_initials(ui: &mut cpui::Ui<'_>, name: &str, size: i32) {
+    let t = ui.theme();
+    let initials = name
+        .chars()
+        .filter(char::is_ascii_uppercase)
+        .take(2)
+        .collect::<String>();
+    let text = if initials.is_empty() {
+        name.chars().take(1).collect()
+    } else {
+        initials
+    };
+    ui.column()
+        .size(size, size)
+        .rounded(9)
+        .bg(t.accent)
+        .center()
+        .children(|ui| {
+            ui.text(text)
+                .text_size(14)
+                .font_bold()
+                .text_color(t.accent_foreground);
+        });
+}
+
 pub const WIDTH: i32 = 720;
 pub const HEADER: i32 = 64;
 pub const FOOTER: i32 = 40;

@@ -61,6 +61,8 @@ unsafe extern "system" fn observe(
                 );
             }
             WM_KILLFOCUS
+            | WM_POWERBROADCAST
+            | WM_CANCELMODE
             | WM_SHOWWINDOW
             | WM_SYSKEYDOWN
             | WM_DEADCHAR

@@ -40,6 +40,28 @@ fn source_allowed(app: &Application, p: &Preferences) -> bool {
 }
 
 impl Desktop {
+    pub(super) fn quick_launch(
+        &mut self,
+        ui: &mut super::Ui<'_>,
+        request: &flowgo_ui::launcher::QuickRequest,
+    ) -> Result<(), String> {
+        let Some(window) = super::handle(ui) else {
+            return Ok(());
+        };
+        if !self.active
+            || !ui.window_focused()
+            || !self.launcher.quick_current(&self.prefs, request)
+        {
+            return Ok(());
+        }
+        let item = self.verify_grant(&self.prefs, &request.name, &request.grant)?;
+        super::windows::require_unelevated().map_err(|_| "请在普通权限下使用极速执行。")?;
+        if self.dispatch_program(&item, super::Action::Open, vec![], false, Some(window))? {
+            self.finish_open(ui, &item, true);
+        }
+        Ok(())
+    }
+
     fn current_grant(&self, p: &Preferences, name: &str, grant: &Grant) -> bool {
         p.grant_valid(name, grant)
             && p.quick_target(name, &self.applications).as_ref() == Ok(&grant.target)

@@ -438,10 +438,14 @@ fn enter_action(ctx: &mut Context, surface: &mut Offscreen, view: &mut Screens, 
     assert_eq!(view.intent, None);
 }
 
+#[path = "screens/quick.rs"]
+mod quick;
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all("target/screens")?;
     directory_screens()?;
     for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
+        quick::render(dark, scale)?;
         let mut menu = choice_fixture();
         let mut context = Context::new(palette(dark));
         let mut canvas = Offscreen::new(720., 460., scale)?;

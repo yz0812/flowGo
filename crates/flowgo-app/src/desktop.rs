@@ -558,6 +558,7 @@ impl Desktop {
             .suspend(Instant::now(), restore && !self.prefs.private);
     }
     fn event(&mut self, app: &mut AppControl<'_>, event: DesktopEvent) {
+        self.launcher.interrupt_quick();
         match event {
             DesktopEvent::Quit => app.quit(),
             DesktopEvent::Pause => self.paused = !self.paused,
@@ -937,10 +938,18 @@ impl Desktop {
             return;
         }
         let mut changed = false;
-        let event = self.launcher.show(ui, &self.prefs, |q| {
-            changed = true;
-            view(&self.catalog, q, &self.prefs, &self.source_warning)
-        });
+        let keyboard = handle(ui)
+            .filter(|_| {
+                ui.window_focused() && !self.read_only && !self.prefs.quick_aliases.is_empty()
+            })
+            .map(windows::keyboard_frame)
+            .unwrap_or_default();
+        let event = self
+            .launcher
+            .show_with_keyboard(ui, &self.prefs, keyboard, |q| {
+                changed = true;
+                view(&self.catalog, q, &self.prefs, &self.source_warning)
+            });
         if changed {
             self.file_ops.previous = None;
             self.query_files(true);
@@ -962,6 +971,11 @@ impl Desktop {
                 .unwrap()
                 .send(Message::Event(DesktopEvent::Settings)),
             Some(Intent::Pin) => self.launcher.pinned = !self.launcher.pinned,
+            Some(Intent::Quick(request)) => {
+                if let Err(error) = self.quick_launch(ui, &request) {
+                    self.launcher.notice = Some(error);
+                }
+            }
             Some(Intent::Window(action)) => {
                 if let Err(e) = self.window_action(ui, action) {
                     self.was_focused = false;

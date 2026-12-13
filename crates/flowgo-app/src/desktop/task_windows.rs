@@ -225,7 +225,30 @@ impl Desktop {
         args: Vec<String>,
         temporary: bool,
     ) -> Result<bool, String> {
+        self.dispatch_program(item, action, args, temporary, None)
+    }
+
+    pub(super) fn dispatch_program(
+        &mut self,
+        item: &Target,
+        action: Action,
+        args: Vec<String>,
+        temporary: bool,
+        quick: Option<std::num::NonZeroIsize>,
+    ) -> Result<bool, String> {
+        let interrupted =
+            || quick.is_some_and(|hwnd| !flowgo_platform::windows::keyboard_current(hwnd));
         let mut request = self.resolve_window_request(item)?;
+        if quick.is_some()
+            && (action != Action::Open
+                || temporary
+                || !args.is_empty()
+                || request.profile.policy.administrator
+                || request.profile.has_process_settings()
+                || !matches!(item.destination, Destination::Program(_)))
+        {
+            return Err(CHANGED.into());
+        }
         let profile = &mut request.profile;
         profile.arguments = args;
         if action == Action::Administrator {
@@ -247,6 +270,9 @@ impl Desktop {
         }
         let skip = policy.needs_process(temporary, configured)?;
         if action != Action::Windows && (action == Action::NewWindow || skip) {
+            if interrupted() {
+                return Ok(false);
+            }
             self.start_program(&request, temporary)?;
             return Ok(true);
         }
@@ -273,6 +299,9 @@ impl Desktop {
         } else {
             policy.decide(&matches, configured)
         };
+        if interrupted() {
+            return Ok(false);
+        }
         match decision {
             WindowDecision::Start => self.start_program(&snapshot.request, temporary)?,
             WindowDecision::Activate(i) => {

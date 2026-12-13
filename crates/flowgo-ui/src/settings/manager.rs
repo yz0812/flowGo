@@ -78,30 +78,7 @@ fn conflict(p: &Preferences, id: &str) -> Option<(String, String)> {
         .find(|a| !p.aliases.contains_key(a))?;
     Some((name.to_owned(), alternate))
 }
-pub(super) fn badge(ui: &mut Ui<'_>, name: &str, size: i32) {
-    let t = ui.theme();
-    let initials = name
-        .chars()
-        .filter(char::is_ascii_uppercase)
-        .take(2)
-        .collect::<String>();
-    let text = if initials.is_empty() {
-        name.chars().take(1).collect()
-    } else {
-        initials
-    };
-    ui.column()
-        .size(size, size)
-        .rounded(9)
-        .bg(t.accent)
-        .center()
-        .children(|ui| {
-            ui.text(text)
-                .text_size(14)
-                .font_bold()
-                .text_color(t.accent_foreground);
-        });
-}
+pub(super) use crate::app_initials as badge;
 pub(super) fn card(ui: &mut Ui<'_>, name: &str, body: impl FnOnce(&mut Ui<'_>)) {
     let t = ui.theme();
     ui.column()

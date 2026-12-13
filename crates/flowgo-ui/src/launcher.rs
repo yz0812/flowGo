@@ -14,6 +14,10 @@ const FILTERS: [(&str, &str); 5] = [
 
 pub use flowgo_actions::Action;
 mod directory;
+mod quick;
+use flowgo_platform::windows::KeyboardFrame;
+pub use quick::QuickRequest;
+use quick::{Edit, Quick};
 mod windows;
 pub use directory::Directory;
 pub use windows::{WindowAction, WindowRow};
@@ -26,6 +30,7 @@ pub enum Intent {
     Pin,
     Settings,
     Act(Action, usize),
+    Quick(Box<QuickRequest>),
     Window(WindowAction),
     Run(usize, String, bool),
     LaunchProfile(String),
@@ -58,6 +63,7 @@ pub struct Launcher {
     pub pinned: bool,
     pub results: Results,
     pub notice: Option<String>,
+    quick: Quick,
     menu: Option<Menu>,
     picker: Option<windows::Picker>,
     user_selected: bool,
@@ -91,6 +97,7 @@ impl Launcher {
         }
     }
     pub fn prefill(&mut self, q: String) {
+        self.interrupt_quick();
         self.filter = 0;
         self.query = q;
         self.focus = true;
@@ -112,6 +119,10 @@ impl Launcher {
         (i < self.results.items.len() && slot < shown + 8).then_some(i)
     }
     pub fn replace(&mut self, results: Results, preserve: bool) {
+        self.interrupt_quick();
+        self.set_results(results, preserve);
+    }
+    fn set_results(&mut self, results: Results, preserve: bool) {
         let selected = self.results.items.get(self.selected);
         let stable = selected
             .filter(|_| {
@@ -161,6 +172,7 @@ impl Launcher {
         }
     }
     pub fn suspend(&mut self, at: Instant, restore: bool) {
+        self.interrupt_quick();
         self.picker = None;
         self.close_menu();
         self.pinned = false;
@@ -181,6 +193,7 @@ impl Launcher {
         }
     }
     pub fn resume(&mut self, at: Instant) {
+        self.interrupt_quick();
         if self
             .hidden
             .take()
@@ -203,6 +216,9 @@ impl Launcher {
             return 66;
         }
         let mut h = 106 + 32;
+        if self.quick.waiting() {
+            h += 66;
+        }
         if tiles > 0 {
             h += if tiles > 6 { 124 } else { 112 };
         }
@@ -272,12 +288,36 @@ impl Launcher {
         p: &Preferences,
         refresh: impl FnOnce(&str) -> Results,
     ) -> Option<Intent> {
+        self.show_with_keyboard(ui, p, KeyboardFrame::Interrupted, refresh)
+    }
+
+    pub fn show_with_keyboard(
+        &mut self,
+        ui: &mut Ui<'_>,
+        p: &Preferences,
+        keyboard: KeyboardFrame,
+        refresh: impl FnOnce(&str) -> Results,
+    ) -> Option<Intent> {
         let theme = ui.theme();
+        let now = ui.input().time.unwrap_or_else(Instant::now);
+        let edit = if p.quick_aliases.is_empty() || !self.quick.has_prefix(&self.query) {
+            Edit::Interrupt
+        } else {
+            Edit::read(ui.input(), keyboard, self.composing)
+        };
+        let mut search_focused = false;
         let mut intent = None;
         let preedit = !ui.input().preedit.is_empty();
         let gated = self.composing || preedit || !ui.input().text.is_empty();
         self.composing = preedit;
         let mut keys = Keys::read(ui, gated);
+        if keys.escape && !ui.input().shift && self.quick.waiting() {
+            self.interrupt_quick();
+            keys.escape = false;
+        }
+        if matches!(edit, Edit::Interrupt) || self.menu.is_some() || self.picker.is_some() {
+            self.interrupt_quick();
+        }
         if let Some(picker) = &mut self.picker {
             return picker.show(ui, keys, gated, p.private, self.notice.as_deref());
         }
@@ -357,7 +397,9 @@ impl Launcher {
                 return Some(Intent::Pin);
             }
         }
-        let compact_header = self.results.require_choice && self.menu.is_none()
+        let split_header =
+            (self.results.require_choice || self.quick.waiting()) && self.menu.is_none();
+        let compact_header = split_header
             || (self.menu.is_some()
                 && self
                     .results
@@ -395,6 +437,7 @@ impl Launcher {
                         let input = ui.with_theme(search_theme, |ui| {
                             ui.text_input(&mut self.query)
                                 .placeholder("搜索应用、文件或命令")
+                                .aria_label("搜索应用、文件或命令")
                                 .w_fill()
                                 .large()
                                 .unframed()
@@ -411,6 +454,7 @@ impl Launcher {
                             self.select_all = false;
                             self.focus = false;
                         }
+                        search_focused = input.focused();
                         selected_text = ui
                             .text_selection(&input)
                             .is_some_and(|s| !s.range().is_empty());
@@ -445,7 +489,7 @@ impl Launcher {
                             }
                         });
                     });
-                if self.results.require_choice && self.menu.is_none() {
+                if split_header {
                     ui.row()
                         .w_fill()
                         .h(32)
@@ -460,7 +504,20 @@ impl Launcher {
                 }
                 if changed {
                     self.notice = None;
-                    self.replace(refresh(&self.effective_query()), false);
+                    self.quick.changed();
+                    self.set_results(refresh(&self.effective_query()), false);
+                }
+                if menu_at_start
+                    || self.menu.is_some()
+                    || !search_focused
+                    || selected_text
+                    || intent.is_some()
+                    || self.filter != 0
+                    || (changed != matches!(edit, Edit::Typed(_)))
+                {
+                    self.interrupt_quick();
+                } else if let Some(request) = self.advance_quick(p, edit, now) {
+                    intent = Some(Intent::Quick(request));
                 }
                 if self.home() && p.home == Home::Minimal && self.notice.is_none() {
                     return;
@@ -721,6 +778,7 @@ impl Launcher {
                                             !home,
                                             i == 0 && !self.results.require_choice,
                                             choosing,
+                                            self.quick.name(),
                                         );
                                         respond(index, r);
                                     });
@@ -766,6 +824,7 @@ impl Launcher {
                 } else {
                     "打开"
                 };
+                self.quick.render(ui, now);
                 let (open, menu, more) = footer(
                     ui,
                     p.private,
@@ -776,8 +835,15 @@ impl Launcher {
                     } else {
                         (!self.waiting_for_choice()).then_some(action)
                     },
-                    files,
-                    choosing,
+                    if choosing {
+                        FooterMode::Choose
+                    } else if self.quick.waiting() {
+                        FooterMode::Countdown
+                    } else if files {
+                        FooterMode::Files
+                    } else {
+                        FooterMode::Standard
+                    },
                 );
                 if !gated && more {
                     if let Some(m) = &mut self.menu
@@ -809,6 +875,12 @@ impl Launcher {
             && let Some(output) = action_menu(ui, m, item, self.selected, p, &keys)
         {
             intent = Some(output);
+        }
+        if self.menu.is_some()
+            || self.user_selected
+            || (intent.is_some() && !matches!(intent, Some(Intent::Quick(_))))
+        {
+            self.interrupt_quick();
         }
         if matches!(intent, Some(Intent::Act(..))) && self.results.items.is_empty() {
             intent = None;

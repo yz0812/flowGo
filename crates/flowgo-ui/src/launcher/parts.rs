@@ -147,6 +147,7 @@ pub(super) fn result_row(
     search: bool,
     best: bool,
     choosing: bool,
+    quick: Option<&str>,
 ) -> Response {
     let t = ui.theme();
     ui.row()
@@ -159,7 +160,11 @@ pub(super) fn result_row(
         .when(active, |c| c.bg(t.secondary).border(1, t.accent))
         .when(!active, |c| c.hover(|s| s.bg(t.muted)))
         .children_with_response(|ui| {
-            badge(ui, item, true);
+            if best && quick.is_some() {
+                crate::app_initials(ui, &item.title, 32);
+            } else {
+                badge(ui, item, true);
+            }
             if item.id.starts_with("temporary:file:") {
                 ui.column().w_fill().gap(2).children(|ui| {
                     ui.text(&item.title)
@@ -224,6 +229,21 @@ pub(super) fn result_row(
             if choosing {
                 return;
             }
+            if best && let Some(name) = quick {
+                ui.row()
+                    .rounded(6)
+                    .bg(t.surface)
+                    .px(8)
+                    .py(4)
+                    .children(|ui| {
+                        ui.text(format!("别名  {name}"))
+                            .text_size(12)
+                            .font_semibold()
+                            .text_color(t.accent)
+                            .truncate();
+                    });
+                return;
+            }
             if search && best {
                 ui.text("最佳匹配")
                     .text_size(12)
@@ -265,14 +285,21 @@ pub(super) fn keycap(ui: &mut Ui<'_>, key: &str) {
         });
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FooterMode {
+    Standard,
+    Files,
+    Choose,
+    Countdown,
+}
+
 pub(super) fn footer(
     ui: &mut Ui<'_>,
     private: bool,
     notice: Option<&str>,
     enabled: bool,
     action: Option<&str>,
-    files: bool,
-    choosing: bool,
+    mode: FooterMode,
 ) -> (bool, bool, bool) {
     let t = ui.theme();
     ui.column()
@@ -306,7 +333,7 @@ pub(super) fn footer(
                         }
                     });
                     if !enabled {
-                        if files && action.is_none() {
+                        if mode == FooterMode::Files && action.is_none() {
                             ui.row().items_center().gap(4).children(|ui| {
                                 ui.text("清除输入").text_size(12).muted();
                                 keycap(ui, "Esc");
@@ -332,12 +359,19 @@ pub(super) fn footer(
                         clicked || area.clicked()
                     };
                     let open = hint(action, "Enter");
-                    let more = if choosing {
+                    let more = if mode == FooterMode::Choose {
                         hint("返回操作", "Esc")
                     } else {
-                        files && hint("查看全部", "Ctrl F")
+                        mode == FooterMode::Files && hint("查看全部", "Ctrl F")
                     };
-                    (open, hint("操作", "Ctrl K"), more)
+                    let menu = hint("操作", "Ctrl K");
+                    if mode == FooterMode::Countdown {
+                        ui.row().items_center().gap(4).children(|ui| {
+                            ui.text("返回").text_size(12).muted();
+                            keycap(ui, "Esc");
+                        });
+                    }
+                    (open, menu, more)
                 })
         })
 }
