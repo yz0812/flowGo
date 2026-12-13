@@ -120,6 +120,22 @@ impl Preferences {
             _ => return None,
         })
     }
+    pub fn same_folder_scan(&self, next: &Self) -> bool {
+        self.folders == next.folders
+            && (self.folder_rules == next.folder_rules
+                || self.folders.iter().all(|root| {
+                    let old = self.folder_rule(root);
+                    let new = next.folder_rule(root);
+                    old == FolderRule {
+                        name: old.name.clone(),
+                        category: old.category.clone(),
+                        template: old.template.clone(),
+                        weight: old.weight,
+                        ..new
+                    }
+                }))
+    }
+
     pub fn folder_rule(&self, root: &Path) -> FolderRule {
         self.folder_rules.get(root).cloned().unwrap_or(FolderRule {
             depth: 4,

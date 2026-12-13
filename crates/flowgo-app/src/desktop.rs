@@ -654,14 +654,14 @@ impl Desktop {
         if let Some(h) = new_key {
             self.key = Some(h);
         }
-        let sources = self.prefs.folders != next.folders
-            || self.prefs.folder_rules != next.folder_rules
+        let sources = !self.prefs.same_folder_scan(&next)
             || self.prefs.source_options != next.source_options
             || self.prefs.onboarded != next.onboarded
             || self.prefs.shortcuts != next.shortcuts
             || self.prefs.manual_apps != next.manual_apps
             || self.prefs.primary_sources != next.primary_sources;
         let rules = self.prefs.discovery != next.discovery
+            || self.prefs.folder_rules != next.folder_rules
             || self.prefs.app_names != next.app_names
             || self.prefs.version_groups != next.version_groups
             || self.prefs.auto_versions != next.auto_versions

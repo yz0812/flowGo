@@ -245,7 +245,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for wizard in [true, false] {
-        for i in 0..if wizard { 5 } else { 26 } {
+        for i in 0..if wizard { 5 } else { 28 } {
             for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
                 let mut app = PreferencesScreen {
                     guide: Guide::new(&Preferences::default()),
@@ -509,7 +509,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         path: app0.program.clone(),
                     });
                     app.settings.open_app_evidence(&app0.target.id);
-                } else if i == 3 || i == 12 {
+                } else if matches!(i, 3 | 12 | 26 | 27) {
                     let root = PathBuf::from(r"D:\Tools\项目甲");
                     app.settings.draft.discovery = flowgo_core::Discovery::Smart;
                     app.settings.draft.folders =
@@ -524,7 +524,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             ..Default::default()
                         },
                     );
-                    if i == 12 {
+                    if i == 26 || i == 27 {
+                        let rule = app.settings.draft.folder_rules.get_mut(&root).unwrap();
+                        rule.category = "开发工具".into();
+                        rule.template = "{name} · {folder}".into();
+                    }
+                    if i != 3 {
                         app.settings.edit_folder(Some(&root));
                     }
                 } else if i >= 9 {
@@ -591,6 +596,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut ctx = Context::new(palette(dark));
                 let (name, w, h) = if wizard {
                     ("guide", 720., 494.)
+                } else if i == 26 {
+                    ("folder-display", 1000., 720.)
+                } else if i == 27 {
+                    ("folder-display", 780., 500.)
                 } else if i == 25 {
                     ("settings", 780., 500.)
                 } else if i == 24 {
@@ -629,6 +638,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut surface = Offscreen::new(w, h, scale)?;
                 for _ in 0..4 {
                     ctx.frame(&mut surface, &mut app);
+                }
+                if i == 26 || i == 27 {
+                    ctx.input.pointer = Some((340., 300.));
+                    ctx.input.scroll = 2400.;
+                    for _ in 0..4 {
+                        ctx.frame(&mut surface, &mut app);
+                    }
                 }
                 save(&surface, &format!("{name}-{i}-{}", scale * 100.))?;
             }

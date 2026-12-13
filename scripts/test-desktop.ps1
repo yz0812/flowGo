@@ -503,8 +503,11 @@ try{
         Invoke-FlowButton $settings '取消'
         Invoke-FlowButton $settings '编辑规则'
         Save-FlowWindow $settings 'rule'
+        Set-FlowValue $settings '应用分类' '样本工具'
+        Set-FlowValue $settings '显示名模板' '{name} · {folder}'
         Invoke-FlowButton $settings '保存'
         $state=(Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json -AsHashtable).preferences
+        if($state.folder_rules[$custom].category -ne '样本工具' -or $state.folder_rules[$custom].template -ne '{name} · {folder}'){throw 'folder presentation was not committed'}
         if($state.folder_rules[$custom].depth -ne 4 -or $state.files.enabled){throw 'legacy depth changed or index enabled'}
         Invoke-FlowButton $settings '移除'
         for($i=0;$i -lt 40;$i++){

@@ -64,6 +64,7 @@ impl FolderEdit {
         {
             return Err("请选择本机磁盘上的具体目录。".into());
         }
+        self.rule.validate_display()?;
         if !self.rule.valid() {
             return Err("请选择文件类型，每项过滤规则最多 32 个模式、512 个字符。".into());
         }
@@ -187,6 +188,138 @@ fn report<'a>(
         "已就绪"
     };
     (label, info)
+}
+
+fn folder_display(
+    ui: &mut Ui<'_>,
+    path: &str,
+    draft: &mut FolderRule,
+    p: &Preferences,
+    status: &Status<'_>,
+    width: i32,
+) {
+    use flowgo_core::applications::FolderWeight;
+    let t = ui.theme();
+    section(
+        ui,
+        "排序与展示",
+        "仅影响本目录发现的应用",
+        |ui| {
+            row(
+                ui,
+                "搜索权重",
+                "只调整同等匹配的结果顺序",
+                |ui| {
+                    ui.select(
+                        &mut draft.weight,
+                        &[
+                            (FolderWeight::Lower, "降低"),
+                            (FolderWeight::Normal, "默认"),
+                            (FolderWeight::Higher, "提高"),
+                        ],
+                    )
+                    .aria_label("搜索权重")
+                    .w(width);
+                },
+            );
+            divider(ui);
+            row(
+                ui,
+                "应用分类",
+                "可以在启动器中搜索分类词",
+                |ui| {
+                    ui.text_input(&mut draft.category)
+                        .w(width)
+                        .aria_label("应用分类")
+                        .placeholder("例如 开发工具")
+                        .max_length(32);
+                },
+            );
+            divider(ui);
+            row(
+                ui,
+                "显示名模板",
+                "支持 {name}、{folder}、{category}，留空沿用原名",
+                |ui| {
+                    ui.text_input(&mut draft.template)
+                        .w(width)
+                        .aria_label("显示名模板")
+                        .placeholder("{name} · {folder}")
+                        .max_length(96);
+                },
+            );
+            divider(ui);
+            let root = Path::new(path.trim());
+            let sample = status.applications.iter().find(|a| {
+                a.sources.iter().any(|s| {
+                    s.kind == SourceKind::Folder
+                        && s.root == root
+                        && s.path
+                            .strip_prefix(root)
+                            .is_ok_and(|rel| draft.allows_file(rel))
+                })
+            });
+            let example = if root.as_os_str().is_empty() {
+                Path::new(r"D:\Tools\项目甲")
+            } else {
+                root
+            };
+            let (name, path) = sample.map_or_else(
+                || ("SynthTerm", example.join(r"SynthTerm\sterm.exe")),
+                |app| (app.target.title.as_str(), app.program.clone()),
+            );
+            let manual = sample.and_then(|a| p.app_names.get(&a.target.id));
+            let display =
+                manual.map_or_else(|| draft.title(name, example), |name| name.as_str().into());
+            let label = if manual.is_some() {
+                "手动显示名"
+            } else if sample.is_some() {
+                "预览显示名"
+            } else {
+                "示例显示名"
+            };
+            ui.column().w_fill().p(12).children(|ui| {
+                ui.column()
+                    .w_fill()
+                    .p(10)
+                    .gap(5)
+                    .bg(t.muted)
+                    .rounded(8)
+                    .children(|ui| {
+                        for (title, text) in [
+                            (
+                                if sample.is_some() {
+                                    "原始名称"
+                                } else {
+                                    "示例名称"
+                                },
+                                name,
+                            ),
+                            ("文件路径", path.to_string_lossy().as_ref()),
+                            (label, display.as_ref()),
+                        ] {
+                            ui.row().w_fill().gap(8).children(|ui| {
+                                ui.text(title).w(100).text_size(12).muted();
+                                ui.text(text)
+                                    .w_fill()
+                                    .text_size(12)
+                                    .truncate()
+                                    .tooltip(text)
+                                    .text_color(if title == label {
+                                        t.accent
+                                    } else {
+                                        t.foreground
+                                    });
+                            });
+                        }
+                    });
+            });
+        },
+    );
+    notice(
+        ui,
+        "手动显示名优先于模板。排序与展示设置不会改变启动参数、程序或文件权限。",
+    );
 }
 
 impl Settings {
@@ -523,7 +656,9 @@ impl Settings {
             ui.row().w_fill().h(70).px(22).items_center().gap(8).children(|ui| {
                 ui.column().w_fill().gap(3).children(|ui| {
                     ui.text("自定义目录规则").font_bold().text_size(19);
-                    ui.text("配置单个目录的扫描深度、文件类型与变化监听").text_size(12).muted();
+                    let info = if draft.name.trim().is_empty() { "设置扫描范围、识别、排序与展示".to_owned() }
+                        else { format!("{} · {}", draft.name, edit.path) };
+                    ui.text(&info).text_size(12).muted().w_fill().truncate().tooltip(&info);
                 });
                 if ui.button("返回应用来源").outline().clicked() {
                     self.sources.tab = 0;
@@ -574,7 +709,7 @@ impl Settings {
                             }
                         });
                         section(ui, "识别与监听选项", "仅在本机执行", |ui| {
-                            row(ui, "智能识别", "参考产品名、目录名和辅助程序特征", |ui| {
+                            row(ui, "智能识别", "高分收录，中分待审，低分仅作为文件", |ui| {
                                 ui.switch(&mut draft.smart, "").aria_label("智能识别");
                             });
                             divider(ui);
@@ -582,17 +717,18 @@ impl Settings {
                                 ui.switch(&mut draft.track, "").aria_label("跟踪目录变化");
                             });
                         });
+                        folder_display(ui, &edit.path, draft, &self.draft, status, width);
                     });
                 });
             });
             divider(ui);
             ui.row().w_fill().min_h(55).px(22).gap(8).items_center().children(|ui| {
                 let issue = if !draft.exe && !draft.lnk { Some("请至少选择一种文件类型。") }
-                    else if status.read_only { Some("只读模式，无法保存。") } else { self.error.as_deref() };
+                    else if status.read_only { Some("只读模式，无法保存。") } else { draft.validate_display().err().or(self.error.as_deref()) };
                 ui.text(issue.unwrap_or("点击保存后写入本机配置")).text_size(12)
                     .text_color(if issue.is_some() { t.danger } else { t.muted_foreground }).w_fill().line_clamp(2);
                 if ui.button("取消").outline().clicked() { cancel = true; }
-                if ui.button("保存").primary().disabled(status.read_only || edit.path.trim().is_empty() || !(draft.exe || draft.lnk)).clicked() {
+                if ui.button("保存").primary().disabled(status.read_only || edit.path.trim().is_empty() || !draft.valid()).clicked() {
                     event = Some(SettingEvent::SaveFolder);
                 }
             });
@@ -608,6 +744,30 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn presentation_only_edits_keep_legacy_scan_and_validate_before_commit() {
+        let mut ui = Settings::default();
+        let root = Path::new(r"D:\Tools");
+        ui.draft.folders.push(root.into());
+        ui.edit_folder(Some(root));
+        let draft = &mut ui.sources.edit.as_mut().unwrap().rule;
+        draft.template = "{unknown}".into();
+        assert!(ui.folder_candidate().is_err());
+        let draft = &mut ui.sources.edit.as_mut().unwrap().rule;
+        draft.category = "开发工具".into();
+        draft.weight = flowgo_core::applications::FolderWeight::Higher;
+        draft.template = "{name} · {category}".into();
+        let next = ui.folder_candidate().unwrap();
+        assert!(next.same_folder_scan(&ui.draft));
+        assert!(ui.draft.folder_rules.is_empty());
+        assert_eq!(
+            next.folder_rule(root).title("终端", root),
+            "终端 · 开发工具"
+        );
+        ui.sources.edit.as_mut().unwrap().rule.track = false;
+        assert!(!ui.folder_candidate().unwrap().same_folder_scan(&ui.draft));
+    }
+
     #[test]
     fn folder_changes_are_staged_and_never_add_index_roots() {
         let mut ui = Settings::default();
