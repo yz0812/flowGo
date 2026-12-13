@@ -4,6 +4,7 @@ pub mod applications;
 pub mod diagnostics;
 pub mod index;
 pub mod launch;
+pub mod quick;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -95,6 +96,8 @@ pub struct Preferences {
     /// Ordered targets. Multiple bindings require a choice unless a default was confirmed.
     pub alias_defaults: BTreeMap<String, String>,
     pub aliases: BTreeMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub quick_aliases: BTreeMap<String, quick::Grant>,
     pub launch_profiles: BTreeMap<String, launch::LaunchProfile>,
     pub arguments: BTreeMap<String, Vec<String>>,
     pub hidden_apps: BTreeSet<String>,
@@ -145,6 +148,7 @@ impl Default for Preferences {
             .to_vec(),
             history: vec![],
             aliases: BTreeMap::new(),
+            quick_aliases: BTreeMap::new(),
             alias_defaults: BTreeMap::new(),
             launch_profiles: BTreeMap::new(),
             arguments: BTreeMap::new(),
@@ -169,6 +173,7 @@ impl Preferences {
         (ids.len() == 1 || self.alias_defaults.get(name) == Some(first)).then_some(first.as_str())
     }
     pub fn prune_alias_defaults(&mut self) {
+        self.prune_quick();
         self.alias_defaults.retain(|name, id| {
             self.aliases
                 .get(name)

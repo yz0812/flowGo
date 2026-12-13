@@ -54,6 +54,8 @@ fn parse(bytes: &[u8]) -> io::Result<Document> {
         1 => (),
         _ => return Err(io::ErrorKind::Unsupported.into()),
     }
+    // A stale or conflicting grant never invalidates otherwise readable settings.
+    doc.preferences.prune_quick();
     let p = &doc.preferences;
     if !p.files.valid()
         || !p.valid_app_display()
@@ -231,6 +233,7 @@ impl Store {
             favorites: old.favorites,
             aliases: old.aliases,
             alias_defaults: old.alias_defaults,
+            quick_aliases: Default::default(),
             ..p.clone()
         })
     }
@@ -239,7 +242,9 @@ impl Store {
             version: 1,
             preferences: p.clone(),
         })?;
-        parse(&bytes)?;
+        if parse(&bytes)?.preferences.quick_aliases != p.quick_aliases {
+            return Err(invalid());
+        }
         fs::create_dir_all(self.path.parent().unwrap())?;
         match read(&self.path) {
             Ok(old) => {
@@ -256,6 +261,7 @@ impl Store {
                     prior.preferences.folders.clear();
                     prior.preferences.folder_rules.clear();
                     prior.preferences.arguments.clear();
+                    prior.preferences.quick_aliases.clear();
                     prior.preferences.launch_profiles.clear();
                     prior
                         .preferences
@@ -292,6 +298,48 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quick_consent_is_local_and_never_recovered_or_exported() -> io::Result<()> {
+        use flowgo_core::quick::{Grant, QuickTarget, Trigger};
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let store = Store::new(&dir);
+        let mut p = Preferences::default();
+        let id = format!("app:{}", "a".repeat(40));
+        p.aliases.insert("vm".into(), vec![id.clone()]);
+        p.quick_aliases.insert(
+            "vm".into(),
+            Grant {
+                target: QuickTarget {
+                    id: id.clone(),
+                    program_id: id,
+                    policy: Default::default(),
+                    program: r"C:\Samples\SynthTerm.exe".into(),
+                },
+                trigger: Trigger::Delay(400),
+            },
+        );
+        store.save(&p)?;
+        assert_eq!(store.load()?, p);
+        p.hide_on_blur = !p.hide_on_blur;
+        store.save(&p)?;
+        assert!(store.previous()?.quick_aliases.is_empty());
+        assert!(store.restore_candidate(&p)?.quick_aliases.is_empty());
+        let export = dir.join("export.json");
+        export_settings(&p, &export)?;
+        for path in [export, store.path.with_extension("previous")] {
+            let bytes = fs::read_to_string(path)?;
+            assert!(
+                bytes.contains("vm")
+                    && !bytes.contains("quick_aliases")
+                    && !bytes.contains("SynthTerm")
+            );
+        }
+        p.aliases.clear();
+        assert!(store.save(&p).is_err());
+        assert!(store.load()?.quick_aliases.contains_key("vm"));
+        fs::remove_dir_all(dir)
+    }
+
     #[test]
     fn explicit_alias_defaults_must_match_the_first_binding() -> io::Result<()> {
         let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());

@@ -541,6 +541,116 @@ mod tests {
     }
 
     #[test]
+    fn quick_requires_exact_consent_and_drops_stale_or_duplicate_bindings() {
+        use crate::quick::{Grant, Trigger};
+        let mut app = example();
+        let id = app.target.id.clone();
+        app.program_id = Some(id.clone());
+        let mut p = Preferences::default();
+        p.approved_apps.insert(id.clone());
+        p.aliases.insert("v".into(), vec![id.clone()]);
+        assert!(p.quick_aliases.is_empty());
+        let mut grant = Grant {
+            target: p.quick_target("v", std::slice::from_ref(&app)).unwrap(),
+            trigger: Trigger::Immediate,
+        };
+        assert!(grant.target.matches(&app.launch_target(&p)));
+        assert!(p.grant_valid("v", &grant));
+        p.quick_aliases.insert("v".into(), grant.clone());
+        p.aliases.insert("vm".into(), vec![id.clone()]);
+        p.prune_quick();
+        assert!(p.quick_aliases.is_empty());
+        for ms in [0, 99, 10001, u16::MAX] {
+            grant.trigger = Trigger::Delay(ms);
+            assert!(!p.grant_valid("v", &grant));
+        }
+        grant.trigger = Trigger::Delay(400);
+        assert!(p.grant_valid("v", &grant));
+        assert!(!p.grant_valid(
+            "vm",
+            &Grant {
+                target: crate::quick::QuickTarget {
+                    id: "app:other".into(),
+                    ..grant.target.clone()
+                },
+                ..grant.clone()
+            }
+        ));
+        p.aliases.get_mut("v").unwrap().push("app:another".into());
+        p.alias_defaults.insert("v".into(), id.clone());
+        assert!(!p.grant_valid("v", &grant));
+        assert!(p.quick_target("v", std::slice::from_ref(&app)).is_err());
+        p.aliases.insert("v".into(), vec![id.clone()]);
+        p.arguments.insert(id.clone(), vec![String::new()]);
+        assert!(!p.grant_valid("v", &grant));
+        p.arguments.clear();
+        p.hidden_apps.insert(id);
+        assert!(!p.grant_valid("v", &grant));
+    }
+
+    #[test]
+    fn quick_never_inherits_a_command_or_a_modified_profile() {
+        use crate::{
+            launch::*,
+            quick::{Grant, Trigger},
+        };
+        let mut app = example();
+        let id = app.target.id.clone();
+        app.program_id = Some(id.clone());
+        let mut p = Preferences::default();
+        p.approved_apps.insert(id.clone());
+        let profile_id = new_id();
+        p.launch_profiles.insert(
+            profile_id.clone(),
+            LaunchProfile {
+                application: id.clone(),
+                program_id: id,
+                name: "普通配置".into(),
+                arguments: vec![],
+                working_dir: None,
+                environment: Default::default(),
+                policy: Default::default(),
+                independent: true,
+            },
+        );
+        p.aliases.insert("vm".into(), vec![profile_id.clone()]);
+        let get = |p: &Preferences, a: &Application| p.quick_target("vm", std::slice::from_ref(a));
+        let grant = Grant {
+            target: get(&p, &app).unwrap(),
+            trigger: Trigger::Immediate,
+        };
+        assert!(p.grant_valid("vm", &grant));
+        for change in 0..5 {
+            let mut next = p.clone();
+            let profile = next.launch_profiles.get_mut(&profile_id).unwrap();
+            match change {
+                0 => profile.arguments.push("/x".into()),
+                1 => profile.policy.administrator = true,
+                2 => profile.environment.inherit = false,
+                3 => profile.working_dir = Some(r"C:\tmp".into()),
+                _ => profile.policy.mode = WindowMode::Only,
+            }
+            assert!(!next.grant_valid("vm", &grant));
+        }
+        for change in 0..7 {
+            let mut a = app.clone();
+            match change {
+                0 => a.arguments = "-x".into(),
+                1 => a.target.path_command = true,
+                2 => a.elevated = true,
+                3 => a.target.destination = Destination::Link(r"C:\Apps\x.lnk".into()),
+                4 => a.program_id = Some("app:changed".into()),
+                5 => a.changed = true,
+                _ => {
+                    a.program.set_file_name("shutdown.exe");
+                    a.target.destination = Destination::Program(a.program.clone());
+                }
+            }
+            assert!(get(&p, &a).is_err());
+        }
+    }
+
+    #[test]
     fn launch_bindings_follow_only_a_confirmed_program_and_are_cleaned_on_delete() {
         use crate::launch::*;
         let mut p = Preferences::default();

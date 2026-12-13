@@ -41,19 +41,7 @@ pub(super) struct Manager {
     problem: Option<String>,
 }
 
-pub(super) fn valid_alias(alias: &str) -> bool {
-    !alias.is_empty()
-        && alias.chars().count() <= 32
-        && !alias
-            .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control())
-        && !alias.contains([',', '，'])
-        && !alias.starts_with(['@', '>', '?', ':', '='])
-        && ![
-            "app", "d", "f", "set", "s", "es", "clip", "p", "bm", "tab", "w", "wf", "gh",
-        ]
-        .contains(&alias)
-}
+pub(super) use flowgo_core::quick::valid_alias;
 
 fn root_name(path: &Path) -> String {
     if path.ends_with(r"Start Menu\Programs") {
