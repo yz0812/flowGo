@@ -85,6 +85,8 @@ pub enum SettingEvent {
         arguments: String,
     },
     CancelRepair,
+    MeasureApp(String),
+    OpenWindowsApps,
     Rescan,
     RescanSource(flowgo_core::applications::SourceKey),
     PrimarySource {
@@ -256,6 +258,9 @@ impl Settings {
         }
     }
     pub fn show(&mut self, ui: &mut Ui<'_>, status: Status<'_>) -> Option<SettingEvent> {
+        if self.page != 5 {
+            self.close_app_usage();
+        }
         if self.page == 7 && self.mcp.page == McpPage::Authorization {
             self.mcp.authorize(ui, &status, &self.draft.files);
             return None;
@@ -358,10 +363,13 @@ impl Settings {
                                 return;
                             }
                             if self.page == 5
-                                && (self.manager.evidence.is_some()
+                                && (self.manager.usage.is_some()
+                                    || self.manager.evidence.is_some()
                                     || self.manager.grouping.is_some())
                             {
-                                ui.text(if self.manager.grouping.is_some() {
+                                ui.text(if self.manager.usage.is_some() {
+                                    "使用与占用"
+                                } else if self.manager.grouping.is_some() {
                                     "版本分组"
                                 } else {
                                     "来源与版本"

@@ -9,6 +9,7 @@ use std::{collections::BTreeSet, path::Path};
 mod evidence;
 mod grouping;
 mod review;
+mod usage;
 
 const TABS: [(AppState, &str); 4] = [
     (AppState::Included, "已收录"),
@@ -20,6 +21,7 @@ const TABS: [(AppState, &str); 4] = [
 #[derive(Default)]
 pub(super) struct Manager {
     pub(super) evidence: Option<String>,
+    pub(super) usage: Option<usage::UsagePage>,
     pub(super) grouping: Option<grouping::Grouping>,
     pub(super) repair: Option<String>,
     tab: usize,
@@ -193,6 +195,9 @@ impl Manager {
         saved: bool,
     ) -> Option<SettingEvent> {
         let t = ui.theme();
+        if self.usage.is_some() {
+            return self.usage_page(ui, s, p);
+        }
         if self.grouping.is_some() {
             return self.versions(ui, s, p);
         }
@@ -495,14 +500,28 @@ impl Manager {
             });
         }
         card(ui, "程序来源与身份信息", |ui| {
+            let label = sources(app, p);
+            let narrow = ui.window_size().0 < 970.;
+            let mut usage_button = |ui: &mut Ui<'_>| {
+                if ui.button("使用与占用").outline().clicked() {
+                    self.usage = Some(usage::UsagePage::new(app));
+                }
+            };
             ui.row().w_fill().items_center().gap(8).children(|ui| {
-                let label = sources(app, p);
                 ui.text(&label)
                     .text_size(12)
                     .muted()
                     .w_fill()
                     .truncate()
                     .tooltip(&label);
+                if narrow {
+                    usage_button(ui);
+                }
+            });
+            ui.row().w_fill().gap(8).children(|ui| {
+                if !narrow {
+                    usage_button(ui);
+                }
                 if ui.button("版本分组").outline().clicked() {
                     self.grouping = Some(grouping::Grouping::new(app, s.applications, p));
                 }

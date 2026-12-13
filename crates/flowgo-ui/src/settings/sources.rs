@@ -118,7 +118,7 @@ pub(super) fn section(ui: &mut Ui<'_>, title: &str, hint: &str, body: impl FnOnc
         });
 }
 
-fn notice(ui: &mut Ui<'_>, msg: &str) {
+pub(super) fn notice(ui: &mut Ui<'_>, msg: &str) {
     let t = ui.theme();
     ui.row()
         .w_fill()
@@ -225,7 +225,7 @@ impl Settings {
             self.error = None;
             true
         } else if self.page == 5 {
-            if self.manager.grouping.take().is_some() {
+            if self.manager.usage.take().is_some() || self.manager.grouping.take().is_some() {
                 self.error = None;
                 return true;
             }

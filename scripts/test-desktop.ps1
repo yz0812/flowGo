@@ -404,6 +404,18 @@ try{
         $appsFound=(Get-Content -LiteralPath $cache -Raw | ConvertFrom-Json).items
         if($appsFound.Count -ne 1 -or $appsFound[0].sources.Count -ne 2){throw 'unexpected app source count'}
         Invoke-FlowButton $settings '应用管理'
+        Invoke-FlowButton $settings '使用与占用'
+        Invoke-FlowButton $settings '统计目录'
+        $usageNode=[System.Windows.Automation.AutomationElement]::FromHandle($settings)
+        for($i=0;$i -lt 40;$i++){
+            $controls=$usageNode.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+            $names=@($controls | ForEach-Object { $_.Current.Name })
+            if($names -contains '重新统计' -and ($names -like '统计完成*')){break}
+            Start-Sleep -Milliseconds 120
+        }
+        if($i -eq 40 -or !($names -contains '打开系统应用管理')){throw 'directory measurement failed'}
+        Save-FlowWindow $settings 'app-usage'
+        Invoke-FlowButton $settings '返回应用管理'
         Invoke-FlowButton $settings '来源与版本详情'
         Invoke-FlowButton $settings '设为主要来源' 1
         $state=(Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json -AsHashtable).preferences

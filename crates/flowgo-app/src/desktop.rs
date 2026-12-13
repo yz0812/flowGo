@@ -44,6 +44,10 @@ enum Message {
     Hotkey,
     Batch(Ticket, Batch),
     Indexed(Ticket, portable::Found),
+    Usage(
+        Ticket,
+        io::Result<flowgo_core::applications::DirectoryUsage>,
+    ),
     Hide,
 }
 #[derive(Clone)]
@@ -290,6 +294,7 @@ impl Desktop {
         self.rebuild();
     }
     fn rebuild(&mut self) {
+        self.settings.validate_measurement(&self.applications);
         let apps = self
             .applications
             .iter()
@@ -875,6 +880,45 @@ impl Desktop {
             ui.set_window_size(width, height);
         }
     }
+    fn measure_app(&mut self, id: &str) {
+        let Some(app) = self.applications.iter().find(|a| a.target.id == id) else {
+            self.settings.error = Some("程序已移除，请刷新来源。".into());
+            return;
+        };
+        let Some(ticket) = self.settings.begin_measurement(app) else {
+            return;
+        };
+        if let Err(msg) = self.check_app_source(&app.target) {
+            self.settings.finish_measurement(&ticket, Err(msg));
+            return;
+        }
+        self.settings.error = None;
+        let Some(port) = self.port.clone() else {
+            self.settings
+                .finish_measurement(&ticket, Err("后台任务不可用。".into()));
+            return;
+        };
+        let app = app.clone();
+        let active = ticket.clone();
+        let result = thread::Builder::new()
+            .name("flowgo-app-usage".into())
+            .spawn(move || {
+                let result = flowgo_providers::measure_application(&app, &active);
+                if active.current() && port.tx.send(Message::Usage(active, result)).is_ok() {
+                    port.wake.wake();
+                }
+            });
+        if let Err(error) = result {
+            let message = self.failure(
+                Module::Provider,
+                Stage::Start,
+                Code::SourceUnavailable,
+                &error,
+                "无法启动目录统计",
+            );
+            self.settings.finish_measurement(&ticket, Err(message));
+        }
+    }
     fn choose_primary(&mut self, id: &str, source: Option<&Source>) -> Result<(), String> {
         let mut next = self.prefs.clone();
         if let Some(source) = source {
@@ -1078,6 +1122,21 @@ impl Desktop {
                 self.settings.finish_repair(result);
             }
             Some(SettingEvent::CancelRepair | SettingEvent::CancelVersions) => (),
+            Some(SettingEvent::MeasureApp(id)) => self.measure_app(&id),
+            Some(SettingEvent::OpenWindowsApps) => {
+                self.settings.error =
+                    windows::shell_open(std::ffi::OsStr::new("ms-settings:appsfeatures"))
+                        .err()
+                        .map(|e| {
+                            self.failure(
+                                Module::Action,
+                                Stage::Execute,
+                                Code::LaunchFailed,
+                                &e,
+                                "无法打开 Windows 已安装应用设置",
+                            )
+                        });
+            }
             Some(SettingEvent::RescanSource(key)) => self.rescan_source(key),
             Some(SettingEvent::Rescan) => {
                 self.settings.error = None;
@@ -1267,6 +1326,18 @@ impl App for Desktop {
                     self.open_settings(app);
                 }
                 Message::File(ticket, result) if ticket.current() => self.file_answer(result),
+                Message::Usage(ticket, result) if ticket.current() => {
+                    let totals = result.map_err(|e| {
+                        self.failure(
+                            Module::Provider,
+                            Stage::Scan,
+                            Code::SourceUnavailable,
+                            &e,
+                            "程序或目录已变化，无法完成统计",
+                        )
+                    });
+                    self.settings.finish_measurement(&ticket, totals);
+                }
                 Message::Batch(ticket, batch) if ticket.current() => self.publish(batch),
                 Message::Indexed(ticket, batch) if ticket.current() => self.publish_indexed(batch),
                 Message::Event(event) => self.event(app, event),
@@ -1305,6 +1376,7 @@ impl App for Desktop {
     }
     fn close_requested(&mut self, window: Window) -> bool {
         if window == settings_window() {
+            self.settings.close_app_usage();
             self.settings.clear_mcp();
         }
         if window == file_window() {

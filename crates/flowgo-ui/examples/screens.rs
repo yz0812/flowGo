@@ -245,7 +245,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for wizard in [true, false] {
-        for i in 0..if wizard { 5 } else { 20 } {
+        for i in 0..if wizard { 5 } else { 22 } {
             for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
                 let mut app = PreferencesScreen {
                     guide: Guide::new(&Preferences::default()),
@@ -274,7 +274,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 app.guide.step = i;
                 app.settings.page = i;
-                if i == 18 {
+                if i == 20 || i == 21 {
+                    let a = &app.applications[0];
+                    let prefs = &mut app.settings.draft;
+                    prefs
+                        .aliases
+                        .insert("term".into(), vec![a.target.id.clone()]);
+                    prefs.record_success(&a.target.id, flowgo_core::now().saturating_sub(600));
+                    prefs.history[0].count = 128;
+                    prefs.private = i == 21;
+                    app.settings.open_app_usage(a);
+                    let ticket = app.settings.begin_measurement(a).unwrap();
+                    if i == 20 {
+                        app.settings.finish_measurement(
+                            &ticket,
+                            Ok(flowgo_core::applications::DirectoryUsage {
+                                directories: 18,
+                                files: 412,
+                                bytes: 193567130,
+                                skipped: 2,
+                                errors: 0,
+                            }),
+                        );
+                    }
+                } else if i == 18 {
                     use flowgo_core::applications::SourceKind as K;
                     let a = &mut app.applications[0];
                     a.sources[0].kind = K::Shortcuts;
@@ -528,6 +551,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut ctx = Context::new(palette(dark));
                 let (name, w, h) = if wizard {
                     ("guide", 720., 494.)
+                } else if i == 20 || i == 21 {
+                    ("app-usage", 1000., 720.)
                 } else if i == 19 {
                     ("auto-versions", 1000., 720.)
                 } else if i == 18 {
@@ -727,6 +752,34 @@ mod tests {
     use super::*;
     use cpui::Key;
     use flowgo_ui::launcher::Action;
+    #[test]
+    fn usage_discards_stale_cancelled_and_replaced_programs() {
+        let mut settings = Settings::default();
+        let mut apps = applications();
+        settings.open_app_usage(&apps[0]);
+        assert!(settings.begin_measurement(&apps[1]).is_none());
+        let old = settings.begin_measurement(&apps[0]).unwrap();
+        let current = settings.begin_measurement(&apps[0]).unwrap();
+        assert!(!old.current());
+        settings.finish_measurement(&old, Err("stale".into()));
+        settings.validate_measurement(&apps);
+        assert!(current.current());
+        apps[0].program_id = Some("replacement".into());
+        settings.validate_measurement(&apps);
+        assert!(!current.current());
+        assert!(settings.begin_measurement(&apps[0]).is_none());
+        settings.open_app_usage(&apps[0]);
+        let changed = settings.begin_measurement(&apps[0]).unwrap();
+        settings.finish_measurement(&changed, Ok(Default::default()));
+        apps[0].program = PathBuf::from(r"C:\Other\app.exe");
+        settings.validate_measurement(&apps);
+        assert!(!changed.current());
+        settings.open_app_usage(&apps[0]);
+        let leaving = settings.begin_measurement(&apps[0]).unwrap();
+        settings.close_app_usage();
+        assert!(!leaving.current());
+    }
+
     fn setup() -> (Context, Offscreen, Screens) {
         let mut ctx = Context::new(palette(false));
         let mut surface = Offscreen::new(720., 442., 1.).unwrap();
