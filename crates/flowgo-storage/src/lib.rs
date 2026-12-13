@@ -227,6 +227,7 @@ impl Store {
                     prior.preferences.approved_apps.clear();
                     prior.preferences.app_names.clear();
                     prior.preferences.version_groups.clear();
+                    prior.preferences.primary_sources.clear();
                     prior.preferences.hidden_apps.clear();
                     prior.preferences.manual_apps.clear();
                     prior.preferences.files = Default::default();
@@ -308,6 +309,7 @@ mod tests {
             "app:1".into(),
             ["app:1".to_owned(), "app:2".to_owned()].into(),
         );
+        p.primary_sources.insert("app:1".into(), "a".repeat(64));
         p.record_success("private-history", 1);
         p.aliases.insert("np".into(), vec!["notepad".into()]);
         p.arguments
@@ -325,6 +327,7 @@ mod tests {
             "private-dir",
             "private-rule",
             "private-name",
+            "primary_sources",
             "private-history",
             "private-arg",
             "folders",
@@ -349,6 +352,8 @@ mod tests {
         assert!(
             store.previous()?.app_names.is_empty() && store.previous()?.version_groups.is_empty()
         );
+        assert!(store.previous()?.primary_sources.is_empty());
+        assert_eq!(restored.primary_sources, p.primary_sources);
         assert_eq!(restored.version_groups, p.version_groups);
         assert_eq!(restored.app_names, p.app_names);
         store.save(&restored)?;

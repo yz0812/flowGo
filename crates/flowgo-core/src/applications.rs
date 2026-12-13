@@ -13,6 +13,45 @@ pub struct Source {
     pub path: PathBuf,
 }
 
+impl Source {
+    /// A non-executable preference, never an authorization to reopen a saved path.
+    pub fn preference_key(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        let kind = match self.kind {
+            SourceKind::Shortcuts => "shortcuts",
+            SourceKind::Registered => "registered",
+            SourceKind::ProgramFiles => "program-files",
+            SourceKind::UserPrograms => "user-programs",
+            SourceKind::Path => "path",
+            SourceKind::Pinned => "pinned",
+            SourceKind::Folder => "folder",
+            SourceKind::Manual => "manual",
+            _ => return None,
+        };
+        let mut hash = Sha256::new();
+        hash.update(kind);
+        for path in [&self.root, &self.path] {
+            hash.update([0]);
+            hash.update(path.as_os_str().as_encoded_bytes());
+        }
+        Some(format!("{:x}", hash.finalize()))
+    }
+
+    pub fn entry(&self) -> Option<Destination> {
+        if !self.path.is_absolute() {
+            return None;
+        }
+        let extension = self.path.extension()?;
+        if extension.eq_ignore_ascii_case("exe") {
+            Some(Destination::Program(self.path.clone()))
+        } else if extension.eq_ignore_ascii_case("lnk") {
+            Some(Destination::Link(self.path.clone()))
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Health {
     Available,
@@ -80,6 +119,31 @@ pub struct Application {
 }
 
 impl Application {
+    pub fn primary_unavailable(&self, p: &Preferences) -> bool {
+        let Some(key) = p.primary_sources.get(&self.target.id) else {
+            return false;
+        };
+        self.health != Health::Available
+            || !self.sources.iter().any(|s| {
+                s.preference_key().as_ref() == Some(key)
+                    && self.target.destination.path() == Some(&s.path)
+                    && self.accepts_source(s, p)
+            })
+    }
+
+    pub fn accepts_source(&self, source: &Source, p: &Preferences) -> bool {
+        self.health == Health::Available
+            && self.program_id.is_some()
+            && self.target.id.starts_with("app:")
+            && self.sources.contains(source)
+            && source.preference_key().is_some()
+            && match source.entry() {
+                Some(Destination::Program(_)) => true,
+                Some(Destination::Link(_)) => !p.arguments.contains_key(&self.target.id),
+                _ => false,
+            }
+    }
+
     pub fn display<'a>(&'a self, p: &'a Preferences) -> &'a str {
         p.app_names
             .get(&self.target.id)
@@ -146,7 +210,7 @@ impl Application {
         let id = &self.target.id;
         if p.hidden_apps.contains(id) {
             AppState::Hidden
-        } else if self.health != Health::Available {
+        } else if self.health != Health::Available || self.primary_unavailable(p) {
             AppState::Broken
         } else if !p.approved_apps.contains(id)
             && (self.changed
@@ -174,7 +238,14 @@ impl Application {
 impl Preferences {
     pub fn valid_app_display(&self) -> bool {
         let mut used = std::collections::BTreeSet::new();
-        self.app_names.iter().all(|(id, name)| {
+        self.primary_sources.iter().all(|(id, key)| {
+            id.starts_with("app:")
+                && id.len() > 4
+                && key.len() == 64
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }) && self.app_names.iter().all(|(id, name)| {
             !id.is_empty()
                 && !name.trim().is_empty()
                 && name.chars().count() <= 64
@@ -198,6 +269,7 @@ impl Preferences {
             || self.hidden_apps.contains(id)
             || self.approved_apps.contains(id)
             || self.app_names.contains_key(id)
+            || self.primary_sources.contains_key(id)
             || self.version_group(id).is_some()
             || self.arguments.contains_key(id)
             || self.aliases.values().any(|ids| ids.iter().any(|s| s == id))
@@ -211,6 +283,9 @@ impl Preferences {
         }
         if self.arguments.contains_key(new) {
             return Some("候选已有独立启动参数");
+        }
+        if self.primary_sources.contains_key(new) {
+            return Some("候选已指定主要来源");
         }
         if self.app_names.contains_key(new) {
             return Some("候选已有自定义名称");
@@ -237,6 +312,8 @@ impl Preferences {
         {
             return false;
         }
+        // Explicit relocation invalidates the old source, even for a same-id move.
+        self.primary_sources.remove(old);
         if old == new {
             self.approved_apps.insert(new.clone());
             return true;
@@ -308,6 +385,38 @@ mod tests {
             recommended: false,
             changed: false,
         }
+    }
+
+    #[test]
+    fn source_preferences_are_scoped_and_cannot_bypass_program_arguments() {
+        let mut app = example();
+        let mut p = Preferences::default();
+        let source = Source {
+            kind: SourceKind::Folder,
+            root: r"C:\Apps\demo".into(),
+            path: r"C:\Apps\demo\Demo.lnk".into(),
+        };
+        app.sources.push(source.clone());
+        assert!(app.accepts_source(&source, &p));
+        let key = source.preference_key().unwrap();
+        let mut other = source.clone();
+        other.root = r"C:\Apps".into();
+        assert_ne!(other.preference_key(), Some(key.clone()));
+        assert!(!app.accepts_source(&other, &p));
+        other.kind = SourceKind::Indexed;
+        assert!(other.preference_key().is_none());
+        other.kind = SourceKind::Running;
+        assert!(other.preference_key().is_none());
+        let id = app.target.id.clone();
+        app.target.destination = source.entry().unwrap();
+        p.primary_sources.insert(id.clone(), key);
+        assert!(!app.primary_unavailable(&p));
+        assert!(p.valid_app_display());
+        p.arguments.insert(id.clone(), vec!["--test".into()]);
+        assert!(!app.accepts_source(&source, &p));
+        assert!(app.primary_unavailable(&p));
+        p.primary_sources.insert(id, "not a fingerprint".into());
+        assert!(!p.valid_app_display());
     }
 
     #[test]

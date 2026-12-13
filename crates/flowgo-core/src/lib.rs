@@ -100,6 +100,8 @@ pub struct Preferences {
     pub app_names: BTreeMap<String, String>,
     /// The key is the explicit preferred entry and is also in the member set.
     pub version_groups: BTreeMap<String, BTreeSet<String>>,
+    /// Application identity to a fingerprint of one of its existing durable sources.
+    pub primary_sources: BTreeMap<String, String>,
     /// Individual files explicitly re-located by the owner, never directory grants.
     pub manual_apps: BTreeMap<String, PathBuf>,
     pub files: index::IndexSettings,
@@ -140,6 +142,7 @@ impl Default for Preferences {
             approved_apps: BTreeSet::new(),
             app_names: BTreeMap::new(),
             version_groups: BTreeMap::new(),
+            primary_sources: BTreeMap::new(),
             manual_apps: BTreeMap::new(),
             files: Default::default(),
             saved_searches: vec![],

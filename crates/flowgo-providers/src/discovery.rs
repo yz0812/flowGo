@@ -518,7 +518,7 @@ fn refresh(
     Some(())
 }
 
-fn combine(watches: &[Watch]) -> Batch {
+fn combine(watches: &[Watch], p: &Preferences) -> Batch {
     let mut result = Batch::default();
     let mut by_id = HashMap::<String, usize>::new();
     for watch in watches {
@@ -548,7 +548,7 @@ fn combine(watches: &[Watch]) -> Batch {
                 }
                 item.recommended |= app.recommended;
                 item.target.path_command |= app.target.path_command;
-                let prefer = scope.kind != K::Running
+                let auto = scope.kind != K::Running
                     && ((item.health != Health::Available && app.health == Health::Available)
                         || (app.health == Health::Available
                             && ((matches!(item.target.destination, D::Link(_))
@@ -556,7 +556,15 @@ fn combine(watches: &[Watch]) -> Batch {
                                 || (item.target.glyph == G::Terminal
                                     && app.target.glyph != G::Terminal
                                     && matches!(app.target.destination, D::Program(_))))));
-                if prefer {
+                let choice = p.primary_sources.get(&app.target.id);
+                let selected =
+                    choice.is_some_and(|key| app.sources[0].preference_key().as_ref() == Some(key));
+                if selected || (auto && choice.is_none()) {
+                    if selected && app.target.title != item.target.title {
+                        item.target.keywords.push(' ');
+                        item.target.keywords.push_str(&item.target.title);
+                        item.target.title.clone_from(&app.target.title);
+                    }
                     item.target.destination = app.target.destination.clone();
                     item.target.glyph = app.target.glyph;
                     item.health = app.health;
@@ -616,7 +624,7 @@ pub fn monitor_sources(
         if refresh(&mut watches, &mut dirty, p, ticket).is_none() || !ticket.current() {
             return;
         }
-        let mut batch = combine(&watches);
+        let mut batch = combine(&watches, p);
         batch.requested = requested.take();
         if !ticket.current()
             || !emit(batch)
@@ -818,6 +826,65 @@ mod tests {
         assert_eq!(count(), Some(0));
         fs::remove_file(a)?;
         fs::remove_dir(dir)
+    }
+
+    #[test]
+    fn primary_source_must_still_resolve_to_the_same_identity() -> io::Result<()> {
+        let root = env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+        fs::create_dir(&root)?;
+        let a = root.join("first.exe");
+        let b = root.join("second.exe");
+        fs::write(&a, b"fixture")?;
+        fs::hard_link(&a, &b)?;
+        let mut prefs = Preferences {
+            folders: vec![root.clone()],
+            shortcuts: false,
+            source_options: Default::default(),
+            ..Default::default()
+        };
+        let scan = |prefs: &Preferences| {
+            let mut result = Batch::default();
+            let generation = flowgo_core::Generation::default();
+            monitor(prefs, &generation.begin(), |b| {
+                result = b;
+                false
+            });
+            result.apps
+        };
+        let mut app = scan(&prefs).pop().unwrap();
+        let id = app.target.id.clone();
+        let source = app.sources.iter().find(|s| s.path == b).unwrap().clone();
+        assert_eq!(app.program, a);
+        assert!(app.accepts_source(&source, &prefs));
+        prefs
+            .primary_sources
+            .insert(id.clone(), source.preference_key().unwrap());
+        app = scan(&prefs).pop().unwrap();
+        assert_eq!(app.program, b);
+        assert_eq!(app.target.title, "second");
+        assert_eq!(app.sources.len(), 2);
+        assert!(!app.primary_unavailable(&prefs));
+        verify(&app.target)?;
+        fs::remove_file(&b)?;
+        fs::write(&b, b"unrelated replacement")?;
+        assert!(verify(&app.target).is_err());
+        let entries = scan(&prefs);
+        assert_eq!(entries.len(), 2);
+        let original = entries.iter().find(|a| a.target.id == id).unwrap();
+        assert!(original.primary_unavailable(&prefs));
+        assert!(!original.accepts_source(&source, &prefs));
+        assert_eq!(
+            original.state(&prefs),
+            flowgo_core::applications::AppState::Broken
+        );
+        prefs.primary_sources.clear();
+        assert_eq!(
+            original.state(&prefs),
+            flowgo_core::applications::AppState::Included
+        );
+        fs::remove_file(&a)?;
+        fs::remove_file(&b)?;
+        fs::remove_dir(root)
     }
 
     #[test]
