@@ -371,6 +371,11 @@ impl Settings {
             self.error = None;
             true
         } else if self.page == 5 {
+            if let Some(page) = &mut self.manager.profiles
+                && page.leave_group()
+            {
+                return true;
+            }
             if self.manager.profiles.take().is_some()
                 || self.manager.filters.take().is_some()
                 || self.manager.usage.take().is_some()

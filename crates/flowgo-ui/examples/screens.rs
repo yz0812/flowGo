@@ -163,6 +163,43 @@ fn applications() -> Vec<Application> {
     })
     .collect()
 }
+fn group_fixture(p: &mut Preferences, id: &str) {
+    use flowgo_core::launch::*;
+    let key = EnvironmentGroup::new_id();
+    let mut shared = EnvironmentGroup {
+        name: "项目开发".into(),
+        ..Default::default()
+    };
+    shared.environment.variables = vec![
+        Variable {
+            name: "PROJECT_ENV".into(),
+            value: Some("alpha-dev".into()),
+        },
+        Variable {
+            name: "LOG_FORMAT".into(),
+            value: Some("compact".into()),
+        },
+    ];
+    shared.environment.prepend = vec![r"D:\Tools\项目甲\bin".into()];
+    p.save_group(key.clone(), shared).unwrap();
+    let mut other = EnvironmentGroup {
+        name: "测试环境".into(),
+        ..Default::default()
+    };
+    other.environment.variables.push(Variable {
+        name: "STAGE".into(),
+        value: Some("test".into()),
+    });
+    p.save_group(EnvironmentGroup::new_id(), other).unwrap();
+    let env = &mut p.launch_profiles.get_mut(id).unwrap().environment;
+    env.group = Some(key);
+    env.variables.remove(1);
+    env.credentials.push(CredentialRef {
+        name: "DEMO_AUTH".into(),
+        reference: "demo-local".into(),
+    });
+}
+
 fn profile_fixture(p: &mut Preferences, app: &Application) -> String {
     use flowgo_core::launch::*;
     let id = new_id();
@@ -530,7 +567,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for wizard in [true, false] {
-        for i in 0..if wizard { 5 } else { 46 } {
+        for i in 0..if wizard { 5 } else { 52 } {
             for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
                 let mut app = PreferencesScreen {
                     guide: Guide::new(&Preferences::default()),
@@ -559,7 +596,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 app.guide.step = i;
                 app.settings.page = i;
-                if i >= 42 {
+                if i >= 46 {
+                    let sample = &mut app.applications[0];
+                    sample.program = r"C:\Program Files\SynthTerm\2.4.1\SynthTerm.exe".into();
+                    sample.target.destination = D::Program(sample.program.clone());
+                    sample.arguments.clear();
+                    let id = profile_fixture(&mut app.settings.draft, sample);
+                    group_fixture(&mut app.settings.draft, &id);
+                    app.settings.open_launch_profiles(
+                        sample,
+                        Some(&id),
+                        None,
+                        LaunchTab::Environment,
+                    );
+                } else if i >= 42 {
                     let sample = &mut app.applications[0];
                     sample.program = r"C:\Program Files\SynthTerm\2.4.1\SynthTerm.exe".into();
                     sample.target.destination = D::Program(sample.program.clone());
@@ -957,7 +1007,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let (name, w, h) = if wizard {
                     ("guide", 720., 494.)
                 } else if i >= 42 {
-                    let name = if i >= 44 {
+                    let name = if i >= 50 {
+                        "environment-delete"
+                    } else if i >= 48 {
+                        "environment-editor"
+                    } else if i >= 46 {
+                        "environment-groups"
+                    } else if i >= 44 {
                         "argument-notice"
                     } else {
                         "dynamic-arguments"
@@ -1042,7 +1098,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ctx.input.time = Some(Instant::now() + std::time::Duration::from_millis(400));
                     ctx.frame(&mut surface, &mut app);
                 }
-                if i == 26 || i == 27 || i == 43 || i == 45 {
+                if i >= 48 {
+                    click(&mut ctx, &mut surface, &mut app, w - 82., 352.);
+                    if i >= 50 {
+                        click(&mut ctx, &mut surface, &mut app, w - 64., 196.);
+                    }
+                    assert!(
+                        app.settings
+                            .group_candidate(&app.settings.draft, i >= 50)
+                            .is_ok(),
+                        "环境组状态 {i}"
+                    );
+                }
+                if matches!(i, 26 | 27 | 43 | 45 | 47 | 49 | 51) {
                     ctx.input.pointer = Some((340., 300.));
                     ctx.input.scroll = 2400.;
                     for _ in 0..4 {

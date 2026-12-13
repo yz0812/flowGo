@@ -1,4 +1,5 @@
 //! Edits are isolated from the autosaved preferences until a single explicit commit.
+mod environment;
 mod view;
 
 use super::{Application, Manager, Preferences, bind_aliases};
@@ -7,7 +8,7 @@ use crate::settings::{
     bindings::{Bindings, Origin},
 };
 use flowgo_actions::{arguments, display_arguments};
-use flowgo_core::launch::{LaunchProfile, ProcessEnvironment, Variable, new_id};
+use flowgo_core::launch::{LaunchProfile, ProcessEnvironment, new_id};
 use std::path::PathBuf;
 
 #[derive(Clone, PartialEq)]
@@ -71,6 +72,7 @@ impl Draft {
     fn edit(id: &str, v: &LaunchProfile, p: &Preferences, copy: bool) -> Self {
         let mut profile = v.clone();
         if copy {
+            profile.environment.credentials.clear();
             profile.name = format!("{} 副本", profile.name.chars().take(61).collect::<String>());
         }
         Self {
@@ -121,6 +123,7 @@ impl Draft {
     }
     fn apply_as(&self, p: &Preferences, id: String) -> Result<(Preferences, String), String> {
         let v = self.value()?;
+        v.effective(p)?;
         if let Some(id) = &self.id
             && !p.launch_profiles.get(id).is_some_and(|old| {
                 old.application == v.application && old.program_id == v.program_id
@@ -146,6 +149,7 @@ impl Draft {
 pub(in crate::settings) struct Profiles {
     draft: Draft,
     tab: LaunchTab,
+    group_editor: Option<environment::Editor>,
     delete: Option<String>,
     note: Option<String>,
     error: Option<String>,
@@ -172,6 +176,7 @@ impl Profiles {
         Self {
             draft,
             tab: LaunchTab::Basic,
+            group_editor: None,
             delete: None,
             note: None,
             error: None,
@@ -180,11 +185,15 @@ impl Profiles {
     fn replace(&mut self, draft: Draft) {
         self.draft = draft;
         self.tab = LaunchTab::Basic;
+        self.group_editor = None;
         self.delete = None;
         self.note = None;
         self.error = None;
     }
     pub(in crate::settings) fn section(&self) -> &'static str {
+        if self.group_editor.is_some() {
+            return "管理环境组";
+        }
         match self.tab {
             LaunchTab::Basic => "启动配置",
             LaunchTab::Environment => "进程环境",
@@ -315,7 +324,8 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn sample() -> (Preferences, String) {
+    use flowgo_core::launch::Variable;
+    pub(super) fn sample() -> (Preferences, String) {
         let mut p = Preferences::default();
         let id = new_id();
         p.launch_profiles.insert(
@@ -354,6 +364,32 @@ mod tests {
         assert!(profile.dynamic);
         assert_eq!(profile.arguments, ["--name", "{app_dir}"]);
         assert!(!p.launch_profiles[&id].dynamic);
+    }
+    #[test]
+    fn copying_keeps_shared_group_but_requires_an_explicit_credential_binding() {
+        use flowgo_core::launch::{CredentialRef, EnvironmentGroup};
+        let (mut p, id) = sample();
+        let key = EnvironmentGroup::new_id();
+        p.save_group(
+            key.clone(),
+            EnvironmentGroup {
+                name: "示例".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let v = p.launch_profiles.get_mut(&id).unwrap();
+        v.environment.group = Some(key.clone());
+        v.environment.credentials.push(CredentialRef {
+            name: "DEMO".into(),
+            reference: "fixture".into(),
+        });
+        let copy = Draft::edit(&id, &p.launch_profiles[&id], &p, true);
+        assert!(copy.profile.environment.credentials.is_empty());
+        let (next, _) = copy.apply(&p).unwrap();
+        assert_eq!(next.group_usage(&key), 2);
+        assert_eq!(next.launch_profiles[&id].environment.credentials.len(), 1);
+        assert!(next.valid_profiles());
     }
     #[test]
     fn policy_validation_preserves_the_original_draft_and_copy() {
@@ -403,6 +439,7 @@ mod tests {
         settings.manager.profiles = Some(Profiles {
             draft,
             tab: LaunchTab::Basic,
+            group_editor: None,
             delete: None,
             note: None,
             error: None,

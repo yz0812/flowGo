@@ -115,6 +115,8 @@ pub enum SettingEvent {
     SaveFolder,
     SaveBindings,
     SaveLaunch,
+    SaveEnvironmentGroup,
+    DeleteEnvironmentGroup,
     TestLaunch,
     DeleteLaunch,
     CancelLaunch,

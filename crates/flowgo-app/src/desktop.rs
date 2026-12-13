@@ -1437,6 +1437,20 @@ impl Desktop {
                     .map(|_| None);
                 self.settings.finish_launch(result, &self.applications);
             }
+            Some(
+                action
+                @ (SettingEvent::SaveEnvironmentGroup | SettingEvent::DeleteEnvironmentGroup),
+            ) => {
+                let delete = action == SettingEvent::DeleteEnvironmentGroup;
+                let result =
+                    self.settings
+                        .group_candidate(&self.prefs, delete)
+                        .and_then(|(next, id)| {
+                            self.commit(next)?;
+                            Ok(id)
+                        });
+                self.settings.finish_group(result, delete);
+            }
             Some(SettingEvent::SaveLaunch) => {
                 let result = self
                     .settings

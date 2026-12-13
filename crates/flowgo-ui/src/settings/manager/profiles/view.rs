@@ -1,6 +1,4 @@
-use super::{
-    Application, Draft, Manager, Preferences, Profiles, Variable, arguments, display_arguments,
-};
+use super::{Application, Draft, Manager, Preferences, Profiles, arguments, display_arguments};
 use crate::settings::{LaunchTab, SettingEvent, Status, divider, manager::badge, sources::section};
 use cpui::{Color, FileDialog, Ui};
 use flowgo_core::launch::template;
@@ -49,9 +47,18 @@ impl Profiles {
                             let (id, v) = entries[i];
                             let editing = Some(id) == self.draft.id.as_deref();
                             let aliases = p.aliases_for(id).collect::<Vec<_>>().join("、");
+                            let shared = v
+                                .environment
+                                .group
+                                .as_ref()
+                                .and_then(|id| p.environment_groups.get(id));
+                            let label = shared.map_or_else(
+                                || format!("{} 个参数", v.arguments.len()),
+                                |g| format!("引用组 {}", g.name),
+                            );
                             let detail = format!(
-                                "{} 个参数 · {} · {}",
-                                v.arguments.len(),
+                                "{} · {} · {}",
+                                label,
                                 if aliases.is_empty() {
                                     "无别名".into()
                                 } else {
@@ -129,6 +136,12 @@ impl Profiles {
     fn show(&mut self, ui: &mut Ui<'_>, s: &Status<'_>, p: &Preferences) -> Option<SettingEvent> {
         let t = ui.theme();
         let mut event = None;
+        if let Some(page) = &mut self.group_editor {
+            ui.key("environment-editor", |ui| {
+                event = page.show(ui, p, s.read_only);
+            });
+            return event;
+        }
         let before = (self.error.is_some() || self.note.is_some()).then(|| self.draft.clone());
         let app = s
             .applications
@@ -162,10 +175,8 @@ impl Profiles {
         ui.key(("launch-page", self.tab, self.draft.id.clone()), |ui| {
             ui.scroll().fill().children(|ui| {
                 ui.column().w_fill().px(22).py(12).gap(11).children(|ui| {
-                    if self.tab == LaunchTab::Basic {
+                    if self.tab != LaunchTab::Policy {
                         self.list(ui, p, s.read_only);
-                    } else if self.tab==LaunchTab::Environment {
-                        warning(ui,"环境变量只对本次启动的新进程生效，不修改系统或用户环境。普通变量明文保存在本机，请勿填写密钥、令牌或密码。");
                     }
                     ui.column()
                         .w_fill()
@@ -200,12 +211,14 @@ impl Profiles {
                                     ui.segmented(&mut self.tab).children(|g| {
                                         g.item(LaunchTab::Basic, "基本与参数");
                                         g.item(LaunchTab::Environment, "进程环境");
-                                        g.item(LaunchTab::Policy,"窗口与权限");
+                                        g.item(LaunchTab::Policy, "窗口与权限");
                                     });
                                 });
                             divider(ui);
-                            match self.tab{
-                                LaunchTab::Basic=>self.draft.basic(ui),LaunchTab::Environment=>self.draft.environment(ui),LaunchTab::Policy=>self.draft.policy(ui)
+                            match self.tab {
+                                LaunchTab::Basic => self.draft.basic(ui),
+                                LaunchTab::Environment => self.environment(ui, p),
+                                LaunchTab::Policy => self.draft.policy(ui),
                             }
                         });
                 });
@@ -284,7 +297,7 @@ impl Profiles {
         event
     }
 }
-fn tag(ui: &mut Ui<'_>, text: &str) {
+pub(super) fn tag(ui: &mut Ui<'_>, text: &str) {
     let t = ui.theme();
     ui.row()
         .bg(t.surface)
@@ -341,7 +354,7 @@ fn warning(ui: &mut Ui<'_>, msg: &str) {
         });
 }
 
-fn input(ui: &mut Ui<'_>, label: &str, text: &mut String, hint: &str) {
+pub(super) fn input(ui: &mut Ui<'_>, label: &str, text: &mut String, hint: &str) {
     ui.column().w_fill().gap(4).children(|ui| {
         ui.text(label).text_size(12).muted();
         ui.text_input(text)
@@ -461,115 +474,6 @@ impl Draft {
                     .unwrap_or("需经 Windows 确认，取消即停止。管理员启动不能覆盖进程环境。"),
             );
             ui.row().h(16).children(|_| {});
-        });
-    }
-
-    fn environment(&mut self, ui: &mut Ui<'_>) {
-        let t = ui.theme();
-        let env = &mut self.profile.environment;
-        ui.row()
-            .w_fill()
-            .px(14)
-            .py(11)
-            .gap(12)
-            .items_center()
-            .children(|ui| {
-                ui.column().w_fill().gap(3).children(|ui| {
-                    ui.text("继承父进程环境").text_size(13).font_semibold();
-                    ui.text("先继承 flowGo 的环境，再应用以下覆盖和移除操作。")
-                        .text_size(12)
-                        .muted()
-                        .w_fill();
-                });
-                ui.switch(&mut env.inherit, "").aria_label("继承父进程环境");
-            });
-        divider(ui);
-        ui.column().w_fill().px(14).py(10).gap(7).children(|ui| {
-            ui.row().w_fill().gap(6).items_center().children(|ui| {
-                ui.text("普通变量（添加 / 覆盖 / 移除）")
-                    .text_size(13)
-                    .font_semibold();
-                if ui.window_size().0 >= 900. {
-                    ui.text("仅适合非敏感信息").text_size(12).muted();
-                }
-                ui.spacer();
-                if ui
-                    .button("添加变量")
-                    .outline()
-                    .disabled(env.variables.len() >= 64)
-                    .clicked()
-                {
-                    env.variables.push(Variable {
-                        name: String::new(),
-                        value: Some(String::new()),
-                    });
-                }
-            });
-            let mut remove = None;
-            for (i, var) in env.variables.iter_mut().enumerate() {
-                ui.key(("launch-var", i), |ui| {
-                    ui.row().w_fill().gap(7).items_center().children(|ui| {
-                        let wide = ui.window_size().0 >= 900.;
-                        ui.text_input(&mut var.name)
-                            .placeholder("变量名")
-                            .aria_label(format!("变量名 {}", i + 1))
-                            .w(if wide { 174 } else { 109 });
-                        if let Some(value) = &mut var.value {
-                            ui.text_input(value)
-                                .placeholder("变量值")
-                                .aria_label(format!("变量值 {}", i + 1))
-                                .w_fill();
-                        } else {
-                            ui.row()
-                                .w_fill()
-                                .h(30)
-                                .px(8)
-                                .bg(t.muted)
-                                .rounded(6)
-                                .items_center()
-                                .children(|ui| {
-                                    ui.text("从新进程环境中移除")
-                                        .muted()
-                                        .text_size(12)
-                                        .w_fill()
-                                        .truncate();
-                                });
-                        }
-                        let mut unset = var.value.is_none();
-                        ui.select(&mut unset, &[(false, "覆盖或新增"), (true, "移除变量")])
-                            .w(140)
-                            .aria_label(format!("变量操作 {}", i + 1));
-                        if unset {
-                            var.value = None;
-                        } else {
-                            var.value.get_or_insert_with(String::new);
-                        }
-                        if ui.button("删除").outline().clicked() {
-                            remove = Some(i);
-                        }
-                    });
-                });
-            }
-            if let Some(i) = remove {
-                env.variables.remove(i);
-            }
-            if let Err(msg) = env.validate() {
-                ui.text(msg).text_color(t.danger).text_size(12).w_fill();
-            }
-        });
-        divider(ui);
-        ui.column().w_fill().px(14).py(11).gap(7).children(|ui| {
-            ui.row().w_fill().items_center().children(|ui| {
-                ui.text("PATH 路径追加（可选）")
-                    .font_semibold()
-                    .text_size(13);
-                ui.spacer();
-                ui.text("多个本机目录用英文分号分隔").text_size(12).muted();
-            });
-            ui.row().w_fill().gap(12).children(|ui| {
-                input(ui, "PATH 前置目录", &mut self.prepend, "可选");
-                input(ui, "PATH 后置目录", &mut self.append, "可选");
-            });
         });
     }
 }
