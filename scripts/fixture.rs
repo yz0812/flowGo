@@ -5,7 +5,12 @@ fn main() -> std::io::Result<()> {
         return Ok(());
     };
     let root = std::path::PathBuf::from(dir);
-    if std::env::current_exe()?.parent() == Some(root.join("Desktop").as_path()) {
+    let exe = std::env::current_exe()?;
+    if exe.parent() == Some(root.join("Project").as_path()) {
+        if let Some(name @ ("BatchOne" | "BatchTwo")) = exe.file_stem().and_then(|n| n.to_str()) {
+            std::fs::File::create_new(root.join(format!("{name}.started")))?;
+        }
+    } else if exe.parent() == Some(root.join("Desktop").as_path()) {
         std::fs::File::create_new(root.join("started.txt"))?;
     }
     Ok(())

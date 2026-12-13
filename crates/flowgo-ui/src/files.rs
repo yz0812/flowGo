@@ -1,6 +1,7 @@
 //! Independent file window. All actions return to the coordinator for a fresh scope check.
 use chrono::{DateTime, Local};
 use cpui::{IconName as Icon, Key, SortDirection, TableColumn, Ui};
+use flowgo_actions::batch::Operation;
 use flowgo_core::Preferences;
 use flowgo_files::{
     FileView, Phase,
@@ -14,6 +15,7 @@ mod panel;
 pub enum Intent {
     ReadText(bool),
     Query,
+    Batch(Operation),
     Settings,
     Open(usize),
     Locate(usize),
@@ -28,6 +30,7 @@ pub struct Browser {
     pub selected: Option<usize>,
     pub notice: Option<String>,
     pub preview: crate::preview::Pane,
+    pub batch: crate::batch::Selection,
     widths: Vec<f32>,
     wanted: Option<PathBuf>,
     focus: bool,
@@ -42,6 +45,7 @@ impl Default for Browser {
             selected: None,
             notice: None,
             preview: Default::default(),
+            batch: Default::default(),
             widths: vec![],
             wanted: None,
             focus: true,
@@ -119,10 +123,12 @@ impl Browser {
         self.request = request;
         self.wanted = wanted;
         self.focus = true;
+        self.batch = Default::default();
         self.preview.open = false;
         self.invalidate();
     }
     pub fn invalidate(&mut self) {
+        self.batch.clear();
         self.content.clear();
         self.preview.clear();
         self.result = None;
@@ -130,6 +136,7 @@ impl Browser {
         self.notice = None;
     }
     pub fn accept(&mut self, result: Result<Page, Error>) {
+        self.batch.clear();
         self.preview.clear();
         let prior = self.wanted.take().or_else(|| {
             self.selected
@@ -164,6 +171,10 @@ impl Browser {
         let ime = !ui.input().preedit.is_empty();
         let gated = ime || self.composing || !ui.input().text.is_empty();
         self.composing = ime;
+        if self.batch.plan.is_some() {
+            self.batch.review(ui, gated, false);
+            return None;
+        }
         if p.files.enabled
             && !p.files.roots.is_empty()
             && flowgo_files::text::explicit(&self.request.input)
@@ -173,6 +184,8 @@ impl Browser {
         if !gated && ui.take_key(Key::Escape) {
             if self.preview.open {
                 self.preview.toggle();
+            } else if self.batch.active() {
+                self.batch.escape();
             } else {
                 ui.close_window();
                 return None;
@@ -181,12 +194,49 @@ impl Browser {
         if paused || !p.files.enabled {
             self.preview = Default::default();
         }
-        if !gated && !paused && self.selected.is_some() && crate::preview::pressed(ui, p) {
+        if !gated
+            && !paused
+            && !self.batch.active()
+            && self.selected.is_some()
+            && crate::preview::pressed(ui, p)
+        {
             self.preview.toggle();
         }
         let enabled = p.files.enabled && !p.files.roots.is_empty();
         let page = self.result.as_ref().and_then(|r| r.as_ref().ok());
         let total = page.map_or(0, |p| p.total);
+        let mut activate_batch = false;
+        if !gated
+            && let Some(i) = self.selected
+            && let Some(current_page) = page
+        {
+            if ui.input().shift && !current_page.items.is_empty() {
+                let extend_to = if ui.take_key(Key::Down) {
+                    Some((i + 1).min(current_page.items.len() - 1))
+                } else if ui.take_key(Key::Up) {
+                    Some(i.saturating_sub(1))
+                } else {
+                    None
+                };
+                if let Some(next) = extend_to {
+                    self.batch.extend(i, next);
+                    self.selected = Some(next);
+                }
+            }
+            if ui.shortcut_pressed(cpui::Shortcut::command('m')) {
+                self.batch.toggle(i);
+            }
+            if self.batch.active() {
+                if ui.shortcut_pressed(cpui::Shortcut::command('k')) {
+                    self.batch.menu = !self.batch.menu;
+                }
+                if ui.take_key(Key::SelectAll) {
+                    self.batch.rows = (0..current_page.items.len()).collect();
+                }
+                activate_batch = ui.take_key(Key::Enter);
+                self.preview = Default::default();
+            }
+        }
         let pre = self.preview.open && width >= 970.;
         let inline = self.preview.open && !pre;
         let side_width = if width < 1120. { 244. } else { 300. };
@@ -243,7 +293,11 @@ impl Browser {
                                 "只读预览"
                             })
                             .outline()
-                            .disabled(paused || (!self.preview.open && self.selected.is_none()))
+                            .disabled(
+                                paused
+                                    || self.batch.active()
+                                    || (!self.preview.open && self.selected.is_none()),
+                            )
                             .tooltip(crate::preview::hotkey(p))
                             .clicked()
                         {
@@ -368,7 +422,7 @@ impl Browser {
                     ui.column().fill().children(|ui| {
                         if let Some(page) = page.filter(|p| !p.items.is_empty() && enabled) {
                             let mut sort = Some(cpui::Sort {
-                                column: SORTS
+                                column: 1 + SORTS
                                     .iter()
                                     .position(|s| *s == self.request.sort)
                                     .unwrap_or(0),
@@ -380,6 +434,7 @@ impl Browser {
                             });
                             let compact = width < 1160. && pre || width < 890.;
                             let mut columns = vec![
+                                TableColumn::new("").w(36),
                                 TableColumn::new("名称")
                                     .w(if compact { 112 } else { 146 })
                                     .sortable()
@@ -396,15 +451,32 @@ impl Browser {
                             if self.widths.len() != columns.len() {
                                 self.widths.clear();
                             }
+                            let mut picked = self.batch.rows.clone();
+                            if picked.is_empty() && !ui.input().command && !ui.input().shift {
+                                picked.extend(self.selected);
+                            }
+                            let mut checkbox = None;
+                            let previous = self.selected;
                             let table = ui
                                 .table(&columns, page.items.len())
                                 .row_height(34)
                                 .h_fill()
                                 .column_widths(&mut self.widths)
                                 .selected(&mut self.selected)
+                                .selection(&mut picked)
                                 .sort(&mut sort)
                                 .show(|row, i| {
                                     let hit = &page.items[i];
+                                    row.cell(|ui| {
+                                        let mut marked = self.batch.rows.contains(&i);
+                                        if ui
+                                            .checkbox(&mut marked, "")
+                                            .aria_label(format!("选择 {}", hit.name()))
+                                            .changed()
+                                        {
+                                            checkbox = Some(i);
+                                        }
+                                    });
                                     row.text(hit.name())
                                         .text_size(13)
                                         .font_semibold()
@@ -428,17 +500,48 @@ impl Browser {
                                     }
                                     row.tooltip(hit.path.display());
                                 });
-                            if table.changed() {
+                            if let Some(i) = checkbox {
+                                self.selected = Some(i);
+                                self.batch.toggle(i);
+                            } else if table.changed() || table.response().clicked() {
+                                if ui.input().shift
+                                    && let (Some(a), Some(b)) = (previous, self.selected)
+                                {
+                                    self.batch.extend(a, b);
+                                } else if ui.input().command || picked.len() > 1 {
+                                    self.batch.rows = picked;
+                                    self.batch.anchor = self.selected;
+                                } else {
+                                    self.batch.clear();
+                                }
+                            }
+                            if table.response().secondary_clicked() && self.batch.active() {
+                                self.batch.menu = true;
+                            }
+                            if self.batch.active() && self.preview.open {
+                                self.preview = Default::default();
+                                ui.request_repaint();
+                            }
+                            if table.changed() || checkbox.is_some() {
                                 self.preview.clear();
                                 self.notice = None;
                             }
                             if table.sort_changed() {
                                 let order = sort.unwrap_or(cpui::Sort::ascending(0));
-                                self.request.sort = SORTS[order.column];
+                                self.request.sort = SORTS[order.column.saturating_sub(1)];
                                 self.request.reverse = order.direction == SortDirection::Descending;
                             }
-                            if !gated && let Some(i) = table.activated() {
-                                event = Some(Intent::Open(i));
+                            if !gated
+                                && !ui.input().command
+                                && !ui.input().shift
+                                && checkbox.is_none()
+                                && let Some(i) = table.activated()
+                            {
+                                if self.batch.active() {
+                                    activate_batch = true;
+                                } else {
+                                    event = Some(Intent::Open(i));
+                                }
                             }
                         } else {
                             let (title, help) = if !p.files.enabled {
@@ -521,6 +624,16 @@ impl Browser {
                 }
             });
             ui.row().w_fill().h(1).bg(t.border).children(|_| {});
+            if self.batch.active()
+                && let Some(op) = self.batch.bar(
+                    ui,
+                    |op| matches!(op, Operation::Open | Operation::CopyPaths),
+                    gated,
+                    activate_batch,
+                )
+            {
+                event = Some(Intent::Batch(op));
+            }
             ui.row()
                 .w_fill()
                 .h(38)

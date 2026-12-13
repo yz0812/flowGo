@@ -54,7 +54,7 @@ fn image() -> Preview {
     })
 }
 
-fn files(narrow: bool) -> FilesScreen {
+pub(super) fn files(narrow: bool) -> FilesScreen {
     let names = if narrow {
         [
             "项目资料",

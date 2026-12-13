@@ -483,6 +483,8 @@ fn enter_action(ctx: &mut Context, surface: &mut Offscreen, view: &mut Screens, 
     assert_eq!(view.intent, None);
 }
 
+#[path = "screens/batch.rs"]
+mod batch;
 #[path = "screens/preview.rs"]
 mod preview;
 #[path = "screens/quick.rs"]
@@ -491,6 +493,7 @@ mod quick;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all("target/screens")?;
     for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
+        batch::render(dark, scale)?;
         preview::render(dark, scale)?;
     }
     if std::env::args().any(|arg| arg == "--previews") {

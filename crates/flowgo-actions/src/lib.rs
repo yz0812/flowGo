@@ -1,6 +1,7 @@
 //! Plan actions without UI state. Only the coordinator may execute a resolved plan.
 #![forbid(unsafe_code)]
 
+pub mod batch;
 mod profile;
 use flowgo_core::{Destination, Target};
 use flowgo_platform::windows::shell_open;

@@ -25,6 +25,7 @@ pub use windows::{WindowAction, WindowRow};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Intent {
+    Batch(flowgo_actions::batch::Operation),
     Files,
     FileSettings,
     Hide,
@@ -65,6 +66,7 @@ pub struct Launcher {
     pub results: Results,
     pub notice: Option<String>,
     pub preview: crate::preview::Pane,
+    pub batch: crate::batch::Selection,
     quick: Quick,
     selection: Option<std::ops::Range<usize>>,
     menu: Option<Menu>,
@@ -134,6 +136,11 @@ impl Launcher {
     }
     fn set_results(&mut self, results: Results, preserve: bool) {
         self.preview.clear();
+        if preserve {
+            self.batch.retain(&self.results.items, &results.items);
+        } else {
+            self.batch.clear();
+        }
         let selected = self.results.items.get(self.selected);
         let stable = selected
             .filter(|_| {
@@ -189,6 +196,7 @@ impl Launcher {
         self.interrupt_quick();
         self.picker = None;
         self.preview = Default::default();
+        self.batch = Default::default();
         self.close_menu();
         self.pinned = false;
         self.filter = 0;
@@ -231,7 +239,7 @@ impl Launcher {
         self.height_for(p, crate::WIDTH)
     }
     pub fn height_for(&self, p: &Preferences, width: i32) -> i32 {
-        if self.picker.is_some() {
+        if self.picker.is_some() || self.batch.plan.is_some() {
             return 442;
         }
         let n = self.results.items.len();
@@ -293,6 +301,9 @@ impl Launcher {
                 .get(self.selected)
                 .is_some_and(|t| t.configurable);
             h = h.max(if extended { 460 } else { 358 });
+        }
+        if self.batch.active() {
+            h = h.max(442);
         }
         if self.preview.open {
             if width > crate::WIDTH {
@@ -369,7 +380,17 @@ impl Launcher {
         if let Some(picker) = &mut self.picker {
             return picker.show(ui, keys, gated, p.private, self.notice.as_deref());
         }
+        if self.batch.plan.is_some() {
+            if keys.escape && ui.input().shift {
+                return Some(Intent::Hide);
+            }
+            self.batch.review(ui, gated, keys.escape);
+            return None;
+        }
         if keys.enter && ui.input().command && ui.input().shift {
+            if self.batch.active() {
+                return None;
+            }
             keys.enter = false;
             if !self.waiting_for_choice()
                 && self
@@ -385,10 +406,24 @@ impl Launcher {
             }
         }
         let menu_at_start = self.menu.is_some();
+        let can_select = !menu_at_start
+            && self.parameter_input(p).is_none()
+            && !self.results.require_choice
+            && !self.results.items.is_empty()
+            && !self.home();
+        if can_select && keys.manage {
+            self.batch.toggle(self.selected);
+            self.interrupt_quick();
+            self.preview = Default::default();
+        }
+        if self.batch.active() && !gated && ui.take_key(Key::SelectAll) {
+            self.batch.rows = (0..self.results.items.len()).collect();
+        }
         let mut changed = false;
         let mut selected_text = false;
         if !gated {
             if !menu_at_start
+                && !self.batch.active()
                 && crate::preview::pressed(ui, p)
                 && (self.preview.open || self.results.items.get(self.selected).is_some())
             {
@@ -427,7 +462,9 @@ impl Launcher {
                 return Some(Intent::Hide);
             }
             if keys.menu {
-                if menu_at_start {
+                if self.batch.active() {
+                    self.batch.menu = !self.batch.menu;
+                } else if menu_at_start {
                     self.close_menu()
                 } else {
                     self.open_menu(p)
@@ -444,6 +481,8 @@ impl Launcher {
                 } else if self.preview.open {
                     self.preview.toggle();
                     self.focus = true;
+                } else if self.batch.active() {
+                    self.batch.escape();
                 } else if self.notice.take().is_some() {
                 } else if !self.home() {
                     self.query.clear();
@@ -467,6 +506,7 @@ impl Launcher {
         let parameters = self.parameter_header(p);
         let split_header = (self.results.require_choice
             || self.quick.waiting()
+            || self.batch.active()
             || (self.preview.open && !self.home() && parameters.is_none()))
             && self.menu.is_none();
         let side = self.preview.open && ui.window_size().0 >= 1039.;
@@ -554,6 +594,12 @@ impl Launcher {
                                 let before = self.filter;
                                 filter_bar(ui, &mut self.filter);
                                 changed |= self.filter != before;
+                                if self.batch.active() && ui.window_size().0 >= 690. {
+                                    ui.spacer();
+                                    ui.text("Shift+↑↓ 扩选 · Ctrl+单击切换")
+                                        .muted()
+                                        .text_size(11);
+                                }
                             });
                     }
                     if changed {
@@ -563,6 +609,7 @@ impl Launcher {
                     }
                     if menu_at_start
                         || self.preview.open
+                        || self.batch.active()
                         || self.menu.is_some()
                         || !search_focused
                         || selected_text
@@ -582,6 +629,7 @@ impl Launcher {
                     if !blocked {
                         let tiles = self.results.tiles;
                         let grid = tiles > 0 && self.selected < tiles;
+                        let previous = self.selected;
                         if keys.down {
                             self.move_by(if grid { 6 } else { 1 });
                         }
@@ -606,7 +654,12 @@ impl Launcher {
                         if ui.take_key(Key::PageUp) {
                             self.move_by(-8)
                         }
-                        if keys.enter && !self.waiting_for_choice() {
+                        if can_select && ui.input().shift && (keys.up || keys.down) {
+                            self.batch.extend(previous, self.selected);
+                            self.preview = Default::default();
+                            self.interrupt_quick();
+                        }
+                        if keys.enter && !self.waiting_for_choice() && !self.batch.active() {
                             intent = Some(Intent::Act(
                                 if ui.input().command {
                                     Action::Locate
@@ -617,7 +670,8 @@ impl Launcher {
                             ));
                         }
                         for i in 1..=9 {
-                            if ui.shortcut_pressed(Shortcut::new(char::from(b'0' + i)).alt())
+                            if !self.batch.active()
+                                && ui.shortcut_pressed(Shortcut::new(char::from(b'0' + i)).alt())
                                 && let Some(index) = self.visible_index((i - 1) as usize)
                             {
                                 if self.waiting_for_choice() {
@@ -629,7 +683,7 @@ impl Launcher {
                             }
                         }
                     }
-                    if !gated && !changed && !self.waiting_for_choice() {
+                    if !gated && !changed && !self.waiting_for_choice() && !self.batch.active() {
                         if ui.shortcut_pressed(Shortcut::command('d')) {
                             intent = Some(Intent::Act(Action::Favorite, self.selected));
                         }
@@ -656,7 +710,11 @@ impl Launcher {
                             pick = Some((index, true));
                         } else if r.clicked() {
                             pick = Some((index, false));
-                        } else if !self.results.exact_alias && pointer_moved && r.hovered() {
+                        } else if !self.batch.active()
+                            && !self.results.exact_alias
+                            && pointer_moved
+                            && r.hovered()
+                        {
                             hover = Some(index);
                         }
                     };
@@ -825,6 +883,16 @@ impl Launcher {
                                         .show(|ui, i| {
                                             let index = tiles + i;
                                             let item = &self.results.items[index];
+                                            if self.batch.active() {
+                                                let r = crate::batch::row(
+                                                    ui,
+                                                    item,
+                                                    self.selected == index,
+                                                    self.batch.rows.contains(&index),
+                                                );
+                                                respond(index, r);
+                                                return;
+                                            }
                                             if let Some(dir) = &self.results.directory {
                                                 let r = dir.row(ui, item, self.selected == index);
                                                 respond(index, r);
@@ -864,13 +932,55 @@ impl Launcher {
                     }
                     if let Some((i, menu)) = pick {
                         let pending = self.waiting_for_choice();
+                        let previous = self.selected;
                         self.selected = i;
                         self.user_selected = true;
-                        if menu {
+                        if menu && self.batch.active() {
+                            self.batch.menu = true;
+                        } else if menu {
                             self.open_menu(p)
+                        } else if ui.input().shift || ui.input().command || self.batch.active() {
+                            if can_select {
+                                if ui.input().shift {
+                                    self.batch.extend(previous, i);
+                                } else {
+                                    self.batch.toggle(i);
+                                }
+                                self.preview = Default::default();
+                                self.interrupt_quick();
+                                ui.request_repaint();
+                            }
                         } else if !pending {
                             intent = Some(Intent::Act(Action::Open, i));
                         }
+                    }
+                    if self.batch.active() {
+                        let rows = &self.batch.rows;
+                        let supported = [
+                            flowgo_actions::batch::Operation::Open,
+                            flowgo_actions::batch::Operation::CopyPaths,
+                            flowgo_actions::batch::Operation::Favorite,
+                        ]
+                        .map(|op| {
+                            (
+                                op,
+                                rows.iter().all(|&i| {
+                                    self.results
+                                        .items
+                                        .get(i)
+                                        .is_some_and(|v| op.supports_many(v))
+                                }),
+                            )
+                        });
+                        if let Some(op) = self.batch.bar(
+                            ui,
+                            |op| supported.contains(&(op, true)),
+                            gated,
+                            keys.enter && !ui.input().command,
+                        ) {
+                            intent = Some(Intent::Batch(op));
+                        }
+                        return;
                     }
                     let action = if matches!(self.results.directory, Some(Directory::Open(_))) {
                         "打开目录"

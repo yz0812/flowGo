@@ -213,7 +213,7 @@ function Invoke-FlowButton([IntPtr]$window,[string]$label,[int]$skip=0) {
         if ($child.Current.Name -eq $label){
             if($skip -gt 0){$skip--;continue}
             $invoke=$null
-            if(($Review -or $Rules -or $LaunchProfiles -or $QuickAlias) -and $child.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$invoke)){
+            if(($Files -or $Review -or $Rules -or $LaunchProfiles -or $QuickAlias) -and $child.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$invoke)){
                 $invoke.Toggle()
                 Start-Sleep -Milliseconds 450
                 return
@@ -423,6 +423,31 @@ try{
         Save-FlowWindow $view 'content-result'
         Invoke-FlowButton $view '清除结果'
         Save-FlowWindow $view 'content-clear'
+        # Only the two locally compiled marker programs are in this result set.
+        foreach($name in @('BatchOne','BatchTwo')){
+            Copy-Item -LiteralPath "$root/Desktop/微信.exe" -Destination "$root/Project/$name.exe"
+        }
+        Invoke-FlowLaunch @('--files','"@demo Batch ext:exe"')
+        $view=Find-FlowWindow 'flowGo 文件搜索'
+        Assert-FlowPreview $view 'flowGo 文件搜索' 'BatchTwo.exe' $true
+        Invoke-FlowButton $view '选择 BatchOne.exe'
+        Invoke-FlowButton $view '选择 BatchTwo.exe'
+        Assert-FlowPreview $view 'flowGo 文件搜索' '已选 2 项' $true
+        Save-FlowWindow $view 'batch-select'
+        Invoke-FlowButton $view '打开'
+        Assert-FlowPreview $view 'flowGo 文件搜索' '即将打开 2 项' $true
+        Invoke-FlowButton $view '取消'
+        if((Test-Path "$root/BatchOne.started") -or (Test-Path "$root/BatchTwo.started")){throw 'unconfirmed batch ran'}
+        Invoke-FlowButton $view '打开'
+        Assert-FlowPreview $view 'flowGo 文件搜索' '即将打开 2 项' $true
+        Save-FlowWindow $view 'batch-confirm'
+        Rename-Item -LiteralPath "$root/Project/BatchTwo.exe" -NewName 'MovedFixture.exe'
+        Invoke-FlowButton $view '确认打开'
+        Assert-FlowPreview $view 'flowGo 文件搜索' '成功 1 项 · 跳过 1 项' $true
+        Save-FlowWindow $view 'batch-report'
+        if(!(Test-Path "$root/BatchOne.started") -or (Test-Path "$root/BatchTwo.started") -or !(Test-Path "$root/Project/MovedFixture.exe")){throw 'batch affected the wrong item'}
+        Invoke-FlowButton $view '返回结果'
+        Write-Output 'multi-select review, cancellation, live identity and partial result passed'
         foreach($file in @($cache,"$root/flowGo/config/settings.json")){
             if((Get-Content -Raw -LiteralPath $file).Contains('flowgo fixture preview')){throw 'preview leaked to disk'}
         }

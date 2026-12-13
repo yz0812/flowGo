@@ -1,5 +1,6 @@
 use cpui::{App, AppControl, Options, Ui, Waker, Window};
 mod arguments;
+mod batch;
 mod files;
 mod portable;
 mod quick;
@@ -542,6 +543,8 @@ impl Desktop {
         self.active = true;
         self.position = true;
         self.was_focused = false;
+        self.launcher.batch = Default::default();
+        self.launcher.preview = Default::default();
         self.launcher.resume(Instant::now());
         if !input.is_empty() {
             self.launcher.notice = None;
@@ -738,6 +741,8 @@ impl Desktop {
         self.log.configure(self.prefs.errors, self.prefs.private);
         self.settings.draft = self.prefs.clone();
         if index_changed {
+            self.launcher.batch = Default::default();
+            self.file_ops.browser.batch = Default::default();
             self.files = FileView::default();
             self.publish_mcp();
             self.configure_index(self.index_paused);
@@ -966,6 +971,7 @@ impl Desktop {
         } else if self.was_focused
             && self.prefs.hide_on_blur
             && !self.launcher.pinned
+            && self.launcher.batch.plan.is_none()
             && !self.launcher.composing()
         {
             self.hide(true);
@@ -990,6 +996,11 @@ impl Desktop {
             self.query_files(true);
         }
         match event {
+            Some(Intent::Batch(op)) => {
+                if let Err(e) = self.start_batch(true, op) {
+                    self.launcher.notice = Some(e);
+                }
+            }
             Some(Intent::Files) => {
                 self.open_files(ui);
                 return;
@@ -1061,6 +1072,7 @@ impl Desktop {
             }
             None => (),
         }
+        self.advance_batch(ui, true);
         self.sync_preview(ui, true);
         self.place(ui);
     }

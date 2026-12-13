@@ -365,10 +365,12 @@ impl Desktop {
             let result = self.file_intent(ui, event);
             self.file_ops.browser.notice = result.err();
         }
+        self.advance_batch(ui, false);
         self.sync_preview(ui, false);
     }
     fn file_intent(&mut self, ui: &mut Ui<'_>, event: FileIntent) -> Result<(), String> {
         let (i, action) = match event {
+            FileIntent::Batch(op) => return self.start_batch(false, op),
             FileIntent::ReadText(regex) => {
                 let browser = &mut self.file_ops.browser;
                 let content =
