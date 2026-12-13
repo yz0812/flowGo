@@ -328,6 +328,25 @@ fn enter_action(ctx: &mut Context, surface: &mut Offscreen, view: &mut Screens, 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all("target/screens")?;
     for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
+        let mut alias = choice_fixture();
+        alias.launcher.prefill("term".into());
+        let sample = applications().remove(0);
+        let id = &alias.prefs.aliases["terma"][0];
+        let entry = alias.prefs.launch_profiles[id]
+            .target(id, &sample, &alias.prefs)
+            .unwrap();
+        alias.launcher.results.items.truncate(2);
+        alias.launcher.results.items.push(entry);
+        alias.launcher.results.exact_alias = true;
+        alias.launcher.results.require_choice = true;
+        alias.launcher.results.warning =
+            Some("别名匹配多个目标，请先按方向键或点选目标，再按回车。".into());
+        let mut context = Context::new(palette(dark));
+        let mut panel = Offscreen::new(720., alias.launcher.height(&alias.prefs) as f32, scale)?;
+        for _ in 0..4 {
+            context.frame(&mut panel, &mut alias);
+        }
+        save(&panel, &format!("choose-alias-{}", scale * 100.))?;
         let mut app = choice_fixture();
         let mut ctx = Context::new(palette(dark));
         let mut surface = Offscreen::new(720., 442., scale)?;
@@ -1039,6 +1058,9 @@ mod tests {
         assert!(!a.launcher.menu_open());
         c.input.push_key(Key::Down);
         c.frame(&mut s, &mut a);
+        assert_eq!(a.launcher.selected, 0);
+        c.input.push_key(Key::Down);
+        c.frame(&mut s, &mut a);
         c.input.push_key(Key::Enter);
         c.frame(&mut s, &mut a);
         assert_eq!(a.intent.take(), Some(Intent::Act(Action::Open, 1)));
@@ -1052,7 +1074,7 @@ mod tests {
         c.frame(&mut s, &mut a);
         c.input.push_key(Key::Enter);
         c.frame(&mut s, &mut a);
-        assert_eq!(a.intent.take(), Some(Intent::Act(Action::Open, 0)));
+        assert_eq!(a.intent.take(), Some(Intent::Act(Action::Open, 2)));
     }
     #[test]
     fn profile_choices_support_nested_escape_enter_ime_and_management() {

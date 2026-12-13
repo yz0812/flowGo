@@ -371,7 +371,7 @@ impl Settings {
                         .rounded(10)
                         .border(1, t.border)
                         .children(|ui| {
-                            if self.manager.bindings.is_some() {
+                            if self.manager.bindings.is_some() && matches!(self.page, 3 | 5) {
                                 ui.text("别名与参数").text_size(12).font_semibold();
                                 ui.text("冲突处理 · 目标顺序").text_size(12).muted();
                                 return;
@@ -414,7 +414,7 @@ impl Settings {
                         });
                 });
             ui.column().w(1).h_fill().bg(t.border).children(|_| {});
-            if self.manager.bindings.is_some() {
+            if self.manager.bindings.is_some() && matches!(self.page, 3 | 5) {
                 ui.column().fill().children(|ui| {
                     event = self.bindings_page(ui, &status);
                 });

@@ -223,11 +223,13 @@ impl Launcher {
     }
 
     fn move_by(&mut self, by: isize) {
+        let last = self.results.items.len().saturating_sub(1);
+        self.selected = if self.waiting_for_choice() {
+            if by < 0 { last } else { 0 }
+        } else {
+            self.selected.saturating_add_signed(by).min(last)
+        };
         self.user_selected = true;
-        self.selected = self
-            .selected
-            .saturating_add_signed(by)
-            .min(self.results.items.len().saturating_sub(1));
         if self.selected < self.results.tiles {
             self.page = self.selected / 6;
         }
@@ -307,6 +309,7 @@ impl Launcher {
                 return Some(Intent::Pin);
             }
         }
+        let alias_layout = self.results.require_choice && self.menu.is_none();
         let pointer_moved = self.pointer.is_some() && self.pointer != ui.input().pointer;
         self.pointer = ui.input().pointer;
         ui.column()
@@ -319,7 +322,7 @@ impl Launcher {
             .children(|ui| {
                 ui.row()
                     .w_fill()
-                    .h(64)
+                    .h(if alias_layout { 52 } else { 64 })
                     .gap(12)
                     .px(16)
                     .bg(theme.surface)
@@ -352,12 +355,18 @@ impl Launcher {
                             .text_selection(&input)
                             .is_some_and(|s| !s.range().is_empty());
                         changed |= input.changed();
-                        if !self.home() && self.menu.is_none() {
+                        if !alias_layout && !self.home() && self.menu.is_none() {
                             let before = self.filter;
                             filter_bar(ui, &mut self.filter);
                             changed |= self.filter != before;
                         }
                         ui.row().gap(4).items_center().children(|ui| {
+                            if alias_layout && tool_button(ui, Icon::Close, "清空搜索", false) {
+                                self.query.clear();
+                                self.focus = true;
+                                self.filter = 0;
+                                changed = true;
+                            }
                             if tool_button(
                                 ui,
                                 Icon::Pin,
@@ -375,6 +384,19 @@ impl Launcher {
                             }
                         });
                     });
+                if alias_layout {
+                    ui.row()
+                        .w_fill()
+                        .h(32)
+                        .px(18)
+                        .items_center()
+                        .bg(theme.surface)
+                        .children(|ui| {
+                            let before = self.filter;
+                            filter_bar(ui, &mut self.filter);
+                            changed |= self.filter != before;
+                        });
+                }
                 if changed {
                     self.notice = None;
                     self.replace(refresh(&self.effective_query()), false);
@@ -424,11 +446,16 @@ impl Launcher {
                         if ui.shortcut_pressed(Shortcut::new(char::from(b'0' + i)).alt())
                             && let Some(index) = self.visible_index((i - 1) as usize)
                         {
-                            intent = Some(Intent::Act(Action::Open, index));
+                            if self.waiting_for_choice() {
+                                self.selected = index;
+                                self.user_selected = true;
+                            } else {
+                                intent = Some(Intent::Act(Action::Open, index));
+                            }
                         }
                     }
                 }
-                if !gated && !changed {
+                if !gated && !changed && !self.waiting_for_choice() {
                     if ui.shortcut_pressed(Shortcut::command('d')) {
                         intent = Some(Intent::Act(Action::Favorite, self.selected));
                     }
@@ -459,138 +486,167 @@ impl Launcher {
                         hover = Some(index);
                     }
                 };
-                ui.column().fill().p(16).gap(16).children(|ui| {
-                    if let Some(warning) = &self.results.warning {
-                        let warning = if self.results.require_choice && self.user_selected {
-                            "已选择目标，按回车打开。"
-                        } else {
-                            warning
-                        };
-                        ui.text(warning)
-                            .text_size(12)
-                            .text_color(theme.danger)
-                            .truncate()
-                            .w_fill();
-                    }
-                    if n == 0 {
-                        ui.column().fill().center().gap(8).children(|ui| {
-                            ui.icon(if home { Icon::Star } else { Icon::Search })
-                                .size(24)
-                                .text_color(theme.muted_foreground);
-                            if files && (!p.files.enabled || p.files.roots.is_empty()) {
-                                if ui.button("前往文件索引设置").primary().clicked() {
-                                    intent = Some(Intent::FileSettings);
-                                }
-                            } else if files && self.results.warning.is_some() {
-                                if ui.button("查看全部 · Ctrl F").outline().clicked() {
-                                    intent = Some(Intent::Files);
-                                }
+                let pending = self.waiting_for_choice();
+                if self.results.require_choice {
+                    ui.row()
+                        .w_fill()
+                        .h(32)
+                        .px(18)
+                        .gap(7)
+                        .bg(theme.muted)
+                        .items_center()
+                        .children(|ui| {
+                            ui.icon(Icon::Info).size(15).text_color(theme.accent);
+                            let note = if pending {
+                                self.results.warning.as_deref().unwrap_or("请先选择目标。")
+                            } else if choosing {
+                                "请选择启动配置。"
+                            } else if self.menu.is_some() {
+                                "请选择操作。"
                             } else {
-                                ui.text(if home {
-                                    "暂无收藏，搜索后按 Ctrl+D 添加"
-                                } else {
-                                    "没有找到匹配的结果"
-                                })
-                                .muted();
-                            }
+                                "已选择目标，按回车打开。"
+                            };
+                            ui.text(note)
+                                .text_size(12)
+                                .w_fill()
+                                .truncate()
+                                .tooltip(note);
                         });
-                        return;
-                    }
-                    if tiles > 0 {
-                        ui.column().w_fill().gap(8).children(|ui| {
-                            if tiles <= 6 {
-                                heading(ui, "固定收藏");
-                            } else {
-                                let pages = tiles.div_ceil(6);
-                                ui.row()
-                                    .w_fill()
-                                    .h(28)
-                                    .gap(6)
-                                    .items_center()
-                                    .children(|ui| {
-                                        heading(
-                                            ui,
-                                            &format!(
-                                                "固定收藏（第 {}/{} 页）",
-                                                self.page + 1,
-                                                pages
-                                            ),
-                                        );
-                                        ui.spacer();
-                                        let prev = ui
-                                            .button("上一页")
-                                            .small()
-                                            .outline()
-                                            .disabled(self.page == 0)
-                                            .clicked();
-                                        let next = ui
-                                            .button("下一页")
-                                            .small()
-                                            .outline()
-                                            .disabled(self.page + 1 >= pages)
-                                            .clicked();
-                                        if !blocked && (prev || next) {
-                                            self.page = if prev {
-                                                self.page.saturating_sub(1)
-                                            } else {
-                                                (self.page + 1).min(pages - 1)
-                                            };
-                                            self.selected = self.page * 6;
-                                            self.focus = true;
-                                        }
-                                    });
-                            }
-                            let start = self.page * 6;
-                            ui.grid_cols(6).w_fill().gap(8).h(88).children(|ui| {
-                                for i in start..(start + 6).min(tiles) {
-                                    let item = &self.results.items[i];
-                                    let r = tile(ui, item, self.selected == i);
-                                    respond(i, r);
+                }
+                ui.column()
+                    .fill()
+                    .px(16)
+                    .py(if alias_layout { 6 } else { 16 })
+                    .gap(16)
+                    .children(|ui| {
+                        if !self.results.require_choice
+                            && let Some(warning) = &self.results.warning
+                        {
+                            ui.text(warning)
+                                .text_size(12)
+                                .text_color(theme.danger)
+                                .truncate()
+                                .w_fill();
+                        }
+                        if n == 0 {
+                            ui.column().fill().center().gap(8).children(|ui| {
+                                ui.icon(if home { Icon::Star } else { Icon::Search })
+                                    .size(24)
+                                    .text_color(theme.muted_foreground);
+                                if files && (!p.files.enabled || p.files.roots.is_empty()) {
+                                    if ui.button("前往文件索引设置").primary().clicked() {
+                                        intent = Some(Intent::FileSettings);
+                                    }
+                                } else if files && self.results.warning.is_some() {
+                                    if ui.button("查看全部 · Ctrl F").outline().clicked() {
+                                        intent = Some(Intent::Files);
+                                    }
+                                } else {
+                                    ui.text(if home {
+                                        "暂无收藏，搜索后按 Ctrl+D 添加"
+                                    } else {
+                                        "没有找到匹配的结果"
+                                    })
+                                    .muted();
                                 }
                             });
-                        });
-                    }
-                    if tiles < n {
-                        ui.column().fill().gap(8).children(|ui| {
-                            if files {
-                                heading(ui, "快捷文件与目录结果");
-                            }
-                            if home {
-                                heading(
-                                    ui,
-                                    if p.home == Home::List {
-                                        "命令列表"
-                                    } else {
-                                        "智能推荐"
-                                    },
-                                );
-                            }
-                            let list = ui
-                                .list(n - tiles)
-                                .fill()
-                                .row_height(52)
-                                .row_key(|i| &self.results.items[tiles + i].id)
-                                .show(|ui, i| {
-                                    let index = tiles + i;
-                                    let item = &self.results.items[index];
-                                    let r = result_row(
-                                        ui,
-                                        item,
-                                        self.selected == index,
-                                        !home,
-                                        i == 0,
-                                        choosing,
-                                    );
-                                    respond(index, r);
+                            return;
+                        }
+                        if tiles > 0 {
+                            ui.column().w_fill().gap(8).children(|ui| {
+                                if tiles <= 6 {
+                                    heading(ui, "固定收藏");
+                                } else {
+                                    let pages = tiles.div_ceil(6);
+                                    ui.row()
+                                        .w_fill()
+                                        .h(28)
+                                        .gap(6)
+                                        .items_center()
+                                        .children(|ui| {
+                                            heading(
+                                                ui,
+                                                &format!(
+                                                    "固定收藏（第 {}/{} 页）",
+                                                    self.page + 1,
+                                                    pages
+                                                ),
+                                            );
+                                            ui.spacer();
+                                            let prev = ui
+                                                .button("上一页")
+                                                .small()
+                                                .outline()
+                                                .disabled(self.page == 0)
+                                                .clicked();
+                                            let next = ui
+                                                .button("下一页")
+                                                .small()
+                                                .outline()
+                                                .disabled(self.page + 1 >= pages)
+                                                .clicked();
+                                            if !blocked && (prev || next) {
+                                                self.page = if prev {
+                                                    self.page.saturating_sub(1)
+                                                } else {
+                                                    (self.page + 1).min(pages - 1)
+                                                };
+                                                self.selected = self.page * 6;
+                                                self.focus = true;
+                                            }
+                                        });
+                                }
+                                let start = self.page * 6;
+                                ui.grid_cols(6).w_fill().gap(8).h(88).children(|ui| {
+                                    for i in start..(start + 6).min(tiles) {
+                                        let item = &self.results.items[i];
+                                        let r = tile(ui, item, self.selected == i);
+                                        respond(i, r);
+                                    }
                                 });
-                            if scroll && self.selected >= tiles {
-                                ui.scroll_to_row(&list, self.selected - tiles);
-                            }
-                            self.first_row =
-                                (ui.scroll_offset(&list) / 52.).floor().max(0.) as usize;
-                        });
-                    }
-                });
+                            });
+                        }
+                        if tiles < n {
+                            ui.column().fill().gap(8).children(|ui| {
+                                if files {
+                                    heading(ui, "快捷文件与目录结果");
+                                }
+                                if home {
+                                    heading(
+                                        ui,
+                                        if p.home == Home::List {
+                                            "命令列表"
+                                        } else {
+                                            "智能推荐"
+                                        },
+                                    );
+                                }
+                                let list = ui
+                                    .list(n - tiles)
+                                    .fill()
+                                    .row_height(52)
+                                    .row_key(|i| &self.results.items[tiles + i].id)
+                                    .show(|ui, i| {
+                                        let index = tiles + i;
+                                        let item = &self.results.items[index];
+                                        let r = result_row(
+                                            ui,
+                                            item,
+                                            !pending && self.selected == index,
+                                            !home,
+                                            i == 0 && !self.results.require_choice,
+                                            choosing,
+                                        );
+                                        respond(index, r);
+                                    });
+                                if scroll && self.selected >= tiles {
+                                    ui.scroll_to_row(&list, self.selected - tiles);
+                                }
+                                self.first_row =
+                                    (ui.scroll_offset(&list) / 52.).floor().max(0.) as usize;
+                            });
+                        }
+                    });
                 if let Some(i) = hover {
                     self.selected = i;
                     ui.request_repaint();
@@ -622,7 +678,7 @@ impl Launcher {
                     p.private,
                     self.notice.as_deref(),
                     n > 0,
-                    action,
+                    (!self.waiting_for_choice()).then_some(action),
                     files,
                     choosing,
                 );

@@ -159,7 +159,7 @@ impl LaunchProfile {
         result.path_command = false;
         result.keywords.push(' ');
         result.keywords.push_str(&result.title);
-        result.title = self.name.clone();
+        result.profile_owner = Some(std::mem::replace(&mut result.title, self.name.clone()));
         result.destination = Destination::Program(app.program.clone());
         Some(result)
     }

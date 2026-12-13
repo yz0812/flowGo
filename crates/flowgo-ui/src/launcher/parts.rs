@@ -69,8 +69,9 @@ pub(super) fn heading(ui: &mut Ui<'_>, label: &str) {
     });
 }
 
-fn badge(ui: &mut Ui<'_>, glyph: Glyph, small: bool) {
+fn badge(ui: &mut Ui<'_>, item: &Target, small: bool) {
     let t = ui.theme();
+    let glyph = item.glyph;
     let (icon, bg, fg) = match glyph {
         Glyph::Folder | Glyph::Download => (
             if glyph == Glyph::Folder {
@@ -99,10 +100,12 @@ fn badge(ui: &mut Ui<'_>, glyph: Glyph, small: bool) {
         Glyph::Search | Glyph::Globe => (Icon::Globe, 0xdae6d7, 0x00652c),
     };
     let size = if small { 32 } else { 40 };
-    let (bg, fg) = if glyph == Glyph::Settings && t.is_dark() {
-        (t.muted, t.foreground)
+    let (icon, bg, fg) = if item.profile_owner.is_some() {
+        (Icon::Terminal, t.secondary, t.accent)
+    } else if glyph == Glyph::Settings && t.is_dark() {
+        (icon, t.muted, t.foreground)
     } else {
-        (Color::hex(bg), Color::hex(fg))
+        (icon, Color::hex(bg), Color::hex(fg))
     };
     ui.column()
         .size(size, size)
@@ -127,7 +130,7 @@ pub(super) fn tile(ui: &mut Ui<'_>, item: &Target, active: bool) -> Response {
         .when(active, |c| c.bg(t.secondary).border(2, t.accent))
         .when(!active, |c| c.hover(|s| s.bg(t.muted)))
         .children_with_response(|ui| {
-            badge(ui, item.glyph, false);
+            badge(ui, item, false);
             ui.text(&item.title)
                 .text_size(12)
                 .line_height(16)
@@ -156,7 +159,7 @@ pub(super) fn result_row(
         .when(active, |c| c.bg(t.secondary).border(1, t.accent))
         .when(!active, |c| c.hover(|s| s.bg(t.muted)))
         .children_with_response(|ui| {
-            badge(ui, item.glyph, true);
+            badge(ui, item, true);
             if item.id.starts_with("temporary:file:") {
                 ui.column().w_fill().gap(2).children(|ui| {
                     ui.text(&item.title)
@@ -199,7 +202,17 @@ pub(super) fn result_row(
                         .line_height(22)
                         .font_semibold()
                         .truncate();
-                    if let Some(path) = path {
+                    if let Some(owner) = &item.profile_owner
+                        && search
+                    {
+                        let label = format!("所属应用 · {owner}");
+                        ui.text(&label)
+                            .text_size(12)
+                            .muted()
+                            .w_fill()
+                            .truncate()
+                            .tooltip(&label);
+                    } else if let Some(path) = path {
                         ui.text(path.display())
                             .text_size(12)
                             .muted()
@@ -217,7 +230,9 @@ pub(super) fn result_row(
                     .font_semibold()
                     .text_color(t.accent);
             } else {
-                ui.text(if item.path_command && item.glyph == Glyph::Terminal {
+                ui.text(if item.profile_owner.is_some() {
+                    "启动配置"
+                } else if item.path_command && item.glyph == Glyph::Terminal {
                     "命令"
                 } else {
                     item.destination.label()
@@ -255,7 +270,7 @@ pub(super) fn footer(
     private: bool,
     notice: Option<&str>,
     enabled: bool,
-    action: &str,
+    action: Option<&str>,
     files: bool,
     choosing: bool,
 ) -> (bool, bool, bool) {
@@ -293,6 +308,14 @@ pub(super) fn footer(
                     if !enabled {
                         return (false, false, false);
                     }
+                    let Some(action) = action else {
+                        ui.row().gap(6).items_center().children(|ui| {
+                            ui.text("选择目标").text_size(12).muted();
+                            keycap(ui, "↑");
+                            keycap(ui, "↓");
+                        });
+                        return (false, false, false);
+                    };
                     let mut hint = |label: &str, key: &str| {
                         let (clicked, area) =
                             ui.row().items_center().gap(2).children_with_response(|ui| {

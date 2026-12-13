@@ -265,6 +265,8 @@ pub struct Target {
     pub path_command: bool,
     /// Display hint only. Launch still requires a fresh owner and identity check.
     pub configurable: bool,
+    /// Display name of the owner for a launch profile, never used as its identity.
+    pub profile_owner: Option<String>,
     pub folder_weight: applications::FolderWeight,
     pub destination: Destination,
     pub keywords: String,
@@ -283,6 +285,7 @@ impl Target {
             glyph,
             path_command: false,
             configurable: false,
+            profile_owner: None,
             folder_weight: Default::default(),
             destination,
             keywords: keywords.into(),

@@ -130,6 +130,53 @@ mod tests {
         assert_eq!(joined_path(&env, Some("".into())).unwrap(), r"D:\Tools");
     }
     #[test]
+    fn removal_empty_override_and_explicit_path_are_distinct() -> io::Result<()> {
+        use flowgo_core::launch::Variable;
+        use std::ffi::OsStr;
+        let app = flowgo_providers::inspect_program(&env::current_exe()?)?;
+        let root = env::current_dir()?;
+        let v = LaunchProfile {
+            application: app.target.id.clone(),
+            program_id: app.program_id.clone().unwrap(),
+            name: "样本".into(),
+            arguments: vec![],
+            working_dir: None,
+            independent: false,
+            environment: ProcessEnvironment {
+                variables: vec![
+                    Variable {
+                        name: "FLOWGO_REMOVE".into(),
+                        value: None,
+                    },
+                    Variable {
+                        name: "FLOWGO_BLANK".into(),
+                        value: Some(String::new()),
+                    },
+                    Variable {
+                        name: "Path".into(),
+                        value: Some("one;two".into()),
+                    },
+                ],
+                prepend: vec![root.clone()],
+                append: vec![root.clone()],
+                inherit: true,
+            },
+        };
+        let child = command(&app, &v).unwrap();
+        let changes = child
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().to_uppercase(), v))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(changes["FLOWGO_REMOVE"], None);
+        assert_eq!(changes["FLOWGO_BLANK"], Some(OsStr::new("")));
+        assert_eq!(
+            changes["PATH"],
+            Some(OsStr::new(&format!("{0};one;two;{0}", root.display())))
+        );
+        Ok(())
+    }
+
+    #[test]
     fn invalid_directories_and_replaced_program_fail_before_launch() -> io::Result<()> {
         use std::fs;
         let root = env::temp_dir().join(flowgo_core::launch::new_id().replace(':', "-"));
