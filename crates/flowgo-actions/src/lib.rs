@@ -1,8 +1,10 @@
 //! Plan actions without UI state. Only the coordinator may execute a resolved plan.
 #![forbid(unsafe_code)]
 
+mod profile;
 use flowgo_core::{Destination, Target};
 use flowgo_platform::windows::shell_open;
+pub use profile::{perform_profile, verify_profile};
 use std::{ffi::OsString, io, path::PathBuf, process::Command};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +169,9 @@ fn plan(target: &Target, action: Action, params: &[String]) -> io::Result<Plan> 
 }
 
 pub fn perform(target: &Target, action: Action, params: &[String]) -> io::Result<Outcome> {
+    if flowgo_core::launch::is_profile(&target.id) {
+        return Err(invalid());
+    }
     let next = plan(target, action, params)?;
     if action != Action::Favorite {
         flowgo_providers::verify(target)?;

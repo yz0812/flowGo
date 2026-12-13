@@ -249,6 +249,8 @@ pub struct Target {
     pub glyph: Glyph,
     /// This entry was verified as a direct executable in an enabled PATH directory.
     pub path_command: bool,
+    /// Display hint only. Launch still requires a fresh owner and identity check.
+    pub configurable: bool,
     pub folder_weight: applications::FolderWeight,
     pub destination: Destination,
     pub keywords: String,
@@ -266,6 +268,7 @@ impl Target {
             title: title.into(),
             glyph,
             path_command: false,
+            configurable: false,
             folder_weight: Default::default(),
             destination,
             keywords: keywords.into(),

@@ -5,6 +5,7 @@ use files::{FileOps, file_window};
 use flowgo_actions::{Action, Outcome, arguments, perform};
 use flowgo_app::logging::Log;
 use flowgo_core::applications::{AppState, Application, Source, SourceKey, SourceReport};
+use flowgo_core::launch::{LaunchProfile, is_profile};
 use flowgo_core::{
     Appearance, Generation, Preferences, Shortcut, Target, Ticket, diagnostics::*, now,
 };
@@ -317,6 +318,17 @@ impl Desktop {
             .iter()
             .filter(|a| a.state_at(&self.prefs, stamp) == AppState::Included)
             .map(|a| a.launch_target(&self.prefs));
+        let mut profiles = Vec::new();
+        if !self.prefs.launch_profiles.is_empty() {
+            let by_id: std::collections::HashMap<_, _> = self
+                .applications
+                .iter()
+                .map(|a| (a.target.id.as_str(), a))
+                .collect();
+            profiles.extend(self.prefs.launch_profiles.iter().filter_map(|(id, v)| {
+                v.target(id, by_id.get(v.application.as_str())?, &self.prefs)
+            }));
+        }
         let all: Vec<_> = builtin()
             .into_iter()
             .filter(|t| {
@@ -332,6 +344,7 @@ impl Desktop {
                     .flatten(),
             )
             .chain(apps)
+            .chain(profiles)
             .collect();
         self.programs = all
             .iter()
@@ -671,6 +684,7 @@ impl Desktop {
             || self.prefs.auto_versions != next.auto_versions
             || self.prefs.separate_versions != next.separate_versions
             || self.prefs.arguments != next.arguments
+            || self.prefs.launch_profiles != next.launch_profiles
             || self.prefs.display_rules != next.display_rules
             || self.prefs.hidden_apps != next.hidden_apps
             || self.prefs.approved_apps != next.approved_apps;
@@ -715,6 +729,22 @@ impl Desktop {
         }
         Ok(())
     }
+    fn profile_app(&self, profile: &LaunchProfile) -> Result<&Application, String> {
+        let owner = self
+            .applications
+            .iter()
+            .find(|a| profile.matches(a) && a.can_configure(&self.prefs))
+            .ok_or("配置的应用不可用，请重新核对。")?;
+        self.check_display(&owner.target, now())?;
+        self.check_app_source(&owner.target)?;
+        Ok(owner)
+    }
+    fn profile_action(&self, profile: &LaunchProfile, action: Action) -> Result<Outcome, String> {
+        let owner = self.profile_app(profile)?;
+        flowgo_actions::perform_profile(owner, &self.prefs, profile, action).map_err(|(hint, e)| {
+            self.failure(Module::Action, Stage::Execute, Code::LaunchFailed, &e, hint)
+        })
+    }
     fn action(
         &mut self,
         ui: &mut Ui<'_>,
@@ -740,21 +770,40 @@ impl Desktop {
                 .map_err(|_| "文件状态已改变，请更新索引")?;
         }
         let mut p = self.prefs.clone();
-        let (params, save) = manual.unwrap_or_else(|| {
-            let text = self
-                .launcher
+        let profile = if is_profile(&item.id) {
+            let v = p.launch_profiles.get(&item.id).ok_or("启动配置已移除。")?;
+            let owner = self.profile_app(v)?;
+            if item.destination.path() != Some(owner.program.as_path()) {
+                return Err("启动目标已变化，请重新选择。".into());
+            }
+            Some(v)
+        } else {
+            None
+        };
+        let input = manual.or_else(|| {
+            self.launcher
                 .query
                 .split_once(" -- ")
-                .map(|(_, args)| args)
-                .unwrap_or("");
-            (text.to_owned(), false)
+                .map(|(_, args)| (args.to_owned(), false))
         });
-        let args = if params.is_empty() && !save {
-            p.arguments.get(&item.id).cloned().unwrap_or_default()
-        } else {
-            arguments(&params).map_err(|_| "参数格式有误，请检查双引号")?
+        let (args, save) = match input {
+            Some((params, save)) => (
+                arguments(&params).map_err(|_| "参数格式有误，请检查双引号")?,
+                save,
+            ),
+            None => (
+                profile
+                    .map(|v| &v.arguments)
+                    .or_else(|| p.arguments.get(&item.id))
+                    .cloned()
+                    .unwrap_or_default(),
+                false,
+            ),
         };
         if save {
+            if profile.is_some() {
+                return Err("请在启动配置中保存参数。".into());
+            }
             if args.is_empty() {
                 p.arguments.remove(&item.id);
             } else {
@@ -764,15 +813,21 @@ impl Desktop {
             self.launcher.close_menu();
             return Ok(());
         }
-        let outcome = perform(item, action, &args).map_err(|e| {
-            self.failure(
-                Module::Action,
-                Stage::Execute,
-                Code::LaunchFailed,
-                &e,
-                "操作失败，请检查目标与参数",
-            )
-        })?;
+        let outcome = if let Some(profile) = profile {
+            let mut transient = profile.clone();
+            transient.arguments = args;
+            self.profile_action(&transient, action)?
+        } else {
+            perform(item, action, &args).map_err(|e| {
+                self.failure(
+                    Module::Action,
+                    Stage::Execute,
+                    Code::LaunchFailed,
+                    &e,
+                    "操作失败，请检查目标与参数",
+                )
+            })?
+        };
         self.launcher.close_menu();
         match outcome {
             Outcome::Settings => {
@@ -1486,6 +1541,53 @@ impl Drop for Desktop {
 mod tests {
     use super::*;
     use std::fs;
+    #[test]
+    fn profile_catalog_and_dispatch_recheck_current_owner_and_scope() -> io::Result<()> {
+        use flowgo_core::applications::SourceKind;
+        let root = std::env::temp_dir().join(Operation::begin().id());
+        fs::create_dir(&root)?;
+        let path = root.join("fixture.exe");
+        fs::write(&path, b"fixture")?;
+        let app = flowgo_providers::inspect_program(&path)?;
+        let owner = app.target.id.clone();
+        let profile = LaunchProfile {
+            application: owner.clone(),
+            program_id: app.program_id.clone().unwrap(),
+            name: "项目甲".into(),
+            arguments: vec![],
+            working_dir: None,
+            environment: Default::default(),
+            independent: false,
+        };
+        let mut d = Desktop::new(
+            root.clone(),
+            Log::open(root.join("logs")),
+            Store::new(&root),
+            Preferences::default(),
+            None,
+            None,
+        );
+        d.applications.push(app);
+        let mut p = d.prefs.clone();
+        let id = flowgo_core::launch::new_id();
+        p.launch_profiles.insert(id.clone(), profile.clone());
+        p.approved_apps.insert(owner.clone());
+        d.commit(p).unwrap();
+        let entry = d.catalog.get(&id).unwrap();
+        assert!(entry.configurable && !entry.path_command);
+        assert!(d.profile_action(&profile, Action::Copy).is_ok());
+        d.applications[0].sources[0].kind = SourceKind::Indexed;
+        assert!(d.profile_action(&profile, Action::Copy).is_err());
+        d.applications[0].sources[0].kind = SourceKind::Manual;
+        let mut p = d.prefs.clone();
+        p.hidden_apps.insert(owner);
+        d.commit(p).unwrap();
+        assert!(d.catalog.get(&id).is_none());
+        assert!(d.profile_action(&profile, Action::Copy).is_err());
+        assert!(d.prefs.history.is_empty());
+        drop(d);
+        fs::remove_dir_all(root)
+    }
     #[test]
     fn expired_display_rule_restores_catalog_and_rechecks_old_targets() -> io::Result<()> {
         use flowgo_core::applications::{Condition, DisplayRule, Visibility};
