@@ -1,6 +1,8 @@
 //! 由桌面实例持有的单写者文件快照；不依赖外部搜索服务。
 #![forbid(unsafe_code)]
 mod engine;
+mod preview;
+pub use preview::{Child, DirectoryPreview, Preview, Thumbnail};
 pub mod query;
 mod read;
 pub mod text;
@@ -59,7 +61,15 @@ fn walk(
             if excluded(&path) {
                 continue;
             }
+            // Windows enumeration can return an older last-write time for a
+            // directory than opening that directory by name. Use the same
+            // source as verify_hit so a fresh snapshot can be selected.
             let meta = child.metadata()?;
+            let meta = if meta.is_dir() && meta.file_attributes() & REPARSE == 0 {
+                fs::symlink_metadata(&path)?
+            } else {
+                meta
+            };
             if meta.file_attributes() & REPARSE != 0 {
                 continue;
             }

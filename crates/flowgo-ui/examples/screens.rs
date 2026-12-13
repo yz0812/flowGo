@@ -55,6 +55,7 @@ struct Screens {
     launcher: Launcher,
     prefs: Preferences,
     intent: Option<Intent>,
+    apps: Vec<Application>,
 }
 impl Screens {
     fn new(query: &str) -> Self {
@@ -68,7 +69,13 @@ impl Screens {
 impl App for Screens {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         // A settling layout pass may follow the input pass in the same frame.
-        if let Some(intent) = self.launcher.show(ui, &self.prefs, fixture) {
+        if let Some(intent) = self.launcher.show_with_apps(
+            ui,
+            &self.prefs,
+            flowgo_platform::windows::KeyboardFrame::Interrupted,
+            &self.apps,
+            fixture,
+        ) {
             self.intent = Some(intent);
         }
     }
@@ -476,11 +483,19 @@ fn enter_action(ctx: &mut Context, surface: &mut Offscreen, view: &mut Screens, 
     assert_eq!(view.intent, None);
 }
 
+#[path = "screens/preview.rs"]
+mod preview;
 #[path = "screens/quick.rs"]
 mod quick;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all("target/screens")?;
+    for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
+        preview::render(dark, scale)?;
+    }
+    if std::env::args().any(|arg| arg == "--previews") {
+        return Ok(());
+    }
     directory_screens()?;
     for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
         quick::render(dark, scale)?;
@@ -1294,7 +1309,10 @@ fn file_screens() -> Result<(), Box<dyn std::error::Error>> {
                     revision: 2,
                 }));
                 screen.browser.selected = Some(4);
-                screen.browser.text=Some("use std::path::Path;\n\nfn main() {\n    let p = Path::new(\"src\");\n    println!(\"{}\", p.display());\n}".into());
+                screen.browser.preview.open = true;
+                let source = flowgo_ui::preview::Subject::File(items[4].clone());
+                screen.browser.preview.begin(source.clone());
+                screen.browser.preview.accept(&source,Ok(flowgo_files::Preview::Text{value:"use std::path::Path;\n\nfn main() {\n    let p = Path::new(\"src\");\n    println!(\"{}\", p.display());\n}".into(),encoding:"UTF-8"}));
             }
             for _ in 0..4 {
                 ctx.frame(&mut surface, &mut screen);

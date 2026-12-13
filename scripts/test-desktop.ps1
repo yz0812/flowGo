@@ -233,6 +233,17 @@ function Invoke-FlowButton([IntPtr]$window,[string]$label,[int]$skip=0) {
     if(!$Mcp){Write-Output ($children | ForEach-Object { $_.Current.Name } | Select-Object -First 18)}
     throw "missing $label"
 }
+function Assert-FlowPreview([IntPtr]$window,[string]$title,[string]$content,[bool]$visible) {
+    for($i=0;$i -lt 25;$i++){
+        if([FlowSmoke]::Find($app.Id,$title) -ne $window){throw 'preview window is no longer visible'}
+        $node=[System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $children=$node.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+        $labels=@($children | ForEach-Object {$_.Current.Name})
+        if(($labels.Where({$_.Contains($content)}).Count -gt 0) -eq $visible){return}
+        Start-Sleep -Milliseconds 100
+    }
+    throw "unexpected preview visibility for $title (expected $visible)"
+}
 function Set-FlowValue([IntPtr]$window,[string]$label,[string]$value) {
     $node=[System.Windows.Automation.AutomationElement]::FromHandle($window)
     $children=$node.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
@@ -359,18 +370,52 @@ try{
             }
         }
         Assert-FlowDirectory '@demo' '打开目录' @('main.rs','main.toml','readme.txt') 'scope-root'
+        $launcher=Find-FlowWindow 'flowGo'
+        Invoke-FlowButton $launcher '预览'
+        Assert-FlowPreview $launcher 'flowGo' '部分子项' $true
+        Assert-FlowPreview $launcher 'flowGo' 'readme.txt' $true
+        Assert-FlowPreview $launcher 'flowGo' 'main.rs' $false
+        Save-FlowWindow $launcher 'quick-folder-preview'
+        Invoke-FlowButton $launcher '关闭预览'
         Assert-FlowDirectory '@DEMO ext:rs' 'main.rs' @('main.toml','readme.txt','打开目录') 'scope-query'
         Assert-FlowDirectory '@missing' '文件索引设置' @('打开目录','main.rs','main.toml','readme.txt') 'scope-error'
         Invoke-FlowLaunch @('--query','"f @demo ext:rs"')
         $launcher=Find-FlowWindow 'flowGo'
         Save-FlowWindow $launcher 'quick'
+        Assert-FlowPreview $launcher 'flowGo' 'flowgo fixture preview' $false
+        $anchor=[FlowSmoke+RECT]::new()
+        [void][FlowSmoke]::GetWindowRect($launcher,[ref]$anchor)
+        Invoke-FlowButton $launcher '预览'
+        Assert-FlowPreview $launcher 'flowGo' 'flowgo fixture preview' $true
+        Save-FlowWindow $launcher 'quick-preview'
+        $expanded=[FlowSmoke+RECT]::new()
+        [void][FlowSmoke]::GetWindowRect($launcher,[ref]$expanded)
+        if([Math]::Abs($expanded.t-$anchor.t) -gt 1){throw 'preview moved the vertical anchor'}
+        Invoke-FlowButton $launcher '关闭预览'
+        Assert-FlowPreview $launcher 'flowGo' 'flowgo fixture preview' $false
         Invoke-FlowLaunch @('--files','"@demo ext:rs"')
         $view=Find-FlowWindow 'flowGo 文件搜索'
-        Invoke-FlowButton $view '读取文本预览'
+        Assert-FlowPreview $view 'flowGo 文件搜索' 'flowgo fixture preview' $false
+        Invoke-FlowButton $view '只读预览'
+        Assert-FlowPreview $view 'flowGo 文件搜索' 'flowgo fixture preview' $true
         Save-FlowWindow $view 'preview'
+        Invoke-FlowButton $view '隐藏预览'
+        Assert-FlowPreview $view 'flowGo 文件搜索' 'flowgo fixture preview' $false
         Invoke-FlowButton $view '保存搜索'
         $config=(Get-Content -Raw -LiteralPath "$root/flowGo/config/settings.json"|ConvertFrom-Json).preferences
         if($config.saved_searches.Count -ne 1 -or $config.saved_searches[0].input -ne '@demo ext:rs'){throw 'saved query mismatch'}
+        $sample=[System.Drawing.Bitmap]::new(333,166)
+        try {
+            $sample.SetPixel(33,33,[System.Drawing.Color]::Green)
+            $sample.Save("$root/Project/fixture.png",[System.Drawing.Imaging.ImageFormat]::Png)
+        } finally { $sample.Dispose() }
+        Invoke-FlowLaunch @('--files','"@demo ext:png"')
+        $view=Find-FlowWindow 'flowGo 文件搜索'
+        Assert-FlowPreview $view 'flowGo 文件搜索' 'fixture.png' $true
+        Invoke-FlowButton $view '只读预览'
+        Assert-FlowPreview $view 'flowGo 文件搜索' '333 × 166' $true
+        Assert-FlowPreview $view 'flowGo 文件搜索' '本地图片缩略图' $true
+        Save-FlowWindow $view 'image-preview'
         Invoke-FlowLaunch @('--files','"@demo ext:rs content:main"')
         $view=Find-FlowWindow 'flowGo 文件搜索'
         Save-FlowWindow $view 'content-confirm'

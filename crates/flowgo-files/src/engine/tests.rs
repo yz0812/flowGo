@@ -97,10 +97,13 @@ fn local_scopes_pause_restart_changes_and_revocation() -> io::Result<()> {
         .unwrap()
         .items
         .remove(0);
-    assert_eq!(initial.preview(&hit)?, "test");
+    let ticket = Generation::default().begin();
+    assert!(
+        matches!(initial.read_preview(&hit, &ticket)?, crate::Preview::Text {value, ..} if value == "test")
+    );
     let mut forged = hit.clone();
     forged.path = omitted.join("main.rs");
-    assert!(initial.preview(&forged).is_err());
+    assert!(initial.read_preview(&forged, &ticket).is_err());
     assert!(initial.changes.is_empty() && !initial.cache_failed);
     assert!(initial.coverage[0].entries.contains_key(Path::new("a.txt")));
     fs::rename(&a, &b)?;

@@ -8,13 +8,13 @@ use flowgo_files::{
 };
 use std::{path::PathBuf, time::SystemTime};
 mod content;
+mod panel;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Intent {
     ReadText(bool),
     Query,
     Settings,
-    Preview(usize),
     Open(usize),
     Locate(usize),
     Copy(usize),
@@ -27,8 +27,7 @@ pub struct Browser {
     pub result: Option<Result<Page, Error>>,
     pub selected: Option<usize>,
     pub notice: Option<String>,
-    pub text: Option<String>,
-    pub preview: bool,
+    pub preview: crate::preview::Pane,
     widths: Vec<f32>,
     wanted: Option<PathBuf>,
     focus: bool,
@@ -42,8 +41,7 @@ impl Default for Browser {
             result: None,
             selected: None,
             notice: None,
-            text: None,
-            preview: true,
+            preview: Default::default(),
             widths: vec![],
             wanted: None,
             focus: true,
@@ -52,7 +50,7 @@ impl Default for Browser {
     }
 }
 
-fn stamp(time: Option<SystemTime>) -> String {
+pub(crate) fn stamp(time: Option<SystemTime>) -> String {
     time.map(|t| {
         DateTime::<Local>::from(t)
             .format("%Y-%m-%d %H:%M")
@@ -65,7 +63,9 @@ fn size(hit: &Hit) -> String {
     if hit.entry.directory {
         return "—".into();
     }
-    let bytes = hit.entry.size;
+    bytes(hit.entry.size)
+}
+pub(crate) fn bytes(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
         format!("{:.1} MB", bytes as f64 / 1048576.)
     } else if bytes >= 1024 {
@@ -119,17 +119,18 @@ impl Browser {
         self.request = request;
         self.wanted = wanted;
         self.focus = true;
+        self.preview.open = false;
         self.invalidate();
     }
     pub fn invalidate(&mut self) {
         self.content.clear();
-        self.text = None;
+        self.preview.clear();
         self.result = None;
         self.selected = None;
         self.notice = None;
     }
     pub fn accept(&mut self, result: Result<Page, Error>) {
-        self.text = None;
+        self.preview.clear();
         let prior = self.wanted.take().or_else(|| {
             self.selected
                 .and_then(|i| self.hit(i))
@@ -170,13 +171,26 @@ impl Browser {
             return self.show_content(ui, files, gated);
         }
         if !gated && ui.take_key(Key::Escape) {
-            ui.close_window();
-            return None;
+            if self.preview.open {
+                self.preview.toggle();
+            } else {
+                ui.close_window();
+                return None;
+            }
+        }
+        if paused || !p.files.enabled {
+            self.preview = Default::default();
+        }
+        if !gated && !paused && self.selected.is_some() && crate::preview::pressed(ui, p) {
+            self.preview.toggle();
         }
         let enabled = p.files.enabled && !p.files.roots.is_empty();
         let page = self.result.as_ref().and_then(|r| r.as_ref().ok());
         let total = page.map_or(0, |p| p.total);
-        let pre = self.preview && width >= 970.;
+        let pre = self.preview.open && width >= 970.;
+        let inline = self.preview.open && !pre;
+        let side_width = if width < 1120. { 244. } else { 300. };
+        let left_width = if width < 1000. { 153. } else { 205. };
         let stage = if !p.files.enabled {
             "索引未启用"
         } else if !enabled {
@@ -222,18 +236,19 @@ impl Browser {
                         if ui.button("重新检索").primary().disabled(!enabled).clicked() {
                             event = Some(Intent::Query);
                         }
-                        if width >= 970.
-                            && ui
-                                .button(if self.preview {
-                                    "隐藏预览"
-                                } else {
-                                    "只读预览"
-                                })
-                                .outline()
-                                .clicked()
+                        if ui
+                            .button(if self.preview.open {
+                                "隐藏预览"
+                            } else {
+                                "只读预览"
+                            })
+                            .outline()
+                            .disabled(paused || (!self.preview.open && self.selected.is_none()))
+                            .tooltip(crate::preview::hotkey(p))
+                            .clicked()
                         {
-                            self.preview = !self.preview;
-                            self.text = None;
+                            self.preview.toggle();
+                            ui.request_repaint();
                         }
                     });
                     ui.row().w_fill().items_center().gap(7).children(|ui| {
@@ -297,7 +312,7 @@ impl Browser {
             ui.row().w_fill().h(1).bg(t.border).children(|_| {});
             ui.row().fill().children(|ui| {
                 ui.column()
-                    .w(if width < 1000. { 153 } else { 205 })
+                    .w(left_width)
                     .h_fill()
                     .bg(t.muted)
                     .children(|ui| {
@@ -350,37 +365,39 @@ impl Browser {
                 split(ui);
 
                 ui.column().fill().children(|ui| {
-                    if let Some(page) = page.filter(|p| !p.items.is_empty() && enabled) {
-                        let mut sort = Some(cpui::Sort {
-                            column: SORTS
-                                .iter()
-                                .position(|s| *s == self.request.sort)
-                                .unwrap_or(0),
-                            direction: if self.request.reverse {
-                                SortDirection::Descending
-                            } else {
-                                SortDirection::Ascending
-                            },
-                        });
-                        let compact = width < 1120. && pre || width < 890.;
-                        let mut columns = vec![
-                            TableColumn::new("名称")
-                                .w(if compact { 112 } else { 146 })
-                                .sortable()
-                                .resizable(),
-                            TableColumn::new("路径").w_fill().sortable().resizable(),
-                            TableColumn::new("大小").w(78).sortable().resizable(),
-                            TableColumn::new("修改时间").w(124).sortable().resizable(),
-                        ];
-                        if !compact {
-                            columns
-                                .push(TableColumn::new("创建时间").w(118).sortable().resizable());
-                        }
-                        if self.widths.len() != columns.len() {
-                            self.widths.clear();
-                        }
-                        let table =
-                            ui.table(&columns, page.items.len())
+                    ui.column().fill().children(|ui| {
+                        if let Some(page) = page.filter(|p| !p.items.is_empty() && enabled) {
+                            let mut sort = Some(cpui::Sort {
+                                column: SORTS
+                                    .iter()
+                                    .position(|s| *s == self.request.sort)
+                                    .unwrap_or(0),
+                                direction: if self.request.reverse {
+                                    SortDirection::Descending
+                                } else {
+                                    SortDirection::Ascending
+                                },
+                            });
+                            let compact = width < 1160. && pre || width < 890.;
+                            let mut columns = vec![
+                                TableColumn::new("名称")
+                                    .w(if compact { 112 } else { 146 })
+                                    .sortable()
+                                    .resizable(),
+                                TableColumn::new("路径").w_fill().sortable().resizable(),
+                                TableColumn::new("大小").w(78).sortable().resizable(),
+                                TableColumn::new("修改时间").w(124).sortable().resizable(),
+                            ];
+                            if !compact {
+                                columns.push(
+                                    TableColumn::new("创建时间").w(118).sortable().resizable(),
+                                );
+                            }
+                            if self.widths.len() != columns.len() {
+                                self.widths.clear();
+                            }
+                            let table = ui
+                                .table(&columns, page.items.len())
                                 .row_height(34)
                                 .h_fill()
                                 .column_widths(&mut self.widths)
@@ -411,129 +428,95 @@ impl Browser {
                                     }
                                     row.tooltip(hit.path.display());
                                 });
-                        if table.changed() {
-                            self.text = None;
-                            self.notice = None;
-                        }
-                        if table.sort_changed() {
-                            let order = sort.unwrap_or(cpui::Sort::ascending(0));
-                            self.request.sort = SORTS[order.column];
-                            self.request.reverse = order.direction == SortDirection::Descending;
-                        }
-                        if !gated && let Some(i) = table.activated() {
-                            event = Some(Intent::Open(i));
-                        }
-                    } else {
-                        let (title, help) = if !p.files.enabled {
-                            (
-                                "文件索引未启用",
-                                "启用并添加目录后，即可使用条件筛选和表格检索。".into(),
-                            )
-                        } else if !enabled {
-                            ("还没有添加目录", "请选择需要建立索引的本机目录。".into())
-                        } else {
-                            match &self.result {
-                                None => ("正在检索…", String::new()),
-                                Some(Err(e)) => ("无法完成检索", e.to_string()),
-                                Some(Ok(_)) => (
-                                    "没有匹配的结果",
-                                    "请修改关键词、筛选条件或目录范围。".into(),
-                                ),
+                            if table.changed() {
+                                self.preview.clear();
+                                self.notice = None;
                             }
-                        };
-                        ui.column().fill().center().children(|ui| {
-                            ui.column()
-                                .w(if width < 1120. && pre { 312 } else { 412 })
-                                .bg(t.surface)
-                                .border(1, t.border)
-                                .rounded(14)
-                                .p(22)
-                                .gap(13)
-                                .children(|ui| {
-                                    ui.icon(Icon::Search).size(22).text_color(t.accent);
-                                    ui.text(title).font_bold().text_size(17);
-                                    ui.text(help).w_fill().text_size(13).muted();
-                                    if !enabled && ui.button("前往文件索引设置").primary().clicked()
-                                    {
-                                        event = Some(Intent::Settings);
-                                    }
-                                    if enabled
-                                        && self.result.is_some()
-                                        && ui.button("清除检索条件").outline().clicked()
-                                    {
-                                        self.request = Default::default();
-                                    }
-                                });
+                            if table.sort_changed() {
+                                let order = sort.unwrap_or(cpui::Sort::ascending(0));
+                                self.request.sort = SORTS[order.column];
+                                self.request.reverse = order.direction == SortDirection::Descending;
+                            }
+                            if !gated && let Some(i) = table.activated() {
+                                event = Some(Intent::Open(i));
+                            }
+                        } else {
+                            let (title, help) = if !p.files.enabled {
+                                (
+                                    "文件索引未启用",
+                                    "启用并添加目录后，即可使用条件筛选和表格检索。".into(),
+                                )
+                            } else if !enabled {
+                                ("还没有添加目录", "请选择需要建立索引的本机目录。".into())
+                            } else {
+                                match &self.result {
+                                    None => ("正在检索…", String::new()),
+                                    Some(Err(e)) => ("无法完成检索", e.to_string()),
+                                    Some(Ok(_)) => (
+                                        "没有匹配的结果",
+                                        "请修改关键词、筛选条件或目录范围。".into(),
+                                    ),
+                                }
+                            };
+                            ui.column().fill().center().children(|ui| {
+                                ui.column()
+                                    .w(if width < 1120. && pre { 312 } else { 412 })
+                                    .bg(t.surface)
+                                    .border(1, t.border)
+                                    .rounded(14)
+                                    .p(22)
+                                    .gap(13)
+                                    .children(|ui| {
+                                        ui.icon(Icon::Search).size(22).text_color(t.accent);
+                                        ui.text(title).font_bold().text_size(17);
+                                        ui.text(help).w_fill().text_size(13).muted();
+                                        if !enabled
+                                            && ui.button("前往文件索引设置").primary().clicked()
+                                        {
+                                            event = Some(Intent::Settings);
+                                        }
+                                        if enabled
+                                            && self.result.is_some()
+                                            && ui.button("清除检索条件").outline().clicked()
+                                        {
+                                            self.request = Default::default();
+                                        }
+                                    });
+                            });
+                        }
+                    });
+                    let selected = self
+                        .selected
+                        .and_then(|i| page.and_then(|page| page.items.get(i)).map(|hit| (i, hit)));
+                    if inline {
+                        ui.row().w_fill().h(1).bg(t.border).children(|_| {});
+                        let height = if ui.window_size().1 < 540. { 168 } else { 192 };
+                        ui.column().w_fill().h(height).bg(t.surface).children(|ui| {
+                            event = panel::panel(
+                                ui,
+                                &mut self.preview,
+                                selected,
+                                p,
+                                true,
+                                width - left_width - 1.,
+                            )
+                            .or(event.take());
                         });
                     }
                 });
                 if pre {
                     split(ui);
+                    let selected = self
+                        .selected
+                        .and_then(|i| page.and_then(|page| page.items.get(i)).map(|hit| (i, hit)));
                     ui.column()
-                        .w(if width < 1120. { 218 } else { 270 })
+                        .w(side_width)
                         .h_fill()
                         .bg(t.surface)
                         .children(|ui| {
-                            ui.scroll().fill().children(|ui| {
-                                ui.column().w_fill().p(14).gap(12).children(|ui| {
-                                    ui.text("只读预览")
-                                        .text_color(t.accent)
-                                        .font_semibold()
-                                        .text_size(13);
-                                    if let Some(i) = self.selected
-                                        && let Some(hit) = page.and_then(|page| page.items.get(i))
-                                    {
-                                        ui.text(hit.name())
-                                            .w_fill()
-                                            .line_clamp(2)
-                                            .font_bold()
-                                            .text_size(15);
-                                        ui.text(hit.path.display())
-                                            .w_fill()
-                                            .line_clamp(5)
-                                            .tooltip(hit.path.display())
-                                            .text_size(12);
-                                        ui.text(format!(
-                                            "大小  {}\n修改  {}\n创建  {}",
-                                            size(hit),
-                                            stamp(hit.entry.modified),
-                                            stamp(hit.entry.created)
-                                        ))
-                                        .text_size(12)
-                                        .muted()
-                                        .w_fill();
-                                        ui.row().gap(6).children(|ui| {
-                                            if ui.button("打开").small().primary().clicked() {
-                                                event = Some(Intent::Open(i));
-                                            }
-                                            if ui.button("定位").small().outline().clicked() {
-                                                event = Some(Intent::Locate(i));
-                                            }
-                                            if ui.button("复制路径").small().outline().clicked()
-                                            {
-                                                event = Some(Intent::Copy(i));
-                                            }
-                                        });
-                                        if !hit.entry.directory {
-                                            if ui.button("读取文本预览").outline().clicked() {
-                                                event = Some(Intent::Preview(i));
-                                            }
-                                            if let Some(text) = &self.text {
-                                                ui.column()
-                                                    .w_fill()
-                                                    .p(10)
-                                                    .rounded(8)
-                                                    .bg(t.muted)
-                                                    .children(|ui| {
-                                                        ui.text(text).mono().text_size(12).w_fill();
-                                                    });
-                                            }
-                                        }
-                                    } else {
-                                        ui.text("暂无选中文件").muted().text_size(12);
-                                    }
-                                });
-                            });
+                            event =
+                                panel::panel(ui, &mut self.preview, selected, p, false, side_width)
+                                    .or(event.take());
                         });
                 }
             });

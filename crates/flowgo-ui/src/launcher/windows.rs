@@ -40,6 +40,7 @@ impl Launcher {
     ) {
         self.close_menu();
         self.notice = None;
+        self.preview = Default::default();
         let filter = self.picker.take().map_or_else(String::new, |v| v.filter);
         let badge = name
             .split_whitespace()

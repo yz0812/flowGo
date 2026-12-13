@@ -314,12 +314,13 @@ pub(super) enum FooterMode {
 
 pub(super) fn footer(
     ui: &mut Ui<'_>,
-    private: bool,
+    p: &Preferences,
     notice: Option<&str>,
     enabled: bool,
     action: Option<&str>,
     mode: FooterMode,
-) -> (bool, bool, bool) {
+) -> (bool, bool, bool, bool) {
+    let private = p.private;
     let t = ui.theme();
     ui.column()
         .w_fill()
@@ -358,7 +359,7 @@ pub(super) fn footer(
                                 keycap(ui, "Esc");
                             });
                         }
-                        return (false, false, false);
+                        return (false, false, false, false);
                     }
                     let Some(action) = action else {
                         ui.row().gap(6).items_center().children(|ui| {
@@ -366,7 +367,7 @@ pub(super) fn footer(
                             keycap(ui, "↑");
                             keycap(ui, "↓");
                         });
-                        return (false, false, false);
+                        return (false, false, false, false);
                     };
                     let mut hint = |label: &str, key: &str| {
                         let (clicked, area) =
@@ -377,6 +378,8 @@ pub(super) fn footer(
                             });
                         clicked || area.clicked()
                     };
+                    let preview = matches!(mode, FooterMode::Standard | FooterMode::Files)
+                        && hint("预览", crate::preview::hotkey(p));
                     let open = hint(action, "Enter");
                     let more = if mode == FooterMode::Choose {
                         hint("返回操作", "Esc")
@@ -390,7 +393,7 @@ pub(super) fn footer(
                             keycap(ui, "Esc");
                         });
                     }
-                    (open, menu, more)
+                    (open, menu, more, preview)
                 })
         })
 }

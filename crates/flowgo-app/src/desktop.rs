@@ -582,6 +582,7 @@ impl Desktop {
     }
     fn configure_index(&mut self, paused: bool) {
         self.index_error = None;
+        self.reset_previews();
         let Some(port) = self.port.as_ref() else {
             return;
         };
@@ -978,12 +979,12 @@ impl Desktop {
             })
             .map(windows::keyboard_frame)
             .unwrap_or_default();
-        let event = self
-            .launcher
-            .show_with_keyboard(ui, &self.prefs, keyboard, |q| {
-                changed = true;
-                view(&self.catalog, q, &self.prefs, &self.source_warning)
-            });
+        let event =
+            self.launcher
+                .show_with_apps(ui, &self.prefs, keyboard, &self.applications, |q| {
+                    changed = true;
+                    view(&self.catalog, q, &self.prefs, &self.source_warning)
+                });
         if changed {
             self.file_ops.previous = None;
             self.query_files(true);
@@ -1060,6 +1061,7 @@ impl Desktop {
             }
             None => (),
         }
+        self.sync_preview(ui, true);
         self.place(ui);
     }
     fn place(&mut self, ui: &mut Ui<'_>) {
@@ -1075,12 +1077,14 @@ impl Desktop {
             }
             if position && let Some(a) = self.area {
                 let px = |v: i32| ((i64::from(v) * i64::from(a.dpi) + 48) / 96) as i32;
-                let width = px(WIDTH).min(a.width);
+                let logical = self.launcher.width(a.width as f32 * 96. / a.dpi as f32);
+                let width = px(logical).min(a.width);
                 let offset = (a.height as f32 * 0.22).round() as i32;
-                let height = px(self.launcher.height(&self.prefs)).min(a.height - offset);
+                let height =
+                    px(self.launcher.height_for(&self.prefs, logical)).min(a.height - offset);
                 if windows::place_window(
                     id,
-                    a.left + (a.width - width) / 2,
+                    a.left + ((a.width - px(WIDTH)) / 2).clamp(0, a.width - width),
                     a.top + offset,
                     width,
                     height,
@@ -1093,19 +1097,27 @@ impl Desktop {
         }
         // A disconnected desktop can deny GetCursorPos. Keep a usable placement
         // from the window's monitor, also when no native handle is available.
-        let desired = self.launcher.height(&self.prefs) as f32;
+        let (current_w, current_h) = ui.window_size();
         let (width, height) = if let Some(monitor) = ui.window_monitor() {
             let work = monitor.work_area;
-            let width = (WIDTH as f32).min(work.w);
+            let logical = self.launcher.width(work.w);
+            let desired = self.launcher.height_for(&self.prefs, logical) as f32;
+            let width = (logical as f32).min(work.w);
             let top = (work.h * 0.22).round().min((work.h - 154.).max(0.));
-            if position {
-                ui.set_window_position(work.x + (work.w - width) / 2., work.y + top);
+            if position || (current_w - width).abs() >= 1. {
+                let x = ((work.w - WIDTH as f32) / 2.).clamp(0., work.w - width);
+                let y = if position {
+                    work.y + top
+                } else {
+                    ui.window_position().map_or(work.y + top, |(_, y)| y)
+                };
+                ui.set_window_position(work.x + x, y);
             }
             (width, desired.min(work.h - top))
         } else {
-            (WIDTH as f32, desired)
+            (WIDTH as f32, self.launcher.height(&self.prefs) as f32)
         };
-        let (current_w, current_h) = ui.window_size();
+
         if (current_w - width).abs() >= 1. || (current_h - height).abs() >= 1. {
             ui.set_window_size(width, height);
         }

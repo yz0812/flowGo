@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 pub mod files;
 pub mod launcher;
+pub mod preview;
 pub mod settings;
 
 use cpui::{Color, Theme};

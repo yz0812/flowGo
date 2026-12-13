@@ -1,4 +1,5 @@
 use super::*;
+mod preview;
 use flowgo_core::index::{DirectoryQuery, Root};
 use flowgo_files::query::{Error, Hit, Page, Request};
 use flowgo_files::text::{Content, Report, explicit};
@@ -17,7 +18,8 @@ pub(super) struct FileOps {
     queue: Option<mpsc::Sender<Job>>,
     short: Generation,
     full: Generation,
-    preview: Generation,
+    reader: preview::Reader,
+    quick_reader: preview::Reader,
     pub previous: Option<PathBuf>,
     shown: bool,
 }
@@ -25,13 +27,12 @@ enum Job {
     Content(Ticket, FileView, Content, bool),
     Search(Ticket, FileView, Request, bool),
     Directory(Ticket, Root),
-    Preview(Ticket, FileView, Hit),
 }
 pub(super) enum Answer {
     Text(Result<Report, Error>),
     Page(bool, Result<Page, Error>),
     Directory(Root, Result<(), Error>),
-    Preview(PathBuf, Result<String, io::ErrorKind>),
+    Preview(Box<preview::Reply>),
 }
 impl FileOps {
     fn queue(&mut self, port: &Port, job: Job) -> io::Result<()> {
@@ -75,13 +76,6 @@ impl FileOps {
                                 });
                                 (ticket, Answer::Page(quick, page))
                             }
-                            Job::Preview(ticket, view, hit) => {
-                                if !ticket.current() {
-                                    continue;
-                                }
-                                let text = view.preview(&hit).map_err(|e| e.kind());
-                                (ticket, Answer::Preview(hit.path, text))
-                            }
                         };
                         if ticket.current() {
                             if port.tx.send(Message::File(ticket, result)).is_err() {
@@ -101,13 +95,14 @@ impl FileOps {
     }
     pub(super) fn hide(&mut self) {
         self.short.cancel();
+        self.quick_reader.cancel();
         self.quick = None;
         self.previous = None;
     }
     pub(super) fn close(&mut self) {
         self.shown = false;
         self.full.cancel();
-        self.preview.cancel();
+        self.reader.cancel();
         self.browser.begin(Default::default(), None);
     }
 }
@@ -115,7 +110,8 @@ impl Drop for FileOps {
     fn drop(&mut self) {
         self.short.cancel();
         self.full.cancel();
-        self.preview.cancel();
+        self.reader.cancel();
+        self.quick_reader.cancel();
     }
 }
 
@@ -196,6 +192,8 @@ impl Desktop {
             return;
         }
         let (ticket, request) = if quick {
+            ops.quick_reader.cancel();
+            self.launcher.preview.clear();
             let ticket = ops.short.begin();
             ops.quick = None;
             let input = self.launcher.effective_query();
@@ -216,7 +214,8 @@ impl Desktop {
             }
             (ticket, request)
         } else {
-            ops.preview.cancel();
+            ops.reader.cancel();
+            ops.browser.preview.clear();
             if explicit(&ops.browser.request.input) {
                 ops.full.cancel();
                 ops.browser.invalidate();
@@ -290,30 +289,14 @@ impl Desktop {
                 }
             }
             Answer::Page(false, page) => ops.browser.accept(page),
-            Answer::Preview(path, result) => {
-                if ops
-                    .browser
-                    .selected
-                    .and_then(|i| ops.browser.hit(i))
-                    .is_some_and(|h| h.path == path)
-                {
-                    ops.browser.text = Some(result.unwrap_or_else(|e| match e {
-                        io::ErrorKind::Unsupported => "此类型仅提供文件信息。".into(),
-                        io::ErrorKind::InvalidData => {
-                            "文件已改变或不属于可预览的 UTF-8 文本。".into()
-                        }
-                        _ => "暂时无法读取，文件或目录状态已变更。".into(),
-                    }));
-                }
-            }
+            Answer::Preview(reply) => self.finish_preview(*reply),
         }
     }
     pub(super) fn reload_files(&mut self, reset: bool) {
         if reset {
             self.file_ops.browser.invalidate();
         }
-        self.file_ops.preview.cancel();
-        self.file_ops.browser.text = None;
+        self.reset_previews();
         self.query_files(false);
         if self.active && Request::shortcut(&self.launcher.effective_query()).is_some() {
             self.refresh(!reset);
@@ -374,15 +357,15 @@ impl Desktop {
         }
     }
     pub(super) fn file_ui(&mut self, ui: &mut Ui<'_>) {
-        let Some(event) =
+        if let Some(event) =
             self.file_ops
                 .browser
                 .show(ui, &self.prefs, &self.files, self.index_paused)
-        else {
-            return;
-        };
-        let result = self.file_intent(ui, event);
-        self.file_ops.browser.notice = result.err();
+        {
+            let result = self.file_intent(ui, event);
+            self.file_ops.browser.notice = result.err();
+        }
+        self.sync_preview(ui, false);
     }
     fn file_intent(&mut self, ui: &mut Ui<'_>, event: FileIntent) -> Result<(), String> {
         let (i, action) = match event {
@@ -418,12 +401,6 @@ impl Desktop {
                     p.saved_searches.push(text);
                 }
                 return self.commit(p);
-            }
-            FileIntent::Preview(i) => {
-                let hit = self.file_ops.browser.hit(i).ok_or("选择已失效")?.clone();
-                let ticket = self.file_ops.preview.begin();
-                self.file_ops.browser.text = Some("正在读取…".into());
-                return self.file_job(Job::Preview(ticket, self.files.clone(), hit));
             }
             FileIntent::Open(i) => (i, Action::Open),
             FileIntent::Locate(i) => (i, Action::Locate),
