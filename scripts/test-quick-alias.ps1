@@ -52,6 +52,35 @@ Assert-FlowQuickIdle
 Set-FlowValue $launcher '搜索应用、文件或命令' 'vm'
 Assert-FlowQuickIdle
 Save-FlowWindow $launcher 'quick-programmatic'
+# Window-local messages are synthetic even when the search text matches exactly.
+Set-FlowValue $launcher '搜索应用、文件或命令' ''
+$tree=[System.Windows.Automation.AutomationElement]::FromHandle($launcher)
+$edit=$tree.FindFirst([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,'搜索应用、文件或命令'))
+$value=$edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+if($value.Current.Value -ne ''){throw 'search field was not cleared'}
+foreach($code in @(86,77)){
+    if([FlowSmoke]::Find($app.Id,'flowGo') -ne $launcher){throw 'unexpected test launcher'}
+    $scan=if($code -eq 86){0x002F0001}else{0x00320001}
+    $expected=if($code -eq 86){'v'}else{'vm'}
+    # Let TranslateMessage enqueue WM_CHAR before the release. Winit looks ahead
+    # for that character when deciding whether a keydown has associated text.
+    if(![FlowSmoke]::PostMessage($launcher,256,$code,$scan)){throw 'local keydown failed'}
+    try{
+        for($i=0;$i -lt 40;$i++){
+            Start-Sleep -Milliseconds 40
+            if($value.Current.Value -eq $expected){break}
+        }
+        if($i -eq 40){
+            Save-FlowWindow $launcher 'quick-message-failed'
+            throw "window-local input did not produce $expected"
+        }
+    }finally{
+        if([FlowSmoke]::Find($app.Id,'flowGo') -eq $launcher){
+            [void][FlowSmoke]::PostMessage($launcher,257,$code,($scan -bor 0xC0000000))
+        }
+    }
+    Assert-FlowQuickIdle
+}
 Invoke-FlowEnter $launcher
 for($i=0;$i -lt 40;$i++){
     if((Test-Path -LiteralPath "$root/started.txt") -and (Read-FlowQuickSettings).history[0].id -eq $id){break}
@@ -68,4 +97,4 @@ if($p.quick_aliases.ContainsKey('vm') -or $p.quick_aliases.v.trigger.Delay -ne 3
 Invoke-FlowButton $settings '常规'
 Invoke-FlowButton $settings '彻底退出 flowGo'
 if(!$app.WaitForExit(3500) -or $app.ExitCode -ne 0 -or (Test-Path -LiteralPath "$root/flowGo/desktop.endpoint")){throw 'shutdown failure'}
-Write-Output 'quick alias consent, conflicts, delay, independent immediate, prefill/UIA suppression, manual Enter, revocation and shutdown passed'
+Write-Output 'quick alias consent, conflicts, delay, independent immediate, prefill/UIA/message suppression, manual Enter, revocation and shutdown passed'
