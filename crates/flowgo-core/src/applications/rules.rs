@@ -8,7 +8,9 @@ pub enum SourceKind {
     #[default]
     Legacy,
     Shortcuts,
+    Registered,
     System,
+    ControlPanel,
     ProgramFiles,
     UserPrograms,
     Path,
@@ -19,20 +21,24 @@ pub enum SourceKind {
 }
 
 impl SourceKind {
-    pub const SWITCHES: [Self; 7] = [
+    pub const SWITCHES: [Self; 9] = [
         Self::Shortcuts,
+        Self::Registered,
         Self::System,
         Self::ProgramFiles,
         Self::UserPrograms,
         Self::Path,
         Self::Pinned,
+        Self::ControlPanel,
         Self::Indexed,
     ];
     pub fn label(self) -> &'static str {
         match self {
             Self::Legacy => "原有来源",
             Self::Shortcuts => "开始菜单与桌面",
+            Self::Registered => "安装记录",
             Self::System => "系统工具",
+            Self::ControlPanel => "控制面板与管理工具",
             Self::ProgramFiles => "Program Files",
             Self::UserPrograms => "用户安装目录",
             Self::Path => "PATH 命令",
@@ -48,6 +54,8 @@ impl SourceKind {
 #[serde(default, deny_unknown_fields)]
 pub struct SourceOptions {
     pub system: bool,
+    pub registered: bool,
+    pub control_panel: bool,
     pub program_files: bool,
     pub user_programs: bool,
     pub path: bool,
@@ -59,6 +67,8 @@ impl Default for SourceOptions {
     fn default() -> Self {
         Self {
             system: true,
+            registered: false,
+            control_panel: false,
             program_files: false,
             user_programs: false,
             path: false,
@@ -71,6 +81,8 @@ impl SourceOptions {
     pub fn fresh() -> Self {
         Self {
             system: true,
+            registered: true,
+            control_panel: true,
             program_files: true,
             user_programs: true,
             path: true,
@@ -84,6 +96,8 @@ impl Preferences {
         Some(match kind {
             SourceKind::Shortcuts => &mut self.shortcuts,
             SourceKind::System => &mut self.source_options.system,
+            SourceKind::Registered => &mut self.source_options.registered,
+            SourceKind::ControlPanel => &mut self.source_options.control_panel,
             SourceKind::ProgramFiles => &mut self.source_options.program_files,
             SourceKind::UserPrograms => &mut self.source_options.user_programs,
             SourceKind::Path => &mut self.source_options.path,
@@ -235,6 +249,14 @@ impl Scope {
             || !(source.kind == self.kind || source.kind == SourceKind::Legacy)
         {
             return false;
+        }
+        if self.kind == SourceKind::Registered {
+            return source.kind == self.kind
+                && source.path.is_absolute()
+                && source
+                    .path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
         }
         if self.kind == SourceKind::Manual {
             return source.path == self.root;

@@ -231,13 +231,15 @@ impl Desktop {
     fn publish(&mut self, mut batch: Batch) {
         self.scanning = false;
         if batch.failed > 0 {
-            self.source_warning = Some(self.failure(
-                Module::Provider,
-                Stage::Scan,
-                Code::SourceUnavailable,
-                &io::ErrorKind::NotFound.into(),
-                "部分应用来源不可用",
-            ));
+            if self.source_warning.is_none() {
+                self.source_warning = Some(self.failure(
+                    Module::Provider,
+                    Stage::Scan,
+                    Code::SourceUnavailable,
+                    &io::ErrorKind::NotFound.into(),
+                    "部分应用来源不可用",
+                ));
+            }
         } else {
             self.source_warning = None;
         }
@@ -266,6 +268,14 @@ impl Desktop {
                 ..Default::default()
             });
         }
+        if self.prefs.source_options.control_panel {
+            self.reports.push(SourceReport {
+                kind: flowgo_core::applications::SourceKind::ControlPanel,
+                entries: flowgo_providers::control_panel().len(),
+                refreshed: now(),
+                ..Default::default()
+            });
+        }
         self.applications = batch.apps;
         self.indexed
             .attach(&mut self.applications, &mut self.reports);
@@ -283,6 +293,14 @@ impl Desktop {
                 self.prefs.source_options.system
                     || !matches!(t.destination, flowgo_core::Destination::Program(_))
             })
+            .chain(
+                self.prefs
+                    .source_options
+                    .control_panel
+                    .then(flowgo_providers::control_panel)
+                    .into_iter()
+                    .flatten(),
+            )
             .chain(apps)
             .collect();
         self.programs = all

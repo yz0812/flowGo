@@ -97,6 +97,35 @@ pub fn builtin() -> Vec<Target> {
     targets
 }
 
+/// Fixed entry points only. Do not resolve .cpl or .msc files on the search path.
+pub fn control_panel() -> Vec<Target> {
+    let Some(system) = known("SystemRoot").map(|p| p.join("System32")) else {
+        return vec![];
+    };
+    [
+        ("control", "控制面板", "control.exe"),
+        ("taskmgr", "任务管理器", "Taskmgr.exe"),
+        ("msinfo32", "系统信息", "msinfo32.exe"),
+        ("resmon", "资源监视器", "resmon.exe"),
+        ("perfmon", "性能监视器", "perfmon.exe"),
+        ("eventvwr", "事件查看器", "eventvwr.exe"),
+    ]
+    .into_iter()
+    .filter_map(|(id, name, exe)| {
+        let path = system.join(exe);
+        path.is_file().then(|| {
+            Target::new(
+                id,
+                name,
+                G::Settings,
+                D::Program(path),
+                format!("{id} 控制面板 管理工具"),
+            )
+        })
+    })
+    .collect()
+}
+
 /// Compute the exact scopes once, off the UI thread. PATH grants only its top level.
 pub fn roots(p: &Preferences) -> Vec<Scope> {
     let mut scopes = vec![];
@@ -107,6 +136,13 @@ pub fn roots(p: &Preferences) -> Vec<Scope> {
         }
     };
     let options = &p.source_options;
+    if options.registered {
+        add(
+            K::Registered,
+            K::Registered.label().into(),
+            FolderRule::default(),
+        );
+    }
     for (on, kind, key, sub, depth) in [
         (
             p.shortcuts,
@@ -211,6 +247,17 @@ mod tests {
         assert!(set.iter().any(|t| t.id == "settings"));
         assert!(set.iter().any(|t| t.id == "explorer"));
         assert!(set.iter().all(|t| verify(t).is_ok()));
+        let panel = control_panel();
+        assert!(panel.iter().any(|t| t.id == "control"));
+        assert!(panel.iter().all(|t| verify(t).is_ok()));
+        let mut prefs = Preferences {
+            shortcuts: false,
+            source_options: Default::default(),
+            ..Default::default()
+        };
+        assert!(roots(&prefs).is_empty());
+        prefs.source_options.registered = true;
+        assert_eq!(roots(&prefs)[0].kind, K::Registered);
     }
     #[test]
     fn duplicate_roots_cancel_and_file_replacement() -> io::Result<()> {

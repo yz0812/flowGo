@@ -259,6 +259,8 @@ fn classify(app: &mut Application, scope: &Scope) {
         (true, "已手动指定并核对文件身份")
     } else if weak && scope.rule.smart {
         (false, "可能是辅助程序、更新工具或构建产物")
+    } else if scope.kind == K::Registered {
+        (true, "与本机 App Paths 中登记的程序名称和路径一致")
     } else if matches!(scope.kind, K::Shortcuts | K::Pinned) {
         (true, "来自开始菜单、桌面或任务栏固定项")
     } else if scope.kind == K::Path {
@@ -297,7 +299,9 @@ struct Watch {
 impl Watch {
     fn subscribe(&mut self) {
         let root = &self.scope.root;
-        if self.scope.rule.track && self.scope.kind != K::Manual && directory_identity(root).is_ok()
+        if self.scope.rule.track
+            && !matches!(self.scope.kind, K::Manual | K::Registered)
+            && directory_identity(root).is_ok()
         {
             self.signal = ChangeSignal::watch_tree(root, self.scope.rule.depth > 0).ok();
         }
@@ -322,7 +326,26 @@ fn refresh(
         let watch = &mut watches[i];
         watch.snapshot = Snapshot::default();
         let root = &watch.scope.root;
-        if watch.scope.kind == K::Manual {
+        if watch.scope.kind == K::Registered {
+            let registry = flowgo_platform::windows::registered_programs(|| ticket.current());
+            watch.snapshot.errors = registry.errors;
+            watch.snapshot.limited = registry.limited;
+            for path in registry.programs {
+                if !ticket.current() {
+                    return None;
+                }
+                if !path.parent().is_some_and(|d| directory_identity(d).is_ok())
+                    || !plain(&path, false)
+                {
+                    watch.snapshot.errors += 1;
+                    continue;
+                }
+                if let Some(mut app) = candidate(&path, false, true) {
+                    classify(&mut app, &watch.scope);
+                    watch.snapshot.items.push(app);
+                }
+            }
+        } else if watch.scope.kind == K::Manual {
             if let Ok(app) = inspect_program(root)
                 && p.manual_apps.get(&app.target.id) == Some(root)
             {
@@ -499,6 +522,7 @@ pub fn monitor(p: &Preferences, ticket: &Ticket, mut emit: impl FnMut(Batch) -> 
         .collect();
     let mut dirty = (0..watches.len()).collect();
     let mut retry = 0;
+    let mut intervals = 0;
     loop {
         if refresh(&mut watches, &mut dirty, p, ticket).is_none()
             || !ticket.current()
@@ -510,6 +534,9 @@ pub fn monitor(p: &Preferences, ticket: &Ticket, mut emit: impl FnMut(Batch) -> 
         while dirty.is_empty() && ticket.current() {
             std::thread::sleep(Duration::from_millis(250));
             retry = (retry + 1) % 120;
+            if retry == 0 {
+                intervals = (intervals + 1) % 10;
+            }
             for (i, watch) in watches.iter_mut().enumerate() {
                 if !watch.scope.rule.track {
                     continue;
@@ -526,7 +553,10 @@ pub fn monitor(p: &Preferences, ticket: &Ticket, mut emit: impl FnMut(Batch) -> 
                         }
                     }
                 }
-                if watch.signal.is_none() && retry == 0 {
+                if watch.signal.is_none()
+                    && retry == 0
+                    && (watch.scope.kind != K::Registered || intervals == 0)
+                {
                     watch.subscribe();
                     dirty.insert(i);
                 }
