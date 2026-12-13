@@ -35,7 +35,9 @@ impl Content {
                     && paths.iter().all(|p| {
                         p.is_absolute()
                             && p.to_str().is_some_and(|s| {
-                                s.len() <= 4096 && !s.starts_with(['\\', '/']) && safe_text(s)
+                                s.len() <= 4096
+                                    && !s.starts_with(['\\', '/'])
+                                    && super::safe_path(s)
                             })
                     })
             }
@@ -132,7 +134,7 @@ impl Entry {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct History {
     rows: Vec<Entry>,
 }
@@ -230,6 +232,24 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn file_references_accept_generated_directories_and_reject_sensitive_paths() {
+        assert!(
+            Content::Files(vec![
+                r"C:\Example\Workspace-42070001110009991\Test.txt".into()
+            ])
+            .valid()
+        );
+        for path in [
+            r"C:\Example\.ssh\id_rsa",
+            r"C:\data\.env.local",
+            r"C:\data\wallet.kdbx",
+            r"C:\data\password.txt",
+            r"\\server\share\item.txt",
+        ] {
+            assert!(!Content::Files(vec![path.into()]).valid());
+        }
+    }
     #[test]
     fn duplicate_keeps_favorite_until_expiry_and_search_never_reinterprets_commands() {
         let mut h = History::default();

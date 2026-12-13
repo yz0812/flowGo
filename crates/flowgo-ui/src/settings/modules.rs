@@ -43,9 +43,41 @@ pub(super) fn show(ui: &mut Ui<'_>, draft: &mut Preferences) {
     });
 }
 
-pub(super) fn sources(ui: &mut Ui<'_>, draft: &Preferences, status: &super::Status<'_>) -> bool {
-    let mut open = false;
+pub(super) enum Page {
+    Bookmarks,
+    Clipboard,
+}
+
+pub(super) fn sources(
+    ui: &mut Ui<'_>,
+    draft: &Preferences,
+    status: &super::Status<'_>,
+) -> Option<Page> {
+    let mut open = None;
     group(ui, "可选数据来源", |ui| {
+        row(
+            ui,
+            "剪贴板",
+            "当前建议和历史独立授权。隐私模式下暂停读取。",
+            |ui| {
+                let state = if draft.private || status.read_only {
+                    "已暂停"
+                } else if status.clipboard.listening {
+                    "正在监听"
+                } else if draft.clipboard.suggestions {
+                    "按需读取"
+                } else if draft.clipboard.history {
+                    "已暂停"
+                } else {
+                    "默认关闭"
+                };
+                ui.text(state).muted().text_size(12);
+                if ui.button("管理剪贴板").outline().clicked() {
+                    open = Some(Page::Clipboard);
+                }
+            },
+        );
+        divider(ui);
         row(
             ui,
             "浏览器书签",
@@ -61,7 +93,9 @@ pub(super) fn sources(ui: &mut Ui<'_>, draft: &Preferences, status: &super::Stat
                     "已启用"
                 };
                 ui.text(state).muted().text_size(12);
-                open = ui.button("管理书签").outline().clicked();
+                if ui.button("管理书签").outline().clicked() {
+                    open = Some(Page::Bookmarks);
+                }
             },
         );
     });

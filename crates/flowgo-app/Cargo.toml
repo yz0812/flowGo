@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 chrono = "0.4"
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
 flowgo-core.workspace = true
 flowgo-files.workspace = true
 flowgo-mcp.workspace = true

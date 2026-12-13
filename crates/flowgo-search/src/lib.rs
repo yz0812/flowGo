@@ -228,7 +228,12 @@ impl Catalog {
                     return warning("请先在浏览器书签中选择文件并明确授权");
                 }
                 "bm" => return Matches::default(),
-                "es" | "clip" | "wf" | "p" | "s" | "tab" => {
+                "clip" if p.private => return warning("隐私模式下已暂停剪贴板历史"),
+                "clip" if !p.clipboard.history => {
+                    return warning("请在设置的功能模块中启用剪贴板历史");
+                }
+                "clip" => return Matches::default(),
+                "es" | "wf" | "p" | "s" | "tab" => {
                     return warning("该来源尚未启用");
                 }
                 _ => (),

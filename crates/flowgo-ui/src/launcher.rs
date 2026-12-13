@@ -15,6 +15,8 @@ const FILTERS: [(&str, &str); 6] = [
 ];
 
 pub use flowgo_actions::Action;
+mod clipboard;
+pub use clipboard::ClipAction;
 mod directory;
 mod parameters;
 mod quick;
@@ -28,6 +30,7 @@ pub use windows::{WindowAction, WindowRow};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Intent {
+    Clip(ClipAction),
     Tool(usize),
     SaveCode(std::path::PathBuf, Vec<u8>),
     Navigate(Navigation),
@@ -79,6 +82,7 @@ pub struct Launcher {
     pub origin: Option<(String, Option<std::path::PathBuf>)>,
     quick: Quick,
     tools: Option<tools::Panel>,
+    clip_suggestion: Option<clipboard::Suggestion>,
     selection: Option<std::ops::Range<usize>>,
     menu: Option<Menu>,
     picker: Option<windows::Picker>,
@@ -108,7 +112,7 @@ impl Launcher {
                 .filter(|(key, _)| {
                     matches!(
                         key.to_ascii_lowercase().as_str(),
-                        "f" | "d" | "es" | "app" | "set" | "w" | "bm"
+                        "f" | "d" | "es" | "app" | "set" | "w" | "bm" | "clip"
                     )
                 })
                 .map_or(self.query.as_str(), |(_, q)| q);
@@ -122,6 +126,7 @@ impl Launcher {
     }
     pub fn prefill(&mut self, q: String) {
         self.tools = None;
+        self.clear_clip_suggestion();
         self.location = None;
         self.origin = None;
         self.selection = None;
@@ -290,6 +295,7 @@ impl Launcher {
     pub fn suspend(&mut self, at: Instant, restore: bool) {
         self.interrupt_quick();
         self.picker = None;
+        self.clear_clip_suggestion();
         let used_tools = self.tools.take().is_some();
         if self.location.take().is_some()
             || used_tools
@@ -307,6 +313,11 @@ impl Launcher {
         self.close_menu();
         self.pinned = false;
         if self.filter == 4
+            || self
+                .query
+                .trim_start()
+                .get(..5)
+                .is_some_and(|s| s.eq_ignore_ascii_case("clip "))
             || self
                 .query
                 .trim_start()
@@ -374,6 +385,9 @@ impl Launcher {
             return 66;
         }
         let mut h = 106 + 32;
+        if self.has_clip_suggestion() {
+            h += 76;
+        }
         if self.has_suggestion() {
             h += 48;
         }
@@ -508,7 +522,8 @@ impl Launcher {
         let mut search_focused = false;
         let mut intent = None;
         let preedit = !ui.input().preedit.is_empty();
-        let gated = self.composing || preedit || !ui.input().text.is_empty();
+        let ime = self.composing || preedit;
+        let gated = ime || !ui.input().text.is_empty();
         self.composing = preedit;
         if let Some(panel) = &mut self.tools {
             let result = if p.modules.tools {
@@ -576,6 +591,23 @@ impl Launcher {
         }
         let mut changed = false;
         let mut selected_text = false;
+        // CPUI supplies pasted text alongside Ctrl+Shift+V and reserves it for
+        // the text editor. In history only, handle that single chord before the
+        // editor, with no composition, additional command, menu or pending choice.
+        if !ime
+            && !menu_at_start
+            && !self.batch.active()
+            && !self.waiting_for_choice()
+            && ui.input().keys.is_empty()
+            && ui.input().shortcuts.as_slice() == [Shortcut::command('v').shift()]
+            && self
+                .results
+                .items
+                .get(self.selected)
+                .is_some_and(|v| v.destination == Destination::Clip)
+        {
+            return Some(Intent::Clip(ClipAction::Paste(self.selected)));
+        }
         if !gated {
             if !menu_at_start
                 && !self.batch.active()
@@ -771,6 +803,18 @@ impl Launcher {
                             .children(|ui| {
                                 if matches!(
                                     flowgo_core::search::route(&self.effective_query(), p),
+                                    flowgo_core::search::Route::Clipboard(_)
+                                ) && !self.batch.active()
+                                {
+                                    if let Some(button) =
+                                        clipboard::header(ui, p, &self.results, gated || changed)
+                                    {
+                                        intent = Some(button);
+                                    }
+                                    return;
+                                }
+                                if matches!(
+                                    flowgo_core::search::route(&self.effective_query(), p),
                                     flowgo_core::search::Route::Bookmarks(_)
                                 ) && !self.batch.active()
                                 {
@@ -889,6 +933,17 @@ impl Launcher {
                         }
                     }
                     if !gated && !changed && !self.waiting_for_choice() && !self.batch.active() {
+                        if !selected_text
+                            && self.menu.is_none()
+                            && self
+                                .results
+                                .items
+                                .get(self.selected)
+                                .is_some_and(|t| t.destination == Destination::Clip)
+                            && ui.take_key(Key::Delete)
+                        {
+                            intent = Some(Intent::Clip(ClipAction::Delete(self.selected)));
+                        }
                         if ui.shortcut_pressed(Shortcut::command('d')) {
                             intent = Some(Intent::Act(Action::Favorite, self.selected));
                         }
@@ -997,6 +1052,12 @@ impl Launcher {
                                     .text_color(theme.danger)
                                     .truncate()
                                     .w_fill();
+                            }
+                            if home
+                                && let Some(s) = &self.clip_suggestion
+                                && let Some(action) = clipboard::card(ui, s, blocked)
+                            {
+                                intent = Some(action);
                             }
                             if n == 0 {
                                 ui.column().fill().center().gap(8).children(|ui| {
@@ -1161,6 +1222,23 @@ impl Launcher {
                                                             self.batch.rows.contains(&index),
                                                         );
                                                         respond(index, r);
+                                                        return;
+                                                    }
+                                                    if item.destination == Destination::Clip {
+                                                        let (r, action) = clipboard::row(
+                                                            ui,
+                                                            item,
+                                                            !pending && self.selected == index,
+                                                            blocked
+                                                                || ui.input().command
+                                                                || ui.input().shift,
+                                                            index,
+                                                        );
+                                                        if action.is_some() {
+                                                            intent = action;
+                                                        } else {
+                                                            respond(index, r);
+                                                        }
                                                         return;
                                                     }
                                                     if item.destination == Destination::Bookmark {
@@ -1347,12 +1425,9 @@ impl Launcher {
                         "打开目录"
                     } else if choosing {
                         "启动配置"
-                    } else if self
-                        .results
-                        .items
-                        .get(self.selected)
-                        .is_some_and(|t| matches!(t.destination, Destination::Copy(_)))
-                    {
+                    } else if self.results.items.get(self.selected).is_some_and(|t| {
+                        matches!(t.destination, Destination::Copy(_) | Destination::Clip)
+                    }) {
                         "复制"
                     } else if self
                         .results

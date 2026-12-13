@@ -24,7 +24,7 @@ pub(super) struct Panel {
 }
 
 impl Panel {
-    fn new(tool: Tool, input: String, op: usize) -> Self {
+    pub(super) fn new(tool: Tool, input: String, op: usize) -> Self {
         let mut panel = Self {
             tool,
             op,

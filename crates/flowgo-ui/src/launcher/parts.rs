@@ -510,6 +510,8 @@ pub(super) fn action_menu(
             "切换窗口"
         } else if item.destination == Destination::Bookmark {
             "默认浏览器打开"
+        } else if item.destination == Destination::Clip {
+            "复制到剪贴板"
         } else if matches!(item.destination, Destination::Copy(_)) {
             "复制结果"
         } else {
@@ -519,6 +521,19 @@ pub(super) fn action_menu(
         Icon::ExternalLink,
         "dk open",
     )];
+    if item.destination == Destination::Clip {
+        actions.push((
+            Action::Favorite,
+            if item.keywords.ends_with("已收藏") {
+                "取消收藏"
+            } else {
+                "收藏"
+            },
+            "Ctrl+D",
+            Icon::Star,
+            "shoucang favorite",
+        ));
+    }
     if item.destination == Destination::Bookmark {
         actions.push((
             Action::Copy,

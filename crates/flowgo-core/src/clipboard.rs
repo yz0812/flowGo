@@ -117,7 +117,10 @@ impl Clipboard {
             "opera",
             "vivaldi",
             "browser",
-            "tor.exe",
+            "torbrowser",
+            "librewolf",
+            "waterfox",
+            "chromium",
             "密码",
             "口令",
             "凭据",
@@ -133,6 +136,35 @@ impl Clipboard {
 /// Conservative exclusion in addition to owner and platform opt-out checks.
 /// Unknown applications and ambiguous clipboard formats are rejected upstream.
 pub fn safe_text(text: &str) -> bool {
+    safe_input(text, false)
+}
+fn safe_path(s: &str) -> bool {
+    let lower = s.replace('/', "\\").to_lowercase();
+    let reserved = [
+        ".ssh",
+        ".aws",
+        ".gnupg",
+        ".azure",
+        "credentials",
+        "login data",
+        "cookies",
+        "web data",
+        "local state",
+    ];
+    if lower.split('\\').any(|name| {
+        reserved.contains(&name)
+            || name.starts_with(".env")
+            || name.starts_with("id_rsa")
+            || name.starts_with("id_ed25519")
+    }) || [".pem", ".pfx", ".p12", ".key", ".kdbx", ".kdb"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+    {
+        return false;
+    }
+    crate::bookmarks::safe_text(s) && safe_input(s, true)
+}
+fn safe_input(text: &str, path: bool) -> bool {
     if text.trim().is_empty()
         || text.len() > MAX_TEXT
         || text.chars().any(|c| {
@@ -181,6 +213,9 @@ pub fn safe_text(text: &str) -> bool {
         || lower.contains("://") && lower.contains(['?', '#', '@'])
     {
         return false;
+    }
+    if path {
+        return true;
     }
     if lower.trim().len() >= 4
         && lower.trim().len() <= 8

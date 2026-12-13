@@ -2,6 +2,7 @@ use cpui::{App, AppControl, Options, Ui, Waker, Window};
 mod arguments;
 mod batch;
 mod bookmarks;
+mod clipboard;
 mod files;
 mod portable;
 mod quick;
@@ -76,6 +77,7 @@ fn guide_window() -> Window {
 enum Message {
     McpReview,
     Bookmarks(Ticket, bookmarks::Loaded),
+    Clipboard(Ticket, clipboard::Answer),
     ManageProfiles(String, Option<String>),
     File(Ticket, files::Answer),
     Event(DesktopEvent),
@@ -119,6 +121,7 @@ pub struct Desktop {
     rescanning: Option<SourceKey>,
     indexed: portable::Indexed,
     bookmarks: bookmarks::Cache,
+    clips: clipboard::Clips,
     applications: Vec<Application>,
     reports: Vec<SourceReport>,
     app_cache: AppCache,
@@ -156,7 +159,17 @@ fn window(title: &str, w: i32, h: i32, p: &Preferences) -> Options {
         .themes(palette(false), palette(true))
         .appearance(appearance(p))
 }
-fn view(catalog: &Catalog, q: &str, p: &Preferences, problem: &Option<String>) -> Results {
+fn view(
+    catalog: &Catalog,
+    q: &str,
+    p: &Preferences,
+    problem: &Option<String>,
+    clips: &clipboard::Clips,
+    read_only: bool,
+) -> Results {
+    if let Route::Clipboard(term) = route(q, p) {
+        return clips.results(term, p, read_only);
+    }
     if matches!(route(q, p), Route::File(_)) {
         return files::loading(p, q);
     }
@@ -232,6 +245,7 @@ impl Desktop {
             rescanning: None,
             indexed: Default::default(),
             bookmarks: Default::default(),
+            clips: Default::default(),
             applications: vec![],
             reports: vec![],
             app_cache,
@@ -413,6 +427,8 @@ impl Desktop {
             &self.launcher.effective_query(),
             &self.prefs,
             &self.source_warning,
+            &self.clips,
+            self.read_only,
         );
         self.launcher.replace(results, preserve);
         if self.active {
@@ -529,6 +545,7 @@ impl Desktop {
         }
         self.rescan();
         self.sync_bookmarks(None);
+        self.sync_clips();
         if !self.read_only
             && (self.prefs.files.enabled || self.root.join("file-index-v1.cache").is_file())
         {
@@ -572,7 +589,17 @@ impl Desktop {
             window("flowGo 设置", 1000, 720, &self.prefs).min_size(780, 500),
         );
     }
-    fn show(&mut self, app: &mut AppControl<'_>, input: String) {
+    fn show(&mut self, app: &mut AppControl<'_>, input: String, user_wake: bool) {
+        self.clips.paste = if user_wake
+            && !self.active
+            && self.prefs.clipboard.history
+            && !self.read_only
+            && !self.prefs.private
+        {
+            windows::tasks::PasteTarget::remember(|path| self.prefs.clipboard.accepts_owner(path))
+        } else {
+            None
+        };
         self.sessions.wake(self.prefs.private);
         self.launcher.close_picker();
         self.active = true;
@@ -586,11 +613,20 @@ impl Desktop {
             self.launcher.prefill(input);
         }
         self.refresh(false);
+        if user_wake {
+            self.suggest_clip();
+        } else {
+            self.clips.focus.cancel();
+            self.launcher.clear_clip_suggestion();
+        }
         app.focus_window(Window::MAIN);
     }
     fn hide(&mut self, restore: bool) {
         self.sessions.reset_picker();
         self.file_ops.hide();
+        self.clips.paste = None;
+        self.clips.focus.cancel();
+        self.launcher.clear_clip_suggestion();
         self.active = false;
         self.was_focused = false;
         let restore =
@@ -598,9 +634,12 @@ impl Desktop {
         self.launcher.suspend(Instant::now(), restore);
     }
     fn event(&mut self, app: &mut AppControl<'_>, event: DesktopEvent) {
-        self.launcher.interrupt_quick();
+        if event != DesktopEvent::Clipboard {
+            self.launcher.interrupt_quick();
+        }
         match event {
             DesktopEvent::Quit => app.quit(),
+            DesktopEvent::Clipboard => self.clip_changed(),
             DesktopEvent::Pause => self.paused = !self.paused,
             DesktopEvent::Settings => self.open_settings(app),
             _ if !self.prefs.onboarded => self.open_guide(app),
@@ -608,8 +647,8 @@ impl Desktop {
                 self.hide(true);
                 app.hide_window(Window::MAIN);
             }
-            DesktopEvent::Toggle => self.show(app, String::new()),
-            DesktopEvent::Show(q) => self.show(app, q),
+            DesktopEvent::Toggle | DesktopEvent::Wake => self.show(app, String::new(), true),
+            DesktopEvent::Show(q) => self.show(app, q, false),
             DesktopEvent::Files(q) => self.show_file_query(app, q),
         }
     }
@@ -789,7 +828,14 @@ impl Desktop {
         {
             self.launcher.prefill(String::new());
         }
+        let clips_changed = self.prefs.clipboard != next.clipboard
+            || self.prefs.private != next.private
+            || self.prefs.onboarded != next.onboarded
+            || self.prefs.modules.tools != next.modules.tools;
         self.prefs = next;
+        if clips_changed {
+            self.sync_clips();
+        }
         if bookmarks_changed {
             self.sync_bookmarks(None);
         }
@@ -853,6 +899,12 @@ impl Desktop {
         action: Action,
         manual: Option<(String, bool)>,
     ) -> Result<(), String> {
+        if item.destination == Destination::Clip {
+            if manual.is_some() {
+                return Err("剪贴板记录不能作为启动参数执行。".into());
+            }
+            return self.clip_entry(ui, item, clipboard::OperationKind::Act(action));
+        }
         if item.destination == Destination::Bookmark {
             if manual.is_some() {
                 return Err("书签不支持启动参数。".into());
@@ -1052,6 +1104,9 @@ impl Desktop {
         if !self.active {
             return;
         }
+        if !ui.window_focused() && self.was_focused {
+            self.clips.paste = None;
+        }
         if ui.window_focused() {
             self.was_focused = true;
         } else if self.was_focused
@@ -1076,13 +1131,27 @@ impl Desktop {
             self.launcher
                 .show_with_apps(ui, &self.prefs, keyboard, &self.applications, |q| {
                     changed = true;
-                    view(&self.catalog, q, &self.prefs, &self.source_warning)
+                    view(
+                        &self.catalog,
+                        q,
+                        &self.prefs,
+                        &self.source_warning,
+                        &self.clips,
+                        self.read_only,
+                    )
                 });
         if changed {
+            self.clips.focus.cancel();
+            self.launcher.clear_clip_suggestion();
             self.file_ops.previous = None;
             self.query_files(true);
         }
         match event {
+            Some(Intent::Clip(action)) => {
+                if let Err(e) = self.clip_intent(ui, action) {
+                    self.launcher.notice = Some(e);
+                }
+            }
             Some(Intent::Tool(i)) => {
                 if let Some(item) = self.launcher.results.items.get(i).cloned() {
                     self.launcher.open_tool(&item, &self.prefs);
@@ -1405,6 +1474,7 @@ impl Desktop {
         let (failed, dropped) = self.log.status();
         let status = Status {
             bookmarks: &self.bookmarks.states,
+            clipboard: self.clips.status(self.launcher.has_clip_suggestion()),
             mcp: &self.mcp,
             server: self.server.as_ref(),
             index_error: self.index_error.as_deref(),
@@ -1426,6 +1496,10 @@ impl Desktop {
             rescanning: self.rescanning.as_ref(),
         };
         match self.settings.show(ui, status) {
+            Some(SettingEvent::Clipboard(event)) => {
+                let result = self.edit_clips(event);
+                self.settings.error = result.err();
+            }
             Some(SettingEvent::Bookmark(op)) => {
                 let authorized = matches!(op, flowgo_ui::settings::BookmarkEvent::Authorize(..));
                 let result = self.change_bookmarks(op);
@@ -1663,7 +1737,7 @@ impl Desktop {
                     ui.set_appearance(appearance(&self.prefs));
                 }
                 Err(e) => {
-                    if matches!(self.settings.page, 3 | 5) {
+                    if matches!(self.settings.page, 3 | 5 | 9) {
                         self.settings.draft = self.prefs.clone();
                     }
                     self.settings.error = Some(e);
@@ -1684,6 +1758,7 @@ impl Desktop {
             Some(SettingEvent::ReadOnly(locked)) if !self.damaged => {
                 self.read_only = locked;
                 self.sync_bookmarks(None);
+                self.sync_clips();
                 if locked
                     && matches!(
                         route(&self.launcher.effective_query(), &self.prefs),
@@ -1808,6 +1883,7 @@ impl App for Desktop {
                     self.open_settings(app);
                 }
                 Message::File(ticket, result) if ticket.current() => self.file_answer(result),
+                Message::Clipboard(ticket, result) if ticket.current() => self.receive_clip(result),
                 Message::Bookmarks(ticket, result) if ticket.current() => {
                     self.receive_bookmarks(result)
                 }
@@ -1894,6 +1970,7 @@ impl App for Desktop {
         if window == settings_window() {
             self.settings.close_app_usage();
             self.settings.close_bookmarks();
+            self.settings.close_clipboard();
             self.settings.clear_mcp();
         }
         if window == file_window() {
@@ -1915,6 +1992,7 @@ impl Drop for Desktop {
         self.mcp.clear();
         self.scan.cancel();
         self.indexed.generation.cancel();
+        self.clips = Default::default();
         self.key = None;
         self.tray = None;
         let _ = std::fs::remove_file(self.root.join("desktop.endpoint"));

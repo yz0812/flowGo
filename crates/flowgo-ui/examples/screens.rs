@@ -282,6 +282,19 @@ impl App for PreferencesScreen {
             self.settings.show(
                 ui,
                 Status {
+                    clipboard: flowgo_core::clipboard::Status {
+                        count: if self.settings.draft.clipboard.history {
+                            148
+                        } else {
+                            0
+                        },
+                        image_bytes: 13_002_342,
+                        listening: self.settings.draft.clipboard.history
+                            && !self.settings.draft.clipboard.paused
+                            && !self.settings.draft.private,
+                        error: None,
+                        suggestion: true,
+                    },
                     bookmarks: &[
                         flowgo_core::bookmarks::State::Ready(184),
                         flowgo_core::bookmarks::State::Ready(92),
@@ -490,6 +503,8 @@ mod batch;
 mod bookmarks;
 #[path = "screens/browse.rs"]
 mod browse;
+#[path = "screens/clipboard.rs"]
+mod clipboard;
 #[path = "screens/mixed.rs"]
 mod mixed;
 #[path = "screens/preview.rs"]
@@ -501,6 +516,12 @@ mod tools;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all("target/screens")?;
+    if std::env::args().any(|arg| arg == "--clipboard") {
+        for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
+            clipboard::render(dark, scale)?;
+        }
+        return Ok(());
+    }
     if std::env::args().any(|arg| arg == "--bookmarks") {
         for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
             bookmarks::render(dark, scale)?;

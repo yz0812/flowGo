@@ -1,7 +1,9 @@
 //! Explicit, per-program operations for the launcher. No window data is serialized.
 mod admin;
+mod paste;
 mod search;
 pub use admin::elevate_program;
+pub use paste::PasteTarget;
 pub use search::{SearchWindow, searchable_windows};
 
 use super::{

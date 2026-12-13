@@ -61,6 +61,7 @@ pub enum Route<'a> {
     File(Request),
     Windows(&'a str),
     Bookmarks(&'a str),
+    Clipboard(&'a str),
     Mixed(&'a str),
 }
 
@@ -79,7 +80,8 @@ pub fn route<'a>(input: &'a str, prefs: &Preferences) -> Route<'a> {
         match prefix.to_ascii_lowercase().as_str() {
             "w" => return Route::Windows(rest.trim()),
             "bm" => return Route::Bookmarks(rest.trim()),
-            "app" | "set" | "tab" | "s" | "p" | "clip" | "wf" => return Route::Catalog,
+            "clip" => return Route::Clipboard(rest.trim()),
+            "app" | "set" | "tab" | "s" | "p" | "wf" => return Route::Catalog,
             _ => {}
         }
     }
@@ -173,7 +175,7 @@ mod tests {
             r#"["?"]"#,
             "tab x",
             "https://example.invalid/file?x",
-            "clip hello",
+            "gh sample",
             "p demo",
             "wf flow",
             "demo -- extra",
@@ -201,6 +203,8 @@ mod tests {
         assert_eq!(route("w ", &p), Route::Windows(""));
         assert_eq!(route(" BM  *.note", &p), Route::Bookmarks("*.note"));
         assert_eq!(route("bm ", &p), Route::Bookmarks(""));
+        assert_eq!(route("CLIP  ext:rs", &p), Route::Clipboard("ext:rs"));
+        assert_eq!(route("clip ", &p), Route::Clipboard(""));
         for q in ["w", "app", "f", "notes 项目", "工作", "foo bar"] {
             assert_eq!(route(q, &p), Route::Mixed(q));
         }

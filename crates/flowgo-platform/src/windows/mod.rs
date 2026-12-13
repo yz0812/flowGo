@@ -1,4 +1,5 @@
 //! Windows 桌面和文件系统，所有注册的资源由持有者释放。
+pub mod clipboard;
 mod credential;
 mod desktop;
 mod directory;

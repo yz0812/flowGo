@@ -31,6 +31,8 @@ const LIMIT: usize = 4096;
 #[derive(Debug, PartialEq, Eq)]
 pub enum DesktopEvent {
     Toggle,
+    Wake,
+    Clipboard,
     Settings,
     Show(String),
     Files(String),
@@ -51,6 +53,7 @@ pub struct Tray {
     worker: Option<thread::JoinHandle<()>>,
     pub available: bool,
     pub endpoint: usize,
+    listening: bool,
 }
 fn notify(hwnd: HWND, op: u32) -> bool {
     // SAFETY: the non-owning window handle and shared icon remain alive for the whole call.
@@ -119,7 +122,7 @@ fn menu(hwnd: HWND) {
         picked
     };
     match result {
-        1 => post(DesktopEvent::Show(String::new())),
+        1 => post(DesktopEvent::Wake),
         2 => post(DesktopEvent::Settings),
         3 => {
             HANDLER.with_borrow_mut(|s| {
@@ -155,6 +158,10 @@ fn decode(payload: &[u8], key: &str) -> Option<DesktopEvent> {
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == WM_CLIPBOARDUPDATE {
+        post(DesktopEvent::Clipboard);
+        return 0;
+    }
     if msg == CALLBACK && w == 1 {
         match l as u32 {
             WM_LBUTTONUP => post(DesktopEvent::Toggle),
@@ -257,13 +264,39 @@ impl Tray {
         Ok(Self {
             thread_id,
             endpoint,
+            listening: false,
             available,
             worker: Some(worker),
         })
     }
 }
+impl Tray {
+    pub fn listen_for_clipboard(&mut self, enable: bool) -> io::Result<()> {
+        use windows_sys::Win32::System::DataExchange::{
+            AddClipboardFormatListener, RemoveClipboardFormatListener,
+        };
+        if enable == self.listening {
+            return Ok(());
+        }
+        // SAFETY: this tray owns the window until its thread exits in Drop.
+        let success = unsafe {
+            if enable {
+                AddClipboardFormatListener(self.endpoint as HWND)
+            } else {
+                RemoveClipboardFormatListener(self.endpoint as HWND)
+            }
+        };
+        if success == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        self.listening = enable;
+        Ok(())
+    }
+}
+
 impl Drop for Tray {
     fn drop(&mut self) {
+        let _ = self.listen_for_clipboard(false);
         if let Some(worker) = self.worker.take() {
             // SAFETY: queue is ready before the thread id is sent.
             if worker.is_finished()

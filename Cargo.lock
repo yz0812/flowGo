@@ -906,6 +906,7 @@ dependencies = [
  "flowgo-search",
  "flowgo-storage",
  "flowgo-ui",
+ "image",
  "serde_json",
 ]
 
