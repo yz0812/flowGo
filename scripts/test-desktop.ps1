@@ -1,13 +1,13 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart)
+param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual)
 if($MeasureMcp){$Mcp=$true}
 if($Mcp -or $Portable){$Files=$true}
 if($Portable -and $Mcp){throw 'Run portable and MCP tests separately'}
 $ErrorActionPreference="Stop"
-if(([int]$Review.IsPresent+[int]$Grouping.IsPresent+[int]$SingleSource.IsPresent+[int]$AutoVersions.IsPresent+[int]$Rules.IsPresent+[int]$Smart.IsPresent) -gt 1){throw 'Run app scenarios separately'}
-if($Review -or $Grouping -or $SingleSource -or $AutoVersions -or $Rules -or $Smart){$Apps=$true}
+if(([int]$Review.IsPresent+[int]$Grouping.IsPresent+[int]$SingleSource.IsPresent+[int]$AutoVersions.IsPresent+[int]$Rules.IsPresent+[int]$Smart.IsPresent+[int]$Manual.IsPresent) -gt 1){throw 'Run app scenarios separately'}
+if($Review -or $Grouping -or $SingleSource -or $AutoVersions -or $Rules -or $Smart -or $Manual){$Apps=$true}
 if($Apps -and $Files){throw 'Run the isolated app and file scenarios separately'}
 Add-Type @"
 using System;
@@ -77,6 +77,15 @@ if($Apps){
     $seed=@{version=1;preferences=@{onboarded=$true;folders=@($custom);source_options=@{
         system=$true;path=$false;program_files=$false;user_programs=$true;pinned=$true
     }}}
+    if($Manual){
+        $manualTarget=Join-Path $custom 'DemoToolCrashReporter.exe'
+        Copy-Item -LiteralPath "$root/Desktop/微信.exe" -Destination $manualTarget
+        Copy-Item -LiteralPath "$root/Desktop/微信.exe" -Destination "$custom/Sibling.exe"
+        $seed.preferences.folders=@()
+        $seed.preferences.shortcuts=$false
+        $seed.preferences.source_options=@{system=$false}
+        $seed.preferences.discovery='Review'
+    }
     if($Smart){
         $smartRoot=Join-Path $custom 'DemoTool'
         New-Item -ItemType Directory -Path $smartRoot | Out-Null
@@ -322,6 +331,44 @@ try{
         $launcher=Find-FlowWindow 'flowGo'
         Invoke-FlowLaunch @('--settings')
         $settings=Find-FlowWindow 'flowGo 设置'
+        if($Manual){
+            Invoke-FlowButton $settings '搜索与启动'
+            Invoke-FlowButton $settings '管理目录规则'
+            Invoke-FlowButton $settings '添加单个程序'
+            Set-FlowValue $settings '程序文件路径' $manualTarget
+            Invoke-FlowButton $settings '核对程序'
+            Save-FlowWindow $settings 'single-app'
+            $before=(Get-Content -LiteralPath $settingsFile -Raw)
+            Rename-Item -LiteralPath $manualTarget -NewName 'verified.tmp'
+            Copy-Item -LiteralPath "$custom/Sibling.exe" -Destination $manualTarget
+            Invoke-FlowButton $settings '确认添加'
+            if((Get-Content -LiteralPath $settingsFile -Raw) -ne $before){throw 'replaced program was accepted'}
+            Remove-Item -LiteralPath $manualTarget
+            Rename-Item -LiteralPath "$custom/verified.tmp" -NewName 'DemoToolCrashReporter.exe'
+            Invoke-FlowButton $settings '核对程序'
+            Invoke-FlowButton $settings '确认添加'
+            $state=(Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json -AsHashtable).preferences
+            if($state.manual_apps.Count -ne 1 -or $state.folders.Count -or $state.approved_apps.Count -or $state.files.enabled){throw 'single target granted unintended access'}
+            for($i=0;$i -lt 40;$i++){
+                $items=(Get-Content -LiteralPath $cache -Raw | ConvertFrom-Json).items
+                if($items.Count -eq 1){break}
+                Start-Sleep -Milliseconds 120
+            }
+            if($items.Count -ne 1 -or $items[0].sources.Count -ne 1 -or $items[0].sources[0].kind -ne 'Manual' -or $state.manual_apps[$items[0].id] -ne $manualTarget){throw 'unexpected same-directory source'}
+            Invoke-FlowButton $settings '应用管理'
+            $node=[System.Windows.Automation.AutomationElement]::FromHandle($settings)
+            $controls=$node.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+            if(!($controls | Where-Object { $_.Current.Name -match '^待确认\s+1$' })){throw 'manual addition bypassed review'}
+            Invoke-FlowButton $settings '搜索与启动'
+            Invoke-FlowButton $settings '移除单项'
+            $state=(Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json -AsHashtable).preferences
+            if($state.manual_apps.Count -or !(Test-Path -LiteralPath $manualTarget) -or (Test-Path "$root/started.txt") -or (Test-Path "$root/flowGo/file-index-v1.cache")){throw 'unexpected removal or launch'}
+            Invoke-FlowButton $settings '常规'
+            Invoke-FlowButton $settings '彻底退出 flowGo'
+            if(!$app.WaitForExit(3500) -or $app.ExitCode -ne 0){throw 'shutdown failure'}
+            Write-Output 'single program replacement rejected, forced review retained, no sibling or launch, removal passed'
+            return
+        }
         if($Smart){
             Invoke-FlowButton $settings '应用管理'
             $node=[System.Windows.Automation.AutomationElement]::FromHandle($settings)

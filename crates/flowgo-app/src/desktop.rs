@@ -972,6 +972,23 @@ impl Desktop {
         }
         self.commit(next)
     }
+    fn add_single(&mut self, id: &str, path: &std::path::Path) -> Result<(), String> {
+        let app =
+            flowgo_providers::inspect_program(path).map_err(|_| "无法核对程序，请重新选择。")?;
+        if app.target.id != id
+            || app.program != path
+            || flowgo_providers::verify(&app.target).is_err()
+        {
+            return Err("文件已变化，请重新核对程序。".into());
+        }
+        if let Some(problem) = self.prefs.manual_conflict(&app) {
+            return Err(problem.into());
+        }
+        let mut next = self.prefs.clone();
+        next.manual_apps.insert(id.into(), app.program);
+        self.commit(next)
+    }
+
     fn rebind(
         &mut self,
         old: &str,
@@ -1136,6 +1153,16 @@ impl Desktop {
                     self.configure_index(paused);
                     self.refresh_indexed_apps(true);
                 }
+            }
+            Some(SettingEvent::InspectSingle(path)) => {
+                self.settings.inspected_single(
+                    flowgo_providers::inspect_program(&path)
+                        .map_err(|_| "请选择本机固定磁盘上可访问的 EXE 文件。".into()),
+                );
+            }
+            Some(SettingEvent::AddSingle { id, path }) => {
+                let result = self.add_single(&id, &path);
+                self.settings.finish_single_app(result);
             }
             Some(SettingEvent::LocateApp(path)) => {
                 self.settings.located(

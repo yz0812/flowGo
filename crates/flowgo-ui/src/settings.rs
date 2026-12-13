@@ -42,7 +42,7 @@ const PAGES: [(&str, &str, &str); 8] = [
     ),
     (
         "搜索与启动",
-        "管理应用来源、手动目录、别名与启动参数",
+        "管理应用来源、手动目录、单个程序、别名与启动参数",
         "应用 开始菜单 别名 alias 文件 目录 参数 搜索 来源 来源状态 重新扫描 识别 规则 PATH 固定项",
     ),
     (
@@ -78,6 +78,11 @@ pub enum SettingEvent {
     IndexExclude(PathBuf),
     IndexRun(bool),
     LocateApp(PathBuf),
+    InspectSingle(PathBuf),
+    AddSingle {
+        id: String,
+        path: PathBuf,
+    },
     Rebind {
         old: String,
         candidate: String,

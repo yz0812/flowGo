@@ -328,6 +328,34 @@ impl Application {
 }
 
 impl Preferences {
+    /// Do not silently repoint an existing manual binding, including a hard link.
+    pub fn manual_conflict(&self, app: &Application) -> Option<&'static str> {
+        if app.health != Health::Available
+            || !matches!(&app.target.destination, Destination::Program(path) if path == &app.program)
+            || app.program_id.as_ref() != Some(&app.target.id)
+            || !app
+                .sources
+                .iter()
+                .any(|s| s.kind == SourceKind::Manual && s.path == app.program)
+        {
+            return Some("请重新核对本机程序文件。");
+        }
+        if self.manual_apps.contains_key(&app.target.id) {
+            return Some("该程序已有手动来源。重新定位请使用失效修复。");
+        }
+        let normalized = |path: &std::path::Path| {
+            path.components()
+                .collect::<PathBuf>()
+                .to_string_lossy()
+                .to_lowercase()
+        };
+        let wanted = normalized(&app.program);
+        self.manual_apps
+            .values()
+            .any(|path| normalized(path) == wanted)
+            .then_some("该路径已绑定其他文件，请先核对原有来源。")
+    }
+
     pub fn valid_app_display(&self) -> bool {
         let mut used = std::collections::BTreeSet::new();
         self.separate_versions
@@ -628,6 +656,30 @@ mod tests {
         assert!(app.primary_unavailable(&p));
         p.primary_sources.insert(id, "not a fingerprint".into());
         assert!(!p.valid_app_display());
+    }
+
+    #[test]
+    fn manual_conflicts_never_replace_a_path_or_identity() {
+        let mut app = example();
+        let mut p = Preferences::default();
+        assert!(p.manual_conflict(&app).is_some());
+        app.program_id = Some(app.target.id.clone());
+        app.sources.push(Source {
+            kind: SourceKind::Manual,
+            root: app.program.clone(),
+            path: app.program.clone(),
+        });
+        p.hidden_apps.insert(app.target.id.clone());
+        assert_eq!(p.manual_conflict(&app), None);
+        assert_eq!(app.state(&p), AppState::Hidden);
+        p.manual_apps
+            .insert(app.target.id.clone(), r"D:\Other\test.exe".into());
+        assert!(p.manual_conflict(&app).is_some());
+        p.manual_apps.clear();
+        p.manual_apps
+            .insert("app:old".into(), r"c:/APPS/TEST.exe".into());
+        assert!(p.manual_conflict(&app).is_some());
+        assert!(p.approved_apps.is_empty() && p.folders.is_empty());
     }
 
     #[test]

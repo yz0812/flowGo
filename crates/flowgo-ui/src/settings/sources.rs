@@ -7,6 +7,7 @@ use flowgo_core::{
 };
 use std::path::{Path, PathBuf};
 
+mod single;
 mod status;
 
 impl Sources {
@@ -17,7 +18,9 @@ impl Sources {
         reports: &[SourceReport],
     ) {
         let kinds = SourceKind::SWITCHES;
-        let (title, hint) = if self.edit.is_some() {
+        let (title, hint) = if self.single.is_some() {
+            ("应用发现", "添加单个程序".to_owned())
+        } else if self.edit.is_some() {
             ("规则作用域", "仅应用发现".to_owned())
         } else if self.tab == 3 {
             let issues = reports
@@ -43,6 +46,7 @@ impl Sources {
 pub(super) struct Sources {
     tab: usize,
     edit: Option<FolderEdit>,
+    single: Option<single::Single>,
 }
 
 #[derive(Default)]
@@ -327,6 +331,7 @@ impl Settings {
         self.page = 3;
         self.sources.tab = 1;
         self.error = None;
+        self.sources.single = None;
         self.sources.edit = Some(match path {
             Some(root) => FolderEdit {
                 original: Some(root.into()),
@@ -354,7 +359,9 @@ impl Settings {
     }
 
     pub(super) fn leave_subpage(&mut self) -> bool {
-        if self.page == 3 && self.sources.edit.take().is_some() {
+        if self.page == 3
+            && (self.sources.edit.take().is_some() || self.sources.single.take().is_some())
+        {
             self.error = None;
             true
         } else if self.page == 5 {
@@ -372,6 +379,13 @@ impl Settings {
     }
 
     pub(super) fn sources_page(&mut self, ui: &mut Ui<'_>, s: &Status<'_>) -> Option<SettingEvent> {
+        if self.sources.single.is_some() {
+            let mut event = None;
+            ui.column().fill().children(|ui| {
+                event = self.single_app_page(ui, s);
+            });
+            return event;
+        }
         if self.sources.edit.is_some() {
             return self.rule_page(ui, s);
         }
@@ -559,6 +573,14 @@ impl Settings {
                     "递归深度、类型和匹配规则可单独设置",
                     |ui| {
                         if ui
+                            .button("添加单个程序")
+                            .outline()
+                            .disabled(s.read_only)
+                            .clicked()
+                        {
+                            self.open_single_app();
+                        }
+                        if ui
                             .button("添加目录")
                             .primary()
                             .disabled(s.read_only)
@@ -615,7 +637,7 @@ impl Settings {
                     row(
                         ui,
                         &path.to_string_lossy(),
-                        "已重新定位的单个程序",
+                        "移除来源只取消绑定，保留原文件",
                         |ui| {
                             keep = !ui
                                 .button("移除单项")
@@ -744,6 +766,23 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn leaving_single_app_does_not_grant_or_reopen_a_file() {
+        let mut settings = Settings::default();
+        let prior = settings.draft.clone();
+        settings.open_single_app();
+        settings.inspected_single(Err("不可读".into()));
+        assert!(settings.leave_subpage());
+        assert!(settings.sources.single.is_none());
+        assert_eq!(settings.draft, prior);
+        settings.inspected_single(Err("迟到的通知".into()));
+        assert!(settings.sources.single.is_none());
+        settings.open_single_app();
+        settings.finish_single_app(Err("同名替换".into()));
+        assert!(settings.sources.single.is_some() && !settings.saved);
+        assert_eq!(settings.draft, prior);
+    }
+
     #[test]
     fn presentation_only_edits_keep_legacy_scan_and_validate_before_commit() {
         let mut ui = Settings::default();

@@ -245,7 +245,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for wizard in [true, false] {
-        for i in 0..if wizard { 5 } else { 28 } {
+        for i in 0..if wizard { 5 } else { 30 } {
             for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
                 let mut app = PreferencesScreen {
                     guide: Guide::new(&Preferences::default()),
@@ -274,7 +274,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 app.guide.step = i;
                 app.settings.page = i;
-                if i == 22 || i == 23 {
+                if i == 28 || i == 29 {
+                    app.settings.draft.discovery = flowgo_core::Discovery::Review;
+                    app.settings.open_single_app();
+                    let mut a = app.applications.remove(0);
+                    a.program = r"D:\Tools\项目甲\SynthTerm\sterm.exe".into();
+                    a.target.destination = D::Program(a.program.clone());
+                    a.sources = vec![Source {
+                        root: a.program.clone(),
+                        path: a.program.clone(),
+                        kind: flowgo_core::applications::SourceKind::Manual,
+                    }];
+                    a.arguments.clear();
+                    app.settings.inspected_single(Ok(a));
+                } else if i == 22 || i == 23 {
                     use flowgo_core::applications::{Condition, DisplayRule, Visibility};
                     for (a, name) in app
                         .applications
@@ -596,6 +609,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut ctx = Context::new(palette(dark));
                 let (name, w, h) = if wizard {
                     ("guide", 720., 494.)
+                } else if i == 28 {
+                    ("single-app", 1000., 720.)
+                } else if i == 29 {
+                    ("single-app", 780., 500.)
                 } else if i == 26 {
                     ("folder-display", 1000., 720.)
                 } else if i == 27 {
