@@ -13,6 +13,7 @@ use std::{
 
 pub(in crate::desktop) enum Supplement {
     Files(Result<Page, Error>),
+    Bookmarks(Vec<Target>, bool),
     Windows(io::Result<(Vec<SearchWindow>, bool)>),
 }
 type Work = Box<dyn FnOnce() + Send>;
@@ -71,9 +72,19 @@ impl Worker {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Mixed,
+    Windows,
+    Bookmarks,
+}
+
 struct Query {
     term: String,
-    only_windows: bool,
+    scope: Scope,
+    bookmarks: Vec<Target>,
+    waiting_bookmarks: bool,
+    bookmark_note: Option<&'static str>,
     local: Vec<Target>,
     windows: Vec<(Target, SearchWindow)>,
     waiting_files: bool,
@@ -90,15 +101,20 @@ impl Query {
             (true, true) => "正在检索文件和窗口…",
             (true, false) => "正在检索文件和目录…",
             (false, true) => "正在检索窗口…",
-            _ => self.file_error.or(self.window_error).unwrap_or(
-                if self.file_partial || self.window_partial {
+            _ if self.waiting_bookmarks => "正在检索书签…",
+            _ => self
+                .file_error
+                .or(self.window_error)
+                .or(self.bookmark_note)
+                .unwrap_or(if self.file_partial || self.window_partial {
                     "部分来源未完成"
-                } else if self.only_windows {
+                } else if self.scope == Scope::Bookmarks {
+                    "书签范围 · 已隐藏网址参数"
+                } else if self.scope == Scope::Windows {
                     "窗口范围"
                 } else {
                     "普通搜索就绪"
-                },
-            ),
+                }),
         }
     }
 }
@@ -108,6 +124,7 @@ pub(super) struct Mixed {
     files: Worker,
     file_generation: Generation,
     windows: Worker,
+    bookmarks: Worker,
     query: Option<Query>,
 }
 impl Mixed {
@@ -115,6 +132,7 @@ impl Mixed {
         self.file_generation.cancel();
         self.files.clear();
         self.windows.clear();
+        self.bookmarks.clear();
         self.query = None;
     }
 }
@@ -175,22 +193,34 @@ impl Desktop {
             return;
         };
         let input = self.launcher.effective_query();
-        let (term, only_windows) = match route(&input, &self.prefs) {
-            Route::Windows(term) => (term, true),
-            Route::Mixed(term) => (term, false),
+        let (term, scope) = match route(&input, &self.prefs) {
+            Route::Windows(term) => (term, Scope::Windows),
+            Route::Bookmarks(term) => (term, Scope::Bookmarks),
+            Route::Mixed(term) => (term, Scope::Mixed),
             _ => return,
         };
-        let find_windows = self.prefs.search.windows && !self.prefs.private && !self.read_only;
-        let find_files = !only_windows && self.can_search() && self.prefs.search.files;
-        if !find_windows && !find_files {
-            if only_windows && self.read_only && self.prefs.search.windows {
-                self.launcher.results.warning = Some("只读模式下已暂停窗口检索".into());
+        let find_windows = scope != Scope::Bookmarks
+            && self.prefs.search.windows
+            && !self.prefs.private
+            && !self.read_only;
+        let find_files = scope == Scope::Mixed && self.can_search() && self.prefs.search.files;
+        let find_bookmarks = scope != Scope::Windows && self.bookmarks_active();
+        if !find_windows && !find_files && !find_bookmarks {
+            if self.read_only {
+                if scope == Scope::Windows && self.prefs.search.windows {
+                    self.launcher.results.warning = Some("只读模式下已暂停窗口检索".into());
+                } else if scope == Scope::Bookmarks && self.prefs.bookmarks.enabled {
+                    self.launcher.results.warning = Some("只读模式下已暂停书签检索".into());
+                }
             }
             return;
         }
         let mut q = Query {
             term: term.to_owned(),
-            only_windows,
+            scope,
+            bookmarks: vec![],
+            waiting_bookmarks: false,
+            bookmark_note: None,
             local: self.launcher.results.items.clone(),
             windows: vec![],
             waiting_files: false,
@@ -200,6 +230,31 @@ impl Desktop {
             file_error: None,
             window_error: None,
         };
+        if find_bookmarks {
+            let catalogs = self.bookmarks.catalogs();
+            q.bookmark_note = self.bookmarks.status();
+            if !catalogs.is_empty() {
+                let search = q.term.clone();
+                let limit = if scope == Scope::Bookmarks { 256 } else { 32 };
+                q.waiting_bookmarks = self
+                    .file_ops
+                    .mixed
+                    .bookmarks
+                    .submit(port.clone(), ticket.clone(), move |ticket| {
+                        let rows = Catalog::matching_bookmarks(
+                            catalogs.iter().map(Arc::as_ref),
+                            &search,
+                            limit + 1,
+                            || ticket.current(),
+                        );
+                        Supplement::Bookmarks(rows, scope == Scope::Bookmarks)
+                    })
+                    .is_ok();
+                if !q.waiting_bookmarks {
+                    q.bookmark_note = Some("书签来源不可用");
+                }
+            }
+        }
         if find_windows {
             let included = self.window_programs();
             q.waiting_windows = self
@@ -229,7 +284,7 @@ impl Desktop {
             return;
         }
         let mixed = &mut self.file_ops.mixed;
-        let Some(q) = mixed.query.as_mut().filter(|q| !q.only_windows) else {
+        let Some(q) = mixed.query.as_mut().filter(|q| q.scope == Scope::Mixed) else {
             return;
         };
         let Some(port) = self.port.clone() else {
@@ -306,6 +361,19 @@ impl Desktop {
                     }
                 }
             }
+            Supplement::Bookmarks(mut rows, exclusive) => {
+                q.waiting_bookmarks = false;
+                if self.bookmarks_active() {
+                    let limit = if exclusive { 256 } else { 32 };
+                    if rows.len() > limit {
+                        rows.truncate(limit);
+                        if exclusive {
+                            q.bookmark_note = Some("仅显示前 256 项，请缩小书签范围");
+                        }
+                    }
+                    q.bookmarks = rows;
+                }
+            }
             Supplement::Windows(windows) => {
                 q.waiting_windows = false;
                 match windows {
@@ -317,7 +385,7 @@ impl Desktop {
                             hits.into_iter().map(|hit| (hit.id(), hit)).collect();
                         let candidates = hits.values().map(|hit| self.window_target(hit));
                         let mut ranked = matching_windows(&q.term, candidates);
-                        if !q.only_windows {
+                        if q.scope == Scope::Mixed {
                             ranked.truncate(32);
                         }
                         q.windows = ranked
@@ -343,10 +411,19 @@ impl Desktop {
             source: Some(q.status()),
             ..Default::default()
         };
-        if q.only_windows {
+        if q.scope == Scope::Bookmarks {
+            results.items.clone_from(&q.bookmarks);
+        } else if q.scope == Scope::Windows {
             results.items = windows;
         } else {
-            let ordered = merge(&q.term, &self.prefs, &q.local, &files, &windows);
+            let ordered = merge(
+                &q.term,
+                &self.prefs,
+                &q.local,
+                &files,
+                &windows,
+                &q.bookmarks,
+            );
             results.items = ordered.items;
             results.groups = ordered.groups;
         }

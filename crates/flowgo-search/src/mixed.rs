@@ -10,10 +10,11 @@ fn category(t: &Target) -> usize {
         D::Folder(_) => 2,
         D::Document(_) => 3,
         D::Settings => 4,
-        _ => 5,
+        D::Bookmark => 5,
+        _ => 6,
     }
 }
-const LABELS: [&str; 6] = ["应用", "窗口", "文件夹", "文件", "设置", "其他"];
+const LABELS: [&str; 7] = ["应用", "窗口", "文件夹", "文件", "设置", "书签", "其他"];
 
 /// A profile, a PATH command or a launch with arguments is not equivalent to
 /// shell-opening the same file. Never deduplicate by display name or link stem.
@@ -63,6 +64,44 @@ pub fn matching_windows(input: &str, candidates: impl IntoIterator<Item = Target
     matches.into_iter().map(|v| v.1).collect()
 }
 
+impl Catalog {
+    /// Bookmarks use the same pinyin and title matching as apps, without aliases,
+    /// history, parameter routing, tool suggestions or web-search fallbacks.
+    pub fn matching_bookmarks<'a>(
+        catalogs: impl IntoIterator<Item = &'a Self>,
+        term: &str,
+        limit: usize,
+        current: impl Fn() -> bool,
+    ) -> Vec<Target> {
+        let input = normalize(term);
+        let words = input
+            .split_whitespace()
+            .take(17)
+            .map(|s| (s, romanize(s).0))
+            .collect::<Vec<_>>();
+        if input.len() > 4096 || words.len() > 16 {
+            return vec![];
+        }
+        let mut matches = Vec::new();
+        for entry in catalogs.into_iter().flat_map(|c| &c.entries) {
+            if !current() {
+                return vec![];
+            }
+            if entry.target.destination == D::Bookmark
+                && let Some(rank) = score(entry, &words)
+            {
+                matches.push((rank, &entry.target));
+            }
+        }
+        matches.sort_by_key(|pair| pair.0);
+        matches
+            .into_iter()
+            .take(limit)
+            .map(|(_, row)| row.clone())
+            .collect()
+    }
+}
+
 /// Local ordering is already stable within a match tier. Only exact, fixed or
 /// strong matches go into the best group. Headers have no selectable index.
 pub fn merge(
@@ -71,6 +110,7 @@ pub fn merge(
     local: &[Target],
     files: &[Target],
     windows: &[Target],
+    bookmarks: &[Target],
 ) -> Ordered {
     let input = normalize(term);
     let words = input
@@ -81,7 +121,7 @@ pub fn merge(
     let mut seen = HashSet::new();
     let mut ranked = vec![];
     let covered = equivalents(local, prefs);
-    for (source, items) in [local, windows, files].into_iter().enumerate() {
+    for (source, items) in [local, windows, files, bookmarks].into_iter().enumerate() {
         for (index, item) in items.iter().enumerate() {
             if (source == 2
                 && item
@@ -170,12 +210,15 @@ mod tests {
             target("g", "term.lnk", D::Document(link)),
             target("diff", "term.exe", D::Document(r"D:\Apps\term.exe".into())),
         ];
-        assert_eq!(merge("term", &p, &local, &files, &[]).items.len(), 3);
+        assert_eq!(merge("term", &p, &local, &files, &[], &[]).items.len(), 3);
         p.arguments.insert("a".into(), vec!["--other".into()]);
-        assert_eq!(merge("term", &p, &local, &files, &[]).items.len(), 4);
+        assert_eq!(merge("term", &p, &local, &files, &[], &[]).items.len(), 4);
         let mut different = local.clone();
         different[1].path_command = true;
-        assert_eq!(merge("term", &p, &different, &files, &[]).items.len(), 5);
+        assert_eq!(
+            merge("term", &p, &different, &files, &[], &[]).items.len(),
+            5
+        );
         assert_eq!(files.len(), 3);
     }
 
@@ -197,7 +240,7 @@ mod tests {
             target("w", "term", D::Window),
             target("w", "term", D::Window),
         ];
-        let result = merge("term", &p, &local, &files, &windows);
+        let result = merge("term", &p, &local, &files, &windows, &[]);
         assert_eq!(result.items[0].id, "z");
         assert_eq!(result.items[1].id, "f");
         assert_eq!(result.items.len(), 6);
@@ -205,10 +248,37 @@ mod tests {
         assert_eq!(result.groups.iter().map(|g| g.count).sum::<usize>(), 6);
         p.search.grouped = false;
         assert!(
-            merge("term", &p, &local, &files, &windows)
+            merge("term", &p, &local, &files, &windows, &[])
                 .groups
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn bookmark_scope_uses_only_redacted_records_and_keeps_distinct_sources() {
+        let mut a = target("temporary:bookmark:a", "设计文档", D::Bookmark);
+        a.keywords = "sample.invalid · Edge · 资料".into();
+        let mut b = target("temporary:bookmark:b", "设计文档", D::Bookmark);
+        b.keywords = "sample.invalid · Chrome · 工作".into();
+        let other = target("app", "设计文档", D::Settings);
+        let catalog = Catalog::new([a.clone(), b.clone(), other.clone()]);
+        let items = Catalog::matching_bookmarks([&catalog], "sjwd", 8, || true);
+        assert_eq!(items, [a, b.clone()]);
+        assert_eq!(
+            Catalog::matching_bookmarks([&catalog], "sample 工作", 8, || true),
+            [b]
+        );
+        assert!(Catalog::matching_bookmarks([&catalog], "sjwd", 8, || false).is_empty());
+        assert_eq!(
+            Catalog::matching_bookmarks([&catalog], "", 1, || true).len(),
+            1
+        );
+        assert!(
+            Catalog::matching_bookmarks([&catalog], "https://sample.invalid", 8, || true)
+                .is_empty()
+        );
+        let merged = merge("设计", &Preferences::default(), &[other], &[], &[], &items);
+        assert_eq!(merged.items.len(), 3);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use cpui::{App, AppControl, Options, Ui, Waker, Window};
 mod arguments;
 mod batch;
+mod bookmarks;
 mod files;
 mod portable;
 mod quick;
@@ -74,6 +75,7 @@ fn guide_window() -> Window {
 
 enum Message {
     McpReview,
+    Bookmarks(Ticket, bookmarks::Loaded),
     ManageProfiles(String, Option<String>),
     File(Ticket, files::Answer),
     Event(DesktopEvent),
@@ -116,6 +118,7 @@ pub struct Desktop {
     rescan_tx: Option<SyncSender<SourceKey>>,
     rescanning: Option<SourceKey>,
     indexed: portable::Indexed,
+    bookmarks: bookmarks::Cache,
     applications: Vec<Application>,
     reports: Vec<SourceReport>,
     app_cache: AppCache,
@@ -228,6 +231,7 @@ impl Desktop {
             rescan_tx: None,
             rescanning: None,
             indexed: Default::default(),
+            bookmarks: Default::default(),
             applications: vec![],
             reports: vec![],
             app_cache,
@@ -524,6 +528,7 @@ impl Desktop {
             }
         }
         self.rescan();
+        self.sync_bookmarks(None);
         if !self.read_only
             && (self.prefs.files.enabled || self.root.join("file-index-v1.cache").is_file())
         {
@@ -774,7 +779,20 @@ impl Desktop {
         if groups_changed || self.prefs.private != next.private {
             self.dismiss_picker();
         }
+        let bookmarks_changed =
+            self.prefs.bookmarks != next.bookmarks || self.prefs.private != next.private;
+        if bookmarks_changed
+            && matches!(
+                route(&self.launcher.effective_query(), &next),
+                Route::Bookmarks(_)
+            )
+        {
+            self.launcher.prefill(String::new());
+        }
         self.prefs = next;
+        if bookmarks_changed {
+            self.sync_bookmarks(None);
+        }
         self.log.configure(self.prefs.errors, self.prefs.private);
         self.settings.draft = self.prefs.clone();
         if index_changed {
@@ -835,6 +853,17 @@ impl Desktop {
         action: Action,
         manual: Option<(String, bool)>,
     ) -> Result<(), String> {
+        if item.destination == Destination::Bookmark {
+            if manual.is_some() {
+                return Err("书签不支持启动参数。".into());
+            }
+            if let Outcome::Copy(value) = self.bookmark_action(item, action)? {
+                ui.copy_text(value);
+            }
+            self.launcher.close_menu();
+            self.finish_open(ui, item, false);
+            return Ok(());
+        }
         if item.destination == Destination::Tool {
             return if action == Action::Open
                 && manual.is_none()
@@ -1375,6 +1404,7 @@ impl Desktop {
     fn settings(&mut self, ui: &mut Ui<'_>) {
         let (failed, dropped) = self.log.status();
         let status = Status {
+            bookmarks: &self.bookmarks.states,
             mcp: &self.mcp,
             server: self.server.as_ref(),
             index_error: self.index_error.as_deref(),
@@ -1396,6 +1426,15 @@ impl Desktop {
             rescanning: self.rescanning.as_ref(),
         };
         match self.settings.show(ui, status) {
+            Some(SettingEvent::Bookmark(op)) => {
+                let authorized = matches!(op, flowgo_ui::settings::BookmarkEvent::Authorize(..));
+                let result = self.change_bookmarks(op);
+                self.settings.saved = result.is_ok();
+                self.settings.error = result.err();
+                if authorized && self.settings.saved {
+                    self.settings.clear_bookmark_form();
+                }
+            }
             Some(SettingEvent::McpStart { port, stdio })
                 if !self.read_only && self.server.is_none() =>
             {
@@ -1644,6 +1683,16 @@ impl Desktop {
             Some(SettingEvent::Detail(level)) => self.log.detail(level),
             Some(SettingEvent::ReadOnly(locked)) if !self.damaged => {
                 self.read_only = locked;
+                self.sync_bookmarks(None);
+                if locked
+                    && matches!(
+                        route(&self.launcher.effective_query(), &self.prefs),
+                        Route::Bookmarks(_)
+                    )
+                {
+                    self.launcher.prefill(String::new());
+                }
+                self.refresh(true);
                 self.refresh_indexed_apps(true);
                 if locked {
                     self.server = None;
@@ -1759,6 +1808,9 @@ impl App for Desktop {
                     self.open_settings(app);
                 }
                 Message::File(ticket, result) if ticket.current() => self.file_answer(result),
+                Message::Bookmarks(ticket, result) if ticket.current() => {
+                    self.receive_bookmarks(result)
+                }
                 Message::Usage(ticket, result) if ticket.current() => {
                     let totals = result.map_err(|e| {
                         self.failure(
@@ -1841,6 +1893,7 @@ impl App for Desktop {
     fn close_requested(&mut self, window: Window) -> bool {
         if window == settings_window() {
             self.settings.close_app_usage();
+            self.settings.close_bookmarks();
             self.settings.clear_mcp();
         }
         if window == file_window() {

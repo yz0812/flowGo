@@ -5,6 +5,8 @@ use flowgo_core::{Appearance, Discovery, Home, Preferences, Shortcut};
 use std::{path::PathBuf, time::Duration};
 
 mod bindings;
+mod bookmarks;
+pub use bookmarks::BookmarkEvent;
 mod guide;
 mod index;
 mod manager;
@@ -83,12 +85,13 @@ const PAGES: [(&str, &str, &str); 10] = [
     (
         "功能模块",
         "管理离线工具、智能建议和可选数据源",
-        "本地工具 工具箱 模块 智能建议 二维码 时间戳 单位换算 颜色 JSON URL Base64 文本 tools",
+        "本地工具 工具箱 模块 智能建议 二维码 时间戳 单位换算 颜色 JSON URL Base64 文本 tools 浏览器 书签 收藏夹 授权 bm Chrome Edge",
     ),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingEvent {
+    Bookmark(BookmarkEvent),
     McpStart {
         port: Option<u16>,
         stdio: bool,
@@ -154,6 +157,7 @@ enum Confirm {
 }
 
 pub struct Status<'a> {
+    pub bookmarks: &'a [flowgo_core::bookmarks::State],
     pub mcp: &'a flowgo_mcp::Registry,
     pub server: Option<&'a flowgo_mcp::Server>,
     pub index_error: Option<&'a str>,
@@ -191,6 +195,7 @@ pub struct Settings {
     repair: Option<repair::Repair>,
     index: index::Editor,
     mcp: mcp::Editor,
+    bookmarks: Option<bookmarks::Editor>,
 }
 fn brand(ui: &mut Ui<'_>, name: &str, size: i32) {
     let t = ui.theme();
@@ -320,7 +325,7 @@ impl Settings {
             && ui.take_key(Key::Escape)
             && self.confirm.take().is_none()
         {
-            if self.leave_subpage() {
+            if self.cancel_revoke() || self.leave_subpage() {
                 return None;
             }
             if self.filter.is_empty() {
@@ -443,6 +448,10 @@ impl Settings {
             }
             if self.page == 3 {
                 event = self.sources_page(ui, &status);
+                return;
+            }
+            if self.page == 9 && self.bookmarks.is_some() {
+                event = self.bookmarks_page(ui, &status);
                 return;
             }
             if self.page == 7 {
@@ -664,7 +673,12 @@ impl Settings {
                                     options(ui, &mut self.draft.home, &HOMES)
                                 }),
                                 8 => results::show(ui, &mut self.draft),
-                                9 => modules::show(ui, &mut self.draft),
+                                9 => {
+                                    modules::show(ui, &mut self.draft);
+                                    if modules::sources(ui, &self.draft, &status) {
+                                        self.open_bookmarks();
+                                    }
+                                }
                                 4 => {
                                     self.recovery(ui, &status, &mut event);
                                     group(ui, "历史与隐私", |ui| {

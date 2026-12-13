@@ -58,6 +58,7 @@ fn parse(bytes: &[u8]) -> io::Result<Document> {
     doc.preferences.prune_quick();
     let p = &doc.preferences;
     if !p.files.valid()
+        || !p.bookmarks.valid()
         || !p.valid_app_display()
         || !p.valid_profiles()
         || p.alias_defaults.iter().any(|(name, id)| {
@@ -267,6 +268,7 @@ impl Store {
                     prior.preferences.arguments.clear();
                     prior.preferences.quick_aliases.clear();
                     prior.preferences.search.windows = false;
+                    prior.preferences.bookmarks = Default::default();
                     prior.preferences.parameter_aliases.clear();
                     prior.preferences.launch_profiles.clear();
                     prior.preferences.environment_groups.clear();
@@ -555,7 +557,15 @@ mod tests {
         p.arguments
             .insert("notepad".into(), vec!["private-arg".into()]);
         p.search.windows = true;
+        p.bookmarks.enabled = true;
+        p.bookmarks.sources.push(flowgo_core::bookmarks::Grant {
+            browser: flowgo_core::bookmarks::Browser::Chrome,
+            profile: "private-profile".into(),
+            path: dir.join("Bookmarks"),
+            directory: format!("dir:{}", "a".repeat(40)),
+        });
         store.save(&p)?;
+        assert_eq!(store.load()?.bookmarks, p.bookmarks);
         assert!(store.load()?.search.windows);
         assert_eq!(store.load()?.display_rules, p.display_rules);
         let dest = dir.join("backup.json");
@@ -576,6 +586,8 @@ mod tests {
             "primary_sources",
             "app:split",
             "private-history",
+            "private-profile",
+            "Bookmarks",
             "windows",
             "private-arg",
             "folders",
@@ -592,7 +604,10 @@ mod tests {
         p.home = flowgo_core::Home::Minimal;
         p.private = true;
         p.search.windows = false;
+        p.bookmarks = Default::default();
         store.save(&p)?;
+        assert!(store.previous()?.bookmarks.is_default());
+        assert!(store.restore_candidate(&p)?.bookmarks.is_default());
         let restored = store.restore_candidate(&p)?;
         assert!(restored.folders.is_empty() && restored.private && restored.arguments.is_empty());
         assert_eq!(restored.home, flowgo_core::Home::Grid);

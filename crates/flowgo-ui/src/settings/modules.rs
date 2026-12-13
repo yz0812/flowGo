@@ -42,3 +42,28 @@ pub(super) fn show(ui: &mut Ui<'_>, draft: &mut Preferences) {
         );
     });
 }
+
+pub(super) fn sources(ui: &mut Ui<'_>, draft: &Preferences, status: &super::Status<'_>) -> bool {
+    let mut open = false;
+    group(ui, "可选数据来源", |ui| {
+        row(
+            ui,
+            "浏览器书签",
+            "单独授权 Edge 或 Chrome 配置，输入 bm 加空格搜索。",
+            |ui| {
+                let state = if !draft.bookmarks.enabled {
+                    "默认关闭"
+                } else if draft.private || status.read_only {
+                    "已暂停"
+                } else if draft.bookmarks.sources.is_empty() {
+                    "未授权"
+                } else {
+                    "已启用"
+                };
+                ui.text(state).muted().text_size(12);
+                open = ui.button("管理书签").outline().clicked();
+            },
+        );
+    });
+    open
+}

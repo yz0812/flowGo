@@ -220,7 +220,15 @@ impl Catalog {
                 "w" if p.private => return warning("隐私模式下已暂停窗口检索"),
                 "w" if !p.search.windows => return warning("请在设置的搜索结果页开启窗口检索"),
                 "w" => return Matches::default(),
-                "es" | "clip" | "wf" | "p" | "s" | "bm" | "tab" => {
+                "bm" if p.private => return warning("隐私模式下已暂停书签检索"),
+                "bm" if !p.bookmarks.enabled => {
+                    return warning("请在设置的功能模块中启用浏览器书签");
+                }
+                "bm" if p.bookmarks.sources.is_empty() => {
+                    return warning("请先在浏览器书签中选择文件并明确授权");
+                }
+                "bm" => return Matches::default(),
+                "es" | "clip" | "wf" | "p" | "s" | "tab" => {
                     return warning("该来源尚未启用");
                 }
                 _ => (),

@@ -60,6 +60,7 @@ pub enum Route<'a> {
     Catalog,
     File(Request),
     Windows(&'a str),
+    Bookmarks(&'a str),
     Mixed(&'a str),
 }
 
@@ -69,7 +70,7 @@ pub fn route<'a>(input: &'a str, prefs: &Preferences) -> Route<'a> {
         return Route::File(request);
     }
     if text.is_empty()
-        || text.starts_with(['=', '?', '>', ':'])
+        || text.starts_with(['=', '?', '>', ':', '{', '['])
         || prefs.parameter_input(text).is_some()
     {
         return Route::Catalog;
@@ -77,7 +78,8 @@ pub fn route<'a>(input: &'a str, prefs: &Preferences) -> Route<'a> {
     if let Some((prefix, rest)) = text.split_once(' ') {
         match prefix.to_ascii_lowercase().as_str() {
             "w" => return Route::Windows(rest.trim()),
-            "app" | "set" | "bm" | "tab" | "s" | "p" | "clip" | "wf" => return Route::Catalog,
+            "bm" => return Route::Bookmarks(rest.trim()),
+            "app" | "set" | "tab" | "s" | "p" | "clip" | "wf" => return Route::Catalog,
             _ => {}
         }
     }
@@ -167,7 +169,8 @@ mod tests {
             "=1+2",
             "app demo",
             "set x",
-            "bm demo",
+            r#"{"pattern":"*.log?"}"#,
+            r#"["?"]"#,
             "tab x",
             "https://example.invalid/file?x",
             "clip hello",
@@ -196,6 +199,8 @@ mod tests {
         }
         assert_eq!(route("W  note", &p), Route::Windows("note"));
         assert_eq!(route("w ", &p), Route::Windows(""));
+        assert_eq!(route(" BM  *.note", &p), Route::Bookmarks("*.note"));
+        assert_eq!(route("bm ", &p), Route::Bookmarks(""));
         for q in ["w", "app", "f", "notes 项目", "工作", "foo bar"] {
             assert_eq!(route(q, &p), Route::Mixed(q));
         }

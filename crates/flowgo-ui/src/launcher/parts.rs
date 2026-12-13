@@ -101,7 +101,9 @@ fn badge(ui: &mut Ui<'_>, item: &Target, small: bool) {
         Glyph::Search | Glyph::Globe => (Icon::Globe, 0xdae6d7, 0x00652c),
     };
     let size = if small { 32 } else { 40 };
-    let (icon, bg, fg) = if item.destination == Destination::Window {
+    let (icon, bg, fg) = if item.destination == Destination::Bookmark {
+        (Icon::Bookmark, t.secondary, t.accent)
+    } else if item.destination == Destination::Window {
         (Icon::WindowRestore, t.secondary, t.accent)
     } else if item.profile_owner.is_some() {
         (Icon::Terminal, t.secondary, t.accent)
@@ -141,6 +143,73 @@ pub(super) fn tile(ui: &mut Ui<'_>, item: &Target, active: bool) -> Response {
                 .truncate();
         })
         .1
+}
+
+pub(super) fn bookmark_row(
+    ui: &mut Ui<'_>,
+    item: &Target,
+    active: bool,
+    blocked: bool,
+    index: usize,
+) -> (Response, Option<Intent>) {
+    let t = ui.theme();
+    let mut action = None;
+    let (_, response) = ui
+        .row()
+        .w_fill()
+        .h(48)
+        .px(12)
+        .gap(10)
+        .items_center()
+        .rounded(10)
+        .when(active, |c| c.bg(t.secondary).border(1, t.accent))
+        .when(!active, |c| {
+            c.bg(t.surface).border(1, t.border).hover(|s| s.bg(t.muted))
+        })
+        .children_with_response(|ui| {
+            badge(ui, item, true);
+            ui.column().w_fill().gap(2).children(|ui| {
+                ui.text(&item.title)
+                    .text_size(14)
+                    .font_semibold()
+                    .w_fill()
+                    .truncate()
+                    .tooltip(&item.title);
+                ui.text(&item.keywords)
+                    .text_size(12)
+                    .muted()
+                    .w_fill()
+                    .truncate()
+                    .tooltip(&item.keywords);
+            });
+            if active {
+                if ui
+                    .button(if ui.window_size().0 < 620. {
+                        "打开"
+                    } else {
+                        "默认浏览器打开"
+                    })
+                    .primary()
+                    .small()
+                    .disabled(blocked)
+                    .clicked()
+                {
+                    action = Some(Intent::Act(Action::Open, index));
+                }
+                if ui
+                    .button("复制地址")
+                    .outline()
+                    .small()
+                    .disabled(blocked)
+                    .clicked()
+                {
+                    action = Some(Intent::Act(Action::Copy, index));
+                }
+            } else {
+                ui.text("书签").text_size(12).muted();
+            }
+        });
+    (response, action)
 }
 
 pub(super) fn result_row(
@@ -439,6 +508,8 @@ pub(super) fn action_menu(
         Action::Open,
         if item.destination == Destination::Window {
             "切换窗口"
+        } else if item.destination == Destination::Bookmark {
+            "默认浏览器打开"
         } else if matches!(item.destination, Destination::Copy(_)) {
             "复制结果"
         } else {
@@ -448,6 +519,15 @@ pub(super) fn action_menu(
         Icon::ExternalLink,
         "dk open",
     )];
+    if item.destination == Destination::Bookmark {
+        actions.push((
+            Action::Copy,
+            "复制地址",
+            "Ctrl+C",
+            Icon::Copy,
+            "fzdz copy url",
+        ));
+    }
     if item.configurable {
         actions.push((
             Action::Profiles,

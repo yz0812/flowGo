@@ -282,6 +282,10 @@ impl App for PreferencesScreen {
             self.settings.show(
                 ui,
                 Status {
+                    bookmarks: &[
+                        flowgo_core::bookmarks::State::Ready(184),
+                        flowgo_core::bookmarks::State::Ready(92),
+                    ],
                     mcp: &flowgo_mcp::Registry::new(PathBuf::from(r"D:\fixture\data")),
                     server: None,
                     index_error: None,
@@ -482,6 +486,8 @@ fn enter_action(ctx: &mut Context, surface: &mut Offscreen, view: &mut Screens, 
 
 #[path = "screens/batch.rs"]
 mod batch;
+#[path = "screens/bookmarks.rs"]
+mod bookmarks;
 #[path = "screens/browse.rs"]
 mod browse;
 #[path = "screens/mixed.rs"]
@@ -495,6 +501,12 @@ mod tools;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all("target/screens")?;
+    if std::env::args().any(|arg| arg == "--bookmarks") {
+        for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
+            bookmarks::render(dark, scale)?;
+        }
+        return Ok(());
+    }
     if std::env::args().any(|arg| arg == "--tools") {
         for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
             tools::render(dark, scale)?;

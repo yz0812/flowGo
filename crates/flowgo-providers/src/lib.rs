@@ -1,5 +1,6 @@
 //! Application discovery is metadata-only; no candidate is executed while indexing.
 #![forbid(unsafe_code)]
+pub mod bookmarks;
 use flowgo_core::applications::{FolderRule, Scope, SourceKind as K};
 use flowgo_core::{Destination as D, Glyph as G, Preferences, Target, Ticket};
 use flowgo_platform::windows::file_identity;

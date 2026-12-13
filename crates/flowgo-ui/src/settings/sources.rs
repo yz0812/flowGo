@@ -362,6 +362,10 @@ impl Settings {
     }
 
     pub(super) fn leave_subpage(&mut self) -> bool {
+        if self.bookmarks.take().is_some() {
+            self.error = None;
+            return true;
+        }
         if self.manager.bindings.take().is_some() {
             return true;
         }

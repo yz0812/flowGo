@@ -108,7 +108,7 @@ impl Launcher {
                 .filter(|(key, _)| {
                     matches!(
                         key.to_ascii_lowercase().as_str(),
-                        "f" | "d" | "es" | "app" | "set" | "w"
+                        "f" | "d" | "es" | "app" | "set" | "w" | "bm"
                     )
                 })
                 .map_or(self.query.as_str(), |(_, q)| q);
@@ -307,6 +307,11 @@ impl Launcher {
         self.close_menu();
         self.pinned = false;
         if self.filter == 4
+            || self
+                .query
+                .trim_start()
+                .get(..3)
+                .is_some_and(|s| s.eq_ignore_ascii_case("bm "))
             || self
                 .query
                 .trim_start()
@@ -764,6 +769,21 @@ impl Launcher {
                             .items_center()
                             .bg(theme.surface)
                             .children(|ui| {
+                                if matches!(
+                                    flowgo_core::search::route(&self.effective_query(), p),
+                                    flowgo_core::search::Route::Bookmarks(_)
+                                ) && !self.batch.active()
+                                {
+                                    ui.text(self.results.source.unwrap_or("书签范围"))
+                                        .text_size(12)
+                                        .text_color(theme.accent)
+                                        .w_fill()
+                                        .truncate();
+                                    ui.text(format!("匹配 {} 项", self.results.items.len()))
+                                        .text_size(12)
+                                        .muted();
+                                    return;
+                                }
                                 let before = self.filter;
                                 filter_bar(ui, &mut self.filter);
                                 changed |= self.filter != before;
@@ -1143,6 +1163,24 @@ impl Launcher {
                                                         respond(index, r);
                                                         return;
                                                     }
+                                                    if item.destination == Destination::Bookmark {
+                                                        let (r, action) = bookmark_row(
+                                                            ui,
+                                                            item,
+                                                            !pending && self.selected == index,
+                                                            blocked
+                                                                || ui.input().command
+                                                                || ui.input().shift
+                                                                || self.menu.is_some(),
+                                                            index,
+                                                        );
+                                                        if action.is_some() {
+                                                            intent = action;
+                                                        } else {
+                                                            respond(index, r);
+                                                        }
+                                                        return;
+                                                    }
                                                     if item.id.starts_with("temporary:suggest:") {
                                                         let (r, action) = tools::suggestion(
                                                             ui,
@@ -1323,6 +1361,13 @@ impl Launcher {
                         .is_some_and(|t| t.destination == Destination::Window)
                     {
                         "切换窗口"
+                    } else if self
+                        .results
+                        .items
+                        .get(self.selected)
+                        .is_some_and(|t| t.destination == Destination::Bookmark)
+                    {
+                        "默认浏览器打开"
                     } else {
                         "打开"
                     };

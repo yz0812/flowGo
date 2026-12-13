@@ -1,6 +1,7 @@
 //! Domain types shared by the native desktop and local providers.
 #![forbid(unsafe_code)]
 pub mod applications;
+pub mod bookmarks;
 pub mod diagnostics;
 pub mod index;
 pub mod launch;
@@ -91,6 +92,8 @@ pub struct Preferences {
     pub search: search::SearchOptions,
     #[serde(skip_serializing_if = "search::Modules::is_default")]
     pub modules: search::Modules,
+    #[serde(skip_serializing_if = "bookmarks::Bookmarks::is_default")]
+    pub bookmarks: bookmarks::Bookmarks,
     #[serde(default)]
     pub source_options: applications::SourceOptions,
     /// Separate consent to reuse file-index entries as portable app candidates.
@@ -144,6 +147,7 @@ impl Default for Preferences {
             shortcuts: true,
             search: Default::default(),
             modules: Default::default(),
+            bookmarks: Default::default(),
             source_options: applications::SourceOptions::fresh(),
             indexed_apps: false,
             folder_rules: BTreeMap::new(),
@@ -248,6 +252,8 @@ pub enum Glyph {
 pub enum Destination {
     /// In-memory window reference. Only the verified session may activate it.
     Window,
+    /// Redacted, transient entry. Only the owner can resolve its current URL.
+    Bookmark,
     Tool,
     Settings,
     Program(PathBuf),
@@ -268,6 +274,7 @@ impl Destination {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Window => "窗口",
+            Self::Bookmark => "书签",
             Self::Tool => "本地工具",
             Self::Settings => "设置",
             Self::Program(_) | Self::Link(_) => "应用",
@@ -321,6 +328,7 @@ impl Target {
             Destination::Copy(_)
                 | Destination::Website(_)
                 | Destination::Window
+                | Destination::Bookmark
                 | Destination::Tool
         ) && !self.id.starts_with("temporary:")
     }
