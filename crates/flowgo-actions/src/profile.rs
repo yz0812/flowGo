@@ -7,7 +7,7 @@ use flowgo_core::{
 };
 use flowgo_platform::windows::{
     directory_identity, file_identity,
-    tasks::{ProcessStamp, ShowState, elevate_program},
+    tasks::{ProcessStamp, ShowState, elevate_program, spawn_program},
 };
 use std::{env, ffi::OsString, io, process::Command};
 
@@ -142,14 +142,8 @@ pub fn spawn_profile(
         )
         .map_err(elevation_failure);
     }
-    let child = command(app, profile)?
-        .spawn()
-        .map_err(|e| ("启动失败，请核对程序权限、参数和进程环境。", e))?;
-    let stamp = ProcessStamp::of_child(&child);
-    if let Some(process) = stamp {
-        process.request_state(state);
-    }
-    Ok(stamp)
+    spawn_program(command(app, profile)?, &profile.program_id, state)
+        .map_err(|e| ("启动失败，请核对程序权限、参数和进程环境。", e))
 }
 
 pub fn perform_profile(

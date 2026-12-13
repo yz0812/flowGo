@@ -8,14 +8,23 @@ use super::{
     shell::{file_info, identity_from_info},
 };
 use std::{
-    collections::BTreeMap, fs::File, io, num::NonZeroIsize, os::windows::fs::OpenOptionsExt,
-    os::windows::io::AsRawHandle, path::Path, process::Child,
+    collections::BTreeMap,
+    fs::File,
+    io,
+    num::NonZeroIsize,
+    os::windows::fs::OpenOptionsExt,
+    os::windows::io::AsRawHandle,
+    path::Path,
+    process::{Child, Command},
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM},
+    Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT},
     Graphics::{
         Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
-        Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFOEXW, MonitorFromWindow},
+        Gdi::{
+            EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONULL,
+            MONITORINFO, MonitorFromWindow,
+        },
     },
     Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ},
     System::Threading::{
@@ -24,8 +33,8 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{
         EnumWindows, GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetShellWindow, GetWindow,
         GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-        PostMessageW, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNORMAL,
-        SetForegroundWindow, ShowWindowAsync, WM_CLOSE, WS_EX_TOOLWINDOW,
+        MONITORINFOF_PRIMARY, PostMessageW, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE,
+        SW_SHOWNORMAL, SetForegroundWindow, ShowWindowAsync, WM_CLOSE, WS_EX_TOOLWINDOW,
     },
 };
 
@@ -50,7 +59,7 @@ impl ProcessStamp {
             })
         }
     }
-    pub fn of_child(child: &Child) -> Option<Self> {
+    fn of_child(child: &Child) -> Option<Self> {
         Self::from_handle(child.as_raw_handle())
     }
     fn query(pid: u32) -> Option<Self> {
@@ -144,27 +153,72 @@ pub fn foreground() -> Option<WindowKey> {
     })
 }
 
-fn screen(hwnd: HWND) -> Option<u32> {
-    let mut data = MONITORINFOEXW::default();
-    data.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-    // SAFETY: MONITORINFO is the first field of the extended record. No monitor ownership transfer.
+// Device names can have large gaps after docking or remote sessions.
+// Give the active displays compact labels, primary first, then by desktop position.
+type Monitors = Vec<(bool, i32, i32, HMONITOR)>;
+unsafe extern "system" fn monitor_info(
+    monitor: HMONITOR,
+    _dc: HDC,
+    _area: *mut RECT,
+    data: LPARAM,
+) -> i32 {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: monitors() keeps this vector exclusively available for the synchronous call.
     unsafe {
-        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
-        if monitor.is_null() || GetMonitorInfoW(monitor, &mut data.monitorInfo) == 0 {
-            return None;
+        if GetMonitorInfoW(monitor, &mut info) != 0 {
+            let list = &mut *(data as *mut Monitors);
+            list.push((
+                info.dwFlags & MONITORINFOF_PRIMARY == 0,
+                info.rcMonitor.left,
+                info.rcMonitor.top,
+                monitor,
+            ));
         }
     }
-    let end = data.szDevice.iter().position(|&c| c == 0)?;
-    String::from_utf16_lossy(&data.szDevice[..end])
-        .strip_prefix(r"\\.\DISPLAY")?
-        .parse()
-        .ok()
+    1
 }
-fn title(hwnd: HWND) -> String {
-    let mut buf = [0u16; 1024];
-    // SAFETY: maximum length includes space for the terminating zero.
-    let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
-    String::from_utf16_lossy(&buf[..n.max(0) as usize]).replace(['\r', '\n', '\t'], " ")
+fn monitors() -> Monitors {
+    let mut output = Monitors::new();
+    // SAFETY: null DC/clip requests all displays. No handles are retained after listing windows.
+    if unsafe {
+        EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(monitor_info),
+            (&mut output as *mut Monitors) as LPARAM,
+        )
+    } == 0
+    {
+        output.clear();
+    }
+    output.sort_unstable();
+    output
+}
+fn screen(hwnd: HWND, monitors: &Monitors) -> Option<u32> {
+    // SAFETY: borrowed HWND, no handle ownership transfer.
+    let current = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) };
+    monitors
+        .iter()
+        .position(|m| m.3 == current)
+        .map(|i| i as u32 + 1)
+}
+fn title(hwnd: HWND) -> io::Result<String> {
+    let mut buf = vec![0u16; 512];
+    loop {
+        // SAFETY: maximum length includes space for the terminating zero.
+        let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
+        if n + 1 < buf.len() {
+            return String::from_utf16(&buf[..n]).map_err(|_| stale());
+        }
+        // A truncated prefix cannot identify the window at confirmation time.
+        if buf.len() >= 32768 {
+            return Err(stale());
+        }
+        buf.resize(buf.len() * 2, 0);
+    }
 }
 struct Candidates {
     pid: Option<u32>,
@@ -237,10 +291,28 @@ impl<'a> Program<'a> {
         .then_some(stamp)
     }
 }
+/// Keep the checked executable open without write/delete sharing until the
+/// system has accepted this launch, including when the command has a custom cwd.
+pub fn spawn_program(
+    mut command: Command,
+    id: &str,
+    state: ShowState,
+) -> io::Result<Option<ProcessStamp>> {
+    let program = command.get_program().to_owned();
+    let _verified = Program::check(Path::new(&program), id)?;
+    let child = command.spawn()?;
+    let stamp = ProcessStamp::of_child(&child);
+    if let Some(process) = stamp {
+        process.request_state(state);
+    }
+    Ok(stamp)
+}
+
 pub fn list(program: &Path, id: &str) -> io::Result<Vec<ProgramWindow>> {
     let program = Program::check(program, id)?;
     let mut processes = BTreeMap::new();
     let mut windows = vec![];
+    let mut displays = None;
     for (handle, pid, thread) in handles(None)? {
         let Some(process) = *processes
             .entry(pid)
@@ -263,8 +335,8 @@ pub fn list(program: &Path, id: &str) -> io::Result<Vec<ProgramWindow>> {
                 thread,
                 process,
             },
-            title: title(hwnd),
-            screen: screen(hwnd),
+            title: title(hwnd)?,
+            screen: screen(hwnd, displays.get_or_insert_with(monitors)),
             minimized,
         });
     }
@@ -278,7 +350,7 @@ impl ProgramWindow {
             || !displayed(hwnd)
             || program.matching_process(key.process.pid) != Some(key.process)
             || ProcessStamp::query(key.process.pid) != Some(key.process)
-            || title(hwnd) != self.title
+            || title(hwnd)? != self.title
         {
             return Err(stale());
         }
@@ -312,7 +384,7 @@ impl ProgramWindow {
 impl ProcessStamp {
     /// Command preserves the caller's environment. Adjust only a new top-level
     /// window belonging to this exact child, never a single-instance peer.
-    pub fn request_state(self, state: ShowState) {
+    fn request_state(self, state: ShowState) {
         if state == ShowState::Default {
             return;
         }
@@ -352,6 +424,7 @@ mod tests {
         let exe = std::env::current_exe()?;
         let id = super::super::file_identity(&exe)?;
         assert!(list(&exe, "app:other").is_err());
+        assert!(spawn_program(Command::new(&exe), "app:other", ShowState::Default).is_err());
         assert!(list(Path::new("file.exe"), &id).is_err());
         assert!(
             list(&exe, &id)?
