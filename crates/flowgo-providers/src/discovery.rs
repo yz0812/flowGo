@@ -86,7 +86,7 @@ fn profile(id: &str, link: &LinkInfo) -> String {
     format!("app:{:x}", hash.finalize())
 }
 
-fn candidate(path: &Path, manual: bool, metadata: bool) -> Option<Application> {
+pub(super) fn candidate(path: &Path, manual: bool, metadata: bool) -> Option<Application> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     let title = path.file_stem()?.to_str()?;
     let name = title.to_lowercase();

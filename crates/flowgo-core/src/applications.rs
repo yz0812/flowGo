@@ -105,6 +105,15 @@ impl SourceReport {
     }
 }
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirectoryUsage {
+    pub directories: u64,
+    pub files: u64,
+    pub bytes: u64,
+    pub skipped: u64,
+    pub errors: u64,
+}
+
 #[derive(Clone)]
 pub struct Application {
     pub metadata: AppMetadata,
@@ -121,6 +130,20 @@ pub struct Application {
 }
 
 impl Application {
+    /// An explicit click can measure the concrete program's directory, never a drive root.
+    pub fn usage_root(&self) -> Option<&std::path::Path> {
+        if self.health != Health::Available
+            || self.program_id.is_none()
+            || !matches!(
+                self.target.destination,
+                Destination::Program(_) | Destination::Link(_)
+            )
+            || !self.program.is_absolute()
+        {
+            return None;
+        }
+        self.program.parent().filter(|dir| dir.parent().is_some())
+    }
     pub fn primary_unavailable(&self, p: &Preferences) -> bool {
         let Some(key) = p.primary_sources.get(&self.target.id) else {
             return false;
