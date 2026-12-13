@@ -43,6 +43,23 @@ cargo build --release --locked --bin flowgo
 - 「应用管理 → 使用与占用」显示本机保留的成功启动次数和上次使用时间。隐私模式隐藏这两项。手动统计时仅读取程序所在目录的元数据，跳过重解析点，按目录项累计文件逻辑大小。共享目录可能包含其他程序，硬链接可能重复计入。离开页面会取消任务，结果不写入磁盘。系统应用管理按钮只打开 Windows 设置。
 - 从「应用管理 → 来源与版本详情」查看识别依据、版本、参数和全部来源。产品和公司名来自本机文件，数字签名未验证。白名单只影响收录，隐藏和失效状态仍优先，启动前会再次核对目标。
 
+## 启动配置与已有窗口
+
+在「设置 → 应用管理」选择已收录的本机程序，打开「启动配置」。同一个程序可以保存多套参数、工作目录、进程环境和窗口策略，每套配置可以有独立别名和收藏。「测试启动」会实际运行草稿，不保存改动，也不记录历史。仅激活模式无法测试新建进程。
+
+| 操作 | 用法 |
+|---|---|
+| 选择配置 | 选中应用后按 `Ctrl+K`，进入「启动配置」。上下键选择，回车运行，`Ctrl+M` 进入管理页 |
+| 传递临时参数 | 在目标后输入空格、`--` 和空格，再填写参数。含空格的路径用双引号包围。临时参数仅替换本次使用的参数 |
+| 选择已有窗口 | 从操作菜单进入，按标题或已知工作目录筛选。回车切换，`Esc` 返回原查询 |
+| 新建窗口 | 在选择器按 `Ctrl+N`，或选择操作菜单中的「新建窗口」。是否接受多开和窗口状态请求由目标程序决定 |
+| 请求关闭 | 点击目标行的「关闭」，核对标题后点击「确认关闭」。`Esc` 取消，回车不能确认关闭。目标程序仍可提示保存 |
+| 请求管理员启动 | 对支持的程序按 `Ctrl+Shift+Enter`，或在「窗口与权限」为配置开启。系统拒绝或用户取消后停止 |
+
+智能模式遇到临时参数、配置参数、工作目录或自定义环境时会请求新建进程。切换已有窗口不会改变它的参数或环境。选中「仅激活」后，找不到已有窗口或输入了临时参数时会停止并提示。窗口选择只读取目标程序的可见主窗口，配置归属不明确时需手选。标题不会写入使用历史。
+
+普通环境变量以明文保存在本机，请勿填写令牌或密码。管理员启动要求使用默认继承环境。多个目标共用一个别名时，可在「管理绑定」中排序并选择「首项优先」，或保留手动选择。
+
 ## 用一个目录试用文件搜索
 
 1. 在「设置 → 文件索引」添加本机固定盘中的子目录，指定别名，例如 `demo`。可排除生成目录，确认后启用索引。
@@ -77,6 +94,8 @@ cargo run --locked -p flowgo-ui --example screens
 ./scripts/test-desktop.ps1 -Release -Rules
 ./scripts/test-desktop.ps1 -Release -Smart
 ./scripts/test-desktop.ps1 -Release -Manual
+./scripts/test-desktop.ps1 -Release -LaunchProfiles
+./scripts/test-desktop.ps1 -Release -WindowPicker
 ./scripts/test-desktop.ps1 -Release -Grouping
 ./scripts/test-desktop.ps1 -Release -AutoVersions
 ./scripts/test-desktop.ps1 -Release -SingleSource
@@ -84,6 +103,8 @@ cargo run --locked -p flowgo-ui --example screens
 ./scripts/test-desktop.ps1 -Release -Files
 ./scripts/test-desktop.ps1 -Release -Mcp
 ```
+
+`-WindowPicker` 使用临时双窗口程序验证最小化恢复、切换、关闭确认和新建。正常切换场景需要可取得前台焦点的桌面。在系统拒绝切换前台窗口的环境中，可另运行 `./scripts/test-desktop.ps1 -Release -WindowPicker -ExpectFocusDenied`，检查失败后保留筛选条件、未启动其他进程且未增加使用次数。两种场景都不会发起管理员启动。
 
 使用 `./scripts/test-desktop.ps1 -Release -MeasureMcp` 可在同一授权和索引下测量两种传输的往返耗时。脚本向四条目录项的本地样本发出 `count` 查询，条件为 `ext:rs`。每种传输测三轮，每轮预热 20 次、采样 200 次，校验每次结果，输出 P50、P95、P99。计时包含 PowerShell 客户端的序列化、传输和响应解析。样本只用于观察小目录的端到端耗时。
 
