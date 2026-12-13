@@ -82,9 +82,9 @@ impl Preferences {
             || !prior.same_program(next)
             || self.hidden_apps.contains(new)
             || (old != new
-                && self.arguments.contains_key(old)
                 && (self.arguments.contains_key(new)
-                    || !matches!(next.target.destination, Destination::Program(_))))
+                    || (self.arguments.contains_key(old)
+                        && !matches!(next.target.destination, Destination::Program(_)))))
         {
             return false;
         }
@@ -186,6 +186,11 @@ mod tests {
         let before = p.clone();
         assert!(!p.rebind(&old, &app));
         assert_eq!(p, before);
+        let saved = p.arguments.remove("old").unwrap();
+        let without_args = p.clone();
+        assert!(!p.rebind(&old, &app));
+        assert_eq!(p, without_args);
+        p.arguments.insert("old".into(), saved);
         p.arguments.remove("app:new");
         old.program_id = None;
         assert!(!p.rebind(&old, &app));
