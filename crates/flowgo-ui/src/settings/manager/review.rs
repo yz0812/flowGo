@@ -164,7 +164,7 @@ impl Manager {
             ui.row().w_fill().items_center().gap(9).children(|ui| {
                 ui.text_input(&mut self.filter)
                     .w_fill()
-                    .placeholder("筛选名称、别名、路径或版本号…")
+                    .placeholder("筛选名称、分类、别名、路径或版本号…")
                     .icon(super::Icon::Search)
                     .clearable();
                 ui.select(&mut self.root, &choices)
@@ -232,11 +232,12 @@ impl Manager {
     pub(super) fn review_row(&mut self, ui: &mut Ui<'_>, app: &Application, p: &Preferences) {
         let t = ui.theme();
         let id = &app.target.id;
+        let display_name = app.display(p);
         let allowed = app.batch_eligible(p);
         let mut selected = self.checked.contains_key(id);
         if ui
             .checkbox(&mut selected, "")
-            .aria_label(app.display(p))
+            .aria_label(display_name.as_ref())
             .disabled(!allowed)
             .changed()
         {
@@ -249,12 +250,12 @@ impl Manager {
         }
         ui.column().w_fill().gap(3).children(|ui| {
             ui.row().w_fill().items_center().gap(4).children(|ui| {
-                ui.text(app.display(p))
+                ui.text(display_name.as_ref())
                     .w_fill()
                     .truncate()
                     .font_semibold()
                     .text_size(13)
-                    .tooltip(app.display(p));
+                    .tooltip(display_name.as_ref());
                 ui.text(if allowed {
                     "可批量"
                 } else {

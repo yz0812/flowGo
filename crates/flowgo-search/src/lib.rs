@@ -241,7 +241,7 @@ impl Catalog {
             };
             hits.push((score, &t.title, &t.id, t));
         }
-        hits.sort_unstable_by_key(|v| (v.0, v.1, v.2));
+        hits.sort_unstable_by_key(|v| (v.0, std::cmp::Reverse(v.3.folder_weight), v.1, v.2));
         let mut items: Vec<_> = hits
             .into_iter()
             .map(|x| x.3)
@@ -417,6 +417,43 @@ mod tests {
                 .map(|s| Target::new(s, s, Glyph::Application, D::Program(s.into()), "")),
         )
     }
+    #[test]
+    fn folder_weight_only_breaks_ties_after_alias_favorite_and_match_rank() {
+        use flowgo_core::applications::FolderWeight;
+        let program = |id: &str, weight| {
+            let mut target = Target::new(
+                id,
+                id,
+                Glyph::Application,
+                D::Program(id.into()),
+                "开发工具",
+            );
+            target.folder_weight = weight;
+            target
+        };
+        let catalog = Catalog::new([
+            program("term a", FolderWeight::Lower),
+            program("term z", FolderWeight::Higher),
+            program("term", FolderWeight::Lower),
+            program("term b", FolderWeight::Normal),
+        ]);
+        let ids = |q: &str, p: &Preferences| {
+            catalog
+                .query(q, p, 0)
+                .items
+                .into_iter()
+                .map(|t| t.id)
+                .collect::<Vec<_>>()
+        };
+        let mut p = Preferences::default();
+        assert_eq!(ids("term", &p), ["term", "term z", "term b", "term a"]);
+        assert_eq!(ids("开发工具", &p)[0], "term z");
+        p.favorites.push("term a".into());
+        assert_eq!(ids("term", &p)[0], "term a");
+        p.aliases.insert("term".into(), vec!["term b".into()]);
+        assert_eq!(ids("term", &p)[0], "term b");
+    }
+
     #[test]
     fn chinese_pinyin_initials_mixed_and_explicit_scopes() {
         let c = catalog();

@@ -254,15 +254,16 @@ impl Manager {
             .gap(11)
             .items_center()
             .children(|ui| {
-                badge(ui, app.display(p), 38);
+                let display_name = app.display(p);
+                badge(ui, display_name.as_ref(), 38);
                 ui.column().w_fill().gap(2).children(|ui| {
                     ui.row().w_fill().items_center().gap(8).children(|ui| {
-                        ui.text(app.display(p))
+                        ui.text(display_name.as_ref())
                             .font_bold()
                             .text_size(17)
                             .w_fill()
                             .truncate()
-                            .tooltip(app.display(p));
+                            .tooltip(display_name.as_ref());
                         ui.text(status)
                             .text_size(12)
                             .text_color(if state == AppState::Included {

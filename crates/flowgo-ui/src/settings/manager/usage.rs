@@ -311,14 +311,15 @@ impl Manager {
             .gap(10)
             .children(|ui| {
                 if let Some(app) = app {
-                    badge(ui, app.display(p), 38);
+                    let display_name = app.display(p);
+                    badge(ui, display_name.as_ref(), 38);
                     ui.column().w_fill().gap(3).children(|ui| {
-                        ui.text(app.display(p))
+                        ui.text(display_name.as_ref())
                             .text_size(17)
                             .font_bold()
                             .w_fill()
                             .truncate()
-                            .tooltip(app.display(p));
+                            .tooltip(display_name.as_ref());
                         ui.text("应用管理 · 使用记录与目录占用")
                             .text_size(12)
                             .muted();

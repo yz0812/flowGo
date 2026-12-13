@@ -123,7 +123,7 @@ impl Repair {
                 .items_center()
                 .gap(12)
                 .children(|ui| {
-                    badge(ui, old.display(p), 38);
+                    badge(ui, old.display(p).as_ref(), 38);
                     ui.column().w_fill().gap(4).children(|ui| {
                         ui.text(format!("失效修复与版本绑定 · {}", old.display(p)))
                             .font_bold()

@@ -6,7 +6,7 @@ mod display;
 mod rules;
 mod versions;
 pub use display::{CompiledRule, Condition, DisplayRule, DisplayRules, Visibility};
-pub use rules::{FolderRule, Scope, SourceKind, SourceOptions};
+pub use rules::{FolderRule, FolderWeight, Scope, SourceKind, SourceOptions};
 pub use versions::{VersionFamily, inferred_versions};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,18 +171,53 @@ impl Application {
             }
     }
 
-    pub fn display<'a>(&'a self, p: &'a Preferences) -> &'a str {
-        p.app_names
-            .get(&self.target.id)
-            .map_or(&self.target.title, String::as_str)
+    /// Use one directory for all three presentation fields. A pinned source wins,
+    /// otherwise a nested directory is more specific than its parent.
+    fn folder_style<'a>(
+        &'a self,
+        p: &'a Preferences,
+    ) -> Option<(&'a std::path::Path, &'a FolderRule)> {
+        let primary = p.primary_sources.get(&self.target.id);
+        self.sources
+            .iter()
+            .filter(|s| s.kind == SourceKind::Folder)
+            .filter(|s| primary.is_none_or(|key| s.preference_key().as_ref() == Some(key)))
+            .filter_map(|s| {
+                let rule = p.folder_rules.get(&s.root)?;
+                rule.enabled.then_some((s.root.as_path(), rule))
+            })
+            .max_by_key(|(root, _)| root.components().count())
+    }
+
+    pub fn category<'a>(&'a self, p: &'a Preferences) -> &'a str {
+        self.folder_style(p)
+            .map_or("", |(_, rule)| rule.category.trim())
+    }
+
+    pub fn display<'a>(&'a self, p: &'a Preferences) -> std::borrow::Cow<'a, str> {
+        if let Some(name) = p.app_names.get(&self.target.id) {
+            return name.as_str().into();
+        }
+        if let Some((root, rule)) = self.folder_style(p) {
+            return rule.title(&self.target.title, root);
+        }
+        self.target.title.as_str().into()
     }
 
     pub fn launch_target(&self, p: &Preferences) -> Target {
         let mut target = self.target.clone();
-        if let Some(name) = p.app_names.get(&target.id) {
+        let title = self.display(p);
+        if title != target.title {
             target.keywords.push(' ');
             target.keywords.push_str(&target.title);
-            target.title.clone_from(name);
+            target.title = title.into_owned();
+        }
+        if let Some((_, rule)) = self.folder_style(p) {
+            target.folder_weight = rule.weight;
+            if !rule.category.trim().is_empty() {
+                target.keywords.push(' ');
+                target.keywords.push_str(rule.category.trim());
+            }
         }
         target.keywords.push(' ');
         target.keywords.push_str(&self.metadata.version);
@@ -536,6 +571,70 @@ mod tests {
         assert!(app.primary_unavailable(&p));
         p.primary_sources.insert(id, "not a fingerprint".into());
         assert!(!p.valid_app_display());
+    }
+
+    #[test]
+    fn folder_style_uses_one_source_and_preserves_identity_and_manual_names() {
+        let mut a = example();
+        let mut p = Preferences::default();
+        a.target.title = "终端".into();
+        for (root, label, weight) in [
+            (r"C:\Apps", "通用", FolderWeight::Lower),
+            (r"C:\Apps\项目甲", "开发", FolderWeight::Higher),
+        ] {
+            a.sources.push(Source {
+                kind: SourceKind::Folder,
+                root: root.into(),
+                path: r"C:\Apps\项目甲\tool.exe".into(),
+            });
+            p.folders.push(root.into());
+            p.folder_rules.insert(
+                root.into(),
+                FolderRule {
+                    category: label.into(),
+                    weight,
+                    template: "{name} · {folder} · {category}".into(),
+                    ..Default::default()
+                },
+            );
+        }
+        let item = a.launch_target(&p);
+        assert_eq!(item.title, "终端 · 项目甲 · 开发");
+        assert_eq!(item.folder_weight, FolderWeight::Higher);
+        assert_eq!(item.id, a.target.id);
+        assert_eq!(item.destination, a.target.destination);
+        assert_eq!(a.target.title, "终端");
+        p.primary_sources
+            .insert(a.target.id.clone(), a.sources[0].preference_key().unwrap());
+        assert_eq!(a.display(&p), "终端 · Apps · 通用");
+        p.app_names.insert(a.target.id.clone(), "自己的别名".into());
+        let manual = a.launch_target(&p);
+        assert_eq!(manual.title, "自己的别名");
+        assert_eq!(manual.folder_weight, FolderWeight::Lower);
+        assert!(manual.keywords.contains("通用") && manual.keywords.contains("终端"));
+        p.folder_rules.clear();
+        assert_eq!(a.launch_target(&p).folder_weight, FolderWeight::Normal);
+        assert_eq!(a.category(&p), "");
+    }
+
+    #[test]
+    fn template_values_are_literal_and_invalid_placeholders_are_rejected() {
+        let root = std::path::Path::new(r"D:\工具");
+        let mut rule = FolderRule {
+            template: "{name} {category}".into(),
+            category: "{folder}".into(),
+            ..Default::default()
+        };
+        assert_eq!(rule.title("A{name}", root), "A{name} {folder}");
+        for pattern in ["{}", "{path}", "abc}", "{{name}}", "{name", "{Name}", "\n"] {
+            rule.template = pattern.into();
+            assert!(!rule.valid());
+        }
+        rule.template = "{category}".into();
+        rule.category.clear();
+        assert_eq!(rule.title("A", root), "A");
+        rule.category = "长".repeat(33);
+        assert!(!rule.valid());
     }
 
     #[test]

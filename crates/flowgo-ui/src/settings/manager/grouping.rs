@@ -175,8 +175,8 @@ impl Grouping {
             }
             rows.push(Member {
                 id: id.clone(),
-                initial: candidate.display(p).into(),
-                display: candidate.display(p).into(),
+                initial: candidate.display(p).into_owned(),
+                display: candidate.display(p).into_owned(),
                 selected: member || id == anchor,
             });
         }
@@ -386,7 +386,7 @@ impl Manager {
                 ui.column().w_fill().gap(3).children(|ui| {
                     let title = format!(
                         "自动版本聚合与手动拆分 · {}",
-                        anchor.map_or("应用已移除", |a| a.display(p))
+                        anchor.map_or_else(|| "应用已移除".into(), |a| a.display(p))
                     );
                     ui.text(&title)
                         .text_size(18)
@@ -469,7 +469,7 @@ impl Manager {
                     format!(
                         "已勾选 {count} 项组合展示 · 当前首选 {}",
                         apps.get(&group.preferred)
-                            .map_or("来源不可用", |a| a.display(p))
+                            .map_or_else(|| "来源不可用".into(), |a| a.display(p))
                     )
                 };
                 ui.text(msg)

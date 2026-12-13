@@ -223,6 +223,7 @@ impl Manager {
                     && (term.is_empty()
                         || a.display(p).to_lowercase().contains(&term)
                         || a.target.title.to_lowercase().contains(&term)
+                        || a.category(p).to_lowercase().contains(&term)
                         || p.aliases_for(&a.target.id).any(|v| v.contains(&term))
                         || [
                             &a.metadata.product,
@@ -303,14 +304,15 @@ impl Manager {
                                     self.review_row(ui, app, p);
                                     return;
                                 }
-                                badge(ui, app.display(p), 34);
+                                let display_name = app.display(p);
+                                badge(ui, display_name.as_ref(), 34);
                                 ui.column().w_fill().gap(2).children(|ui| {
-                                    ui.text(app.display(p))
+                                    ui.text(display_name.as_ref())
                                         .font_semibold()
                                         .text_size(13)
                                         .w_fill()
                                         .truncate()
-                                        .tooltip(app.display(p));
+                                        .tooltip(display_name.as_ref());
                                     let mut sub = sources(app, p);
                                     if !app.metadata.version.is_empty() {
                                         sub.push_str(&format!(" · {}", app.metadata.version));
@@ -369,14 +371,15 @@ impl Manager {
         let link = matches!(app.target.destination, Destination::Link(_));
         let package = matches!(app.target.destination, Destination::Packaged(_));
         ui.row().w_fill().gap(10).items_center().children(|ui| {
-            badge(ui, app.display(p), 42);
+            let display_name = app.display(p);
+            badge(ui, display_name.as_ref(), 42);
             ui.column().w_fill().gap(3).children(|ui| {
-                ui.text(app.display(p))
+                ui.text(display_name.as_ref())
                     .text_size(17)
                     .font_bold()
                     .truncate()
                     .w_fill()
-                    .tooltip(app.display(p));
+                    .tooltip(display_name.as_ref());
                 ui.text(if package {
                     "Windows 打包应用"
                 } else if link {

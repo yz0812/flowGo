@@ -128,9 +128,20 @@ impl Preferences {
     }
 }
 
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub enum FolderWeight {
+    Lower,
+    #[default]
+    Normal,
+    Higher,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FolderRule {
+    pub weight: FolderWeight,
+    pub category: String,
+    pub template: String,
     pub name: String,
     pub enabled: bool,
     pub depth: usize,
@@ -146,6 +157,9 @@ impl Default for FolderRule {
     fn default() -> Self {
         Self {
             name: String::new(),
+            weight: FolderWeight::Normal,
+            category: String::new(),
+            template: String::new(),
             enabled: true,
             depth: 2,
             exe: true,
@@ -201,7 +215,8 @@ fn wildcard(pattern: &str, text: &str) -> bool {
 impl FolderRule {
     pub const MAX_DEPTH: usize = 8;
     pub fn valid(&self) -> bool {
-        self.depth <= Self::MAX_DEPTH
+        self.validate_display().is_ok()
+            && self.depth <= Self::MAX_DEPTH
             && (self.exe || self.lnk)
             && self.name.chars().count() <= 64
             && !self.name.chars().any(char::is_control)
@@ -210,6 +225,57 @@ impl FolderRule {
                     && !s.chars().any(char::is_control)
                     && patterns(s).count() <= 32
             })
+    }
+
+    pub fn validate_display(&self) -> Result<(), &'static str> {
+        if self.category.chars().count() > 32 || self.category.chars().any(char::is_control) {
+            return Err("分类最多 32 个字符，不支持控制字符。");
+        }
+        if self.template.chars().count() > 96
+            || self.template.chars().any(char::is_control)
+            || self.expand("名称", "目录").is_none()
+        {
+            return Err("显示名模板最多 96 个字符，仅支持 {name}、{folder}、{category}。");
+        }
+        Ok(())
+    }
+
+    /// Parse the template once. Placeholders in user-supplied values stay literal.
+    fn expand(&self, name: &str, folder: &str) -> Option<String> {
+        let mut remaining = self.template.trim();
+        let mut output = String::new();
+        while let Some((text, start)) = remaining.split_once('{') {
+            if text.contains('}') {
+                return None;
+            }
+            let (key, rest) = start.split_once('}')?;
+            output.push_str(text);
+            output.push_str(match key {
+                "name" => name,
+                "folder" => folder,
+                "category" => self.category.trim(),
+                _ => return None,
+            });
+            remaining = rest;
+        }
+        if remaining.contains('}') {
+            return None;
+        }
+        output.push_str(remaining);
+        Some(output)
+    }
+
+    pub fn title<'a>(&self, name: &'a str, root: &Path) -> std::borrow::Cow<'a, str> {
+        if self.template.trim().is_empty() {
+            return name.into();
+        }
+        let folder = root.file_name().unwrap_or_default().to_string_lossy();
+        match self.expand(name, &folder) {
+            Some(value) if !value.trim().is_empty() => {
+                std::borrow::Cow::Owned(value.trim().chars().take(128).collect())
+            }
+            _ => name.into(),
+        }
     }
 
     fn matches(&self, relative: &Path, dir: bool) -> bool {
