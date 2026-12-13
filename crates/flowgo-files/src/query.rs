@@ -8,6 +8,7 @@ use std::{
     time::{Instant, SystemTime},
 };
 
+mod suggest;
 mod syntax;
 
 use flowgo_core::index::Category::*;

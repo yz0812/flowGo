@@ -266,6 +266,7 @@ impl Store {
                     prior.preferences.folder_rules.clear();
                     prior.preferences.arguments.clear();
                     prior.preferences.quick_aliases.clear();
+                    prior.preferences.search.windows = false;
                     prior.preferences.parameter_aliases.clear();
                     prior.preferences.launch_profiles.clear();
                     prior.preferences.environment_groups.clear();
@@ -553,7 +554,9 @@ mod tests {
         p.aliases.insert("np".into(), vec!["notepad".into()]);
         p.arguments
             .insert("notepad".into(), vec!["private-arg".into()]);
+        p.search.windows = true;
         store.save(&p)?;
+        assert!(store.load()?.search.windows);
         assert_eq!(store.load()?.display_rules, p.display_rules);
         let dest = dir.join("backup.json");
         export_settings(&p, &dest)?;
@@ -573,6 +576,7 @@ mod tests {
             "primary_sources",
             "app:split",
             "private-history",
+            "windows",
             "private-arg",
             "folders",
             "history",
@@ -587,10 +591,12 @@ mod tests {
         p.arguments.clear();
         p.home = flowgo_core::Home::Minimal;
         p.private = true;
+        p.search.windows = false;
         store.save(&p)?;
         let restored = store.restore_candidate(&p)?;
         assert!(restored.folders.is_empty() && restored.private && restored.arguments.is_empty());
         assert_eq!(restored.home, flowgo_core::Home::Grid);
+        assert!(!store.previous()?.search.windows && !restored.search.windows);
         assert!(store.previous()?.history.is_empty());
         assert!(store.previous()?.folder_rules.is_empty());
         assert!(store.previous()?.display_rules.entries().is_empty());

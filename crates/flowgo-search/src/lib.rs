@@ -6,6 +6,8 @@ use pinyin::ToPinyin;
 use std::collections::{HashMap, HashSet};
 
 mod math;
+pub mod mixed;
+use flowgo_core::search::normalize;
 
 struct Record {
     target: Target,
@@ -31,9 +33,15 @@ fn romanize(s: &str) -> (String, String) {
 }
 impl Record {
     fn new(target: Target) -> Self {
-        let title = target.title.to_lowercase();
+        let title = normalize(&target.title);
         let (full, initials) = romanize(&title);
-        let keywords = target.keywords.to_lowercase();
+        let mut keywords = normalize(&target.keywords);
+        if let D::Program(path) | D::Link(path) = &target.destination
+            && let Some(name) = path.file_name().and_then(|n| n.to_str())
+        {
+            keywords.push(' ');
+            keywords.push_str(&normalize(name));
+        }
         Self {
             title,
             full,
@@ -208,7 +216,10 @@ impl Catalog {
                     kind = prefix;
                     term = rest;
                 }
-                "es" | "clip" | "wf" | "p" | "s" | "w" | "bm" | "tab" => {
+                "w" if p.private => return warning("隐私模式下已暂停窗口检索"),
+                "w" if !p.search.windows => return warning("请在设置的搜索结果页开启窗口检索"),
+                "w" => return Matches::default(),
+                "es" | "clip" | "wf" | "p" | "s" | "bm" | "tab" => {
                     return warning("该来源尚未启用");
                 }
                 _ => (),
@@ -230,7 +241,8 @@ impl Catalog {
         if term.is_empty() && kind.is_empty() {
             return Matches::default();
         }
-        let words: Vec<_> = term
+        let normalized = normalize(term);
+        let words: Vec<_> = normalized
             .split_whitespace()
             .map(|s| (s, romanize(s).0))
             .collect();

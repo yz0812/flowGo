@@ -1,0 +1,222 @@
+//! Rank local targets and bounded, session-only hits. Explicit scopes bypass this merge.
+use super::*;
+use flowgo_core::search::Group;
+use std::path::PathBuf;
+
+fn category(t: &Target) -> usize {
+    match t.destination {
+        D::Program(_) | D::Link(_) | D::Packaged(_) => 0,
+        D::Window => 1,
+        D::Folder(_) => 2,
+        D::Document(_) => 3,
+        D::Settings => 4,
+        _ => 5,
+    }
+}
+const LABELS: [&str; 6] = ["应用", "窗口", "文件夹", "文件", "设置", "其他"];
+
+/// A profile, a PATH command or a launch with arguments is not equivalent to
+/// shell-opening the same file. Never deduplicate by display name or link stem.
+pub fn equivalents(local: &[Target], prefs: &Preferences) -> HashSet<PathBuf> {
+    local
+        .iter()
+        .filter(|t| {
+            !t.path_command
+                && !prefs.launch_profiles.contains_key(&t.id)
+                && !prefs
+                    .arguments
+                    .get(&t.id)
+                    .is_some_and(|args| !args.is_empty())
+                && matches!(
+                    t.destination,
+                    D::Program(_) | D::Link(_) | D::Document(_) | D::Folder(_)
+                )
+        })
+        .filter_map(|t| t.destination.path().map(PathBuf::from))
+        .collect()
+}
+
+pub struct Ordered {
+    pub items: Vec<Target>,
+    pub groups: Vec<Group>,
+}
+
+fn score(record: &Record, words: &[(&str, String)]) -> Option<u8> {
+    words.iter().try_fold(0u8, |worst, (term, py)| {
+        record.matches(term, py).map(|value| worst.max(value))
+    })
+}
+
+pub fn matching_windows(input: &str, candidates: impl IntoIterator<Item = Target>) -> Vec<Target> {
+    let input = normalize(input);
+    let words = input
+        .split_whitespace()
+        .map(|w| (w, romanize(w).0))
+        .collect::<Vec<_>>();
+    let mut matches: Vec<_> = candidates
+        .into_iter()
+        .filter(|t| matches!(t.destination, D::Window))
+        .map(Record::new)
+        .filter_map(|r| Some((score(&r, &words)?, r.target)))
+        .collect();
+    matches.sort_by_key(|v| v.0);
+    matches.into_iter().map(|v| v.1).collect()
+}
+
+/// Local ordering is already stable within a match tier. Only exact, fixed or
+/// strong matches go into the best group. Headers have no selectable index.
+pub fn merge(
+    term: &str,
+    prefs: &Preferences,
+    local: &[Target],
+    files: &[Target],
+    windows: &[Target],
+) -> Ordered {
+    let input = normalize(term);
+    let words = input
+        .split_whitespace()
+        .map(|w| (w, romanize(w).0))
+        .collect::<Vec<_>>();
+    let aliases = prefs.aliases.get(&term.to_lowercase());
+    let mut seen = HashSet::new();
+    let mut ranked = vec![];
+    let covered = equivalents(local, prefs);
+    for (source, items) in [local, windows, files].into_iter().enumerate() {
+        for (index, item) in items.iter().enumerate() {
+            if (source == 2
+                && item
+                    .destination
+                    .path()
+                    .is_some_and(|path| covered.contains(path)))
+                || !seen.insert(&item.id)
+            {
+                continue;
+            }
+            let band = if aliases.is_some_and(|ids| ids.contains(&item.id)) {
+                0
+            } else if prefs.app_names.contains_key(&item.id) && normalize(&item.title) == input {
+                1
+            } else if prefs.favorite(&item.id) {
+                2
+            } else {
+                let record = Record::new(item.clone());
+                let rank = score(&record, &words).unwrap_or(7);
+                3 + rank
+            };
+            ranked.push(((band, source, index), item));
+        }
+    }
+    ranked.sort_unstable_by_key(|e| e.0);
+    let mut groups = vec![];
+    if prefs.search.grouped
+        && ranked
+            .first()
+            .is_some_and(|a| ranked.iter().any(|b| category(a.1) != category(b.1)))
+    {
+        let best = ranked
+            .iter()
+            .take(3)
+            .take_while(|e| e.0.0 <= 5)
+            .count()
+            .max(1);
+        groups.push(Group {
+            start: 0,
+            count: best,
+            label: "最佳匹配",
+        });
+        ranked[best..].sort_by_key(|e| category(e.1));
+        for (pos, (_, item)) in ranked.iter().enumerate().skip(best) {
+            let label = LABELS[category(item)];
+            if let Some(last) = groups.last_mut()
+                && last.label == label
+            {
+                last.count += 1;
+            } else {
+                groups.push(Group {
+                    start: pos,
+                    count: 1,
+                    label,
+                });
+            }
+        }
+    }
+    Ordered {
+        items: ranked.into_iter().map(|(_, t)| t.clone()).collect(),
+        groups,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(id: &str, name: &str, dest: D) -> Target {
+        Target::new(id, name, Glyph::Application, dest, "")
+    }
+
+    #[test]
+    fn only_equivalent_launch_targets_absorb_the_indexed_file() {
+        let mut p = Preferences::default();
+        let exe = PathBuf::from(r"C:\Apps\term.exe");
+        let link = PathBuf::from(r"C:\Apps\term.lnk");
+        let local = vec![
+            target("a", "term", D::Program(exe.clone())),
+            target("l", "term", D::Link(link.clone())),
+        ];
+        let files = vec![
+            target("f", "term.exe", D::Document(exe)),
+            target("g", "term.lnk", D::Document(link)),
+            target("diff", "term.exe", D::Document(r"D:\Apps\term.exe".into())),
+        ];
+        assert_eq!(merge("term", &p, &local, &files, &[]).items.len(), 3);
+        p.arguments.insert("a".into(), vec!["--other".into()]);
+        assert_eq!(merge("term", &p, &local, &files, &[]).items.len(), 4);
+        let mut different = local.clone();
+        different[1].path_command = true;
+        assert_eq!(merge("term", &p, &different, &files, &[]).items.len(), 5);
+        assert_eq!(files.len(), 3);
+    }
+
+    #[test]
+    fn exact_alias_wins_and_mixed_groups_are_bounded_without_duplicate_ids() {
+        let mut p = Preferences::default();
+        p.aliases.insert("term".into(), vec!["z".into()]);
+        p.favorites = vec!["f".into()];
+        let local = vec![
+            target("z", "程序", D::Program("z.exe".into())),
+            target("a", "term", D::Program("t.exe".into())),
+        ];
+        let files = vec![
+            target("f", "term.bat", D::Document("term.bat".into())),
+            target("g", "term.rs", D::Document("term.rs".into())),
+            target("d", "term", D::Folder("term".into())),
+        ];
+        let windows = vec![
+            target("w", "term", D::Window),
+            target("w", "term", D::Window),
+        ];
+        let result = merge("term", &p, &local, &files, &windows);
+        assert_eq!(result.items[0].id, "z");
+        assert_eq!(result.items[1].id, "f");
+        assert_eq!(result.items.len(), 6);
+        assert_eq!(result.groups[0].count, 3);
+        assert_eq!(result.groups.iter().map(|g| g.count).sum::<usize>(), 6);
+        p.search.grouped = false;
+        assert!(
+            merge("term", &p, &local, &files, &windows)
+                .groups
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn window_matches_title_program_project_and_pinyin_without_history_ids() {
+        let mut w = target("temporary:window:a", "合成终端 — 会话", D::Window);
+        w.keywords = "sample.exe 项目甲".into();
+        for term in ["", "ｓａｍｐｌｅ", "会话", "sample 项目", "hczd", "hecheng"] {
+            assert_eq!(matching_windows(term, [w.clone()]), [w.clone()], "{term}");
+        }
+        assert!(!w.persistent());
+        assert!(matching_windows("无关", [w]).is_empty());
+    }
+}

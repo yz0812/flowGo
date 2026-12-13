@@ -1,6 +1,8 @@
 //! Explicit, per-program operations for the launcher. No window data is serialized.
 mod admin;
+mod search;
 pub use admin::elevate_program;
+pub use search::{SearchWindow, searchable_windows};
 
 use super::{
     directory_identity, fixed_path,

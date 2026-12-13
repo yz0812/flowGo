@@ -6,6 +6,7 @@ pub mod index;
 pub mod launch;
 pub mod parameters;
 pub mod quick;
+pub mod search;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -86,6 +87,8 @@ pub struct Preferences {
     pub private: bool,
     pub errors: bool,
     pub shortcuts: bool,
+    #[serde(skip_serializing_if = "search::SearchOptions::is_default")]
+    pub search: search::SearchOptions,
     #[serde(default)]
     pub source_options: applications::SourceOptions,
     /// Separate consent to reuse file-index entries as portable app candidates.
@@ -137,6 +140,7 @@ impl Default for Preferences {
             private: false,
             errors: true,
             shortcuts: true,
+            search: Default::default(),
             source_options: applications::SourceOptions::fresh(),
             indexed_apps: false,
             folder_rules: BTreeMap::new(),
@@ -239,6 +243,8 @@ pub enum Glyph {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Destination {
+    /// In-memory window reference. Only the verified session may activate it.
+    Window,
     Settings,
     Program(PathBuf),
     Packaged(String),
@@ -257,6 +263,7 @@ impl Destination {
     }
     pub fn label(&self) -> &'static str {
         match self {
+            Self::Window => "窗口",
             Self::Settings => "设置",
             Self::Program(_) | Self::Link(_) => "应用",
             Self::Packaged(_) => "打包应用",
@@ -306,7 +313,7 @@ impl Target {
     pub fn persistent(&self) -> bool {
         !matches!(
             self.destination,
-            Destination::Copy(_) | Destination::Website(_)
+            Destination::Copy(_) | Destination::Website(_) | Destination::Window
         ) && !self.id.starts_with("temporary:")
     }
 }

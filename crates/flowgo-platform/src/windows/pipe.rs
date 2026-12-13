@@ -82,6 +82,32 @@ fn verify(pipe: &File, server: bool) -> io::Result<()> {
     }
     let (_our_process, ours) = identity(std::process::id())?;
     let (_peer, theirs) = identity(pid)?;
+    compare_tokens(&ours, &theirs)
+}
+
+/// Same interactive logon and user, both unelevated. A window search does not
+/// require the peer to be flowGo, unlike either endpoint of the local pipe.
+pub(super) fn same_logon(pid: u32) -> io::Result<OwnedHandle> {
+    let (_ours, token) = identity(std::process::id())?;
+    let mut raw = null_mut();
+    // SAFETY: owned handles are adopted only when both queries succeed. Keep
+    // the process alive across caller checks to avoid reusing a closed PID.
+    let (process, peer) = unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return Err(denial());
+        }
+        let process = OwnedHandle::from_raw_handle(process);
+        if OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut raw) == 0 {
+            return Err(denial());
+        }
+        (process, OwnedHandle::from_raw_handle(raw))
+    };
+    compare_tokens(&token, &peer)?;
+    Ok(process)
+}
+
+fn compare_tokens(ours: &OwnedHandle, theirs: &OwnedHandle) -> io::Result<()> {
     let mut a = [0usize; 64];
     let mut b = [0usize; 64];
     let local = token_info(ours.as_raw_handle(), &mut a)?;
