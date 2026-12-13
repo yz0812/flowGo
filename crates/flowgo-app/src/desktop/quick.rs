@@ -56,7 +56,13 @@ impl Desktop {
         }
         let item = self.verify_grant(&self.prefs, &request.name, &request.grant)?;
         super::windows::require_unelevated().map_err(|_| "请在普通权限下使用极速执行。")?;
-        if self.dispatch_program(&item, super::Action::Open, vec![], false, Some(window))? {
+        if self.dispatch_program(
+            &item,
+            super::Action::Open,
+            vec![],
+            false,
+            super::task_windows::Input::Quick(window),
+        )? {
             self.finish_open(ui, &item, true);
         }
         Ok(())

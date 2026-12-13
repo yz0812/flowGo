@@ -1,4 +1,5 @@
 use cpui::{App, AppControl, Options, Ui, Waker, Window};
+mod arguments;
 mod files;
 mod portable;
 mod quick;
@@ -866,7 +867,13 @@ impl Desktop {
                 Action::Windows | Action::NewWindow | Action::Administrator
             )
         {
-            if self.launch_program(item, action, args, temporary)? {
+            if self.dispatch_program(
+                item,
+                action,
+                args,
+                temporary,
+                task_windows::Input::Manual(&|| ui.clipboard_text()),
+            )? {
                 self.launcher.close_menu();
                 self.finish_open(ui, item, true);
             }
@@ -1411,7 +1418,19 @@ impl Desktop {
                 let result = self
                     .settings
                     .launch_draft()
-                    .and_then(|v| self.profile_action(&v, Action::Open))
+                    .and_then(|v| {
+                        let owner = self.profile_app(&v)?;
+                        let transient = self.process_profile(
+                            owner,
+                            &v,
+                            arguments::Inputs {
+                                query: "",
+                                selection: None,
+                                clipboard: &|| ui.clipboard_text(),
+                            },
+                        )?;
+                        self.profile_action(&transient, Action::Open)
+                    })
                     .map(|_| None);
                 self.settings.finish_launch(result, &self.applications);
             }

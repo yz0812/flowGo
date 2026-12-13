@@ -121,38 +121,7 @@ impl Preferences {
         {
             return Err("仅支持可用的普通本机程序，快捷方式和命令需手动执行。");
         }
-        let stem = app
-            .program
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if matches!(
-            stem.as_str(),
-            "" | "cmd"
-                | "powershell"
-                | "powershell_ise"
-                | "pwsh"
-                | "wscript"
-                | "cscript"
-                | "mshta"
-                | "rundll32"
-                | "regsvr32"
-                | "shutdown"
-                | "logoff"
-                | "runas"
-                | "msiexec"
-                | "diskpart"
-                | "format"
-                | "wsl"
-                | "bash"
-                | "sh"
-                | "wt"
-                | "conhost"
-        ) || ["setup", "unins", "update", "安装程序", "卸载"]
-            .iter()
-            .any(|s| stem.starts_with(s))
-        {
+        if !app.ordinary_program() {
             return Err("系统命令、脚本宿主和维护工具需手动执行。");
         }
         let target = QuickTarget {

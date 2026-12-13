@@ -177,6 +177,41 @@ impl LaunchProfile {
 }
 
 impl Application {
+    pub fn ordinary_program(&self) -> bool {
+        let stem = self
+            .program
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        !self.target.path_command
+            && !(matches!(
+                stem.as_str(),
+                "" | "cmd"
+                    | "powershell"
+                    | "powershell_ise"
+                    | "pwsh"
+                    | "wscript"
+                    | "cscript"
+                    | "mshta"
+                    | "rundll32"
+                    | "regsvr32"
+                    | "shutdown"
+                    | "logoff"
+                    | "runas"
+                    | "msiexec"
+                    | "diskpart"
+                    | "format"
+                    | "wsl"
+                    | "bash"
+                    | "sh"
+                    | "wt"
+                    | "conhost"
+            ) || ["setup", "unins", "update", "安装程序", "卸载"]
+                .iter()
+                .any(|s| stem.starts_with(s)))
+    }
+
     pub fn can_configure(&self, p: &Preferences) -> bool {
         self.target.id.starts_with("app:")
             && self.program_id.is_some()

@@ -4,7 +4,9 @@
 mod profile;
 use flowgo_core::{Destination, Target};
 use flowgo_platform::windows::shell_open;
-pub use profile::{perform_profile, spawn_profile, verify_launch, verify_profile};
+pub use profile::{
+    environment_value, perform_profile, spawn_profile, verify_launch, verify_profile,
+};
 use std::{ffi::OsString, io, path::PathBuf, process::Command};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

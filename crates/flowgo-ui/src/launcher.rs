@@ -64,6 +64,7 @@ pub struct Launcher {
     pub results: Results,
     pub notice: Option<String>,
     quick: Quick,
+    selection: Option<std::ops::Range<usize>>,
     menu: Option<Menu>,
     picker: Option<windows::Picker>,
     user_selected: bool,
@@ -96,7 +97,13 @@ impl Launcher {
             Cow::Owned(format!("{}{}", FILTERS[self.filter].1, rest))
         }
     }
+    pub fn selected_text(&self) -> Option<&str> {
+        self.query
+            .get(self.selection.clone()?)
+            .filter(|s| !s.is_empty())
+    }
     pub fn prefill(&mut self, q: String) {
+        self.selection = None;
         self.interrupt_quick();
         self.filter = 0;
         self.query = q;
@@ -182,6 +189,7 @@ impl Launcher {
         self.composing = false;
         self.results = Results::default();
         self.user_selected = false;
+        self.selection = None;
         self.hidden = Some(at);
         if !restore
             || self.query.contains(" -- ")
@@ -455,9 +463,8 @@ impl Launcher {
                             self.focus = false;
                         }
                         search_focused = input.focused();
-                        selected_text = ui
-                            .text_selection(&input)
-                            .is_some_and(|s| !s.range().is_empty());
+                        self.selection = ui.text_selection(&input).map(|s| s.range());
+                        selected_text = self.selected_text().is_some();
                         changed |= input.changed();
                         if !compact_header && !self.home() && self.menu.is_none() {
                             let before = self.filter;

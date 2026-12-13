@@ -24,6 +24,9 @@ pub fn verify_profile(
         return Err((CHANGED, invalid()));
     }
     profile.validate().map_err(|hint| (hint, invalid()))?;
+    if profile.dynamic && (!app.ordinary_program() || profile.policy.administrator) {
+        return Err(("动态参数仅支持普通权限的本机应用。", invalid()));
+    }
     flowgo_providers::verify(&app.target).map_err(|e| (CHANGED, e))?;
     let parent = app.program.parent().ok_or_else(|| (CHANGED, invalid()))?;
     directory_identity(parent).map_err(|e| (CHANGED, e))?;
@@ -84,6 +87,41 @@ fn command(app: &Application, profile: &LaunchProfile) -> Result<Command, Failur
         );
     }
     Ok(child)
+}
+
+/// Use the effective child environment, including removals and PATH composition.
+pub fn environment_value(
+    app: &Application,
+    profile: &LaunchProfile,
+    name: &str,
+) -> Result<String, &'static str> {
+    let upper = name.to_ascii_uppercase();
+    if [
+        "TOKEN",
+        "PASSWORD",
+        "PASSWD",
+        "SECRET",
+        "PRIVATE_KEY",
+        "API_KEY",
+        "CREDENTIAL",
+    ]
+    .iter()
+    .any(|field| upper.contains(field))
+    {
+        return Err("敏感环境变量不能用于启动参数。");
+    }
+    let child = command(app, profile).map_err(|(hint, _)| hint)?;
+    let value = match child
+        .get_envs()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+    {
+        Some((_, v)) => v.and_then(|v| v.to_str()).map(str::to_owned),
+        None if profile.environment.inherit => env::var(name).ok(),
+        None => None,
+    };
+    value
+        .filter(|s| !s.is_empty())
+        .ok_or("环境变量缺失、为空或已从当前配置中移除。")
 }
 
 /// Validate the input directories before either switching windows or starting a new process.

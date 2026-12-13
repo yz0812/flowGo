@@ -73,6 +73,19 @@ fn substitute<'a>(
     Ok(result)
 }
 
+pub fn url_component(input: &str) -> String {
+    use std::fmt::Write;
+    let mut encoded = String::new();
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            encoded.push(b as char);
+        } else {
+            let _ = write!(encoded, "%{b:02X}");
+        }
+    }
+    encoded
+}
+
 pub fn validate(arguments: &[String]) -> Result<(), &'static str> {
     substitute(arguments, |_| Ok(String::new())).map(drop)
 }

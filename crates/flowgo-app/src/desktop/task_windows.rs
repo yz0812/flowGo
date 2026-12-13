@@ -14,6 +14,11 @@ use std::{collections::VecDeque, path::PathBuf};
 const CHANGED: &str = "启动目标或配置已变化，请返回搜索结果重新选择。";
 const STALE: &str = "窗口已变化或系统拒绝了请求，请刷新并核对窗口。";
 
+pub(super) enum Input<'a> {
+    Manual(&'a dyn Fn() -> Option<String>),
+    Quick(std::num::NonZeroIsize),
+}
+
 #[derive(Default)]
 pub(super) struct Sessions {
     recent: VecDeque<WindowKey>,
@@ -142,7 +147,12 @@ impl Desktop {
         })
     }
 
-    fn start_program(&mut self, r: &Request, temporary: bool) -> Result<(), String> {
+    fn start_program(
+        &mut self,
+        r: &Request,
+        temporary: bool,
+        clipboard: &dyn Fn() -> Option<String>,
+    ) -> Result<(), String> {
         let app = self.profile_app(&r.profile)?;
         if matches!(r.target.destination, Destination::Link(_)) {
             // Keep the shell's original arguments, show flag and working directory intact.
@@ -153,8 +163,17 @@ impl Desktop {
                 .map_err(|_| "无法启动快捷方式，请检查目标。")?;
             return Ok(());
         }
+        let transient = self.process_profile(
+            app,
+            &r.profile,
+            super::arguments::Inputs {
+                query: &self.launcher.query,
+                selection: self.launcher.selected_text(),
+                clipboard,
+            },
+        )?;
         let stamp =
-            flowgo_actions::spawn_profile(app, &self.prefs, &r.profile).map_err(|(hint, e)| {
+            flowgo_actions::spawn_profile(app, &self.prefs, &transient).map_err(|(hint, e)| {
                 self.failure(Module::Action, Stage::Execute, Code::LaunchFailed, &e, hint)
             })?;
         if !temporary
@@ -219,14 +238,15 @@ impl Desktop {
         self.sessions.picker = Some(snapshot);
     }
     /// True means an open completed. Merely displaying candidates never changes history.
-    pub(super) fn launch_program(
+    #[cfg(test)]
+    fn launch_program(
         &mut self,
         item: &Target,
         action: Action,
         args: Vec<String>,
         temporary: bool,
     ) -> Result<bool, String> {
-        self.dispatch_program(item, action, args, temporary, None)
+        self.dispatch_program(item, action, args, temporary, Input::Manual(&|| None))
     }
 
     pub(super) fn dispatch_program(
@@ -235,8 +255,12 @@ impl Desktop {
         action: Action,
         args: Vec<String>,
         temporary: bool,
-        quick: Option<std::num::NonZeroIsize>,
+        input: Input<'_>,
     ) -> Result<bool, String> {
+        let (quick, clipboard): (Option<_>, &dyn Fn() -> Option<String>) = match input {
+            Input::Quick(hwnd) => (Some(hwnd), &|| None),
+            Input::Manual(read) => (None, read),
+        };
         let interrupted =
             || quick.is_some_and(|hwnd| !flowgo_platform::windows::keyboard_current(hwnd));
         let mut request = self.resolve_window_request(item)?;
@@ -252,6 +276,9 @@ impl Desktop {
         }
         let profile = &mut request.profile;
         profile.arguments = args;
+        if temporary {
+            profile.dynamic = false;
+        }
         if action == Action::Administrator {
             if !matches!(item.destination, Destination::Program(_)) {
                 return Err("该目标不支持管理员启动。".into());
@@ -274,7 +301,7 @@ impl Desktop {
             if interrupted() {
                 return Ok(false);
             }
-            self.start_program(&request, temporary)?;
+            self.start_program(&request, temporary, clipboard)?;
             return Ok(true);
         }
         // An unassociated process can match a plain application only when
@@ -304,7 +331,7 @@ impl Desktop {
             return Ok(false);
         }
         match decision {
-            WindowDecision::Start => self.start_program(&snapshot.request, temporary)?,
+            WindowDecision::Start => self.start_program(&snapshot.request, temporary, clipboard)?,
             WindowDecision::Activate(i) => {
                 self.activate_window(&snapshot.request, &snapshot.windows[i])?
             }
@@ -357,7 +384,7 @@ impl Desktop {
                 self.present_picker(updated, selection);
                 return Ok(());
             }
-            WindowAction::New => self.start_program(&r, false)?,
+            WindowAction::New => self.start_program(&r, false, &|| ui.clipboard_text())?,
             WindowAction::Activate(index) => {
                 let w = snapshot.windows.get(index).ok_or(STALE)?.clone();
                 self.activate_window(&r, &w)?;

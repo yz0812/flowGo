@@ -1,0 +1,34 @@
+//! Resolve the actual user folders, including redirected locations, without creating them.
+use windows::Win32::{
+    System::Com::CoTaskMemFree,
+    UI::Shell::{
+        FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, KF_FLAG_DONT_VERIFY,
+        SHGetKnownFolderPath,
+    },
+};
+
+pub enum KnownFolder {
+    Desktop,
+    Documents,
+    Downloads,
+}
+
+pub fn known_folder(folder: KnownFolder) -> Option<String> {
+    let _apartment = super::shortcut::apartment().ok()?;
+    let id = match folder {
+        KnownFolder::Desktop => FOLDERID_Desktop,
+        KnownFolder::Documents => FOLDERID_Documents,
+        KnownFolder::Downloads => FOLDERID_Downloads,
+    };
+    // SAFETY: the successful call returns a COM-allocated, NUL-terminated path.
+    // Copy the path and release its allocation even when conversion fails.
+    unsafe {
+        let path = SHGetKnownFolderPath(&id, KF_FLAG_DONT_VERIFY, None).ok()?;
+        if path.is_null() {
+            return None;
+        }
+        let text = path.to_string().ok();
+        CoTaskMemFree(Some(path.as_ptr().cast()));
+        text
+    }
+}

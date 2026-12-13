@@ -417,19 +417,11 @@ fn one(t: Target) -> Matches {
     }
 }
 fn web(q: &str, base: &str, title: &str) -> Matches {
-    use std::fmt::Write;
     let q = q.trim();
     if q.is_empty() {
         return warning("请输入搜索词，按 Enter 后才会打开浏览器");
     }
-    let mut url = base.to_owned();
-    for b in q.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
-            url.push(b as char);
-        } else {
-            let _ = write!(url, "%{b:02X}");
-        }
-    }
+    let url = format!("{base}{}", flowgo_core::launch::template::url_component(q));
     one(Target::new(
         "temporary:web",
         format!("{title} · {q}"),
