@@ -25,7 +25,16 @@ pub struct LinkInfo {
     pub show: i32,
 }
 
-struct Apartment;
+pub(super) struct Apartment;
+pub(super) fn apartment() -> io::Result<Option<Apartment>> {
+    // SAFETY: initialize on this thread. The caller holds the guard longer than all interfaces.
+    let status = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    if status == RPC_E_CHANGED_MODE {
+        return Ok(None);
+    }
+    status.ok().map_err(io::Error::other)?;
+    Ok(Some(Apartment))
+}
 impl Drop for Apartment {
     fn drop(&mut self) {
         // SAFETY: balanced once for each successful CoInitializeEx, on this thread.
@@ -36,14 +45,7 @@ impl Drop for Apartment {
 fn with_link<T>(
     f: impl FnOnce(&IShellLinkW, &IPersistFile) -> windows::core::Result<T>,
 ) -> io::Result<T> {
-    // SAFETY: the interfaces are local to this call, released before the apartment guard.
-    let status = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    let _guard = if status == RPC_E_CHANGED_MODE {
-        None // caller already initialized COM using a different threading model
-    } else {
-        status.ok().map_err(io::Error::other)?;
-        Some(Apartment)
-    };
+    let _guard = apartment()?;
     // SAFETY: use the built-in Shell Link class, not a CLSID supplied by the file.
     let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }
         .map_err(io::Error::other)?;
