@@ -134,6 +134,7 @@ fn candidate(root: &Path, path: &Path, trusted: bool) -> Option<Application> {
         health,
         changed: false,
         sources: vec![Source {
+            kind: Default::default(),
             root: root.into(),
             path: path.into(),
         }],

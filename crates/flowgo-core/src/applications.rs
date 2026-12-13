@@ -2,9 +2,13 @@
 use crate::{Destination, Discovery, Preferences, Target};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+mod rules;
+pub use rules::{FolderRule, Scope, SourceKind, SourceOptions};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
+    #[serde(default)]
+    pub kind: SourceKind,
     pub root: PathBuf,
     pub path: PathBuf,
 }

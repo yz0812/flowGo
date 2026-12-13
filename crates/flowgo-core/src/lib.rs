@@ -83,6 +83,9 @@ pub struct Preferences {
     pub private: bool,
     pub errors: bool,
     pub shortcuts: bool,
+    #[serde(default)]
+    pub source_options: applications::SourceOptions,
+    pub folder_rules: BTreeMap<PathBuf, applications::FolderRule>,
     pub folders: Vec<PathBuf>,
     pub favorites: Vec<String>,
     pub history: Vec<Usage>,
@@ -110,6 +113,8 @@ impl Default for Preferences {
             private: false,
             errors: true,
             shortcuts: true,
+            source_options: applications::SourceOptions::fresh(),
+            folder_rules: BTreeMap::new(),
             folders: vec![],
             favorites: [
                 "explorer",

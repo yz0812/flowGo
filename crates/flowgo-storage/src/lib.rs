@@ -60,6 +60,9 @@ fn parse(bytes: &[u8]) -> io::Result<Document> {
             .iter()
             .any(|r| r.limit != 250 || r.offset != 0 || r.input.len() > 4096)
         || p.folders.iter().any(|x| !x.is_absolute())
+        || p.folder_rules
+            .iter()
+            .any(|(path, rule)| !p.folders.contains(path) || !rule.valid())
         || p.manual_apps.values().any(|path| {
             !path.is_absolute()
                 || !path
@@ -218,6 +221,7 @@ impl Store {
                 prior.preferences.history.clear();
                 if prior.preferences != next {
                     prior.preferences.folders.clear();
+                    prior.preferences.folder_rules.clear();
                     prior.preferences.arguments.clear();
                     prior.preferences.approved_apps.clear();
                     prior.preferences.hidden_apps.clear();
@@ -267,6 +271,21 @@ mod tests {
         fs::remove_dir(dir)
     }
     #[test]
+    fn legacy_sources_and_folder_rules_are_compatible() {
+        let old =
+            parse(br#"{"version":1,"preferences":{"folders":["C:\\Tools"],"shortcuts":false}}"#)
+                .unwrap()
+                .preferences;
+        assert_eq!(old.folder_rule(&old.folders[0]).depth, 4);
+        assert!(!old.shortcuts && !old.source_options.program_files && !old.source_options.path);
+        assert!(old.source_options.system);
+        assert!(parse(br#"{"version":1,"preferences":{"folders":["C:\\Tools"],"folder_rules":{"C:\\Tools":{"depth":99}}}}"#).is_err());
+        assert!(
+            parse(br#"{"version":1,"preferences":{"folder_rules":{"C:\\Tools":{}}}}"#).is_err()
+        );
+    }
+
+    #[test]
     fn export_and_restore_never_regrant_sources_or_recover_history() -> io::Result<()> {
         let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
         let store = Store::new(&dir);
@@ -274,6 +293,13 @@ mod tests {
             folders: vec![dir.join("private-dir")],
             ..Default::default()
         };
+        p.folder_rules.insert(
+            p.folders[0].clone(),
+            flowgo_core::applications::FolderRule {
+                name: "private-rule".into(),
+                ..Default::default()
+            },
+        );
         p.record_success("private-history", 1);
         p.aliases.insert("np".into(), vec!["notepad".into()]);
         p.arguments
@@ -289,6 +315,7 @@ mod tests {
         assert!(text.contains("np"));
         for value in [
             "private-dir",
+            "private-rule",
             "private-history",
             "private-arg",
             "folders",
@@ -299,6 +326,7 @@ mod tests {
             assert!(!text.contains(value));
         }
         p.folders.clear();
+        p.folder_rules.clear();
         p.history.clear();
         p.arguments.clear();
         p.home = flowgo_core::Home::Minimal;
@@ -308,6 +336,7 @@ mod tests {
         assert!(restored.folders.is_empty() && restored.private && restored.arguments.is_empty());
         assert_eq!(restored.home, flowgo_core::Home::Grid);
         assert!(store.previous()?.history.is_empty());
+        assert!(store.previous()?.folder_rules.is_empty());
         store.save(&restored)?;
         assert_eq!(store.restore_candidate(&restored)?.home, p.home);
         fs::remove_file(dest)?;

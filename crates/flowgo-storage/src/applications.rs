@@ -160,6 +160,7 @@ mod tests {
             program: path.clone(),
             arguments: "do-not-store".into(),
             sources: vec![Source {
+                kind: Default::default(),
                 root: dir.to_owned(),
                 path,
             }],

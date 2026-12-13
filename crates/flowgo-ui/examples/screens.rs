@@ -128,7 +128,11 @@ fn applications() -> Vec<Application> {
             program_id: Some(format!("app:{i}")),
             target: Target::new(format!("app:{i}"), *title, G::Application, dest, ""),
             program,
-            sources: vec![Source { root, path }],
+            sources: vec![Source {
+                kind: flowgo_core::applications::SourceKind::Folder,
+                root,
+                path,
+            }],
             arguments: if i == 0 {
                 "--profile=default --reuse-tab".into()
             } else {
