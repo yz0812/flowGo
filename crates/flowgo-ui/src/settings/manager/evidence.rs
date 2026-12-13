@@ -55,6 +55,150 @@ pub(super) fn explanation(app: &Application) -> &'static str {
     app.metadata.reason
 }
 
+fn source_choices(
+    ui: &mut Ui<'_>,
+    app: &Application,
+    p: &Preferences,
+    read_only: bool,
+) -> Option<SettingEvent> {
+    let id = &app.target.id;
+    let mut event = None;
+    let t = ui.theme();
+    let choice = p.primary_sources.get(id);
+    let missing = app.primary_unavailable(p);
+    let package = matches!(app.target.destination, super::Destination::Packaged(_));
+    let copy = if package {
+        "复制标识"
+    } else {
+        "复制路径"
+    };
+    let hint = if missing {
+        "主要来源不可用，已暂停此项。请恢复自动选择或改选其他等价入口。"
+    } else if package {
+        "打包应用按系统应用标识启动。"
+    } else {
+        "只能选择身份与启动配置相同的已启用入口。切换时会核对来源，不会启动任何程序。"
+    };
+    ui.row()
+        .w_fill()
+        .px(14)
+        .py(11)
+        .items_center()
+        .gap(8)
+        .rounded(10)
+        .bg(if missing { t.muted } else { t.secondary })
+        .children(|ui| {
+            ui.text(hint)
+                .text_size(12)
+                .text_color(if missing { t.danger } else { t.accent })
+                .w_fill()
+                .line_clamp(3);
+            if choice.is_some()
+                && ui
+                    .button("恢复自动选择")
+                    .outline()
+                    .disabled(read_only)
+                    .clicked()
+            {
+                event = Some(SettingEvent::PrimarySource {
+                    id: id.clone(),
+                    source: None,
+                });
+            }
+        });
+    section(
+        ui,
+        &format!("全部发现来源与主要入口（{} 处）", app.sources.len()),
+        if choice.is_some() {
+            "已指定主要来源"
+        } else {
+            "自动选择"
+        },
+        |ui| {
+            for (i, src) in app.sources.iter().enumerate() {
+                if i > 0 {
+                    divider(ui);
+                }
+                let path = src.path.to_string_lossy();
+                let current =
+                    choice.is_some() && !missing && src.preference_key().as_ref() == choice;
+                let auto = choice.is_none()
+                    && (package || app.target.destination.path() == Some(src.path.as_path()))
+                    && app.health == Health::Available;
+                let eligible = app.accepts_source(src, p);
+                let label = if current {
+                    "当前主要"
+                } else if auto {
+                    "当前入口"
+                } else if eligible {
+                    "可选入口"
+                } else if matches!(src.kind, SourceKind::Indexed | SourceKind::Running) {
+                    "临时来源"
+                } else if app.health != Health::Available {
+                    "不可用"
+                } else {
+                    "不可切换"
+                };
+                ui.key((src.kind.label(), &src.root, &src.path), |ui| {
+                    ui.row()
+                        .w_fill()
+                        .min_h(66)
+                        .px(14)
+                        .py(9)
+                        .items_center()
+                        .gap(8)
+                        .when(current, |c| c.bg(t.secondary))
+                        .children(|ui| {
+                            ui.column().w_fill().gap(4).children(|ui| {
+                                let name =
+                                    format!("{}. {} · {}", i + 1, source_label(src, p), label);
+                                ui.text(&name)
+                                    .text_size(13)
+                                    .font_semibold()
+                                    .w_fill()
+                                    .truncate()
+                                    .tooltip(&name);
+                                ui.text(path.as_ref())
+                                    .text_size(12)
+                                    .mono()
+                                    .w_fill()
+                                    .line_clamp(2)
+                                    .tooltip(path.as_ref());
+                                if !eligible
+                                    && matches!(src.entry(), Some(super::Destination::Link(_)))
+                                    && p.arguments.contains_key(id)
+                                {
+                                    ui.text("快捷方式与独立参数不兼容")
+                                        .text_size(12)
+                                        .text_color(t.danger);
+                                }
+                            });
+                            if ui.button(copy).outline().clicked() {
+                                ui.copy_text(path.as_ref());
+                            }
+                            if current {
+                                ui.text("当前主要").text_size(12).text_color(t.accent);
+                            } else if eligible
+                                && (app.sources.len() > 1 || choice.is_some())
+                                && ui
+                                    .button("设为主要来源")
+                                    .primary()
+                                    .disabled(read_only)
+                                    .clicked()
+                            {
+                                event = Some(SettingEvent::PrimarySource {
+                                    id: id.clone(),
+                                    source: Some(src.clone()),
+                                });
+                            }
+                        });
+                });
+            }
+        },
+    );
+    event
+}
+
 impl Manager {
     pub(super) fn evidence_page(
         &mut self,
@@ -142,6 +286,9 @@ impl Manager {
         ui.key(("evidence", &id), |ui| {
             ui.scroll().fill().children(|ui| {
                 ui.column().w_fill().px(22).py(14).gap(12).children(|ui| {
+                    if let Some(action) = source_choices(ui, app, p, s.read_only || s.scanning) {
+                        event = Some(action);
+                    }
                     section(
                         ui,
                         "识别与白名单操作",
@@ -249,65 +396,6 @@ impl Manager {
                                 );
                                 field(ui, "工作目录", &app.working_dir.to_string_lossy());
                             });
-                        },
-                    );
-                    section(
-                        ui,
-                        &format!(
-                            "全部发现来源与{}（{} 处）",
-                            if package {
-                                "应用标识"
-                            } else {
-                                "真实路径"
-                            },
-                            app.sources.len()
-                        ),
-                        if package {
-                            "按系统应用标识识别"
-                        } else {
-                            "按文件身份和启动配置合并"
-                        },
-                        |ui| {
-                            for (i, src) in app.sources.iter().enumerate() {
-                                if i > 0 {
-                                    divider(ui);
-                                }
-                                let path = src.path.to_string_lossy();
-                                let preferred = (package
-                                    || app.target.destination.path() == Some(src.path.as_path()))
-                                    && app.health == Health::Available;
-                                ui.row()
-                                    .w_fill()
-                                    .px(14)
-                                    .py(9)
-                                    .gap(8)
-                                    .items_center()
-                                    .children(|ui| {
-                                        ui.column().w_fill().gap(3).children(|ui| {
-                                            let title = format!(
-                                                "{}. {}{}",
-                                                i + 1,
-                                                source_label(src, p),
-                                                if preferred { "（当前入口）" } else { "" }
-                                            );
-                                            ui.text(&title)
-                                                .text_size(13)
-                                                .font_semibold()
-                                                .w_fill()
-                                                .truncate()
-                                                .tooltip(&title);
-                                            ui.text(path.as_ref())
-                                                .text_size(12)
-                                                .mono()
-                                                .w_fill()
-                                                .line_clamp(2)
-                                                .tooltip(path.as_ref());
-                                        });
-                                        if ui.button(copy_label).outline().clicked() {
-                                            ui.copy_text(path.as_ref());
-                                        }
-                                    });
-                            }
                         },
                     );
                 });

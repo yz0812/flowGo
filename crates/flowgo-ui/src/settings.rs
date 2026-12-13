@@ -87,6 +87,10 @@ pub enum SettingEvent {
     CancelRepair,
     Rescan,
     RescanSource(flowgo_core::applications::SourceKey),
+    PrimarySource {
+        id: String,
+        source: Option<flowgo_core::applications::Source>,
+    },
     Approve(String),
     ReviewBatch {
         entries: std::collections::BTreeMap<String, flowgo_core::Destination>,

@@ -4,7 +4,7 @@ mod portable;
 use files::{FileOps, file_window};
 use flowgo_actions::{Action, Outcome, arguments, perform};
 use flowgo_app::logging::Log;
-use flowgo_core::applications::{AppState, Application, SourceKey, SourceReport};
+use flowgo_core::applications::{AppState, Application, Source, SourceKey, SourceReport};
 use flowgo_core::{
     Appearance, Generation, Preferences, Shortcut, Target, Ticket, diagnostics::*, now,
 };
@@ -376,6 +376,7 @@ impl Desktop {
                 Default::default()
             },
             manual_apps: self.prefs.manual_apps.clone(),
+            primary_sources: self.prefs.primary_sources.clone(),
             shortcuts: self.prefs.shortcuts,
             ..Default::default()
         };
@@ -638,7 +639,8 @@ impl Desktop {
             || self.prefs.source_options != next.source_options
             || self.prefs.onboarded != next.onboarded
             || self.prefs.shortcuts != next.shortcuts
-            || self.prefs.manual_apps != next.manual_apps;
+            || self.prefs.manual_apps != next.manual_apps
+            || self.prefs.primary_sources != next.primary_sources;
         let rules = self.prefs.discovery != next.discovery
             || self.prefs.app_names != next.app_names
             || self.prefs.version_groups != next.version_groups
@@ -868,6 +870,28 @@ impl Desktop {
             ui.set_window_size(width, height);
         }
     }
+    fn choose_primary(&mut self, id: &str, source: Option<&Source>) -> Result<(), String> {
+        let mut next = self.prefs.clone();
+        if let Some(source) = source {
+            let app = self
+                .applications
+                .iter()
+                .find(|a| a.target.id == id)
+                .filter(|a| a.accepts_source(source, &next))
+                .ok_or("入口已失效或启动参数不兼容，请核对来源。")?;
+            let mut target = app.target.clone();
+            target.destination = source.entry().ok_or("此入口不能设为主要来源。")?;
+            flowgo_providers::verify(&target)
+                .map_err(|_| "文件身份或快捷方式已改变，未更改主要来源。")?;
+            let key = source
+                .preference_key()
+                .ok_or("临时来源不能设为主要来源。")?;
+            next.primary_sources.insert(id.into(), key);
+        } else {
+            next.primary_sources.remove(id);
+        }
+        self.commit(next)
+    }
     fn rebind(
         &mut self,
         old: &str,
@@ -1058,6 +1082,10 @@ impl Desktop {
             Some(SettingEvent::ReviewBatch { entries, approve }) => {
                 let result = self.review_batch(&entries, approve);
                 self.settings.finish_batch_review(result);
+            }
+            Some(SettingEvent::PrimarySource { id, source }) => {
+                self.settings.error = self.choose_primary(&id, source.as_ref()).err();
+                self.settings.saved = self.settings.error.is_none();
             }
             Some(SettingEvent::Approve(id)) => {
                 let valid = self.applications.iter().any(|app| {
@@ -1351,6 +1379,70 @@ mod tests {
         for folder in [root.join("config"), root.join("logs"), root] {
             if folder.exists() {
                 fs::remove_dir(folder)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn primary_choice_rechecks_membership_and_live_identity_before_writing() -> io::Result<()> {
+        use flowgo_core::applications::SourceKind;
+        let root = std::env::temp_dir().join(Operation::begin().id());
+        fs::create_dir(&root)?;
+        let path = root.join("demo.exe");
+        let alias = root.join("alias.exe");
+        fs::write(&path, b"fixture")?;
+        fs::hard_link(&path, &alias)?;
+        let mut app = flowgo_providers::inspect_program(&path)?;
+        let id = app.target.id.clone();
+        let source = Source {
+            kind: SourceKind::Folder,
+            root: root.clone(),
+            path: alias.clone(),
+        };
+        let prefs = Preferences {
+            folders: vec![root.clone()],
+            shortcuts: false,
+            source_options: Default::default(),
+            ..Default::default()
+        };
+        let mut desktop = Desktop::new(
+            root.clone(),
+            Log::open(root.join("logs")),
+            Store::new(&root),
+            prefs.clone(),
+            None,
+            None,
+        );
+        desktop.applications.push(app.clone());
+        assert!(desktop.choose_primary(&id, Some(&source)).is_err());
+        app.sources.push(source.clone());
+        desktop.applications[0] = app;
+        fs::remove_file(&alias)?;
+        fs::write(&alias, b"replacement")?;
+        assert!(desktop.choose_primary(&id, Some(&source)).is_err());
+        assert_eq!(desktop.prefs, prefs);
+        assert!(!root.join("config/settings.json").exists());
+        fs::remove_file(&alias)?;
+        fs::hard_link(&path, &alias)?;
+        desktop.choose_primary(&id, Some(&source)).unwrap();
+        let saved = Store::new(&root).load()?;
+        assert_eq!(saved.primary_sources[&id], source.preference_key().unwrap());
+        assert!(saved.history.is_empty() && saved.manual_apps.is_empty());
+        desktop.choose_primary(&id, None).unwrap();
+        assert_eq!(Store::new(&root).load()?, prefs);
+        drop(desktop);
+        for file in [
+            "demo.exe",
+            "alias.exe",
+            "config/settings.json",
+            "config/settings.previous",
+        ] {
+            fs::remove_file(root.join(file))?;
+        }
+        for dir in [root.join("logs"), root.join("config"), root] {
+            if dir.exists() {
+                fs::remove_dir(dir)?;
             }
         }
         Ok(())

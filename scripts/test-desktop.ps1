@@ -119,11 +119,12 @@ class Fixture {
     $seed | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $settingsFile -Encoding utf8NoBOM
 }
 Add-Type -AssemblyName UIAutomationClient
-function Invoke-FlowButton([IntPtr]$window,[string]$label) {
+function Invoke-FlowButton([IntPtr]$window,[string]$label,[int]$skip=0) {
     $node=[System.Windows.Automation.AutomationElement]::FromHandle($window)
     $children=$node.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
     foreach($child in $children){
         if ($child.Current.Name -eq $label){
+            if($skip -gt 0){$skip--;continue}
             $invoke=$null
             if($Review -and $child.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$invoke)){
                 $invoke.Toggle()
@@ -358,6 +359,31 @@ try{
         Save-FlowWindow $settings 'sources'
         $appsFound=(Get-Content -LiteralPath $cache -Raw | ConvertFrom-Json).items
         if($appsFound.Count -ne 1 -or $appsFound[0].sources.Count -ne 2){throw 'unexpected app source count'}
+        Invoke-FlowButton $settings '应用管理'
+        Invoke-FlowButton $settings '来源与版本详情'
+        Invoke-FlowButton $settings '设为主要来源' 1
+        $state=(Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json -AsHashtable).preferences
+        if($state.primary_sources[$appsFound[0].id] -notmatch '^[a-f0-9]{64}$'){throw 'primary preference missing'}
+        Save-FlowWindow $settings 'preferred'
+        # Retire only the hard link created above, leaving the original fixture intact.
+        Remove-Item -LiteralPath "$custom/微信.exe"
+        for($i=0;$i -lt 50;$i++){
+            $items=(Get-Content -LiteralPath $cache -Raw|ConvertFrom-Json).items
+            if($items.Count -eq 1 -and $items[0].sources.Count -eq 1){break}
+            Start-Sleep -Milliseconds 100
+        }
+        if($items[0].sources.Count -ne 1){throw 'removed primary still present'}
+        Start-Sleep -Milliseconds 300
+        Save-FlowWindow $settings 'preferred-missing'
+        $node=[System.Windows.Automation.AutomationElement]::FromHandle($settings)
+        $nodes=$node.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+        if(!($nodes | Where-Object { $_.Current.Name -like '主要来源不可用*' })){throw 'missing source did not suspend the entry'}
+        Invoke-FlowButton $settings '恢复自动选择'
+        $state=(Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json -AsHashtable).preferences
+        if($state.primary_sources.Count){throw 'primary preference retained'}
+        New-Item -ItemType HardLink -Path "$custom/微信.exe" -Target "$root/Desktop/微信.exe" | Out-Null
+        Invoke-FlowButton $settings '返回应用管理'
+        Invoke-FlowButton $settings '搜索与启动'
         Invoke-FlowButton $settings '管理目录规则'
         Invoke-FlowButton $settings '添加目录'
         Invoke-FlowButton $settings '取消'
@@ -388,7 +414,7 @@ try{
         Invoke-FlowButton $settings '常规'
         Invoke-FlowButton $settings '彻底退出 flowGo'
         if(!$app.WaitForExit(3500) -or $app.ExitCode -ne 0){throw 'shutdown failure'}
-        Write-Output 'application sources, folder draft, legacy depth, revocation, approval and hide passed'
+        Write-Output 'application sources, primary selection, suspension, reset, folder draft, legacy depth, revocation, approval and hide passed'
         return
     }
     $guide=Find-FlowWindow 'flowGo · 首次引导'

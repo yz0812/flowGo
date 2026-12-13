@@ -432,7 +432,28 @@ impl Manager {
                     }
                 });
         }
-        if state == AppState::Broken {
+        if state == AppState::Broken
+            && app.health == Health::Available
+            && app.primary_unavailable(p)
+        {
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                ui.text("指定的主要来源不可用，已暂停此项。")
+                    .w_fill()
+                    .text_size(12)
+                    .text_color(t.danger);
+                if ui
+                    .button("恢复自动选择")
+                    .outline()
+                    .disabled(s.read_only || s.scanning)
+                    .clicked()
+                {
+                    event = Some(SettingEvent::PrimarySource {
+                        id: id.clone(),
+                        source: None,
+                    });
+                }
+            });
+        } else if state == AppState::Broken {
             ui.row().w_fill().items_center().gap(8).children(|ui| {
                 ui.text(if app.program_id.is_some() {
                     "请确认新位置和启动参数"
@@ -519,6 +540,9 @@ impl Manager {
                 ui,
                 "身份核实",
                 match app.health {
+                    Health::Available if app.primary_unavailable(p) => {
+                        "主要来源不可用，请重新选择入口"
+                    }
                     Health::Available if package => "启动时重新核对系统应用标识",
                     Health::Available => "已记录本机文件标识，启动前再次核对",
                     Health::Missing => "目标已移除或路径改变，已暂停启动",

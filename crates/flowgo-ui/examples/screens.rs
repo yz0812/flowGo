@@ -245,7 +245,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for wizard in [true, false] {
-        for i in 0..if wizard { 5 } else { 18 } {
+        for i in 0..if wizard { 5 } else { 19 } {
             for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
                 let mut app = PreferencesScreen {
                     guide: Guide::new(&Preferences::default()),
@@ -274,7 +274,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 app.guide.step = i;
                 app.settings.page = i;
-                if i == 17 {
+                if i == 18 {
+                    use flowgo_core::applications::SourceKind as K;
+                    let a = &mut app.applications[0];
+                    a.sources[0].kind = K::Shortcuts;
+                    a.arguments.clear();
+                    for (kind, root, path) in [
+                        (
+                            K::ProgramFiles,
+                            r"C:\Program Files",
+                            r"C:\Program Files\SynthTerm\sterm.exe",
+                        ),
+                        (
+                            K::Shortcuts,
+                            r"C:\Demo\Desktop",
+                            r"C:\Demo\Desktop\SynthTerm.lnk",
+                        ),
+                        (K::Indexed, r"D:\Backup", r"D:\Backup\SynthTerm\sterm.exe"),
+                    ] {
+                        a.sources.push(Source {
+                            kind,
+                            root: root.into(),
+                            path: path.into(),
+                        });
+                    }
+                    app.settings
+                        .draft
+                        .primary_sources
+                        .insert(a.target.id.clone(), a.sources[0].preference_key().unwrap());
+                    app.settings.open_app_evidence(&a.target.id);
+                } else if i == 17 {
                     app.settings.page = 5;
                     let p = &mut app.settings.draft;
                     p.app_names
@@ -484,6 +513,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut ctx = Context::new(palette(dark));
                 let (name, w, h) = if wizard {
                     ("guide", 720., 494.)
+                } else if i == 18 {
+                    ("primary-source", 1000., 720.)
                 } else if i == 17 {
                     ("repair-version", 860., 726.)
                 } else if i == 16 {
