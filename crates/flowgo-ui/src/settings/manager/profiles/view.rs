@@ -3,6 +3,7 @@ use super::{
 };
 use crate::settings::{LaunchTab, SettingEvent, Status, divider, manager::badge, sources::section};
 use cpui::{Color, FileDialog, Ui};
+use flowgo_core::launch::template;
 
 impl Manager {
     pub(in crate::settings::manager) fn profile_page(
@@ -357,7 +358,8 @@ impl Draft {
         {
             self.cwd = path.to_string_lossy().into_owned();
         }
-        ui.column().w_fill().px(14).py(12).gap(10).children(|ui| {
+        let gap = if self.profile.dynamic { 6 } else { 10 };
+        ui.column().w_fill().px(14).py(gap + 2).gap(gap).children(|ui| {
             ui.row().w_fill().gap(12).children(|ui| {
                 input(ui, "显示名称", &mut self.profile.name, "例如 项目甲工作区");
                 input(
@@ -371,8 +373,20 @@ impl Draft {
                 ui.checkbox(&mut self.profile.independent, "在启动列表单独显示");
                 ui.checkbox(&mut self.favorite, "加入收藏");
             });
-            input(ui, "启动参数", &mut self.args, "可选，使用双引号保留空格");
-            preview(ui, &self.args);
+            ui.column().w_fill().gap(4).children(|ui| {
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.text("启动参数").text_size(12).muted().w_fill();
+                    ui.checkbox(&mut self.profile.dynamic, "启用动态参数");
+                });
+                ui.text_input(&mut self.args)
+                    .aria_label("启动参数")
+                    .placeholder("可选，使用双引号保留空格")
+                    .w_fill();
+            });
+            preview(ui, self);
+            if self.profile.dynamic && (self.args.contains("{clipboard}") || self.args.contains("{env:")) {
+                warning(ui,"运行时会把值传给目标程序。请勿传入密码、令牌或其他敏感内容。隐私模式不读取剪贴板。");
+            }
             ui.column().w_fill().gap(4).children(|ui| {
                 ui.text("工作目录（可选）").text_size(12).muted();
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
@@ -560,7 +574,27 @@ impl Draft {
     }
 }
 
-fn preview(ui: &mut Ui<'_>, text: &str) {
+fn variables(ui: &mut Ui<'_>, draft: &mut Draft) {
+    if !draft.profile.dynamic {
+        return;
+    }
+    divider(ui);
+    ui.row().w_fill().items_center().gap(8).children(|ui| {
+        ui.text("插入变量").text_size(12).muted();
+        ui.select(&mut draft.variable, template::VARIABLES)
+            .w_fill()
+            .aria_label("插入变量");
+        if ui
+            .button("插入")
+            .outline()
+            .tooltip("追加为一个独立参数")
+            .clicked()
+        {
+            draft.insert_variable();
+        }
+    });
+}
+fn preview(ui: &mut Ui<'_>, draft: &mut Draft) {
     let t = ui.theme();
     ui.column()
         .w_fill()
@@ -571,20 +605,36 @@ fn preview(ui: &mut Ui<'_>, text: &str) {
         .py(8)
         .gap(5)
         .children(|ui| {
-            let Ok(values) = arguments(text) else {
+            let Ok(values) = arguments(&draft.args) else {
                 ui.text("参数无法解析，请检查长度和双引号。")
                     .text_size(12)
                     .text_color(t.danger);
                 return;
             };
-            ui.text(format!(
-                "结构化参数预览（保留空格与引号路径，共 {} 项）",
-                values.len()
-            ))
-            .text_size(12)
-            .muted()
-            .w_fill();
+            if draft.profile.dynamic {
+                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                    ui.text(format!("结构化参数预览（共 {} 项）", values.len()))
+                        .text_size(12)
+                        .muted()
+                        .w_fill();
+                    ui.text("运行时按项替换一次，缺少值时停止。")
+                        .text_size(12)
+                        .muted();
+                });
+                if let Err(hint) = template::validate(&values) {
+                    ui.text(hint).text_size(12).text_color(t.danger).w_fill();
+                }
+            } else {
+                ui.text(format!(
+                    "结构化参数预览（保留空格与引号路径，共 {} 项）",
+                    values.len()
+                ))
+                .text_size(12)
+                .muted()
+                .w_fill();
+            }
             if values.is_empty() {
+                variables(ui, draft);
                 return;
             }
             let available = (ui.window_size().0 as i32 - 330).max(360);
@@ -637,5 +687,6 @@ fn preview(ui: &mut Ui<'_>, text: &str) {
                         });
                     });
                 });
+            variables(ui, draft);
         });
 }

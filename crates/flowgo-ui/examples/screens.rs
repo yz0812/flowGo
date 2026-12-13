@@ -530,7 +530,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for wizard in [true, false] {
-        for i in 0..if wizard { 5 } else { 42 } {
+        for i in 0..if wizard { 5 } else { 46 } {
             for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
                 let mut app = PreferencesScreen {
                     guide: Guide::new(&Preferences::default()),
@@ -559,7 +559,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 app.guide.step = i;
                 app.settings.page = i;
-                if i >= 38 {
+                if i >= 42 {
+                    let sample = &mut app.applications[0];
+                    sample.program = r"C:\Program Files\SynthTerm\2.4.1\SynthTerm.exe".into();
+                    sample.target.destination = D::Program(sample.program.clone());
+                    sample.arguments.clear();
+                    let id = profile_fixture(&mut app.settings.draft, sample);
+                    let profile = app.settings.draft.launch_profiles.get_mut(&id).unwrap();
+                    profile.dynamic = true;
+                    profile.arguments = if i >= 44 {
+                        vec![
+                            "--text={clipboard}".into(),
+                            "--tag={env:FLOWGO_SAMPLE}".into(),
+                        ]
+                    } else {
+                        vec![
+                            "--project".into(),
+                            "{app_dir}".into(),
+                            "--date={date}".into(),
+                        ]
+                    };
+                    app.settings
+                        .open_launch_profiles(sample, Some(&id), None, LaunchTab::Basic);
+                } else if i >= 38 {
                     let sample = &mut app.applications[0];
                     sample.program = r"D:\Samples\SynthTerm.exe".into();
                     sample.target.destination = D::Program(sample.program.clone());
@@ -934,6 +956,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut ctx = Context::new(palette(dark));
                 let (name, w, h) = if wizard {
                     ("guide", 720., 494.)
+                } else if i >= 42 {
+                    let name = if i >= 44 {
+                        "argument-notice"
+                    } else {
+                        "dynamic-arguments"
+                    };
+                    if i % 2 == 0 {
+                        (name, 1000., 720.)
+                    } else {
+                        (name, 780., 500.)
+                    }
                 } else if i >= 38 {
                     let name = if i >= 40 {
                         "quick-blocked"
@@ -1009,7 +1042,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ctx.input.time = Some(Instant::now() + std::time::Duration::from_millis(400));
                     ctx.frame(&mut surface, &mut app);
                 }
-                if i == 26 || i == 27 {
+                if i == 26 || i == 27 || i == 43 || i == 45 {
                     ctx.input.pointer = Some((340., 300.));
                     ctx.input.scroll = 2400.;
                     for _ in 0..4 {

@@ -17,6 +17,7 @@ struct Draft {
     aliases: String,
     favorite: bool,
     args: String,
+    variable: &'static str,
     cwd: String,
     prepend: String,
     append: String,
@@ -61,6 +62,7 @@ impl Draft {
             aliases: String::new(),
             favorite: false,
             args,
+            variable: "app_dir",
             cwd: app.working_dir.to_string_lossy().into_owned(),
             prepend: String::new(),
             append: String::new(),
@@ -80,6 +82,11 @@ impl Draft {
             },
             favorite: !copy && p.favorite(id),
             args: display_arguments(&v.arguments),
+            variable: if v.arguments.iter().any(|v| v.contains("{clipboard}")) {
+                "clipboard"
+            } else {
+                "app_dir"
+            },
             cwd: v
                 .working_dir
                 .as_ref()
@@ -89,6 +96,14 @@ impl Draft {
             append: path_text(&v.environment.append),
             profile,
         }
+    }
+    fn insert_variable(&mut self) {
+        if !self.args.is_empty() && !self.args.ends_with(char::is_whitespace) {
+            self.args.push(' ');
+        }
+        self.args.push('{');
+        self.args.push_str(self.variable);
+        self.args.push('}');
     }
     fn value(&self) -> Result<LaunchProfile, String> {
         let mut v = self.profile.clone();
@@ -204,6 +219,7 @@ impl Settings {
                 })
                 .unwrap_or_else(|| Draft::new(app, &self.draft));
             draft.args = text;
+            draft.profile.dynamic = false;
             page.replace(draft);
         }
         page.tab = tab;
@@ -322,6 +338,22 @@ mod tests {
         p.aliases.insert("term".into(), vec![id.clone()]);
         p.toggle_favorite(&id);
         (p, id)
+    }
+    #[test]
+    fn dynamic_is_explicit_and_insertion_changes_only_the_draft() {
+        let (mut p, id) = sample();
+        let v = p.launch_profiles.get_mut(&id).unwrap();
+        v.arguments = vec!["{not_a_variable}".into()];
+        let mut edit = Draft::edit(&id, &p.launch_profiles[&id], &p, false);
+        assert_eq!(edit.value().unwrap().arguments, ["{not_a_variable}"]);
+        edit.profile.dynamic = true;
+        assert!(edit.value().is_err());
+        edit.args = "--name".into();
+        edit.insert_variable();
+        let profile = edit.value().unwrap();
+        assert!(profile.dynamic);
+        assert_eq!(profile.arguments, ["--name", "{app_dir}"]);
+        assert!(!p.launch_profiles[&id].dynamic);
     }
     #[test]
     fn policy_validation_preserves_the_original_draft_and_copy() {
