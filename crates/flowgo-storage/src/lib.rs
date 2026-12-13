@@ -225,6 +225,7 @@ impl Store {
                     prior.preferences.folder_rules.clear();
                     prior.preferences.arguments.clear();
                     prior.preferences.approved_apps.clear();
+                    prior.preferences.display_rules = Default::default();
                     prior.preferences.app_names.clear();
                     prior.preferences.version_groups.clear();
                     prior.preferences.separate_versions.clear();
@@ -292,6 +293,20 @@ mod tests {
     }
 
     #[test]
+    fn legacy_display_settings_are_empty_and_bad_patterns_fail_loading() {
+        let legacy = parse(br#"{"version":1,"preferences":{}}"#).unwrap();
+        assert!(legacy.preferences.display_rules.entries().is_empty());
+        assert!(
+            parse(
+                br#"{"version":1,"preferences":{"display_rules":[{
+            "name":"test","enabled":true,"action":"Show","condition":{"Regex":"("},"expires":null
+        }]}}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn export_and_restore_never_regrant_sources_or_recover_history() -> io::Result<()> {
         let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
         let store = Store::new(&dir);
@@ -306,6 +321,16 @@ mod tests {
                 ..Default::default()
             },
         );
+        use flowgo_core::applications::{Condition, DisplayRule, Visibility};
+        p.display_rules = vec![DisplayRule {
+            name: "private-filter".into(),
+            condition: Condition::Regex("private-expression".into()),
+            action: Visibility::Hide,
+            enabled: true,
+            expires: None,
+        }]
+        .try_into()
+        .unwrap();
         p.app_names.insert("app:1".into(), "private-name".into());
         p.version_groups.insert(
             "app:1".into(),
@@ -318,6 +343,7 @@ mod tests {
         p.arguments
             .insert("notepad".into(), vec!["private-arg".into()]);
         store.save(&p)?;
+        assert_eq!(store.load()?.display_rules, p.display_rules);
         let dest = dir.join("backup.json");
         export_settings(&p, &dest)?;
         assert_eq!(
@@ -329,6 +355,9 @@ mod tests {
         for value in [
             "private-dir",
             "private-rule",
+            "private-filter",
+            "private-expression",
+            "display_rules",
             "private-name",
             "primary_sources",
             "app:split",
@@ -353,6 +382,8 @@ mod tests {
         assert_eq!(restored.home, flowgo_core::Home::Grid);
         assert!(store.previous()?.history.is_empty());
         assert!(store.previous()?.folder_rules.is_empty());
+        assert!(store.previous()?.display_rules.entries().is_empty());
+        assert_eq!(restored.display_rules, p.display_rules);
         assert!(
             store.previous()?.app_names.is_empty() && store.previous()?.version_groups.is_empty()
         );

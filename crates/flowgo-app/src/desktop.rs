@@ -91,6 +91,7 @@ pub struct Desktop {
     index_error: Option<String>,
     index_paused: bool,
     catalog: Catalog,
+    next_expiry: Option<u64>,
     programs: Vec<(String, String)>,
     source_warning: Option<String>,
     launcher: Launcher,
@@ -195,6 +196,7 @@ impl Desktop {
             files: FileView::default(),
             index_paused: false,
             catalog: Catalog::default(),
+            next_expiry: None,
             programs: vec![],
             source_warning: None,
             launcher: Launcher::default(),
@@ -294,11 +296,21 @@ impl Desktop {
         self.rebuild();
     }
     fn rebuild(&mut self) {
+        self.rebuild_at(now());
+    }
+    fn expire_rules(&mut self, stamp: u64) {
+        if self.next_expiry.is_some_and(|end| end <= stamp) {
+            self.launcher.close_menu();
+            self.rebuild_at(stamp);
+        }
+    }
+    fn rebuild_at(&mut self, stamp: u64) {
+        self.next_expiry = self.prefs.display_rules.next_expiry(stamp);
         self.settings.validate_measurement(&self.applications);
         let apps = self
             .applications
             .iter()
-            .filter(|a| a.state(&self.prefs) == AppState::Included)
+            .filter(|a| a.state_at(&self.prefs, stamp) == AppState::Included)
             .map(|a| a.launch_target(&self.prefs));
         let all: Vec<_> = builtin()
             .into_iter()
@@ -654,6 +666,7 @@ impl Desktop {
             || self.prefs.auto_versions != next.auto_versions
             || self.prefs.separate_versions != next.separate_versions
             || self.prefs.arguments != next.arguments
+            || self.prefs.display_rules != next.display_rules
             || self.prefs.hidden_apps != next.hidden_apps
             || self.prefs.approved_apps != next.approved_apps;
         let index_changed = self.prefs.files != next.files
@@ -685,6 +698,18 @@ impl Desktop {
         }
         Ok(())
     }
+    fn check_display(&self, item: &Target, stamp: u64) -> Result<(), String> {
+        if (item.id.starts_with("app:") || item.id.starts_with("appx:"))
+            && !self.applications.iter().any(|app| {
+                app.target.id == item.id
+                    && app.target.destination == item.destination
+                    && app.state_at(&self.prefs, stamp) == AppState::Included
+            })
+        {
+            return Err("应用状态已变化，请重新选择。".into());
+        }
+        Ok(())
+    }
     fn action(
         &mut self,
         ui: &mut Ui<'_>,
@@ -692,6 +717,7 @@ impl Desktop {
         action: Action,
         manual: Option<(String, bool)>,
     ) -> Result<(), String> {
+        self.check_display(item, now())?;
         self.check_app_source(item)?;
         if item.id.starts_with("temporary:file:") {
             let hit = self
@@ -1281,6 +1307,7 @@ impl App for Desktop {
         if self.port.is_none() {
             self.attach(app);
         }
+        self.expire_rules(now());
         if let Some(files) = self.index.as_ref().and_then(Controller::take) {
             if files.cache_failed && !self.files.cache_failed {
                 self.log.writer().record(Event::failure(
@@ -1351,6 +1378,13 @@ impl App for Desktop {
         }
     }
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        let stamp = now();
+        self.expire_rules(stamp);
+        if let Some(end) = self.next_expiry
+            && (ui.window() == settings_window() || (ui.window() == Window::MAIN && self.active))
+        {
+            ui.request_repaint_after(std::time::Duration::from_secs((end - stamp).min(3600)));
+        }
         ui.set_appearance(appearance(&self.prefs));
         if ui.window() == Window::MAIN {
             self.launcher(ui);
@@ -1408,6 +1442,56 @@ impl Drop for Desktop {
 mod tests {
     use super::*;
     use std::fs;
+    #[test]
+    fn expired_display_rule_restores_catalog_and_rechecks_old_targets() -> io::Result<()> {
+        use flowgo_core::applications::{Condition, DisplayRule, Visibility};
+        let root = std::env::temp_dir().join(Operation::begin().id());
+        fs::create_dir(&root)?;
+        let path = root.join("fixture.exe");
+        fs::write(&path, b"fixture")?;
+        let app = flowgo_providers::inspect_program(&path)?;
+        let target = app.target.clone();
+        let mut desktop = Desktop::new(
+            root.clone(),
+            Log::open(root.join("logs")),
+            Store::new(&root),
+            Preferences::default(),
+            None,
+            None,
+        );
+        desktop.applications.push(app);
+        let mut p = desktop.prefs.clone();
+        p.display_rules = vec![DisplayRule {
+            name: "临时隐藏".into(),
+            enabled: true,
+            condition: Condition::Application(target.id.clone()),
+            action: Visibility::Hide,
+            expires: Some(now() + 300),
+        }]
+        .try_into()
+        .unwrap();
+        desktop.commit(p).unwrap();
+        let end = desktop.next_expiry.unwrap();
+        assert!(desktop.check_display(&target, end - 1).is_err());
+        assert!(!desktop.programs.iter().any(|t| t.0 == target.id));
+        desktop.expire_rules(end);
+        assert!(desktop.next_expiry.is_none());
+        assert!(desktop.programs.iter().any(|t| t.0 == target.id));
+        assert!(desktop.check_display(&target, end).is_ok());
+        desktop.applications[0].health = flowgo_core::applications::Health::Missing;
+        assert!(desktop.check_display(&target, end).is_err());
+        assert!(desktop.prefs.history.is_empty() && desktop.prefs.approved_apps.is_empty());
+        drop(desktop);
+        fs::remove_file(path)?;
+        fs::remove_file(root.join("config/settings.json"))?;
+        for folder in [root.join("config"), root.join("logs"), root] {
+            if folder.exists() {
+                fs::remove_dir(folder)?;
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn batch_review_rechecks_every_entry_before_committing() -> io::Result<()> {
         let root = std::env::temp_dir().join(Operation::begin().id());

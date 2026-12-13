@@ -1,9 +1,11 @@
 //! Presentation-independent discovery and user decisions. Only available entries may launch.
-use crate::{Destination, Discovery, Preferences, Target};
+use crate::{Destination, Preferences, Target};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+mod display;
 mod rules;
 mod versions;
+pub use display::{CompiledRule, Condition, DisplayRule, DisplayRules, Visibility};
 pub use rules::{FolderRule, Scope, SourceKind, SourceOptions};
 pub use versions::{VersionFamily, inferred_versions};
 
@@ -231,33 +233,6 @@ impl Application {
     pub fn same_program(&self, other: &Self) -> bool {
         self.program_id.is_some() && self.program_id == other.program_id
     }
-    pub fn state(&self, p: &Preferences) -> AppState {
-        let id = &self.target.id;
-        if p.hidden_apps.contains(id) {
-            AppState::Hidden
-        } else if self.health != Health::Available || self.primary_unavailable(p) {
-            AppState::Broken
-        } else if !p.approved_apps.contains(id)
-            && (self.changed
-                || self.elevated
-                || p.discovery == Discovery::Review
-                || (!self.recommended
-                    && (p.discovery == Discovery::Smart
-                        || self.sources.iter().any(|s| match s.kind {
-                            SourceKind::ProgramFiles
-                            | SourceKind::UserPrograms
-                            | SourceKind::Indexed => true,
-                            SourceKind::Folder if p.discovery == Discovery::Custom => {
-                                p.folder_rule(&s.root).smart
-                            }
-                            _ => false,
-                        }))))
-        {
-            AppState::Review
-        } else {
-            AppState::Included
-        }
-    }
 }
 
 impl Preferences {
@@ -399,7 +374,7 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Glyph;
+    use crate::{Discovery, Glyph};
 
     fn example() -> Application {
         let program = PathBuf::from(r"C:\Apps\test.exe");
@@ -422,6 +397,113 @@ mod tests {
             recommended: false,
             changed: false,
         }
+    }
+
+    fn filter(condition: Condition, action: Visibility) -> DisplayRule {
+        DisplayRule {
+            name: "样本".into(),
+            enabled: true,
+            condition,
+            action,
+            expires: None,
+        }
+    }
+
+    #[test]
+    fn visibility_is_ordered_and_never_grants_access_or_approval() {
+        let mut app = example();
+        let mut p = Preferences {
+            discovery: Discovery::Smart,
+            ..Default::default()
+        };
+        let id = app.target.id.clone();
+        let mut show = filter(Condition::Application(id.clone()), Visibility::Show);
+        show.expires = Some(500);
+        let hide = filter(Condition::Wildcard("*.exe".into()), Visibility::Hide);
+        p.display_rules = vec![show.clone(), hide.clone()].try_into().unwrap();
+        assert_eq!(p.display_rules.next_expiry(499), Some(500));
+        assert_eq!(app.decision(&p, 499), (AppState::Included, Some(0)));
+        assert_eq!(app.decision(&p, 500), (AppState::Hidden, Some(1)));
+        assert_eq!(p.display_rules.next_expiry(500), None);
+        assert!(p.approved_apps.is_empty() && p.files.roots.is_empty());
+        app.changed = true;
+        assert_eq!(app.state_at(&p, 499), AppState::Review);
+        app.changed = false;
+        app.elevated = true;
+        assert_eq!(app.state_at(&p, 499), AppState::Review);
+        app.elevated = false;
+        p.discovery = Discovery::Review;
+        assert_eq!(app.state_at(&p, 499), AppState::Review);
+        p.discovery = Discovery::Smart;
+        p.display_rules = vec![hide.clone(), show.clone()].try_into().unwrap();
+        assert_eq!(app.decision(&p, 499), (AppState::Hidden, Some(0)));
+        p.approved_apps.insert(id.clone());
+        assert_eq!(app.decision(&p, 499), (AppState::Included, None));
+        app.health = Health::Missing;
+        assert_eq!(app.state_at(&p, 499), AppState::Broken);
+        p.hidden_apps.insert(id);
+        assert_eq!(app.decision(&p, 499), (AppState::Hidden, None));
+        show.enabled = false;
+        p.display_rules = vec![show].try_into().unwrap();
+        assert_eq!(p.display_rules.next_expiry(499), None);
+    }
+
+    #[test]
+    fn display_conditions_match_program_not_shortcut_or_similar_directory() {
+        let mut app = example();
+        app.program = r"C:\Apps\编辑器\TeSt.exe".into();
+        app.metadata.company = "Example Inc".into();
+        app.sources.push(Source {
+            kind: SourceKind::Shortcuts,
+            root: r"C:\Apps".into(),
+            path: r"C:\Apps\alias.lnk".into(),
+        });
+        app.target.destination = Destination::Link(app.sources[0].path.clone());
+        let matches = |condition| {
+            CompiledRule::try_from(filter(condition, Visibility::Hide))
+                .unwrap()
+                .matches(&app)
+        };
+        for condition in [
+            Condition::Directory(r"c:\APPS".into()),
+            Condition::Directory(r"C:\Apps\编辑器\".into()),
+            Condition::Wildcard("te?t.*".into()),
+            Condition::Regex(r"^test\.exe$".into()),
+            Condition::Publisher("example inc".into()),
+            Condition::Source(SourceKind::Shortcuts),
+        ] {
+            assert!(matches(condition));
+        }
+        for condition in [
+            Condition::Directory(r"c:\App".into()),
+            Condition::Wildcard("*.lnk".into()),
+            Condition::Wildcard("st.exe".into()),
+            Condition::Wildcard("Te*t+exe".into()),
+            Condition::Publisher("Example".into()),
+            Condition::Application("app:other".into()),
+            Condition::Source(SourceKind::Indexed),
+        ] {
+            assert!(!matches(condition));
+        }
+    }
+
+    #[test]
+    fn invalid_or_oversized_display_filters_are_rejected_even_when_paused() {
+        for condition in [
+            Condition::Regex("(".into()),
+            Condition::Regex("a{9999999}".into()),
+            Condition::Regex("a".repeat(257)),
+            Condition::Wildcard(r"C:\*.exe".into()),
+            Condition::Directory(r"relative\path".into()),
+            Condition::Directory(r"C:\Apps\..\Users".into()),
+            Condition::Publisher("\n".into()),
+        ] {
+            let mut draft = filter(condition, Visibility::Hide);
+            draft.enabled = false;
+            assert!(CompiledRule::try_from(draft).is_err());
+        }
+        let one = filter(Condition::Source(SourceKind::Folder), Visibility::Hide);
+        assert!(DisplayRules::try_from(vec![one; DisplayRules::LIMIT + 1]).is_err());
     }
 
     #[test]

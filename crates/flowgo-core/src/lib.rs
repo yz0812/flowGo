@@ -96,6 +96,7 @@ pub struct Preferences {
     pub arguments: BTreeMap<String, Vec<String>>,
     pub hidden_apps: BTreeSet<String>,
     pub approved_apps: BTreeSet<String>,
+    pub display_rules: applications::DisplayRules,
     /// Display overrides only. They never change a launch target or its bindings.
     pub app_names: BTreeMap<String, String>,
     /// Existing configurations predate persistent split decisions.
@@ -144,6 +145,7 @@ impl Default for Preferences {
             arguments: BTreeMap::new(),
             hidden_apps: BTreeSet::new(),
             approved_apps: BTreeSet::new(),
+            display_rules: Default::default(),
             app_names: BTreeMap::new(),
             auto_versions: true,
             separate_versions: BTreeSet::new(),
