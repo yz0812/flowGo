@@ -1,13 +1,13 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions)
+param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules)
 if($MeasureMcp){$Mcp=$true}
 if($Mcp -or $Portable){$Files=$true}
 if($Portable -and $Mcp){throw 'Run portable and MCP tests separately'}
 $ErrorActionPreference="Stop"
-if(([int]$Review.IsPresent+[int]$Grouping.IsPresent+[int]$SingleSource.IsPresent+[int]$AutoVersions.IsPresent) -gt 1){throw 'Run app scenarios separately'}
-if($Review -or $Grouping -or $SingleSource -or $AutoVersions){$Apps=$true}
+if(([int]$Review.IsPresent+[int]$Grouping.IsPresent+[int]$SingleSource.IsPresent+[int]$AutoVersions.IsPresent+[int]$Rules.IsPresent) -gt 1){throw 'Run app scenarios separately'}
+if($Review -or $Grouping -or $SingleSource -or $AutoVersions -or $Rules){$Apps=$true}
 if($Apps -and $Files){throw 'Run the isolated app and file scenarios separately'}
 Add-Type @"
 using System;
@@ -77,6 +77,12 @@ if($Apps){
     $seed=@{version=1;preferences=@{onboarded=$true;folders=@($custom);source_options=@{
         system=$true;path=$false;program_files=$false;user_programs=$true;pinned=$true
     }}}
+    if($Rules){
+        Copy-Item -LiteralPath "$root/Desktop/微信.exe" -Destination "$custom/DemoA.exe"
+        $seed.preferences.display_rules=@(@{
+            name='展示程序';enabled=$true;action='Show';condition=@{Wildcard='*.exe'};expires=$null
+        })
+    }
     if($Review){
         $seed.preferences.discovery='Review'
         foreach($name in @('DemoA','DemoB')){
@@ -139,7 +145,7 @@ function Invoke-FlowButton([IntPtr]$window,[string]$label,[int]$skip=0) {
         if ($child.Current.Name -eq $label){
             if($skip -gt 0){$skip--;continue}
             $invoke=$null
-            if($Review -and $child.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$invoke)){
+            if(($Review -or $Rules) -and $child.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$invoke)){
                 $invoke.Toggle()
                 Start-Sleep -Milliseconds 450
                 return
@@ -158,6 +164,19 @@ function Invoke-FlowButton([IntPtr]$window,[string]$label,[int]$skip=0) {
     }
     if(!$Mcp){Write-Output ($children | ForEach-Object { $_.Current.Name } | Select-Object -First 18)}
     throw "missing $label"
+}
+function Set-FlowValue([IntPtr]$window,[string]$label,[string]$value) {
+    $node=[System.Windows.Automation.AutomationElement]::FromHandle($window)
+    $children=$node.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+    foreach($child in $children){
+        $pattern=$null
+        if($child.Current.Name -eq $label -and $child.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)){
+            $pattern.SetValue($value)
+            Start-Sleep -Milliseconds 400
+            return
+        }
+    }
+    throw "missing editable control $label"
 }
 function Assert-FlowPortable([IntPtr]$window,[bool]$expected) {
     Invoke-FlowButton $window '应用管理'
@@ -292,6 +311,45 @@ try{
         $launcher=Find-FlowWindow 'flowGo'
         Invoke-FlowLaunch @('--settings')
         $settings=Find-FlowWindow 'flowGo 设置'
+        if($Rules){
+            Invoke-FlowButton $settings '应用管理'
+            Invoke-FlowButton $settings '展示规则'
+            Invoke-FlowButton $settings '新建规则'
+            Set-FlowValue $settings '规则名称' '隐藏样本工具'
+            Set-FlowValue $settings '匹配表达式' 'Demo*.exe'
+            Save-FlowWindow $settings 'filter-preview'
+            Invoke-FlowButton $settings '保存'
+            $state=(Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json).preferences
+            if($state.display_rules.Count -ne 2 -or $state.display_rules[1].condition.Wildcard -ne 'Demo*.exe'){throw 'rule creation failed'}
+            Invoke-FlowButton $settings '上移' 1
+            $state=(Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json).preferences
+            if($state.display_rules[0].name -ne '隐藏样本工具'){throw 'priority did not change'}
+            Invoke-FlowButton $settings '返回应用管理'
+            $node=[System.Windows.Automation.AutomationElement]::FromHandle($settings)
+            $controls=$node.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+            if(!($controls | Where-Object { $_.Current.Name -match '^已隐藏\s+1$' })){throw 'hidden tab did not reflect rule'}
+            Invoke-FlowButton $settings '展示规则'
+            Invoke-FlowButton $settings '启用规则 隐藏样本工具'
+            Invoke-FlowButton $settings '编辑'
+            Set-FlowValue $settings '规则名称' '暂时停用'
+            Invoke-FlowButton $settings '保存'
+            $state=(Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json).preferences
+            if($state.display_rules[0].enabled -or $state.display_rules[0].name -ne '暂时停用'){throw 'edit changed enablement'}
+            Invoke-FlowButton $settings '删除'
+            Invoke-FlowButton $settings '确认删除'
+            $state=(Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json).preferences
+            if($state.display_rules.Count -ne 1 -or $state.display_rules[0].action -ne 'Show'){throw 'wrong rule deleted'}
+            Invoke-FlowButton $settings '重置规则'
+            Invoke-FlowButton $settings '确认重置'
+            $state=(Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json).preferences
+            if($state.display_rules.Count -or $state.approved_apps.Count -or $state.hidden_apps.Count -or $state.files.enabled -or (Test-Path "$root/started.txt")){throw 'unexpected display rule effects'}
+            if(!(Test-Path -LiteralPath "$custom/DemoA.exe")){throw 'fixture removed'}
+            Invoke-FlowButton $settings '常规'
+            Invoke-FlowButton $settings '彻底退出 flowGo'
+            if(!$app.WaitForExit(3500) -or $app.ExitCode -ne 0){throw 'shutdown failure'}
+            Write-Output 'display rule preview, create, priority, visibility, toggle, edit, delete and reset passed'
+            return
+        }
         if($SingleSource){
             Invoke-FlowButton $settings '搜索与启动'
             Invoke-FlowButton $settings '来源状态'

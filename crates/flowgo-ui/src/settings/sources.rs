@@ -225,7 +225,10 @@ impl Settings {
             self.error = None;
             true
         } else if self.page == 5 {
-            if self.manager.usage.take().is_some() || self.manager.grouping.take().is_some() {
+            if self.manager.filters.take().is_some()
+                || self.manager.usage.take().is_some()
+                || self.manager.grouping.take().is_some()
+            {
                 self.error = None;
                 return true;
             }

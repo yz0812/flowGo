@@ -165,6 +165,22 @@ impl DisplayRules {
     pub fn to_vec(&self) -> Vec<DisplayRule> {
         self.0.iter().map(|r| r.rule.clone()).collect()
     }
+    /// Editing one pattern should not recompile every other expression for each keystroke.
+    pub fn with_rule(
+        &self,
+        index: Option<usize>,
+        rule: CompiledRule,
+    ) -> Result<Self, &'static str> {
+        let mut next = self.clone();
+        if let Some(i) = index {
+            *next.0.get_mut(i).ok_or("规则已变化，请重新选择")? = rule;
+        } else if next.0.len() < Self::LIMIT {
+            next.0.push(rule);
+        } else {
+            return Err("最多可设置 64 条展示规则");
+        }
+        Ok(next)
+    }
     pub fn next_expiry(&self, stamp: u64) -> Option<u64> {
         self.0
             .iter()

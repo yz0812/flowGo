@@ -306,6 +306,7 @@ impl Desktop {
     }
     fn rebuild_at(&mut self, stamp: u64) {
         self.next_expiry = self.prefs.display_rules.next_expiry(stamp);
+        self.settings.invalidate_rule_preview();
         self.settings.validate_measurement(&self.applications);
         let apps = self
             .applications
@@ -1147,7 +1148,11 @@ impl Desktop {
                 let result = self.rebind(&old, &candidate, manual, &arguments);
                 self.settings.finish_repair(result);
             }
-            Some(SettingEvent::CancelRepair | SettingEvent::CancelVersions) => (),
+            Some(
+                SettingEvent::CancelRepair
+                | SettingEvent::CancelVersions
+                | SettingEvent::CancelDisplayRules,
+            ) => (),
             Some(SettingEvent::MeasureApp(id)) => self.measure_app(&id),
             Some(SettingEvent::OpenWindowsApps) => {
                 self.settings.error =
@@ -1180,10 +1185,8 @@ impl Desktop {
             Some(SettingEvent::Approve(id)) => {
                 let valid = self.applications.iter().any(|app| {
                     app.target.id == id
-                        && matches!(
-                            app.state(&self.prefs),
-                            AppState::Review | AppState::Included
-                        )
+                        && !self.prefs.hidden_apps.contains(&id)
+                        && app.state(&self.prefs) != AppState::Broken
                         && self.check_app_source(&app.target).is_ok()
                         && flowgo_providers::verify(&app.target).is_ok()
                 });
@@ -1196,6 +1199,13 @@ impl Desktop {
                     self.settings.error = Some("应用已改变，请刷新后重新核对。".into());
                     self.rescan();
                 }
+            }
+            Some(SettingEvent::SaveDisplayRules) => {
+                let result = self
+                    .settings
+                    .display_rules_candidate()
+                    .and_then(|p| self.commit(p));
+                self.settings.finish_display_rules(result);
             }
             Some(SettingEvent::SaveVersions) => {
                 let result = self

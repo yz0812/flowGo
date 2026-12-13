@@ -53,7 +53,7 @@ const PAGES: [(&str, &str, &str); 8] = [
     (
         "应用管理",
         "查看来源、确认新应用或修复失效绑定",
-        "待确认 失效 修复 已隐藏 已收录 刷新 程序",
+        "待确认 失效 修复 已隐藏 已收录 刷新 程序 展示规则 白名单 使用与占用 版本分组",
     ),
     (
         "文件索引",
@@ -100,6 +100,8 @@ pub enum SettingEvent {
     },
     Save,
     SaveFolder,
+    SaveDisplayRules,
+    CancelDisplayRules,
     SaveVersions,
     CancelVersions,
     Guide,
@@ -363,11 +365,14 @@ impl Settings {
                                 return;
                             }
                             if self.page == 5
-                                && (self.manager.usage.is_some()
+                                && (self.manager.filters.is_some()
+                                    || self.manager.usage.is_some()
                                     || self.manager.evidence.is_some()
                                     || self.manager.grouping.is_some())
                             {
-                                ui.text(if self.manager.usage.is_some() {
+                                ui.text(if self.manager.filters.is_some() {
+                                    "展示规则"
+                                } else if self.manager.usage.is_some() {
                                     "使用与占用"
                                 } else if self.manager.grouping.is_some() {
                                     "版本分组"
@@ -413,7 +418,10 @@ impl Settings {
                         ui.text(problem).w_fill().text_color(t.danger).line_clamp(2);
                     }
                     event = self.manager.show(ui, &status, &mut self.draft, self.saved);
-                    if event == Some(SettingEvent::CancelVersions) {
+                    if matches!(
+                        event,
+                        Some(SettingEvent::CancelDisplayRules | SettingEvent::CancelVersions)
+                    ) {
                         self.leave_subpage();
                         event = None;
                     }
@@ -495,6 +503,7 @@ impl Settings {
                                                     arguments: self.draft.arguments.clone(),
                                                     hidden_apps: self.draft.hidden_apps.clone(),
                                                     approved_apps: self.draft.approved_apps.clone(),
+                                                    display_rules: self.draft.display_rules.clone(),
                                                     history: self.draft.history.clone(),
                                                     ..Default::default()
                                                 };

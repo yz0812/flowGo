@@ -245,7 +245,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for wizard in [true, false] {
-        for i in 0..if wizard { 5 } else { 22 } {
+        for i in 0..if wizard { 5 } else { 26 } {
             for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
                 let mut app = PreferencesScreen {
                     guide: Guide::new(&Preferences::default()),
@@ -274,7 +274,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 app.guide.step = i;
                 app.settings.page = i;
-                if i == 20 || i == 21 {
+                if i == 22 || i == 23 {
+                    use flowgo_core::applications::{Condition, DisplayRule, Visibility};
+                    for (a, name) in app
+                        .applications
+                        .iter_mut()
+                        .zip(["build", "pack", "sign", "lint"])
+                    {
+                        a.target.title = format!("{name}_tmp.exe");
+                        a.program = PathBuf::from(r"D:\Tools\构建").join(&a.target.title);
+                        a.target.destination = D::Program(a.program.clone());
+                    }
+                    app.applications[5].program = r"D:\Tools\项目甲\Scripts\deploy.exe".into();
+                    app.settings.draft.display_rules = vec![
+                        DisplayRule {
+                            name: "隐藏构建临时工具".into(),
+                            enabled: true,
+                            condition: Condition::Wildcard("*_tmp.exe".into()),
+                            action: Visibility::Hide,
+                            expires: Some(flowgo_core::now() + 18 * 86400),
+                        },
+                        DisplayRule {
+                            name: "显示项目甲专属脚本".into(),
+                            enabled: true,
+                            condition: Condition::Directory(r"D:\Tools\项目甲\Scripts".into()),
+                            action: Visibility::Show,
+                            expires: None,
+                        },
+                        DisplayRule {
+                            name: "隐藏旧版终端调试器".into(),
+                            enabled: false,
+                            condition: Condition::Regex(r"^sterm_dbg_v[0-9]+\.exe$".into()),
+                            action: Visibility::Hide,
+                            expires: Some(flowgo_core::now() + 80 * 86400),
+                        },
+                    ]
+                    .try_into()
+                    .unwrap();
+                    app.settings.open_display_rules(Some(0));
+                } else if i == 25 {
+                    app.settings.page = 5;
+                } else if matches!(i, 20 | 21 | 24) {
                     let a = &app.applications[0];
                     let prefs = &mut app.settings.draft;
                     prefs
@@ -285,7 +325,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     prefs.private = i == 21;
                     app.settings.open_app_usage(a);
                     let ticket = app.settings.begin_measurement(a).unwrap();
-                    if i == 20 {
+                    if i != 21 {
                         app.settings.finish_measurement(
                             &ticket,
                             Ok(flowgo_core::applications::DirectoryUsage {
@@ -551,6 +591,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut ctx = Context::new(palette(dark));
                 let (name, w, h) = if wizard {
                     ("guide", 720., 494.)
+                } else if i == 25 {
+                    ("settings", 780., 500.)
+                } else if i == 24 {
+                    ("app-usage", 780., 500.)
+                } else if i == 23 {
+                    ("app-rules", 780., 500.)
+                } else if i == 22 {
+                    ("app-rules", 1000., 720.)
                 } else if i == 20 || i == 21 {
                     ("app-usage", 1000., 720.)
                 } else if i == 19 {

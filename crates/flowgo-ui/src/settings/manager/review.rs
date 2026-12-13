@@ -24,7 +24,7 @@ pub(super) fn matches(tab: usize, app: &Application, p: &Preferences, stamp: u64
         }
         _ => TABS
             .get(tab)
-            .is_some_and(|(state, _)| *state == app.state(p)),
+            .is_some_and(|(state, _)| *state == app.state_at(p, stamp)),
     }
 }
 
@@ -59,7 +59,11 @@ impl Manager {
         let mut counts = [0usize; 7];
         let mut dirs = BTreeMap::new();
         for app in s.applications {
-            for (i, count) in counts.iter_mut().enumerate() {
+            let state = app.state_at(p, stamp);
+            if let Some(i) = TABS.iter().position(|v| v.0 == state) {
+                counts[i] += 1;
+            }
+            for (i, count) in counts.iter_mut().enumerate().skip(4) {
                 *count += usize::from(matches(i, app, p, stamp));
             }
             for src in &app.sources {
@@ -89,6 +93,9 @@ impl Manager {
                     ui.text("只读安全模式").text_color(t.danger).text_size(12);
                 } else if saved {
                     ui.text("已保存").text_color(t.accent).text_size(12);
+                }
+                if !self.reviewing && ui.button("展示规则").outline().clicked() {
+                    self.filters = Some(super::filters::RulesPage::new(p, Some(0)));
                 }
                 let button = ui
                     .button(if self.reviewing {

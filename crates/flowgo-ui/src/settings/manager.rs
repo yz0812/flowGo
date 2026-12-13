@@ -7,6 +7,7 @@ use flowgo_core::{
 use std::{collections::BTreeSet, path::Path};
 
 mod evidence;
+mod filters;
 mod grouping;
 mod review;
 mod usage;
@@ -21,6 +22,7 @@ const TABS: [(AppState, &str); 4] = [
 #[derive(Default)]
 pub(super) struct Manager {
     pub(super) evidence: Option<String>,
+    pub(super) filters: Option<filters::RulesPage>,
     pub(super) usage: Option<usage::UsagePage>,
     pub(super) grouping: Option<grouping::Grouping>,
     pub(super) repair: Option<String>,
@@ -195,6 +197,9 @@ impl Manager {
         saved: bool,
     ) -> Option<SettingEvent> {
         let t = ui.theme();
+        if self.filters.is_some() {
+            return self.display_page(ui, s, p, saved);
+        }
         if self.usage.is_some() {
             return self.usage_page(ui, s, p);
         }
@@ -274,7 +279,7 @@ impl Manager {
             self.select(rows[0], p);
         }
         ui.row().fill().children(|ui| {
-            let list_width = ((width - 220.) * 0.435).clamp(194., 340.) as i32;
+            let list_width = ((width - 220.) * 0.435).clamp(194., 340.).min(width - 584.) as i32;
             ui.column().w(list_width).h_fill().p(10).children(|ui| {
                 ui.list(rows.len())
                     .fill()
@@ -360,7 +365,7 @@ impl Manager {
         let t = ui.theme();
         let id = &app.target.id;
         let mut event = None;
-        let state = app.state(p);
+        let (state, matched) = app.decision(p, flowgo_core::now());
         let link = matches!(app.target.destination, Destination::Link(_));
         let package = matches!(app.target.destination, Destination::Packaged(_));
         ui.row().w_fill().gap(10).items_center().children(|ui| {
@@ -392,6 +397,14 @@ impl Manager {
             {
                 event = Some(SettingEvent::Approve(id.clone()));
             }
+            if state == AppState::Hidden
+                && let Some(i) = matched
+            {
+                if ui.button("查看规则").outline().clicked() {
+                    self.filters = Some(filters::RulesPage::new(p, Some(i)));
+                }
+                return;
+            }
             let hidden = state == AppState::Hidden;
             if ui
                 .button(if hidden { "取消隐藏" } else { "隐藏" })
@@ -407,6 +420,16 @@ impl Manager {
             }
         });
         divider(ui);
+        if let Some(i) = matched {
+            let rule = &p.display_rules.entries()[i].rule().name;
+            let text = format!("命中展示规则 · {rule}");
+            ui.text(&text)
+                .text_size(12)
+                .text_color(t.accent)
+                .w_fill()
+                .truncate()
+                .tooltip(&text);
+        }
         if state == AppState::Included
             && let Some((name, alternate)) = conflict(p, id)
         {

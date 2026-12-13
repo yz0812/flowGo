@@ -220,8 +220,10 @@ impl Manager {
             });
             return None;
         };
-        let state = app.state(p);
-        let hidden = state == AppState::Hidden;
+        let (state, matched) = app.decision(p, flowgo_core::now());
+        let hidden = p.hidden_apps.contains(&id);
+        let rule_label =
+            matched.map(|i| format!("命中规则 · {}", p.display_rules.entries()[i].rule().name));
         let approved = p.approved_apps.contains(&id);
         let status = TABS
             .iter()
@@ -292,11 +294,13 @@ impl Manager {
                     section(
                         ui,
                         "识别与白名单操作",
-                        if approved {
+                        rule_label.as_deref().unwrap_or(if hidden {
+                            "手动隐藏"
+                        } else if approved {
                             "已加入白名单"
                         } else {
                             "自动识别"
-                        },
+                        }),
                         |ui| {
                             ui.row()
                                 .w_fill()
@@ -341,7 +345,15 @@ impl Manager {
                                             event = Some(SettingEvent::Approve(id.clone()));
                                         }
                                     }
-                                    if ui
+                                    if state == AppState::Hidden
+                                        && let Some(i) = matched
+                                    {
+                                        if ui.button("查看规则").outline().clicked() {
+                                            self.filters =
+                                                Some(super::filters::RulesPage::new(p, Some(i)));
+                                            self.evidence = None;
+                                        }
+                                    } else if ui
                                         .button(if hidden { "取消隐藏" } else { "隐藏" })
                                         .outline()
                                         .disabled(s.read_only)
