@@ -1,10 +1,11 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp)
+param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps)
 if($MeasureMcp){$Mcp=$true}
 if($Mcp){$Files=$true}
 $ErrorActionPreference="Stop"
+if($Apps -and $Files){throw 'Run the isolated app and file scenarios separately'}
 Add-Type @"
 using System;
 using System.Text;
@@ -51,6 +52,20 @@ New-Item -ItemType Directory -Path "$root/Microsoft/Windows/Start Menu/Programs"
 rustc --crate-name flowgo_fixture scripts/fixture.rs -o "$root/Desktop/微信.exe"
 if($LASTEXITCODE -ne 0){throw 'fixture build failed'}
 $envTest=@{LOCALAPPDATA=$root;APPDATA=$root;ProgramData=$root;PUBLIC=$root;USERPROFILE=$root;CPUI_TRACE='1';FLOWGO_FIXTURE=$root}
+if($Apps){
+    # Only the temporary desktop, temporary installation roots and a legacy folder are granted.
+    $settingsFile="$root/flowGo/config/settings.json"
+    $custom=Join-Path $root 'Tools'
+    $pinned=Join-Path $root 'Microsoft/Internet Explorer/Quick Launch/User Pinned/TaskBar'
+    foreach($folder in @($custom,$pinned,"$root/flowGo/config","$root/Programs")){
+        New-Item -ItemType Directory -Path $folder -Force | Out-Null
+    }
+    New-Item -ItemType HardLink -Path "$custom/微信.exe" -Target "$root/Desktop/微信.exe" | Out-Null
+    $seed=@{version=1;preferences=@{onboarded=$true;folders=@($custom);source_options=@{
+        system=$true;path=$false;program_files=$false;user_programs=$true;pinned=$true
+    }}}
+    $seed | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $settingsFile -Encoding utf8NoBOM
+}
 Add-Type -AssemblyName UIAutomationClient
 function Invoke-FlowButton([IntPtr]$window,[string]$label) {
     $node=[System.Windows.Automation.AutomationElement]::FromHandle($window)
@@ -155,6 +170,49 @@ try{
         Invoke-FlowButton $settings '彻底退出 flowGo'
         if(!$app.WaitForExit(3500) -or $app.ExitCode -ne 0 -or (Test-Path -LiteralPath "$root/flowGo/desktop.endpoint")){throw 'shutdown failure'}
         Write-Output 'file index scope, query, preview button, saving, pause, resume, revocation and shutdown passed'
+        return
+    }
+    if($Apps){
+        $cache="$root/flowGo/applications-v1.cache"
+        $launcher=Find-FlowWindow 'flowGo'
+        Invoke-FlowLaunch @('--settings')
+        $settings=Find-FlowWindow 'flowGo 设置'
+        Invoke-FlowButton $settings '搜索与启动'
+        Invoke-FlowButton $settings '刷新来源'
+        Save-FlowWindow $settings 'sources'
+        $appsFound=(Get-Content -LiteralPath $cache -Raw | ConvertFrom-Json).items
+        if($appsFound.Count -ne 1 -or $appsFound[0].sources.Count -ne 2){throw 'unexpected app source count'}
+        Invoke-FlowButton $settings '管理目录规则'
+        Invoke-FlowButton $settings '添加目录'
+        Invoke-FlowButton $settings '取消'
+        Invoke-FlowButton $settings '编辑规则'
+        Save-FlowWindow $settings 'rule'
+        Invoke-FlowButton $settings '保存'
+        $state=(Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json -AsHashtable).preferences
+        if($state.folder_rules[$custom].depth -ne 4 -or $state.files.enabled){throw 'legacy depth changed or index enabled'}
+        Invoke-FlowButton $settings '移除'
+        for($i=0;$i -lt 40;$i++){
+            $appsFound=(Get-Content -LiteralPath $cache -Raw | ConvertFrom-Json).items
+            if($appsFound.Count -eq 1 -and $appsFound[0].sources.Count -eq 1){break}
+            Start-Sleep -Milliseconds 100
+        }
+        if($appsFound[0].sources.Count -ne 1 -or $appsFound[0].sources[0].kind -ne 'Shortcuts'){throw 'revoked source retained'}
+        Invoke-FlowButton $settings '应用管理'
+        Invoke-FlowButton $settings '来源与版本详情'
+        Save-FlowWindow $settings 'evidence'
+        Invoke-FlowButton $settings '加入白名单'
+        $state=(Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json).preferences
+        if($state.approved_apps.Count -ne 1 -or $state.approved_apps[0] -ne $appsFound[0].id){throw 'approval id mismatch'}
+        Invoke-FlowButton $settings '恢复自动识别'
+        Invoke-FlowButton $settings '隐藏'
+        Invoke-FlowButton $settings '返回应用管理'
+        $state=(Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json).preferences
+        if($state.approved_apps.Count -or $state.folders.Count -or $state.hidden_apps[0] -ne $appsFound[0].id){throw 'source or decision mismatch'}
+        if((Test-Path "$root/started.txt") -or (Test-Path "$root/flowGo/file-index-v1.cache")){throw 'app executed or file index created'}
+        Invoke-FlowButton $settings '常规'
+        Invoke-FlowButton $settings '彻底退出 flowGo'
+        if(!$app.WaitForExit(3500) -or $app.ExitCode -ne 0){throw 'shutdown failure'}
+        Write-Output 'application sources, folder draft, legacy depth, revocation, approval and hide passed'
         return
     }
     $guide=Find-FlowWindow 'flowGo · 首次引导'

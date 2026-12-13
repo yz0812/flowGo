@@ -157,6 +157,19 @@ fn applications() -> Vec<Application> {
     })
     .collect()
 }
+fn reports() -> Vec<flowgo_core::applications::SourceReport> {
+    use flowgo_core::applications::{SourceKind, SourceReport};
+    SourceKind::SWITCHES
+        .into_iter()
+        .zip([64, 28, 112, 19, 50, 9])
+        .map(|(kind, entries)| SourceReport {
+            kind,
+            entries,
+            refreshed: flowgo_core::now().saturating_sub(120),
+            ..Default::default()
+        })
+        .collect()
+}
 impl App for PreferencesScreen {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         if self.wizard {
@@ -180,6 +193,7 @@ impl App for PreferencesScreen {
                     level: None,
                     programs: &[("notepad".to_owned(), "记事本".to_owned())],
                     applications: &self.applications,
+                    reports: &reports(),
                     scanning: false,
                 },
             );
@@ -226,7 +240,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for wizard in [true, false] {
-        for i in 0..if wizard { 5 } else { 12 } {
+        for i in 0..if wizard { 5 } else { 14 } {
             for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
                 let mut app = PreferencesScreen {
                     guide: Guide::new(&Preferences::default()),
@@ -253,7 +267,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 app.guide.step = i;
                 app.settings.page = i;
-                if i >= 9 {
+                if i == 13 {
+                    let app0 = &mut app.applications[0];
+                    app0.sources[0].kind = flowgo_core::applications::SourceKind::Shortcuts;
+                    app0.working_dir = PathBuf::from(r"C:\Program Files\SynthTerm");
+                    app0.sources.push(Source {
+                        kind: flowgo_core::applications::SourceKind::ProgramFiles,
+                        root: PathBuf::from(r"C:\Program Files"),
+                        path: app0.program.clone(),
+                    });
+                    app.settings.open_app_evidence(&app0.target.id);
+                } else if i == 3 || i == 12 {
+                    let root = PathBuf::from(r"D:\Tools\项目甲");
+                    app.settings.draft.discovery = flowgo_core::Discovery::Smart;
+                    app.settings.draft.folders =
+                        vec![root.clone(), PathBuf::from(r"D:\Tools\项目乙")];
+                    app.settings.draft.folder_rules.insert(
+                        root.clone(),
+                        flowgo_core::applications::FolderRule {
+                            name: "项目甲工具集".into(),
+                            depth: 1,
+                            include: "*.exe; *.lnk".into(),
+                            exclude: r"*unins*; temp\*; build\*".into(),
+                            ..Default::default()
+                        },
+                    );
+                    if i == 12 {
+                        app.settings.edit_folder(Some(&root));
+                    }
+                } else if i >= 9 {
                     use flowgo_ui::settings::McpPage;
                     app.settings.open_mcp(
                         [
@@ -317,6 +359,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut ctx = Context::new(palette(dark));
                 let (name, w, h) = if wizard {
                     ("guide", 720., 494.)
+                } else if i == 13 {
+                    ("evidence", 1000., 720.)
+                } else if i == 12 {
+                    ("folder", 1000., 720.)
                 } else if i >= 9 {
                     ("mcp", 1000., 720.)
                 } else if i == 8 {

@@ -8,6 +8,7 @@ mod guide;
 mod index;
 mod manager;
 mod mcp;
+mod sources;
 pub use mcp::McpPage;
 mod recovery;
 mod repair;
@@ -42,7 +43,7 @@ const PAGES: [(&str, &str, &str); 8] = [
     (
         "搜索与启动",
         "管理应用来源、手动目录、别名与启动参数",
-        "应用 开始菜单 别名 alias 文件 目录 参数 搜索",
+        "应用 开始菜单 别名 alias 文件 目录 参数 搜索 来源 识别 规则 PATH 固定项",
     ),
     (
         "隐私与诊断",
@@ -87,6 +88,7 @@ pub enum SettingEvent {
     Rescan,
     Approve(String),
     Save,
+    SaveFolder,
     Guide,
     OpenLogs,
     ClearLogs,
@@ -120,6 +122,7 @@ pub struct Status<'a> {
     pub level: Option<Level>,
     pub programs: &'a [(String, String)],
     pub applications: &'a [flowgo_core::applications::Application],
+    pub reports: &'a [flowgo_core::applications::SourceReport],
     pub scanning: bool,
 }
 
@@ -134,7 +137,7 @@ pub struct Settings {
     confirm: Option<Confirm>,
     alias: String,
     target: String,
-    pending: Option<PathBuf>,
+    sources: sources::Sources,
     manager: manager::Manager,
     repair: Option<repair::Repair>,
     index: index::Editor,
@@ -265,6 +268,9 @@ impl Settings {
             && ui.take_key(Key::Escape)
             && self.confirm.take().is_none()
         {
+            if self.leave_subpage() {
+                return None;
+            }
             if self.filter.is_empty() {
                 ui.close_window();
             } else {
@@ -273,7 +279,7 @@ impl Settings {
         }
         ui.row().fill().bg(t.background).children(|ui| {
             ui.column()
-                .w(if self.page == 5 { 220 } else { 239 })
+                .w(if matches!(self.page, 3 | 5) { 220 } else { 239 })
                 .h_fill()
                 .px(14)
                 .py(20)
@@ -287,7 +293,9 @@ impl Settings {
                     ui.row().px(6).w_fill().items_center().children(|ui| {
                         brand(ui, "flowGo 设置", 28);
                         ui.spacer();
-                        ui.text("M1").text_size(11).mono().muted();
+                        if !matches!(self.page, 3 | 5) {
+                            ui.text("M1").text_size(11).mono().muted();
+                        }
                     });
                     if ui
                         .text_input(&mut self.filter)
@@ -298,6 +306,7 @@ impl Settings {
                         .clearable()
                         .changed()
                     {
+                        self.leave_subpage();
                         self.page = find_page(&self.filter).unwrap_or(PAGES.len());
                         self.confirm = None;
                     }
@@ -314,6 +323,7 @@ impl Settings {
                                     .items_center()
                                     .children_with_response(|ui| ui.button(name).ghost().clicked());
                                 if clicked || response.clicked() {
+                                    self.leave_subpage();
                                     self.page = i;
                                     self.mcp.reset();
                                     self.filter.clear();
@@ -330,6 +340,15 @@ impl Settings {
                         .rounded(10)
                         .border(1, t.border)
                         .children(|ui| {
+                            if self.page == 3 {
+                                self.sources.summary(ui, &mut self.draft);
+                                return;
+                            }
+                            if self.page == 5 && self.manager.evidence.is_some() {
+                                ui.text("来源与版本").text_size(12).font_semibold();
+                                ui.text("应用管理 · 二级详情").text_size(12).muted();
+                                return;
+                            }
                             ui.text("本地索引状态").text_size(12).font_semibold();
                             ui.text(format!(
                                 "{} 个目标 · {} 个手动目录",
@@ -341,6 +360,10 @@ impl Settings {
                         });
                 });
             ui.column().w(1).h_fill().bg(t.border).children(|_| {});
+            if self.page == 3 {
+                event = self.sources_page(ui, &status);
+                return;
+            }
             if self.page == 7 {
                 event = self.mcp.show(ui, &status);
                 return;
@@ -535,7 +558,6 @@ impl Settings {
                                 2 => group(ui, "默认打开时的首页形态", |ui| {
                                     options(ui, &mut self.draft.home, &HOMES)
                                 }),
-                                3 => self.sources(ui, &status),
                                 4 => {
                                     self.recovery(ui, &status, &mut event);
                                     group(ui, "历史与隐私", |ui| {
@@ -642,76 +664,7 @@ impl Settings {
         event
     }
 
-    fn sources(&mut self, ui: &mut Ui<'_>, status: &Status<'_>) {
-        group(ui, "应用来源", |ui| {
-            toggle(
-                ui,
-                "Windows 开始菜单与桌面",
-                "后台查找应用和快捷方式，系统工具始终可用",
-                &mut self.draft.shortcuts,
-            );
-        });
-        group(ui, "手动索引目录", |ui| {
-            let mut forget = None;
-            for (id, path) in &self.draft.manual_apps {
-                row(
-                    ui,
-                    &path.to_string_lossy(),
-                    "已重新定位的单个程序",
-                    |ui| {
-                        if ui.button("移除单项").outline().clicked() {
-                            forget = Some(id.clone());
-                        }
-                    },
-                );
-            }
-            if let Some(id) = forget {
-                self.draft.manual_apps.remove(&id);
-            }
-            let mut remove = None;
-            for (i, path) in self.draft.folders.iter().enumerate() {
-                row(ui, &path.to_string_lossy(), "", |ui| {
-                    if ui.button("移除").outline().clicked() {
-                        remove = Some(i);
-                    }
-                });
-            }
-            if let Some(i) = remove {
-                self.draft.folders.remove(i);
-            }
-            if let Some(path) = ui.file_dialog_result("add").and_then(|v| v.first()) {
-                self.pending = Some(path.clone());
-            }
-            if let Some(path) = self.pending.clone() {
-                row(
-                    ui,
-                    &path.to_string_lossy(),
-                    "将查找目录下四层内的应用和快捷方式",
-                    |ui| {
-                        if ui.button("取消").ghost().clicked() {
-                            self.pending = None;
-                        }
-                        if ui.button("确认添加").primary().clicked() {
-                            if !self.draft.folders.contains(&path) {
-                                self.draft.folders.push(path.clone());
-                            }
-                            self.pending = None;
-                        }
-                    },
-                );
-            } else {
-                row(
-                    ui,
-                    "选择本机目录",
-                    "只收录应用和快捷方式",
-                    |ui| {
-                        if ui.button("添加目录").outline().clicked() {
-                            ui.show_file_dialog("add", FileDialog::open_folder());
-                        }
-                    },
-                );
-            }
-        });
+    fn aliases(&mut self, ui: &mut Ui<'_>, status: &Status<'_>) {
         group(ui, "别名与启动参数", |ui| {
             let mut remove = None;
             for (alias, ids) in &self.draft.aliases {

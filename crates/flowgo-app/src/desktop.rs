@@ -872,6 +872,7 @@ impl Desktop {
             level: self.log.detail_level(),
             programs: &self.programs,
             applications: &self.applications,
+            reports: &self.reports,
             scanning: self.scanning,
         };
         match self.settings.show(ui, status) {
@@ -948,7 +949,10 @@ impl Desktop {
             Some(SettingEvent::Approve(id)) => {
                 let valid = self.applications.iter().any(|app| {
                     app.target.id == id
-                        && app.state(&self.prefs) == AppState::Review
+                        && matches!(
+                            app.state(&self.prefs),
+                            AppState::Review | AppState::Included
+                        )
                         && flowgo_providers::verify(&app.target).is_ok()
                 });
                 if valid {
@@ -961,6 +965,13 @@ impl Desktop {
                     self.rescan();
                 }
             }
+            Some(SettingEvent::SaveFolder) => {
+                let result = self
+                    .settings
+                    .folder_candidate()
+                    .and_then(|p| self.commit(p));
+                self.settings.finish_folder(result);
+            }
             Some(SettingEvent::Save) => match self.commit(self.settings.draft.clone()) {
                 Ok(()) => {
                     self.settings.saved = true;
@@ -968,6 +979,9 @@ impl Desktop {
                     ui.set_appearance(appearance(&self.prefs));
                 }
                 Err(e) => {
+                    if matches!(self.settings.page, 3 | 5) {
+                        self.settings.draft = self.prefs.clone();
+                    }
                     self.settings.error = Some(e);
                     self.settings.saved = false;
                 }

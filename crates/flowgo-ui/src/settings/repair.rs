@@ -58,6 +58,7 @@ impl Settings {
     }
     pub fn reset_app_editor(&mut self) {
         self.repair = None;
+        self.sources = Default::default();
         self.manager = Default::default();
     }
 }

@@ -6,6 +6,8 @@ use flowgo_core::{
 };
 use std::{collections::BTreeSet, path::Path};
 
+mod evidence;
+
 const TABS: [(AppState, &str); 4] = [
     (AppState::Included, "已收录"),
     (AppState::Review, "待确认"),
@@ -15,6 +17,7 @@ const TABS: [(AppState, &str); 4] = [
 
 #[derive(Default)]
 pub(super) struct Manager {
+    pub(super) evidence: Option<String>,
     pub(super) repair: Option<String>,
     tab: usize,
     filter: String,
@@ -51,10 +54,10 @@ fn root_name(path: &Path) -> String {
         .to_string_lossy()
         .into_owned()
 }
-fn sources(app: &Application) -> String {
+fn sources(app: &Application, p: &Preferences) -> String {
     app.sources
         .iter()
-        .map(|s| root_name(&s.root))
+        .map(|s| evidence::source_label(s, p))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>()
@@ -186,6 +189,9 @@ impl Manager {
     ) -> Option<SettingEvent> {
         let t = ui.theme();
         let mut event = None;
+        if self.evidence.is_some() {
+            return self.evidence_page(ui, s, p);
+        }
         let width = ui.window_size().0;
         let mut counts = [0; 4];
         let mut dirs = BTreeSet::new();
@@ -275,7 +281,7 @@ impl Manager {
                     .aria_label("筛选来源目录");
                 ui.text_input(&mut self.filter)
                     .w(176)
-                    .placeholder("过滤名称或别名…")
+                    .placeholder("名称、路径、版本…")
                     .icon(Icon::Search)
                     .clearable();
             });
@@ -290,7 +296,19 @@ impl Manager {
                         || a.sources.iter().any(|s| s.root == Path::new(&self.root)))
                     && (term.is_empty()
                         || a.target.title.to_lowercase().contains(&term)
-                        || p.aliases_for(&a.target.id).any(|v| v.contains(&term)))
+                        || p.aliases_for(&a.target.id).any(|v| v.contains(&term))
+                        || [
+                            &a.metadata.product,
+                            &a.metadata.company,
+                            &a.metadata.version,
+                        ]
+                        .iter()
+                        .any(|s| s.to_lowercase().contains(&term))
+                        || a.program.to_string_lossy().to_lowercase().contains(&term)
+                        || a.sources.iter().any(|s| {
+                            evidence::source_label(s, p).to_lowercase().contains(&term)
+                                || s.path.to_string_lossy().to_lowercase().contains(&term)
+                        }))
             })
             .collect();
         if rows.is_empty() {
@@ -356,7 +374,10 @@ impl Manager {
                                         .w_fill()
                                         .truncate()
                                         .tooltip(&app.target.title);
-                                    let mut sub = sources(app);
+                                    let mut sub = sources(app, p);
+                                    if !app.metadata.version.is_empty() {
+                                        sub.push_str(&format!(" · {}", app.metadata.version));
+                                    }
                                     if conflict(p, &app.target.id).is_some() {
                                         sub.push_str(" · 别名冲突");
                                     }
@@ -513,7 +534,18 @@ impl Manager {
             });
         }
         card(ui, "程序来源与身份信息", |ui| {
-            field(ui, "所属目录", &sources(app));
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                let label = sources(app, p);
+                ui.text(&label)
+                    .text_size(12)
+                    .muted()
+                    .w_fill()
+                    .truncate()
+                    .tooltip(&label);
+                if ui.button("来源与版本详情").outline().clicked() {
+                    self.evidence = Some(id.clone());
+                }
+            });
             for src in &app.sources {
                 field(
                     ui,

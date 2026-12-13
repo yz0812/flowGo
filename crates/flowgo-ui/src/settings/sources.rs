@@ -1,0 +1,566 @@
+//! Application sources and the explicit-save folder editor are independent of file search.
+use super::{FileDialog, Preferences, SettingEvent, Settings, Status, Ui, divider, settings_row};
+use flowgo_core::{
+    Discovery,
+    applications::{FolderRule, SourceKind, SourceReport},
+    now,
+};
+use std::path::{Path, PathBuf};
+
+impl Sources {
+    pub(super) fn summary(&self, ui: &mut Ui<'_>, prefs: &mut Preferences) {
+        let kinds = SourceKind::SWITCHES;
+        let (title, hint) = if self.edit.is_some() {
+            ("规则作用域", "仅应用发现".to_owned())
+        } else {
+            let active = kinds
+                .iter()
+                .filter(|&&k| prefs.source_switch(k).is_some_and(|v| *v))
+                .count();
+            ("已启用来源", format!("{active} / {}", kinds.len()))
+        };
+        ui.row().items_center().w_fill().children(|ui| {
+            ui.text(title).text_size(12).font_semibold();
+            ui.spacer();
+            ui.text(&hint).text_size(12).muted();
+        });
+    }
+}
+#[derive(Default)]
+pub(super) struct Sources {
+    tab: usize,
+    edit: Option<FolderEdit>,
+}
+
+#[derive(Default)]
+struct FolderEdit {
+    original: Option<PathBuf>,
+    path: String,
+    rule: FolderRule,
+}
+
+impl FolderEdit {
+    fn apply(&self, prefs: &Preferences) -> Result<Preferences, String> {
+        let path = PathBuf::from(self.path.trim());
+        if !path.is_absolute()
+            || path.parent().is_none()
+            || self.path.trim().starts_with(r"\\")
+            || path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err("请选择本机磁盘上的具体目录。".into());
+        }
+        if !self.rule.valid() {
+            return Err("请选择文件类型，每项过滤规则最多 32 个模式、512 个字符。".into());
+        }
+        if prefs.folders.iter().any(|root| {
+            Some(root) != self.original.as_ref()
+                && root.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase()
+        }) {
+            return Err("已添加该目录，请编辑已有规则。".into());
+        }
+        let mut next = prefs.clone();
+        if let Some(old) = &self.original {
+            let Some(i) = next.folders.iter().position(|p| p == old) else {
+                return Err("原目录已移除，请重新添加。".into());
+            };
+            next.folders[i] = path.clone();
+            next.folder_rules.remove(old);
+        } else {
+            next.folders.push(path.clone());
+        }
+        next.folder_rules.insert(path, self.rule.clone());
+        Ok(next)
+    }
+}
+
+pub(super) fn section(ui: &mut Ui<'_>, title: &str, hint: &str, body: impl FnOnce(&mut Ui<'_>)) {
+    let t = ui.theme();
+    ui.column()
+        .w_fill()
+        .rounded(11)
+        .bg(t.surface)
+        .border(1, t.border)
+        .children(|ui| {
+            ui.row()
+                .w_fill()
+                .h(38)
+                .bg(t.muted)
+                .rounded(10)
+                .px(14)
+                .gap(8)
+                .items_center()
+                .children(|ui| {
+                    ui.text(title)
+                        .text_size(13)
+                        .font_semibold()
+                        .w_fill()
+                        .truncate()
+                        .tooltip(title);
+                    ui.text(hint).text_size(12).muted().truncate().tooltip(hint);
+                });
+            divider(ui);
+            body(ui);
+        });
+}
+
+fn notice(ui: &mut Ui<'_>, msg: &str) {
+    let t = ui.theme();
+    ui.row()
+        .w_fill()
+        .bg(t.secondary)
+        .rounded(10)
+        .border(1, t.border)
+        .px(13)
+        .py(10)
+        .children(|ui| {
+            ui.text(msg)
+                .text_size(12)
+                .text_color(t.accent)
+                .w_fill()
+                .line_clamp(2);
+        });
+}
+
+fn row(ui: &mut Ui<'_>, title: &str, desc: &str, content: impl FnOnce(&mut Ui<'_>)) {
+    settings_row(ui, title, desc, 54, content);
+}
+
+fn report<'a>(
+    reports: impl Iterator<Item = &'a SourceReport>,
+    on: bool,
+    scanning: bool,
+) -> (&'static str, String) {
+    if !on {
+        return ("已关闭", "保留设置，暂停采集".into());
+    }
+    if scanning {
+        return ("扫描中", "正在刷新来源…".into());
+    }
+    let (mut entries, mut errors, mut refreshed, mut limited) = (0, 0, 0, false);
+    for item in reports {
+        entries += item.entries;
+        errors += item.errors;
+        refreshed = refreshed.max(item.refreshed);
+        limited |= item.limited;
+    }
+    if refreshed == 0 {
+        return ("不可用", "未找到可用的本机目录".into());
+    }
+    let age = match now().saturating_sub(refreshed) {
+        0..60 => "刚刚".to_owned(),
+        s @ 60..3600 => format!("{} 分钟前", s / 60),
+        s @ 3600..86400 => format!("{} 小时前", s / 3600),
+        s => format!("{} 天前", s / 86400),
+    };
+    let mut info = format!("{entries} 项 · 最近刷新 {age}");
+    if limited {
+        info.push_str(" · 达到单目录扫描上限");
+    }
+    if errors > 0 {
+        info.push_str(&format!(" · {errors} 处缺失或不可读"));
+    }
+    let label = if limited || errors > 0 {
+        "受限"
+    } else {
+        "已就绪"
+    };
+    (label, info)
+}
+
+impl Settings {
+    pub fn edit_folder(&mut self, path: Option<&Path>) {
+        self.page = 3;
+        self.sources.tab = 1;
+        self.error = None;
+        self.sources.edit = Some(match path {
+            Some(root) => FolderEdit {
+                original: Some(root.into()),
+                path: root.display().to_string(),
+                rule: self.draft.folder_rule(root),
+            },
+            None => FolderEdit::default(),
+        });
+    }
+
+    pub fn folder_candidate(&self) -> Result<Preferences, String> {
+        self.sources
+            .edit
+            .as_ref()
+            .ok_or("请先选择目录。")?
+            .apply(&self.draft)
+    }
+
+    pub fn finish_folder(&mut self, result: Result<(), String>) {
+        self.error = result.err();
+        self.saved = self.error.is_none();
+        if self.saved {
+            self.sources.edit = None;
+        }
+    }
+
+    pub(super) fn leave_subpage(&mut self) -> bool {
+        if self.page == 3 && self.sources.edit.take().is_some() {
+            self.error = None;
+            true
+        } else if self.page == 5 {
+            self.manager.evidence.take().is_some()
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn sources_page(&mut self, ui: &mut Ui<'_>, s: &Status<'_>) -> Option<SettingEvent> {
+        if self.sources.edit.is_some() {
+            return self.rule_page(ui, s);
+        }
+        let mut event = None;
+        let t = ui.theme();
+        ui.column().fill().children(|ui| {
+            ui.column().w_fill().px(22).py(13).gap(9).children(|ui| {
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    ui.text("应用来源与识别").text_size(19).font_bold();
+                    ui.spacer();
+                    if self.saved { ui.text("已保存").text_size(12).text_color(t.accent); }
+                    if ui.button(if s.scanning {"刷新中…"} else {"刷新来源"}).disabled(s.scanning).outline().clicked() {
+                        event = Some(SettingEvent::Rescan);
+                    }
+                    if ui.button("应用管理").primary().clicked() { self.page = 5; }
+                });
+                ui.segmented(&mut self.sources.tab).children(|g| {
+                    g.item(0, "应用来源");
+                    g.item(1, "目录规则");
+                    g.item(2, "别名与参数");
+                });
+            });
+            divider(ui);
+            ui.key(("sources", self.sources.tab), |ui| {
+                ui.scroll().fill().children(|ui| {
+                    ui.column().w_fill().px(22).py(14).gap(12).children(|ui| {
+                        if s.read_only { ui.text("只读模式，无法保存更改。").text_color(t.danger); }
+                        if let Some(problem) = &self.error { ui.text(problem).w_fill().text_color(t.danger); }
+                        notice(ui, "应用发现只读取本机信息，不运行候选程序。关闭来源只移除该入口，不改变文件索引和 MCP 授权。");
+                        match self.sources.tab {
+                            1 => self.folders(ui, s),
+                            2 => self.aliases(ui, s),
+                            _ => self.overview(ui, s),
+                        }
+                    });
+                });
+            });
+        });
+        event
+    }
+
+    fn overview(&mut self, ui: &mut Ui<'_>, s: &Status<'_>) {
+        section(
+            ui,
+            "智能识别模式与自定义目录",
+            "控制新发现候选的收录方式",
+            |ui| {
+                let desc = match self.draft.discovery {
+                    Discovery::Basic => "使用已启用的来源和手动目录",
+                    Discovery::Smart => "主程序自动收录，匹配度较低的候选待确认",
+                    Discovery::Review => "所有新候选都需手动确认",
+                    Discovery::Custom => "按目录控制智能识别和文件过滤",
+                };
+                row(ui, "智能识别模式", desc, |ui| {
+                    ui.select(
+                        &mut self.draft.discovery,
+                        &[
+                            (Discovery::Basic, "基础模式"),
+                            (Discovery::Smart, "智能发现（推荐）"),
+                            (Discovery::Review, "手动确认"),
+                            (Discovery::Custom, "自定义模式"),
+                        ],
+                    )
+                    .w(178)
+                    .aria_label("智能识别模式");
+                });
+                divider(ui);
+                row(
+                    ui,
+                    "自定义目录列表",
+                    &format!("已配置 {} 条目录规则", self.draft.folders.len()),
+                    |ui| {
+                        if ui.button("管理目录规则").outline().clicked() {
+                            self.sources.tab = 1;
+                        }
+                    },
+                );
+            },
+        );
+        let kinds = SourceKind::SWITCHES;
+        let enabled = kinds
+            .iter()
+            .filter(|&&k| self.draft.source_switch(k).is_some_and(|v| *v))
+            .count();
+        section(
+            ui,
+            &format!("本机应用来源（已启用 {enabled} / {}）", kinds.len()),
+            &format!("启动列表共 {} 项", s.count),
+            |ui| {
+                for (i, kind) in kinds.into_iter().enumerate() {
+                    if i != 0 {
+                        divider(ui);
+                    }
+                    let Some(on) = self.draft.source_switch(kind) else {
+                        continue;
+                    };
+                    let (state, desc) =
+                        report(s.reports.iter().filter(|r| r.kind == kind), *on, s.scanning);
+                    let t = ui.theme();
+                    let color = match state {
+                        "已就绪" => t.accent,
+                        "不可用" | "受限" => t.danger,
+                        _ => t.muted_foreground,
+                    };
+                    ui.row()
+                        .w_fill()
+                        .min_h(54)
+                        .px(14)
+                        .py(6)
+                        .items_center()
+                        .gap(10)
+                        .children(|ui| {
+                            ui.column().w_fill().gap(3).children(|ui| {
+                                ui.row().items_center().gap(10).children(|ui| {
+                                    ui.text(kind.label()).text_size(13).font_semibold();
+                                    ui.text(state).text_size(11).text_color(color);
+                                });
+                                ui.text(&desc)
+                                    .text_size(12)
+                                    .muted()
+                                    .w_fill()
+                                    .truncate()
+                                    .tooltip(&desc);
+                            });
+                            ui.switch(on, "").aria_label(kind.label());
+                        });
+                }
+            },
+        );
+    }
+
+    fn folders(&mut self, ui: &mut Ui<'_>, s: &Status<'_>) {
+        let mut edit = None;
+        let mut remove = None;
+        section(
+            ui,
+            "自定义目录列表",
+            "规则只影响应用发现",
+            |ui| {
+                row(
+                    ui,
+                    "选择本机目录",
+                    "递归深度、类型和匹配规则可单独设置",
+                    |ui| {
+                        if ui
+                            .button("添加目录")
+                            .primary()
+                            .disabled(s.read_only)
+                            .clicked()
+                        {
+                            self.edit_folder(None);
+                        }
+                    },
+                );
+                for path in &self.draft.folders {
+                    divider(ui);
+                    let rule = self.draft.folder_rule(path);
+                    let (_, info) = report(
+                        s.reports
+                            .iter()
+                            .filter(|r| r.kind == SourceKind::Folder && &r.root == path),
+                        rule.enabled,
+                        s.scanning,
+                    );
+                    let title = if rule.name.is_empty() {
+                        path.display().to_string()
+                    } else {
+                        rule.name.clone()
+                    };
+                    row(
+                        ui,
+                        &title,
+                        &format!("{} · 深度 {} · {info}", path.display(), rule.depth),
+                        |ui| {
+                            if ui.button("编辑规则").outline().clicked() {
+                                edit = Some(path.clone());
+                            }
+                            if ui.button("移除").ghost().disabled(s.read_only).clicked() {
+                                remove = Some(path.clone());
+                            }
+                        },
+                    );
+                }
+            },
+        );
+        if let Some(path) = edit {
+            self.edit_folder(Some(&path));
+        }
+        if let Some(path) = remove {
+            self.draft.folders.retain(|x| x != &path);
+            self.draft.folder_rules.remove(&path);
+        }
+        if !self.draft.manual_apps.is_empty() {
+            section(ui, "手动指定的程序", "仅访问该程序", |ui| {
+                self.draft.manual_apps.retain(|_, path| {
+                    let mut keep = true;
+                    row(
+                        ui,
+                        &path.to_string_lossy(),
+                        "已重新定位的单个程序",
+                        |ui| {
+                            keep = !ui
+                                .button("移除单项")
+                                .outline()
+                                .disabled(s.read_only)
+                                .clicked();
+                        },
+                    );
+                    keep
+                });
+            });
+        }
+    }
+
+    fn rule_page(&mut self, ui: &mut Ui<'_>, status: &Status<'_>) -> Option<SettingEvent> {
+        let edit = self.sources.edit.as_mut()?;
+        if let Some(path) = ui
+            .file_dialog_result("app-folder")
+            .and_then(|items| items.first())
+        {
+            edit.path = path.display().to_string();
+            if edit.rule.name.is_empty() {
+                edit.rule.name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .chars()
+                    .take(64)
+                    .collect();
+            }
+        }
+        let draft = &mut edit.rule;
+        let mut cancel = false;
+        let mut event = None;
+        let t = ui.theme();
+        let width = ((ui.window_size().0 - 220.) * 0.42).clamp(192., 320.) as i32;
+        ui.column().fill().children(|ui| {
+            ui.row().w_fill().h(70).px(22).items_center().gap(8).children(|ui| {
+                ui.column().w_fill().gap(3).children(|ui| {
+                    ui.text("自定义目录规则").font_bold().text_size(19);
+                    ui.text("配置单个目录的扫描深度、文件类型与变化监听").text_size(12).muted();
+                });
+                if ui.button("返回应用来源").outline().clicked() {
+                    self.sources.tab = 0;
+                    cancel = true;
+                }
+            });
+            divider(ui);
+            ui.key("folder-rule", |ui| {
+                ui.scroll().fill().children(|ui| {
+                    ui.column().w_fill().px(22).py(14).gap(12).children(|ui| {
+                        notice(ui, "本规则只影响应用发现，不授权文件搜索，也不会将此目录提供给外部 MCP 客户端。");
+                        section(ui, "目录与基本设置", "保存后生效", |ui| {
+                            row(ui, "目标目录", "选择包含程序或快捷方式的本机目录", |ui| {
+                                ui.text_input(&mut edit.path).w(width-80).placeholder("本机目录").aria_label("目标目录");
+                                if ui.button("选择目录").outline().clicked() {
+                                    ui.show_file_dialog("app-folder", FileDialog::open_folder());
+                                }
+                            });
+                            divider(ui);
+                            row(ui, "显示名称", "来源列表中的名称", |ui| {
+                                ui.text_input(&mut draft.name).w(width).max_length(64).placeholder("默认使用目录路径").aria_label("显示名称");
+                            });
+                            divider(ui);
+                            row(ui, "启用此规则", "关闭后保留配置，停止从此目录发现应用", |ui| {
+                                ui.switch(&mut draft.enabled, "").aria_label("启用此规则");
+                            });
+                        });
+                        section(ui, "深度与类型过滤", "0 表示仅扫描目录本层", |ui| {
+                            row(ui, "最大扫描深度", "建议不超过 2 层", |ui| {
+                                let depths: Vec<_> = (0..=FolderRule::MAX_DEPTH).map(|n| (n, if n == 0 {
+                                    "0（仅本层）".to_string()
+                                } else { format!("{n}（含 {n} 级子目录）") })).collect();
+                                ui.select(&mut draft.depth, &depths).w(192).aria_label("最大扫描深度");
+                            });
+                            divider(ui);
+                            row(ui, "文件类型多选", "只识别勾选的文件类型", |ui| {
+                                ui.checkbox(&mut draft.exe, ".exe");
+                                ui.checkbox(&mut draft.lnk, ".lnk");
+                            });
+                            for (label, hint, value, placeholder) in [
+                                ("包含规则", "分号分隔，留空表示所有已选类型", &mut draft.include, "*.exe; *.lnk"),
+                                ("排除规则", "支持 * 和 ?，可匹配相对路径", &mut draft.exclude, r"*unins*; temp\*; build\*"),
+                            ] {
+                                divider(ui);
+                                row(ui, label, hint, |ui| {
+                                    ui.text_input(value).w(width).aria_label(label).max_length(512).placeholder(placeholder);
+                                });
+                            }
+                        });
+                        section(ui, "识别与监听选项", "仅在本机执行", |ui| {
+                            row(ui, "智能识别", "参考产品名、目录名和辅助程序特征", |ui| {
+                                ui.switch(&mut draft.smart, "").aria_label("智能识别");
+                            });
+                            divider(ui);
+                            row(ui, "跟踪目录变化", "关闭后可通过刷新来源更新", |ui| {
+                                ui.switch(&mut draft.track, "").aria_label("跟踪目录变化");
+                            });
+                        });
+                    });
+                });
+            });
+            divider(ui);
+            ui.row().w_fill().min_h(55).px(22).gap(8).items_center().children(|ui| {
+                let issue = if !draft.exe && !draft.lnk { Some("请至少选择一种文件类型。") }
+                    else if status.read_only { Some("只读模式，无法保存。") } else { self.error.as_deref() };
+                ui.text(issue.unwrap_or("点击保存后写入本机配置")).text_size(12)
+                    .text_color(if issue.is_some() { t.danger } else { t.muted_foreground }).w_fill().line_clamp(2);
+                if ui.button("取消").outline().clicked() { cancel = true; }
+                if ui.button("保存").primary().disabled(status.read_only || edit.path.trim().is_empty() || !(draft.exe || draft.lnk)).clicked() {
+                    event = Some(SettingEvent::SaveFolder);
+                }
+            });
+        });
+        if cancel {
+            self.sources.edit = None;
+            self.error = None;
+        }
+        event
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn folder_changes_are_staged_and_never_add_index_roots() {
+        let mut ui = Settings::default();
+        let before = ui.draft.clone();
+        ui.edit_folder(None);
+        let edit = ui.sources.edit.as_mut().unwrap();
+        edit.path = r"D:\Tools".into();
+        edit.rule.depth = 0;
+        let next = ui.folder_candidate().unwrap();
+        assert_eq!(ui.draft, before);
+        ui.finish_folder(Err("不可读".into()));
+        assert!(ui.sources.edit.is_some());
+        assert!(ui.leave_subpage());
+        assert_eq!(ui.draft, before);
+        assert_eq!(next.folder_rule(Path::new(r"D:\Tools")).depth, 0);
+        assert_eq!(next.files, before.files);
+        ui.draft = next;
+        ui.edit_folder(None);
+        ui.sources.edit.as_mut().unwrap().path = r"d:\tools".into();
+        assert!(ui.folder_candidate().is_err());
+        ui.edit_folder(Some(Path::new(r"D:\Tools")));
+        ui.sources.edit.as_mut().unwrap().path = r"D:\Other".into();
+        let next = ui.folder_candidate().unwrap();
+        assert_eq!(next.folder_rules.len(), 1);
+        assert!(!next.folder_rules.contains_key(Path::new(r"D:\Tools")));
+    }
+}
