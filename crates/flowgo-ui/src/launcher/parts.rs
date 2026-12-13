@@ -368,6 +368,29 @@ pub(super) fn action_menu(
             Icon::Edit,
             "qdpz launch profiles",
         ));
+        actions.push((
+            Action::Windows,
+            "选择已有窗口",
+            "",
+            Icon::WindowRestore,
+            "xzyyck windows switch",
+        ));
+        actions.push((
+            Action::NewWindow,
+            "新建窗口",
+            "",
+            Icon::Plus,
+            "xjck new window",
+        ));
+        if matches!(item.destination, Destination::Program(_)) {
+            actions.push((
+                Action::Administrator,
+                "以管理员身份启动",
+                "Ctrl+Shift+Enter",
+                Icon::Shield,
+                "gly runas administrator",
+            ));
+        }
     }
     if matches!(item.destination, Destination::Packaged(_)) {
         actions.push((
@@ -504,48 +527,57 @@ pub(super) fn action_menu(
                 m.index = m.index.saturating_sub(1);
             }
             m.index = m.index.min(count - 1);
-            for (i, (action, title, key, icon, _)) in actions.iter().enumerate() {
-                let active = m.index == i;
-                let (_, r) = ui
-                    .row()
-                    .h(36)
-                    .w_fill()
-                    .items_center()
-                    .px(10)
-                    .rounded(8)
-                    .gap(8)
-                    .when(active, |c| c.bg(t.secondary))
-                    .when(!active, |c| c.hover(|s| s.bg(t.muted)))
-                    .children_with_response(|ui| {
-                        ui.icon(*icon).size(16).text_color(if active {
-                            t.accent
-                        } else {
-                            t.muted_foreground
+            let height = (36. * count as f32).min((h - 96.).max(36.));
+            ui.column().w_fill().h(height).children(|ui| {
+                let list = ui.list(count).fill().row_height(36).show(|ui, i| {
+                    let (action, title, key, icon, _) = &actions[i];
+                    let active = m.index == i;
+                    let (_, r) = ui
+                        .row()
+                        .h(36)
+                        .w_fill()
+                        .items_center()
+                        .px(10)
+                        .rounded(8)
+                        .gap(8)
+                        .when(active, |c| c.bg(t.secondary))
+                        .when(!active, |c| c.hover(|s| s.bg(t.muted)))
+                        .children_with_response(|ui| {
+                            ui.icon(*icon).size(16).text_color(if active {
+                                t.accent
+                            } else {
+                                t.muted_foreground
+                            });
+                            ui.text(title).text_size(13).font_medium();
+                            ui.spacer();
+                            ui.text(key).text_size(11).mono().muted();
                         });
-                        ui.text(title).text_size(13).font_medium();
-                        ui.spacer();
-                        ui.text(key).text_size(11).mono().muted();
-                    });
-                if r.clicked() || (active && keys.enter) {
-                    if *action == Action::Profiles {
-                        m.profiles = Some(0);
-                        ui.request_repaint();
-                    } else if *action == Action::Arguments {
-                        let saved = p
-                            .launch_profiles
-                            .get(&item.id)
-                            .map(|v| &v.arguments)
-                            .or_else(|| p.arguments.get(&item.id));
-                        m.args = Some(m.temporary.clone().unwrap_or_else(|| {
-                            saved.map_or_else(String::new, |v| flowgo_actions::display_arguments(v))
-                        }));
-                        m.focus = true;
-                        ui.request_repaint();
-                    } else {
-                        output = Some(Intent::Act(*action, index));
+                    if r.clicked() || (active && keys.enter) {
+                        if *action == Action::Profiles {
+                            m.profiles = Some(0);
+                            ui.request_repaint();
+                        } else if *action == Action::Arguments {
+                            let saved = p
+                                .launch_profiles
+                                .get(&item.id)
+                                .map(|v| &v.arguments)
+                                .or_else(|| p.arguments.get(&item.id));
+                            m.args = Some(m.temporary.clone().unwrap_or_else(|| {
+                                saved.map_or_else(String::new, |v| {
+                                    flowgo_actions::display_arguments(v)
+                                })
+                            }));
+                            m.focus = true;
+                            ui.request_repaint();
+                        } else {
+                            output = Some(Intent::Act(*action, index));
+                        }
                     }
+                });
+                if keys.up || keys.down {
+                    ui.scroll_to_row(&list, m.index);
                 }
-            }
+            });
         });
     output
 }

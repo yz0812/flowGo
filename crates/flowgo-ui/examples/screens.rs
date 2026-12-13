@@ -4,7 +4,7 @@ use flowgo_core::applications::{Application, Health, Source};
 use flowgo_core::{Destination as D, Glyph as G, Preferences, Target};
 use flowgo_ui::settings::{Guide, LaunchTab, Settings, Status};
 use flowgo_ui::{
-    launcher::{Intent, Launcher, Results},
+    launcher::{Intent, Launcher, Results, WindowRow},
     palette,
 };
 use std::{fs, io, path::PathBuf, time::Instant};
@@ -308,6 +308,53 @@ fn choice_fixture() -> Screens {
     view
 }
 
+fn window_fixture() -> Screens {
+    let mut a = choice_fixture();
+    a.launcher.open_picker(
+        "合成终端 SynthTerm".into(),
+        vec![
+            WindowRow {
+                title: "项目甲 · 编辑器".into(),
+                screen: Some(1),
+                minimized: false,
+                recent: true,
+                profile: Some("项目甲工作区".into()),
+                directory: Some(r"D:\Work\项目甲".into()),
+            },
+            WindowRow {
+                title: "离线测试 · 终端".into(),
+                screen: Some(2),
+                minimized: true,
+                recent: false,
+                profile: Some("离线调试模式".into()),
+                directory: Some(r"D:\Sandbox\beta".into()),
+            },
+            WindowRow {
+                title: "命令提示符".into(),
+                screen: Some(1),
+                minimized: false,
+                recent: false,
+                profile: None,
+                directory: None,
+            },
+        ],
+        true,
+        Some(0),
+    );
+    a
+}
+fn click(ctx: &mut Context, surface: &mut Offscreen, app: &mut Screens, x: f32, y: f32) {
+    ctx.input.pointer = Some((x, y));
+    ctx.frame(surface, app);
+    ctx.input.pressed = true;
+    ctx.input.down = true;
+    ctx.frame(surface, app);
+    ctx.input.down = false;
+    ctx.input.released = true;
+    ctx.frame(surface, app);
+    ctx.frame(surface, app);
+}
+
 fn enter_action(ctx: &mut Context, surface: &mut Offscreen, view: &mut Screens, n: usize) {
     for _ in 0..3 {
         ctx.frame(surface, view);
@@ -329,6 +376,26 @@ fn enter_action(ctx: &mut Context, surface: &mut Offscreen, view: &mut Screens, 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all("target/screens")?;
     for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
+        let mut menu = choice_fixture();
+        let mut context = Context::new(palette(dark));
+        let mut canvas = Offscreen::new(720., 460., scale)?;
+        for _ in 0..3 {
+            context.frame(&mut canvas, &mut menu);
+        }
+        context.input.shortcuts.push(Shortcut::command('k'));
+        for _ in 0..4 {
+            context.frame(&mut canvas, &mut menu);
+        }
+        save(&canvas, &format!("window-actions-{}", scale * 100.))?;
+        let mut picker = window_fixture();
+        let mut context = Context::new(palette(dark));
+        let mut canvas = Offscreen::new(720., 442., scale)?;
+        for _ in 0..4 {
+            context.frame(&mut canvas, &mut picker);
+        }
+        save(&canvas, &format!("window-picker-{}", scale * 100.))?;
+        click(&mut context, &mut canvas, &mut picker, 661., 261.);
+        save(&canvas, &format!("window-confirm-{}", scale * 100.))?;
         let mut alias = choice_fixture();
         alias.launcher.prefill("term".into());
         let sample = applications().remove(0);
@@ -1016,7 +1083,7 @@ fn file_screens() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
     use cpui::Key;
-    use flowgo_ui::launcher::Action;
+    use flowgo_ui::launcher::{Action, WindowAction};
     #[test]
     fn usage_discards_stale_cancelled_and_replaced_programs() {
         let mut settings = Settings::default();
@@ -1053,6 +1120,137 @@ mod tests {
             ctx.frame(&mut surface, &mut app);
         }
         (ctx, surface, app)
+    }
+    #[test]
+    fn window_menu_routes_all_three_entries_and_preserves_search() {
+        let (mut c, mut s, _) = setup();
+        for (n, expected) in [
+            (2, Action::Windows),
+            (3, Action::NewWindow),
+            (4, Action::Administrator),
+        ] {
+            let mut a = choice_fixture();
+            for _ in 0..3 {
+                c.frame(&mut s, &mut a);
+            }
+            c.input.shortcuts.push(Shortcut::command('k'));
+            c.frame(&mut s, &mut a);
+            for _ in 0..n {
+                c.input.push_key(Key::Down);
+                c.frame(&mut s, &mut a);
+            }
+            c.input.push_key(Key::Enter);
+            c.frame(&mut s, &mut a);
+            assert_eq!(a.intent.take(), Some(Intent::Act(expected, 0)));
+            assert_eq!(a.launcher.query, "SynthTerm");
+        }
+    }
+    #[test]
+    fn refresh_without_a_matching_key_never_selects_a_replacement() {
+        let (mut c, mut s, _) = setup();
+        let mut a = window_fixture();
+        for _ in 0..3 {
+            c.frame(&mut s, &mut a);
+        }
+        a.launcher.open_picker(
+            "窗口测试".into(),
+            vec![WindowRow {
+                title: "另一个窗口".into(),
+                screen: None,
+                minimized: false,
+                recent: false,
+                profile: None,
+                directory: None,
+            }],
+            false,
+            None,
+        );
+        c.input.push_key(Key::Enter);
+        c.input.shortcuts.push(Shortcut::command('n'));
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.intent, None);
+        c.input.push_key(Key::Down);
+        c.frame(&mut s, &mut a);
+        c.input.push_key(Key::Enter);
+        c.frame(&mut s, &mut a);
+        assert_eq!(
+            a.intent.take(),
+            Some(Intent::Window(WindowAction::Activate(0)))
+        );
+        a.launcher.open_picker("无窗口".into(), vec![], false, None);
+        c.input.push_key(Key::Enter);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.intent, None);
+    }
+    #[test]
+    fn picker_filters_known_directory_and_gates_composition() {
+        let (mut c, mut s, _) = setup();
+        let mut a = window_fixture();
+        for _ in 0..3 {
+            c.frame(&mut s, &mut a);
+        }
+        c.input.preedit = "li".into();
+        c.input.push_key(Key::Enter);
+        c.frame(&mut s, &mut a);
+        c.input.preedit.clear();
+        c.input.text = "sandbox".into();
+        c.input.push_key(Key::Enter);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.intent, None);
+        c.input.push_key(Key::Enter);
+        c.frame(&mut s, &mut a);
+        assert_eq!(
+            a.intent.take(),
+            Some(Intent::Window(WindowAction::Activate(1)))
+        );
+        c.input.shortcuts.push(Shortcut::command('n'));
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.intent.take(), Some(Intent::Window(WindowAction::New)));
+        c.input.push_key(Key::Escape);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.intent.take(), Some(Intent::Window(WindowAction::Back)));
+        assert_eq!(a.launcher.query, "SynthTerm");
+        a.launcher.suspend(Instant::now(), true);
+        assert_eq!(a.launcher.picker_selection(), None);
+    }
+    #[test]
+    fn close_confirmation_blocks_enter_and_new_until_cancelled() {
+        let (mut c, mut s, _) = setup();
+        let mut a = window_fixture();
+        for _ in 0..3 {
+            c.frame(&mut s, &mut a);
+        }
+        click(&mut c, &mut s, &mut a, 661., 261.);
+        assert_eq!(a.launcher.picker_selection(), Some(1));
+        c.input.push_key(Key::Enter);
+        c.input.shortcuts.push(Shortcut::command('n'));
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.intent, None);
+        c.input.push_key(Key::Escape);
+        c.frame(&mut s, &mut a);
+        assert_eq!(a.intent, None);
+        click(&mut c, &mut s, &mut a, 661., 261.);
+        click(&mut c, &mut s, &mut a, 649., 261.);
+        assert_eq!(a.intent, Some(Intent::Window(WindowAction::Close(1))));
+    }
+    #[test]
+    fn privileged_shortcut_never_falls_through_to_locate_or_open() {
+        let (mut c, mut s, _) = setup();
+        let mut a = choice_fixture();
+        for _ in 0..3 {
+            c.frame(&mut s, &mut a);
+        }
+        for i in [0, 2] {
+            a.launcher.selected = i;
+            c.input.command = true;
+            c.input.shift = true;
+            c.input.push_key(Key::Enter);
+            c.frame(&mut s, &mut a);
+            assert_eq!(
+                a.intent.take(),
+                (i == 0).then_some(Intent::Act(Action::Administrator, 0))
+            );
+        }
     }
     #[test]
     fn ambiguous_alias_needs_a_manual_selection_and_resets_after_refresh() {
@@ -1135,7 +1333,7 @@ mod tests {
         let expected = flowgo_actions::display_arguments(&profile.arguments);
         let app = applications().remove(0);
         a.launcher.results.items[0] = profile.target(id, &app, &a.prefs).unwrap();
-        enter_action(&mut c, &mut s, &mut a, 5);
+        enter_action(&mut c, &mut s, &mut a, 8);
         c.input.shortcuts.push(Shortcut::command('s'));
         c.frame(&mut s, &mut a);
         assert_eq!(

@@ -1,0 +1,443 @@
+//! Session-only window associations. Captions and project paths live only in
+//! the open chooser. Process identity includes creation time to reject reused PIDs.
+use super::{
+    Action, Code, Desktop, LaunchProfile, Module, Preferences, Stage, Target, Ui, is_profile, now,
+};
+use flowgo_core::{
+    Destination,
+    launch::{WindowDecision, WindowMode},
+};
+use flowgo_platform::windows::tasks::{self, ProcessStamp, ProgramWindow, WindowKey};
+use flowgo_ui::launcher::{WindowAction, WindowRow};
+use std::{collections::VecDeque, path::PathBuf};
+
+const CHANGED: &str = "启动目标或配置已变化，请返回搜索结果重新选择。";
+const STALE: &str = "窗口已变化或系统拒绝了请求，请刷新并核对窗口。";
+
+#[derive(Default)]
+pub(super) struct Sessions {
+    recent: VecDeque<WindowKey>,
+    launches: VecDeque<(ProcessStamp, String)>,
+    picker: Option<Snapshot>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Request {
+    target: Target,
+    program: PathBuf,
+    profile: LaunchProfile,
+}
+
+struct Snapshot {
+    request: Request,
+    windows: Vec<ProgramWindow>,
+}
+
+impl Sessions {
+    pub(super) fn reset_picker(&mut self) {
+        self.picker = None;
+    }
+    pub(super) fn wake(&mut self, private: bool) {
+        self.reset_picker();
+        if !private && let Some(key) = tasks::foreground() {
+            self.remember(key);
+        }
+    }
+    pub(super) fn on_commit(&mut self, old: &Preferences, new: &Preferences) {
+        if old.private != new.private {
+            self.recent.clear();
+            self.launches.clear();
+        }
+        self.launches.retain(|(_, id)| {
+            old.launch_profiles.get(id) == new.launch_profiles.get(id)
+                && old.arguments.get(id) == new.arguments.get(id)
+        });
+    }
+    fn remember(&mut self, key: WindowKey) {
+        self.recent.retain(|k| *k != key);
+        self.recent.push_front(key);
+        self.recent.truncate(64);
+    }
+    fn id(&self, w: &ProgramWindow) -> Option<&str> {
+        self.launches
+            .iter()
+            .find(|(stamp, _)| *stamp == w.key.process)
+            .map(|(_, id)| id.as_str())
+    }
+    fn list(&self, r: Request) -> Result<Snapshot, String> {
+        let mut windows = tasks::list(&r.program, &r.profile.program_id)
+            .map_err(|_| "无法核实目标程序或读取窗口，请刷新应用并检查权限。")?;
+        windows.sort_by_key(|w| {
+            self.recent
+                .iter()
+                .position(|k| k == &w.key)
+                .unwrap_or(usize::MAX)
+        });
+        Ok(Snapshot {
+            request: r,
+            windows,
+        })
+    }
+}
+
+impl Desktop {
+    pub(super) fn dismiss_picker(&mut self) {
+        self.sessions.reset_picker();
+        self.launcher.close_picker();
+    }
+
+    fn resolve_window_request(&self, item: &Target) -> Result<Request, String> {
+        if !item.configurable
+            || !self
+                .catalog
+                .get(&item.id)
+                .is_some_and(|t| t.configurable && t.destination == item.destination)
+        {
+            return Err(CHANGED.into());
+        }
+        self.check_display(item, now())?;
+        self.check_app_source(item)?;
+        let profile = if is_profile(&item.id) {
+            self.prefs
+                .launch_profiles
+                .get(&item.id)
+                .ok_or(CHANGED)?
+                .clone()
+        } else {
+            let app = self
+                .applications
+                .iter()
+                .find(|a| {
+                    a.target.id == item.id
+                        && a.target.destination == item.destination
+                        && a.can_configure(&self.prefs)
+                })
+                .ok_or(CHANGED)?;
+            LaunchProfile {
+                application: item.id.clone(),
+                program_id: app.program_id.clone().ok_or(CHANGED)?,
+                name: "默认启动".into(),
+                arguments: self
+                    .prefs
+                    .arguments
+                    .get(&item.id)
+                    .cloned()
+                    .unwrap_or_default(),
+                working_dir: None,
+                environment: Default::default(),
+                policy: Default::default(),
+                independent: false,
+            }
+        };
+        let app = self.profile_app(&profile)?;
+        if is_profile(&item.id) && item.destination.path() != Some(&app.program) {
+            return Err(CHANGED.into());
+        }
+        flowgo_actions::verify_launch(app, &self.prefs, &profile).map_err(|(hint, _)| hint)?;
+        Ok(Request {
+            target: item.clone(),
+            program: app.program.clone(),
+            profile,
+        })
+    }
+
+    fn start_program(&mut self, r: &Request, temporary: bool) -> Result<(), String> {
+        let app = self.profile_app(&r.profile)?;
+        if matches!(r.target.destination, Destination::Link(_)) {
+            // Keep the shell's original arguments, show flag and working directory intact.
+            if r.profile.policy.administrator || !r.profile.arguments.is_empty() || temporary {
+                return Err("快捷方式不支持覆盖参数或权限，请通过启动配置运行。".into());
+            }
+            flowgo_actions::perform(&r.target, Action::Open, &[])
+                .map_err(|_| "无法启动快捷方式，请检查目标。")?;
+            return Ok(());
+        }
+        let stamp =
+            flowgo_actions::spawn_profile(app, &self.prefs, &r.profile).map_err(|(hint, e)| {
+                self.failure(Module::Action, Stage::Execute, Code::LaunchFailed, &e, hint)
+            })?;
+        if !temporary
+            && !self.prefs.private
+            && let Some(process) = stamp
+        {
+            self.sessions
+                .launches
+                .push_front((process, r.target.id.clone()));
+            self.sessions.launches.truncate(128);
+        }
+        Ok(())
+    }
+
+    fn activate_window(&mut self, r: &Request, w: &ProgramWindow) -> Result<(), String> {
+        w.activate(&r.program, &r.profile.program_id)
+            .map_err(|_| STALE)?;
+        if !self.prefs.private {
+            self.sessions.remember(w.key);
+        }
+        Ok(())
+    }
+
+    fn present_picker(&mut self, snapshot: Snapshot, selection: Option<usize>) {
+        let r = &snapshot.request;
+        let rows = snapshot
+            .windows
+            .iter()
+            .enumerate()
+            .map(|(i, w)| {
+                let known = self.sessions.id(w);
+                let profile = known
+                    .and_then(|id| self.prefs.launch_profiles.get(id))
+                    .filter(|v| {
+                        v.program_id == r.profile.program_id && self.profile_app(v).is_ok()
+                    });
+                let base = known == Some(r.profile.application.as_str());
+                WindowRow {
+                    title: w.title.replace(['\r', '\n', '\t'], " "),
+                    screen: w.screen,
+                    minimized: w.minimized,
+                    recent: i == 0 && self.sessions.recent.contains(&w.key),
+                    profile: profile
+                        .map(|v| v.name.clone())
+                        .or_else(|| base.then(|| "默认启动".into())),
+                    directory: profile
+                        .and_then(|v| v.working_dir.as_ref())
+                        .map(|p| p.display().to_string()),
+                }
+            })
+            .collect();
+        let name = r.target.profile_owner.as_ref().map_or_else(
+            || r.target.title.clone(),
+            |app| format!("{app} · {}", r.target.title),
+        );
+        self.launcher.open_picker(
+            name,
+            rows,
+            r.profile.policy.mode != WindowMode::Only,
+            selection,
+        );
+        self.sessions.picker = Some(snapshot);
+    }
+    /// True means an open completed. Merely displaying candidates never changes history.
+    pub(super) fn launch_program(
+        &mut self,
+        item: &Target,
+        action: Action,
+        args: Vec<String>,
+        temporary: bool,
+    ) -> Result<bool, String> {
+        let mut request = self.resolve_window_request(item)?;
+        let profile = &mut request.profile;
+        profile.arguments = args;
+        if action == Action::Administrator {
+            if !matches!(item.destination, Destination::Program(_)) {
+                return Err("该目标不支持管理员启动。".into());
+            }
+            profile.policy.administrator = true;
+        }
+        profile.validate()?;
+        let policy = profile.policy;
+        let configured = profile.has_process_settings()
+            || (matches!(item.destination, Destination::Link(_))
+                && profile.application != profile.program_id);
+        if action == Action::Windows && temporary {
+            return Err("切换已有窗口无法传递临时参数，请移除参数或选择新建窗口。".into());
+        }
+        if action == Action::NewWindow && policy.mode == WindowMode::Only {
+            return Err("当前配置仅允许激活已有窗口。".into());
+        }
+        let skip = policy.needs_process(temporary, configured)?;
+        if action != Action::Windows && (action == Action::NewWindow || skip) {
+            self.start_program(&request, temporary)?;
+            return Ok(true);
+        }
+        // An unassociated process can match a plain application only when
+        // there's no competing entry point or profile for this executable.
+        let plain = !is_profile(&item.id)
+            && !configured
+            && !self
+                .prefs
+                .launch_profiles
+                .values()
+                .any(|v| v.program_id == profile.program_id)
+            && !self.applications.iter().any(|a| {
+                a.target.id != item.id && a.program_id.as_ref() == Some(&profile.program_id)
+            });
+        let snapshot = self.sessions.list(request)?;
+        let matches = snapshot
+            .windows
+            .iter()
+            .map(|w| self.sessions.id(w).map_or(plain, |id| id == item.id))
+            .collect::<Vec<_>>();
+        let decision = if action == Action::Windows {
+            WindowDecision::Pick
+        } else {
+            policy.decide(&matches, configured)
+        };
+        match decision {
+            WindowDecision::Start => self.start_program(&snapshot.request, temporary)?,
+            WindowDecision::Activate(i) => {
+                self.activate_window(&snapshot.request, &snapshot.windows[i])?
+            }
+            WindowDecision::NoWindow => {
+                return Err("未找到可激活的窗口。当前配置仅允许激活已有窗口。".into());
+            }
+            WindowDecision::Pick => {
+                let selection = (!snapshot.windows.is_empty()).then_some(0);
+                self.present_picker(snapshot, selection);
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn current_picker(&self) -> Result<(&Snapshot, Request), String> {
+        let snapshot = self.sessions.picker.as_ref().ok_or(CHANGED)?;
+        let request = self.resolve_window_request(&snapshot.request.target)?;
+        if request != snapshot.request {
+            return Err(CHANGED.into());
+        }
+        Ok((snapshot, request))
+    }
+
+    pub(super) fn window_action(
+        &mut self,
+        ui: &mut Ui<'_>,
+        action: WindowAction,
+    ) -> Result<(), String> {
+        if action == WindowAction::Back {
+            self.dismiss_picker();
+            return Ok(());
+        }
+        let (snapshot, r) = self.current_picker()?;
+        match action {
+            WindowAction::Back => unreachable!(),
+            WindowAction::Refresh => {
+                let selected = self
+                    .launcher
+                    .picker_selection()
+                    .and_then(|i| snapshot.windows.get(i));
+                let updated = self.sessions.list(r)?;
+                // A refreshed row at the same index might belong to a different window.
+                let selection = selected.and_then(|old| {
+                    updated
+                        .windows
+                        .iter()
+                        .position(|v| v.key == old.key && v.title == old.title)
+                });
+                self.present_picker(updated, selection);
+                return Ok(());
+            }
+            WindowAction::New => self.start_program(&r, false)?,
+            WindowAction::Activate(index) => {
+                let w = snapshot.windows.get(index).ok_or(STALE)?.clone();
+                self.activate_window(&r, &w)?;
+            }
+            WindowAction::Close(index) => {
+                let w = snapshot.windows.get(index).ok_or(STALE)?;
+                w.request_close(&r.program, &r.profile.program_id)
+                    .map_err(|_| STALE)?;
+                let mut snapshot = self.sessions.picker.take().ok_or(CHANGED)?;
+                snapshot.windows.remove(index);
+                self.present_picker(snapshot, None);
+                self.launcher.notice =
+                    Some("已请求关闭，应用可能提示保存。请刷新查看窗口状态。".into());
+                return Ok(());
+            }
+        }
+        self.dismiss_picker();
+        self.finish_open(ui, &r.target, true);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::{Log, Store};
+    use flowgo_core::{applications::SourceKind, launch::new_id};
+    use std::{fs, io};
+
+    #[test]
+    fn picker_revalidates_identity_policy_and_access_before_operations() -> io::Result<()> {
+        let root = std::env::temp_dir().join(new_id().replace(':', "-"));
+        fs::create_dir(&root)?;
+        let path = root.join("unlaunchable.exe");
+        fs::write(&path, b"fixture")?;
+        let app = flowgo_providers::inspect_program(&path)?;
+        let mut desk = Desktop::new(
+            root.clone(),
+            Log::open(root.join("logs")),
+            Store::new(&root),
+            Preferences::default(),
+            None,
+            None,
+        );
+        let id = new_id();
+        let mut p = desk.prefs.clone();
+        let mut v = LaunchProfile {
+            application: app.target.id.clone(),
+            program_id: app.program_id.clone().unwrap(),
+            name: "样本".into(),
+            arguments: vec![],
+            working_dir: None,
+            environment: Default::default(),
+            policy: Default::default(),
+            independent: true,
+        };
+        p.approved_apps.insert(v.application.clone());
+        v.policy.mode = WindowMode::Only;
+        p.launch_profiles.insert(id.clone(), v.clone());
+        desk.applications.push(app);
+        desk.commit(p).unwrap();
+        let target = desk.catalog.get(&id).unwrap().clone();
+        assert!(
+            desk.launch_program(&target, Action::Open, vec![], false)
+                .unwrap_err()
+                .contains("未找到")
+        );
+        assert!(
+            desk.launch_program(&target, Action::NewWindow, vec![], false)
+                .is_err()
+        );
+        assert!(
+            desk.launch_program(&target, Action::Windows, vec!["a".into()], true)
+                .is_err()
+        );
+        assert!(
+            desk.launch_program(&target, Action::Open, vec!["a".into()], true)
+                .is_err()
+        );
+        v.policy.mode = WindowMode::Choose;
+        let mut p = desk.prefs.clone();
+        p.launch_profiles.insert(id.clone(), v.clone());
+        desk.commit(p).unwrap();
+        assert!(
+            !desk
+                .launch_program(&target, Action::Open, vec![], false)
+                .unwrap()
+        );
+        assert!(desk.current_picker().is_ok());
+        desk.applications[0].sources[0].kind = SourceKind::Indexed;
+        assert!(desk.current_picker().is_err());
+        desk.applications[0].sources[0].kind = SourceKind::Manual;
+        let mut p = desk.prefs.clone();
+        v.arguments.push("changed".into());
+        p.launch_profiles.insert(id.clone(), v.clone());
+        desk.commit(p).unwrap();
+        assert!(desk.current_picker().is_err());
+        desk.dismiss_picker();
+        assert!(
+            !desk
+                .launch_program(&target, Action::Windows, v.arguments, false)
+                .unwrap()
+        );
+        fs::rename(&path, root.join("renamed.exe"))?;
+        fs::write(&path, b"replacement")?;
+        assert!(desk.current_picker().is_err());
+        desk.hide(false);
+        assert!(desk.sessions.picker.is_none());
+        assert!(desk.prefs.history.is_empty());
+        drop(desk);
+        fs::remove_dir_all(root)
+    }
+}

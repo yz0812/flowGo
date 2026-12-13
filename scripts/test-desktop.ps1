@@ -1,13 +1,14 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles)
+param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles,[switch]$WindowPicker,[switch]$ExpectFocusDenied)
+if($ExpectFocusDenied -and !$WindowPicker){throw 'Use -ExpectFocusDenied only with -WindowPicker on a non-foreground desktop'}
 if($MeasureMcp){$Mcp=$true}
 if($Mcp -or $Portable){$Files=$true}
 if($Portable -and $Mcp){throw 'Run portable and MCP tests separately'}
 $ErrorActionPreference="Stop"
-if(([int]$Review.IsPresent+[int]$Grouping.IsPresent+[int]$SingleSource.IsPresent+[int]$AutoVersions.IsPresent+[int]$Rules.IsPresent+[int]$Smart.IsPresent+[int]$Manual.IsPresent+[int]$LaunchProfiles.IsPresent) -gt 1){throw 'Run app scenarios separately'}
-if($Review -or $Grouping -or $SingleSource -or $AutoVersions -or $Rules -or $Smart -or $Manual -or $LaunchProfiles){$Apps=$true}
+if(([int]$Review.IsPresent+[int]$Grouping.IsPresent+[int]$SingleSource.IsPresent+[int]$AutoVersions.IsPresent+[int]$Rules.IsPresent+[int]$Smart.IsPresent+[int]$Manual.IsPresent+[int]$LaunchProfiles.IsPresent+[int]$WindowPicker.IsPresent) -gt 1){throw 'Run app scenarios separately'}
+if($Review -or $Grouping -or $SingleSource -or $AutoVersions -or $Rules -or $Smart -or $Manual -or $LaunchProfiles -or $WindowPicker){$Apps=$true}
 if($Apps -and $Files){throw 'Run the isolated app and file scenarios separately'}
 Add-Type @"
 using System;
@@ -21,6 +22,22 @@ public static class FlowSmoke {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h,StringBuilder s,int n);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern int GetDpiForWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, int msg, IntPtr wp, IntPtr lp, int flags, int ms, out IntPtr result);
+    public static bool HeaderIsClient(int pid,IntPtr h) {
+        if (Find(pid, "flowGo") != h || h == IntPtr.Zero) return false;
+        RECT outer, client;
+        if (!GetWindowRect(h, out outer) || !GetClientRect(h, out client) ||
+            client.r != outer.r - outer.l || client.b != outer.b - outer.t) return false;
+        // Probe the top of each button via WM_NCHITTEST, no mouse or keyboard events.
+        foreach (int x in new int[]{44,590,658}) {
+            int dpi=GetDpiForWindow(h);
+            int pt=((outer.l + x*dpi/96) & 65535) | ((outer.t + 18*dpi/96)<<16);
+            IntPtr hit;
+            if (SendMessageTimeout(h, 0x84, IntPtr.Zero, (IntPtr)pt, 2, 1000, out hit)==IntPtr.Zero || hit.ToInt32()!=1) return false;
+        }
+        return true;
+    }
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h,out RECT r);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out RECT r);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,int m,IntPtr w,IntPtr l);
@@ -78,6 +95,16 @@ if($Apps){
     $seed=@{version=1;preferences=@{onboarded=$true;folders=@($custom);source_options=@{
         system=$true;path=$false;program_files=$false;user_programs=$true;pinned=$true
     }}}
+    if($WindowPicker){
+        $seed.preferences.hide_on_blur=$false
+        $seed.preferences.shortcuts=$false
+        $seed.preferences.source_options=@{system=$false}
+        $compiler=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+        $windowFixture=Join-Path $custom 'FlowWindowFixture.exe'
+        New-Item -ItemType File -Path "$root/window-test.flag" | Out-Null
+        & $compiler /nologo /target:winexe /reference:System.Windows.Forms.dll "/out:$windowFixture" (Join-Path $PSScriptRoot 'window-fixture.cs')
+        if($LASTEXITCODE -ne 0){throw 'window fixture build failed'}
+    }
     if($LaunchProfiles){
         $envTest.FLOWGO_SAMPLE='parent'
         $envTest.FLOWGO_BASE='inherited'
@@ -340,6 +367,10 @@ try{
         $launcher=Find-FlowWindow 'flowGo'
         Invoke-FlowLaunch @('--settings')
         $settings=Find-FlowWindow 'flowGo 设置'
+        if($WindowPicker){
+            . "$PSScriptRoot/test-window-picker.ps1"
+            return
+        }
         if($LaunchProfiles){
             . "$PSScriptRoot/test-launch-profiles.ps1"
             return

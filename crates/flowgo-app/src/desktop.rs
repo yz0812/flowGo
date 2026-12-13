@@ -1,6 +1,7 @@
 use cpui::{App, AppControl, Options, Ui, Waker, Window};
 mod files;
 mod portable;
+mod task_windows;
 use files::{FileOps, file_window};
 use flowgo_actions::{Action, Outcome, arguments, perform};
 use flowgo_app::logging::Log;
@@ -97,6 +98,7 @@ pub struct Desktop {
     programs: Vec<(String, String)>,
     source_warning: Option<String>,
     launcher: Launcher,
+    sessions: task_windows::Sessions,
     settings: Settings,
     guide: Guide,
     active: bool,
@@ -204,6 +206,7 @@ impl Desktop {
             programs: vec![],
             source_warning: None,
             launcher: Launcher::default(),
+            sessions: Default::default(),
             settings,
             guide,
             active: false,
@@ -531,6 +534,8 @@ impl Desktop {
         );
     }
     fn show(&mut self, app: &mut AppControl<'_>, input: String) {
+        self.sessions.wake(self.prefs.private);
+        self.launcher.close_picker();
         self.active = true;
         self.position = true;
         self.was_focused = false;
@@ -543,6 +548,7 @@ impl Desktop {
         app.focus_window(Window::MAIN);
     }
     fn hide(&mut self, restore: bool) {
+        self.sessions.reset_picker();
         self.file_ops.hide();
         self.active = false;
         self.was_focused = false;
@@ -704,6 +710,10 @@ impl Desktop {
         {
             self.launcher.close_menu();
         }
+        self.sessions.on_commit(&self.prefs, &next);
+        if self.prefs.private != next.private {
+            self.dismiss_picker();
+        }
         self.prefs = next;
         self.log.configure(self.prefs.errors, self.prefs.private);
         self.settings.draft = self.prefs.clone();
@@ -797,6 +807,7 @@ impl Desktop {
                 .split_once(" -- ")
                 .map(|(_, args)| (args.to_owned(), false))
         });
+        let temporary = input.is_some();
         let (args, save) = match input {
             Some((params, save)) => (
                 arguments(&params).map_err(|_| "参数格式有误，请检查双引号")?,
@@ -822,6 +833,18 @@ impl Desktop {
             }
             self.commit(p)?;
             self.launcher.close_menu();
+            return Ok(());
+        }
+        if (action == Action::Open && item.configurable)
+            || matches!(
+                action,
+                Action::Windows | Action::NewWindow | Action::Administrator
+            )
+        {
+            if self.launch_program(item, action, args, temporary)? {
+                self.launcher.close_menu();
+                self.finish_open(ui, item, true);
+            }
             return Ok(());
         }
         let outcome = if let Some(profile) = profile {
@@ -855,20 +878,24 @@ impl Desktop {
                 if let Outcome::Copy(value) = outcome {
                     ui.copy_text(value);
                 }
-                if action == Action::Open && item.persistent() && !p.private && !self.read_only {
-                    p.record_success(&item.id, now());
-                    if let Err(e) = self.commit(p) {
-                        self.launcher.notice = Some(e);
-                        return Ok(());
-                    }
-                }
+            }
+        }
+        self.finish_open(ui, item, action == Action::Open);
+        Ok(())
+    }
+    fn finish_open(&mut self, ui: &mut Ui<'_>, item: &Target, record: bool) {
+        if record && item.persistent() && !self.prefs.private && !self.read_only {
+            let mut p = self.prefs.clone();
+            p.record_success(&item.id, now());
+            if let Err(e) = self.commit(p) {
+                self.launcher.notice = Some(e);
+                return;
             }
         }
         if !self.launcher.pinned {
             self.hide(false);
             ui.hide_window();
         }
-        Ok(())
     }
     fn launcher(&mut self, ui: &mut Ui<'_>) {
         if !self.active {
@@ -911,16 +938,24 @@ impl Desktop {
                 .unwrap()
                 .send(Message::Event(DesktopEvent::Settings)),
             Some(Intent::Pin) => self.launcher.pinned = !self.launcher.pinned,
+            Some(Intent::Window(action)) => {
+                if let Err(e) = self.window_action(ui, action) {
+                    self.was_focused = false;
+                    self.launcher.notice = Some(e);
+                }
+            }
             Some(Intent::Act(action, i)) => {
                 if let Some(item) = self.launcher.results.items.get(i).cloned()
                     && let Err(e) = self.action(ui, &item, action, None)
                 {
+                    self.was_focused = false;
                     self.launcher.notice = Some(e);
                 }
             }
             Some(Intent::LaunchProfile(id)) => {
                 if let Some(item) = self.catalog.get(&id).cloned() {
                     if let Err(e) = self.action(ui, &item, Action::Open, None) {
+                        self.was_focused = false;
                         self.launcher.notice = Some(e);
                     }
                 } else {
@@ -947,6 +982,7 @@ impl Desktop {
                 if let Some(item) = self.launcher.results.items.get(i).cloned()
                     && let Err(e) = self.action(ui, &item, Action::Open, Some((args, save)))
                 {
+                    self.was_focused = false;
                     self.launcher.notice = Some(e);
                 }
             }

@@ -13,6 +13,8 @@ const FILTERS: [(&str, &str); 5] = [
 ];
 
 pub use flowgo_actions::Action;
+mod windows;
+pub use windows::{WindowAction, WindowRow};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Intent {
@@ -22,6 +24,7 @@ pub enum Intent {
     Pin,
     Settings,
     Act(Action, usize),
+    Window(WindowAction),
     Run(usize, String, bool),
     LaunchProfile(String),
     ManageProfiles(usize, Option<String>),
@@ -53,6 +56,7 @@ pub struct Launcher {
     pub results: Results,
     pub notice: Option<String>,
     menu: Option<Menu>,
+    picker: Option<windows::Picker>,
     user_selected: bool,
     composing: bool,
     focus: bool,
@@ -154,6 +158,7 @@ impl Launcher {
         }
     }
     pub fn suspend(&mut self, at: Instant, restore: bool) {
+        self.picker = None;
         self.close_menu();
         self.pinned = false;
         self.filter = 0;
@@ -184,6 +189,9 @@ impl Launcher {
         self.select_all = !self.query.is_empty();
     }
     pub fn height(&self, p: &Preferences) -> i32 {
+        if self.picker.is_some() {
+            return 442;
+        }
         let n = self.results.items.len();
         let tiles = self.results.tiles.min(n);
         let rows = (n - tiles).min(8) as i32;
@@ -217,7 +225,12 @@ impl Launcher {
             h += 32;
         }
         if self.menu.is_some() {
-            h = h.max(358);
+            let extended = self
+                .results
+                .items
+                .get(self.selected)
+                .is_some_and(|t| t.configurable);
+            h = h.max(if extended { 460 } else { 358 });
         }
         h
     }
@@ -248,6 +261,24 @@ impl Launcher {
         let gated = self.composing || preedit || !ui.input().text.is_empty();
         self.composing = preedit;
         let mut keys = Keys::read(ui, gated);
+        if let Some(picker) = &mut self.picker {
+            return picker.show(ui, keys, gated, p.private, self.notice.as_deref());
+        }
+        if keys.enter && ui.input().command && ui.input().shift {
+            keys.enter = false;
+            if !self.waiting_for_choice()
+                && self
+                    .menu
+                    .as_ref()
+                    .is_none_or(|m| m.profiles.is_none() && m.args.is_none())
+                && let Some(item) = self.results.items.get(self.selected)
+            {
+                if item.configurable && matches!(item.destination, Destination::Program(_)) {
+                    return Some(Intent::Act(Action::Administrator, self.selected));
+                }
+                self.notice = Some("该目标不支持管理员启动。".into());
+            }
+        }
         let menu_at_start = self.menu.is_some();
         let mut changed = false;
         let mut selected_text = false;
@@ -309,7 +340,13 @@ impl Launcher {
                 return Some(Intent::Pin);
             }
         }
-        let alias_layout = self.results.require_choice && self.menu.is_none();
+        let compact_header = self.results.require_choice && self.menu.is_none()
+            || (self.menu.is_some()
+                && self
+                    .results
+                    .items
+                    .get(self.selected)
+                    .is_some_and(|v| v.configurable));
         let pointer_moved = self.pointer.is_some() && self.pointer != ui.input().pointer;
         self.pointer = ui.input().pointer;
         ui.column()
@@ -322,7 +359,7 @@ impl Launcher {
             .children(|ui| {
                 ui.row()
                     .w_fill()
-                    .h(if alias_layout { 52 } else { 64 })
+                    .h(if compact_header { 52 } else { 64 })
                     .gap(12)
                     .px(16)
                     .bg(theme.surface)
@@ -355,13 +392,14 @@ impl Launcher {
                             .text_selection(&input)
                             .is_some_and(|s| !s.range().is_empty());
                         changed |= input.changed();
-                        if !alias_layout && !self.home() && self.menu.is_none() {
+                        if !compact_header && !self.home() && self.menu.is_none() {
                             let before = self.filter;
                             filter_bar(ui, &mut self.filter);
                             changed |= self.filter != before;
                         }
                         ui.row().gap(4).items_center().children(|ui| {
-                            if alias_layout && tool_button(ui, Icon::Close, "清空搜索", false) {
+                            if compact_header && tool_button(ui, Icon::Close, "清空搜索", false)
+                            {
                                 self.query.clear();
                                 self.focus = true;
                                 self.filter = 0;
@@ -384,7 +422,7 @@ impl Launcher {
                             }
                         });
                     });
-                if alias_layout {
+                if self.results.require_choice && self.menu.is_none() {
                     ui.row()
                         .w_fill()
                         .h(32)
@@ -516,7 +554,7 @@ impl Launcher {
                 ui.column()
                     .fill()
                     .px(16)
-                    .py(if alias_layout { 6 } else { 16 })
+                    .py(if compact_header { 6 } else { 16 })
                     .gap(16)
                     .children(|ui| {
                         if !self.results.require_choice
