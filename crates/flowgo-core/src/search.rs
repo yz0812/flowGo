@@ -34,6 +34,27 @@ impl SearchOptions {
 
 use crate::{Preferences, index::Request};
 
+/// Desktop-only modules. More sensitive sources require their own explicit grants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Modules {
+    pub tools: bool,
+    pub suggestions: bool,
+}
+impl Default for Modules {
+    fn default() -> Self {
+        Self {
+            tools: true,
+            suggestions: true,
+        }
+    }
+}
+impl Modules {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Route<'a> {
     Catalog,

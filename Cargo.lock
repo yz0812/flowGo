@@ -972,6 +972,7 @@ name = "flowgo-search"
 version = "0.1.0"
 dependencies = [
  "flowgo-core",
+ "flowgo-tools",
  "pinyin",
 ]
 
@@ -1009,6 +1010,7 @@ dependencies = [
  "flowgo-files",
  "flowgo-mcp",
  "flowgo-platform",
+ "flowgo-tools",
  "serde_json",
 ]
 

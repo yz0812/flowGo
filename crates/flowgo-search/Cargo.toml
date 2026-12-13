@@ -6,4 +6,5 @@ publish.workspace = true
 
 [dependencies]
 flowgo-core.workspace = true
+flowgo-tools.workspace = true
 pinyin = {version="0.11", default-features=false, features=["plain"]}

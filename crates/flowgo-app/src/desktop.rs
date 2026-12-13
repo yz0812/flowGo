@@ -35,6 +35,36 @@ use std::{
     time::Instant,
 };
 
+fn save_code(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    if !windows::fixed_path(path)
+        || !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    windows::directory_identity(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let mut file = std::fs::File::options()
+        .create_new(true)
+        .write(true)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+#[test]
+fn qr_save_rejects_overwrites_and_non_png_extensions() -> io::Result<()> {
+    let dir = std::env::temp_dir().join(Operation::begin().id());
+    std::fs::create_dir(&dir)?;
+    let path = dir.join("test.png");
+    assert!(save_code(&dir.join("test.exe"), b"data").is_err());
+    save_code(&path, b"original")?;
+    assert!(save_code(&path, b"replacement").is_err());
+    assert_eq!(std::fs::read(path)?, b"original");
+    std::fs::remove_dir_all(dir)
+}
+
 fn settings_window() -> Window {
     Window::named("settings")
 }
@@ -805,6 +835,16 @@ impl Desktop {
         action: Action,
         manual: Option<(String, bool)>,
     ) -> Result<(), String> {
+        if item.destination == Destination::Tool {
+            return if action == Action::Open
+                && manual.is_none()
+                && self.launcher.open_tool(item, &self.prefs)
+            {
+                Ok(())
+            } else {
+                Err("本地工具已关闭或操作不可用。".into())
+            };
+        }
         if item.destination == Destination::Window {
             if manual.is_some() {
                 return Err("窗口不支持启动参数。".into());
@@ -989,6 +1029,7 @@ impl Desktop {
             && self.prefs.hide_on_blur
             && !self.launcher.pinned
             && self.launcher.batch.plan.is_none()
+            && !self.launcher.tool_dialog()
             && !self.launcher.composing()
         {
             self.hide(true);
@@ -1013,6 +1054,15 @@ impl Desktop {
             self.query_files(true);
         }
         match event {
+            Some(Intent::Tool(i)) => {
+                if let Some(item) = self.launcher.results.items.get(i).cloned() {
+                    self.launcher.open_tool(&item, &self.prefs);
+                }
+            }
+            Some(Intent::SaveCode(path, bytes)) => {
+                let ok = self.prefs.modules.tools && save_code(&path, &bytes).is_ok();
+                self.launcher.tool_exported(ok);
+            }
             Some(Intent::Navigate(nav)) => {
                 if let Err(message) = self.navigate(true, nav) {
                     self.launcher.notice = Some(message);

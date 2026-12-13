@@ -1,0 +1,308 @@
+use super::*;
+use cpui::FileDialog;
+
+impl Panel {
+    pub(in crate::launcher) fn render(&mut self, ui: &mut Ui<'_>, gated: bool) -> Option<Intent> {
+        let now = ui.input().time.unwrap_or_else(Instant::now);
+        if self.dialog && ui.file_dialog_outcome("qr-export").is_some() {
+            self.dialog = false;
+            if let Some(path) = ui.file_dialog_result("qr-export").and_then(|p| p.first())
+                && let Some((side, pixels)) = self
+                    .output
+                    .as_ref()
+                    .and_then(|o| o.visual.as_ref())
+                    .and_then(|q| q.bitmap(768))
+            {
+                return Some(Intent::SaveCode(
+                    path.clone(),
+                    cpui_render::png::encode(side, side, &pixels),
+                ));
+            }
+        }
+        let blocked = gated || self.dialog;
+        if !blocked && ui.take_key(Key::Escape) {
+            if ui.input().shift {
+                return Some(Intent::Hide);
+            }
+            self.back = true;
+        }
+        let copy = !blocked && ui.input().command && ui.take_key(Key::Enter);
+        if !blocked && ui.take_key(Key::Tab) {
+            let n = self.tool.operations().len();
+            self.op = if ui.input().shift {
+                (self.op + n - 1) % n
+            } else {
+                (self.op + 1) % n
+            };
+            self.schedule(now);
+        }
+        self.tick(now);
+        let t = ui.theme();
+        ui.column()
+            .fill()
+            .bg(t.background)
+            .border(1, t.border)
+            .rounded(14)
+            .overflow_hidden()
+            .children(|ui| {
+                ui.row()
+                    .w_fill()
+                    .h(50)
+                    .px(16)
+                    .items_center()
+                    .gap(12)
+                    .bg(t.surface)
+                    .children(|ui| {
+                        if ui
+                            .button("‹  返回")
+                            .small()
+                            .outline()
+                            .aria_label("返回主搜索")
+                            .clicked()
+                        {
+                            self.back = true;
+                        }
+                        ui.text("本地工具").font_bold().text_size(16);
+                        ui.text("离线处理")
+                            .font_semibold()
+                            .text_color(t.accent)
+                            .text_size(12);
+                        ui.spacer();
+                        keycap(ui, "Esc");
+                        ui.text("返回主搜索").text_size(12).muted();
+                    });
+                ui.row().w_fill().h(1).bg(t.border).children(|_| {});
+                ui.row().fill().children(|ui| {
+                    ui.column().w(150).h_fill().p(12).gap(5).children(|ui| {
+                        for tool in Tool::ALL {
+                            let active = tool == self.tool;
+                            let (pressed, response) = ui
+                                .row()
+                                .h(35)
+                                .w_fill()
+                                .px(10)
+                                .items_center()
+                                .rounded(8)
+                                .when(active, |b| b.bg(t.secondary))
+                                .when(!active, |b| b.hover(|s| s.bg(t.muted)))
+                                .children_with_response(|ui| {
+                                    ui.button(tool.name()).small().ghost().clicked()
+                                });
+                            if !blocked && (pressed || response.clicked()) {
+                                self.select(tool, now);
+                            }
+                        }
+                    });
+                    ui.column().w(1).h_fill().bg(t.border).children(|_| {});
+                    ui.column()
+                        .fill()
+                        .p(16)
+                        .gap(10)
+                        .bg(t.surface)
+                        .children(|ui| {
+                            ui.row().w_fill().items_center().gap(12).children(|ui| {
+                                ui.text(format!("输入 · {}", self.tool.name()))
+                                    .font_semibold()
+                                    .text_size(14);
+                                ui.spacer();
+                                ui.text(format!("{} / 32768 字节", self.input.len()))
+                                    .text_size(12)
+                                    .muted();
+                                if ui.button("清空").small().ghost().clicked() {
+                                    self.input.clear();
+                                    self.cancel();
+                                    self.focus = true;
+                                }
+                            });
+                            let r = ui
+                                .textarea(&mut self.input)
+                                .multiline(3)
+                                .h(84)
+                                .w_fill()
+                                .mono()
+                                .placeholder(self.tool.hint())
+                                .max_length(MAX_INPUT + 1)
+                                .aria_label("本地工具输入")
+                                .response();
+                            if self.focus {
+                                ui.focus(&r);
+                                self.focus = false;
+                            }
+                            if r.changed() {
+                                self.schedule(now + Duration::from_millis(85));
+                            }
+                            ui.row().w_fill().items_center().gap(4).children(|ui| {
+                                for (op, name) in self.tool.operations().iter().enumerate() {
+                                    let picked = op == self.op;
+                                    if ui
+                                        .button(*name)
+                                        .small()
+                                        .when(picked, |b| b.primary())
+                                        .when(!picked, |b| b.outline())
+                                        .clicked()
+                                    {
+                                        self.op = op;
+                                        self.schedule(now);
+                                    }
+                                }
+                                ui.spacer();
+                                if self.busy() && ui.button("取消").small().outline().clicked() {
+                                    self.cancel();
+                                    self.notice = Some("已取消，输入已保留。".into());
+                                }
+                            });
+                            self.tick(now);
+                            ui.row().w_fill().items_center().gap(6).children(|ui| {
+                                ui.text("输出 · 只读").text_size(13).font_semibold();
+                                ui.spacer();
+                                let ready = self.output.is_some();
+                                if self.tool == Tool::Qr {
+                                    if ui
+                                        .button("另存 PNG")
+                                        .outline()
+                                        .small()
+                                        .disabled(!ready || blocked)
+                                        .clicked()
+                                    {
+                                        self.dialog = true;
+                                        ui.show_file_dialog(
+                                            "qr-export",
+                                            FileDialog::save_file()
+                                                .file_name("flowGo-qr.png")
+                                                .filter("PNG 图片", &["png"]),
+                                        );
+                                    }
+                                } else if ui
+                                    .button("继续处理")
+                                    .outline()
+                                    .small()
+                                    .disabled(!ready)
+                                    .clicked()
+                                {
+                                    self.continue_with_result(now);
+                                }
+                                if (ui
+                                    .button(if self.tool == Tool::Qr {
+                                        "复制原文"
+                                    } else {
+                                        "复制结果"
+                                    })
+                                    .small()
+                                    .primary()
+                                    .disabled(!ready || blocked)
+                                    .clicked()
+                                    || copy)
+                                    && let Some(value) = self.output.as_ref()
+                                {
+                                    ui.copy_text(&value.text);
+                                    self.notice = Some("已提交复制".into());
+                                }
+                            });
+                            self.render_output(ui);
+                            let hint = if self.busy() {
+                                "正在转换…"
+                            } else {
+                                self.notice.as_deref().unwrap_or_else(|| self.tool.hint())
+                            };
+                            ui.text(hint)
+                                .text_size(12)
+                                .text_color(
+                                    if self.notice.is_some()
+                                        && self.output.is_none()
+                                        && !self.input.is_empty()
+                                    {
+                                        t.danger
+                                    } else {
+                                        t.muted_foreground
+                                    },
+                                )
+                                .w_fill()
+                                .truncate()
+                                .tooltip(hint);
+                        });
+                });
+                ui.row().w_fill().h(1).bg(t.border).children(|_| {});
+                ui.row()
+                    .w_fill()
+                    .h(40)
+                    .px(16)
+                    .gap(8)
+                    .items_center()
+                    .bg(t.surface)
+                    .children(|ui| {
+                        keycap(ui, "Ctrl+Enter");
+                        ui.text(if self.tool == Tool::Qr {
+                            "复制原文"
+                        } else {
+                            "复制结果"
+                        })
+                        .text_size(12)
+                        .muted();
+                        keycap(ui, "Tab");
+                        ui.text("切换操作").text_size(12).muted();
+                        ui.spacer();
+                        ui.text("纯本地计算 · 无网络请求")
+                            .text_size(12)
+                            .text_color(t.accent);
+                    });
+            });
+        if self.busy() {
+            ui.request_repaint_after(Duration::from_millis(24));
+        }
+        None
+    }
+    fn select(&mut self, tool: Tool, now: Instant) {
+        self.tool = tool;
+        self.op = 0;
+        self.focus = true;
+        self.schedule(now);
+    }
+    fn render_output(&mut self, ui: &mut Ui<'_>) {
+        let t = ui.theme();
+        ui.row()
+            .fill()
+            .gap(12)
+            .items_center()
+            .overflow_hidden()
+            .children(|ui| {
+                if let Some((side, image)) = &self.image {
+                    ui.image(image)
+                        .size(*side as i32, *side as i32)
+                        .alt("本地二维码");
+                }
+                if let Some(out) = &mut self.output {
+                    if let Some(Visual::Swatch([r, g, b])) = &out.visual {
+                        let color = Color::hex(u32::from_be_bytes([0, *r, *g, *b]));
+                        ui.column()
+                            .size(104, 104)
+                            .rounded(10)
+                            .bg(color)
+                            .border(1, t.border)
+                            .children(|_| {});
+                    }
+                    ui.textarea(&mut out.text)
+                        .mono()
+                        .multiline(6)
+                        .h_fill()
+                        .w_fill()
+                        .read_only()
+                        .aria_label("本地工具输出");
+                } else {
+                    ui.column()
+                        .fill()
+                        .rounded(10)
+                        .bg(t.muted)
+                        .center()
+                        .children(|ui| {
+                            ui.text(if self.busy() {
+                                "正在处理…"
+                            } else {
+                                "转换结果将在这里显示"
+                            })
+                            .muted()
+                            .text_size(13);
+                        });
+                }
+            });
+    }
+}

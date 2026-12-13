@@ -13,6 +13,5 @@ serde_json.workspace = true
 chrono = "0.4"
 flowgo-actions.workspace = true
 flowgo-platform.workspace = true
-
-[dev-dependencies]
+flowgo-tools.workspace = true
 cpui-render = "=0.3.0"

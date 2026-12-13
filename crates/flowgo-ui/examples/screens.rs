@@ -490,9 +490,17 @@ mod mixed;
 mod preview;
 #[path = "screens/quick.rs"]
 mod quick;
+#[path = "screens/tools.rs"]
+mod tools;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all("target/screens")?;
+    if std::env::args().any(|arg| arg == "--tools") {
+        for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
+            tools::render(dark, scale)?;
+        }
+        return Ok(());
+    }
     for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
         mixed::render(dark, scale)?;
         if std::env::args().any(|arg| arg == "--mixed") {

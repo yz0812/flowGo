@@ -94,7 +94,9 @@ pub fn merge(
             }
             let band = if aliases.is_some_and(|ids| ids.contains(&item.id)) {
                 0
-            } else if prefs.app_names.contains_key(&item.id) && normalize(&item.title) == input {
+            } else if item.id.starts_with("temporary:suggest:")
+                || (prefs.app_names.contains_key(&item.id) && normalize(&item.title) == input)
+            {
                 1
             } else if prefs.favorite(&item.id) {
                 2

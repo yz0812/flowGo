@@ -21,12 +21,15 @@ mod quick;
 use flowgo_platform::windows::KeyboardFrame;
 pub use quick::QuickRequest;
 use quick::{Edit, Quick};
+mod tools;
 mod windows;
 pub use directory::Directory;
 pub use windows::{WindowAction, WindowRow};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Intent {
+    Tool(usize),
+    SaveCode(std::path::PathBuf, Vec<u8>),
     Navigate(Navigation),
     Batch(flowgo_actions::batch::Operation),
     Files,
@@ -75,6 +78,7 @@ pub struct Launcher {
     pub location: Option<Location>,
     pub origin: Option<(String, Option<std::path::PathBuf>)>,
     quick: Quick,
+    tools: Option<tools::Panel>,
     selection: Option<std::ops::Range<usize>>,
     menu: Option<Menu>,
     picker: Option<windows::Picker>,
@@ -117,6 +121,7 @@ impl Launcher {
             .filter(|s| !s.is_empty())
     }
     pub fn prefill(&mut self, q: String) {
+        self.tools = None;
         self.location = None;
         self.origin = None;
         self.selection = None;
@@ -246,6 +251,14 @@ impl Launcher {
         self.results.require_choice = true;
         self.results.warning = Some("所选目标已变化，请重新选择。".into());
     }
+    fn has_suggestion(&self) -> bool {
+        !self.batch.active()
+            && self
+                .results
+                .items
+                .first()
+                .is_some_and(|t| t.id.starts_with("temporary:suggest:"))
+    }
     pub fn menu_open(&self) -> bool {
         self.menu.is_some()
     }
@@ -277,7 +290,15 @@ impl Launcher {
     pub fn suspend(&mut self, at: Instant, restore: bool) {
         self.interrupt_quick();
         self.picker = None;
-        if self.location.take().is_some() {
+        let used_tools = self.tools.take().is_some();
+        if self.location.take().is_some()
+            || used_tools
+            || self
+                .results
+                .items
+                .iter()
+                .any(|t| t.id.starts_with("temporary:suggest:"))
+        {
             self.query.clear();
         }
         self.origin = None;
@@ -304,7 +325,7 @@ impl Launcher {
         self.hidden = Some(at);
         if !restore
             || self.query.contains(" -- ")
-            || self.query.starts_with(['>', '?', '='])
+            || self.query.trim_start().starts_with(['>', '?', '=', ':'])
             || self.query.contains("://")
             || self.query.contains(['\\', '/', '@', '\n'])
         {
@@ -334,6 +355,9 @@ impl Launcher {
         self.height_for(p, crate::WIDTH)
     }
     pub fn height_for(&self, p: &Preferences, width: i32) -> i32 {
+        if self.tools.is_some() {
+            return 530;
+        }
         if self.picker.is_some() || self.batch.plan.is_some() {
             return 442;
         }
@@ -345,6 +369,9 @@ impl Launcher {
             return 66;
         }
         let mut h = 106 + 32;
+        if self.has_suggestion() {
+            h += 48;
+        }
         if self.results.source.is_some() && self.menu.is_none() {
             h += 16;
         }
@@ -478,6 +505,20 @@ impl Launcher {
         let preedit = !ui.input().preedit.is_empty();
         let gated = self.composing || preedit || !ui.input().text.is_empty();
         self.composing = preedit;
+        if let Some(panel) = &mut self.tools {
+            let result = if p.modules.tools {
+                panel.render(ui, gated)
+            } else {
+                None
+            };
+            if panel.back || !p.modules.tools {
+                self.tools = None;
+                self.focus = true;
+                self.select_all = true;
+                ui.request_repaint();
+            }
+            return result;
+        }
         let mut keys = Keys::read(ui, gated);
         if keys.escape && !ui.input().shift && self.quick.waiting() {
             self.interrupt_quick();
@@ -848,6 +889,7 @@ impl Launcher {
                     let choosing = self.menu.as_ref().is_some_and(|m| m.profiles.is_some());
                     let scroll = std::mem::take(&mut self.scroll);
                     let mut hover = None;
+                    let suggestion = self.has_suggestion();
                     let mut respond = |index: usize, r: Response| {
                         if blocked {
                             return;
@@ -1037,7 +1079,7 @@ impl Launcher {
                                     let grouped =
                                         !self.results.groups.is_empty() && !self.batch.active();
                                     let list = ui.list(n - tiles).fill();
-                                    let list = if grouped {
+                                    let list = if grouped || suggestion {
                                         list.estimated_row_height(60)
                                     } else {
                                         list.row_height(if self.results.directory.is_some() {
@@ -1099,6 +1141,23 @@ impl Launcher {
                                                             self.batch.rows.contains(&index),
                                                         );
                                                         respond(index, r);
+                                                        return;
+                                                    }
+                                                    if item.id.starts_with("temporary:suggest:") {
+                                                        let (r, action) = tools::suggestion(
+                                                            ui,
+                                                            item,
+                                                            self.selected == index,
+                                                            blocked
+                                                                || ui.input().command
+                                                                || ui.input().shift,
+                                                            index,
+                                                        );
+                                                        if action.is_some() {
+                                                            intent = action;
+                                                        } else {
+                                                            respond(index, r);
+                                                        }
                                                         return;
                                                     }
                                                     if matches!(

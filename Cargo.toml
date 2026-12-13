@@ -18,6 +18,7 @@ flowgo-core = { path = "crates/flowgo-core" }
 flowgo-storage = { path = "crates/flowgo-storage" }
 flowgo-providers = { path = "crates/flowgo-providers" }
 flowgo-search = { path = "crates/flowgo-search" }
+flowgo-tools = { path = "crates/flowgo-tools" }
 flowgo-actions = { path = "crates/flowgo-actions" }
 flowgo-files = { path = "crates/flowgo-files" }
 flowgo-mcp = { path = "crates/flowgo-mcp" }

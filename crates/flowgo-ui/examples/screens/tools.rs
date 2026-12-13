@@ -1,0 +1,149 @@
+use super::*;
+use std::time::Duration;
+fn panel(key: &str, input: &str) -> Screens {
+    let mut view = Screens::new(&format!(":{key} {input}"));
+    let entry = Target::new(
+        format!("temporary:tool:{key}"),
+        "本地工具",
+        G::Calculator,
+        D::Tool,
+        "",
+    );
+    view.launcher.results = Results {
+        items: vec![entry.clone()],
+        ..Default::default()
+    };
+    assert!(view.launcher.open_tool(&entry, &view.prefs));
+    view
+}
+fn suggestions() -> Screens {
+    let mut view = Screens::new("1700000000");
+    let s = flowgo_tools::suggest(&view.launcher.query).unwrap();
+    view.launcher.results = Results {
+        items: vec![
+            Target::new(
+                "temporary:suggest:time",
+                &s.result,
+                G::Calculator,
+                D::Copy(s.result.clone()),
+                s.hint,
+            ),
+            Target::new(
+                "temporary:file:f",
+                "1700000000_日志归档.txt",
+                G::File,
+                D::Document(r"D:\Samples\项目甲\日志归档.txt".into()),
+                "",
+            ),
+            Target::new(
+                "temporary:file:g",
+                "基准时间样本 1700000000.json",
+                G::File,
+                D::Document(r"D:\Samples\项目甲\时间样本.json".into()),
+                "",
+            ),
+            Target::new(
+                "temporary:tool:time",
+                "时间与日期 · 本地工具",
+                G::Calculator,
+                D::Tool,
+                "",
+            ),
+        ],
+        source: Some("普通搜索就绪"),
+        ..Default::default()
+    };
+    view
+}
+pub(super) fn render(dark: bool, scale: f32) -> Result<(), Box<dyn std::error::Error>> {
+    for (name, mut view) in [
+        ("local-suggestions", suggestions()),
+        (
+            "local-tools",
+            panel(
+                "json",
+                r#"{"app":"flowGo","offline":true,"modules":["time","json","color"],"limit":3}"#,
+            ),
+        ),
+        ("local-color", panel("color", "#00652C")),
+        ("local-error", panel("json", "{\n  \"sample\": nope\n}")),
+        ("local-qr", panel("qr", "https://example.invalid/flowgo")),
+    ] {
+        let mut ctx = Context::new(palette(dark));
+        let h = if name == "local-suggestions" {
+            458.
+        } else {
+            530.
+        };
+        let mut surface = Offscreen::new(720., h, scale)?;
+        for _ in 0..7 {
+            ctx.frame(&mut surface, &mut view);
+            if name == "local-qr" {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        save(&surface, &format!("{name}-{}", scale * 100.))?;
+    }
+    let mut prefs = PreferencesScreen {
+        guide: Guide::new(&Preferences::default()),
+        settings: Settings::default(),
+        wizard: false,
+        applications: vec![],
+        reports: vec![],
+        rescanning: None,
+    };
+    prefs.settings.page = 9;
+    let mut ctx = Context::new(palette(dark));
+    let mut surface = Offscreen::new(1020., 700., scale)?;
+    for _ in 0..4 {
+        ctx.frame(&mut surface, &mut prefs);
+    }
+    save(&surface, &format!("modules-{}", scale * 100.))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpui::Key;
+    #[test]
+    fn tool_owns_input_and_escape_returns_without_executing_or_restoring_text() {
+        let mut view = panel("json", r#"{"sample": 4}"#);
+        let mut ctx = Context::new(palette(false));
+        let mut surface = Offscreen::new(720., 530., 1.).unwrap();
+        for _ in 0..4 {
+            ctx.frame(&mut surface, &mut view);
+        }
+        assert_eq!(view.launcher.height(&view.prefs), 530);
+        ctx.input.push_key(Key::Enter);
+        ctx.frame(&mut surface, &mut view);
+        assert!(view.intent.is_none());
+        ctx.input.preedit = "xu".into();
+        ctx.input.push_key(Key::Escape);
+        ctx.frame(&mut surface, &mut view);
+        assert_eq!(view.launcher.height(&view.prefs), 530);
+        ctx.input.preedit.clear();
+        ctx.frame(&mut surface, &mut view);
+        ctx.input.push_key(Key::Escape);
+        ctx.frame(&mut surface, &mut view);
+        assert_ne!(view.launcher.height(&view.prefs), 530);
+        assert!(view.intent.is_none() && view.launcher.query.starts_with(":json"));
+        view.launcher.suspend(Instant::now(), true);
+        assert!(view.launcher.query.is_empty());
+    }
+    #[test]
+    fn suggestion_is_transient_and_disabled_modules_cannot_reopen() {
+        let mut app = suggestions();
+        let item = app.launcher.results.items[0].clone();
+        assert!(app.launcher.open_tool(&item, &app.prefs));
+        app.launcher.suspend(Instant::now(), true);
+        assert!(app.launcher.query.is_empty());
+        app.prefs.modules.suggestions = false;
+        assert!(!app.launcher.open_tool(&item, &app.prefs));
+        app.prefs.modules.tools = false;
+        assert!(!app.launcher.open_tool(
+            &Target::new("temporary:tool:json", "JSON", G::Calculator, D::Tool, ""),
+            &app.prefs
+        ));
+    }
+}

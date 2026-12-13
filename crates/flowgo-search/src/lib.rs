@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 mod math;
 pub mod mixed;
+mod tools;
 use flowgo_core::search::normalize;
 
 struct Record {
@@ -234,8 +235,8 @@ impl Catalog {
             }
             kind = ">";
             term = command;
-        } else if raw.starts_with(':') {
-            return warning("此模式尚未启用");
+        } else if let Some(command) = raw.strip_prefix(':') {
+            return tools::command(command, p);
         }
         let term = term.trim();
         if term.is_empty() && kind.is_empty() {
@@ -306,6 +307,9 @@ impl Catalog {
                 D::Website(raw.to_owned()),
                 "",
             ));
+        }
+        if kind.is_empty() && aliases.is_none() {
+            tools::augment(&mut items, raw, p);
         }
         let warning = aliases.and_then(|_| match p.alias_default(term) {
             None => Some("别名匹配多个目标，请先用方向键或点选目标，再按回车。".into()),
