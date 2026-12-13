@@ -694,7 +694,9 @@ impl Desktop {
             || self.prefs.shortcuts != next.shortcuts
             || self.prefs.manual_apps != next.manual_apps
             || self.prefs.primary_sources != next.primary_sources;
-        let rules = self.prefs.discovery != next.discovery
+        let groups_changed = self.prefs.environment_groups != next.environment_groups;
+        let rules = groups_changed
+            || self.prefs.discovery != next.discovery
             || self.prefs.folder_rules != next.folder_rules
             || self.prefs.app_names != next.app_names
             || self.prefs.version_groups != next.version_groups
@@ -714,13 +716,14 @@ impl Desktop {
             || self.prefs.alias_defaults != next.alias_defaults
             || self.prefs.quick_aliases != next.quick_aliases;
         if alias_changed
+            || groups_changed
             || self.prefs.launch_profiles != next.launch_profiles
             || self.prefs.favorites != next.favorites
         {
             self.launcher.close_menu();
         }
         self.sessions.on_commit(&self.prefs, &next);
-        if self.prefs.private != next.private {
+        if groups_changed || self.prefs.private != next.private {
             self.dismiss_picker();
         }
         self.prefs = next;
@@ -1441,7 +1444,7 @@ impl Desktop {
                     .and_then(|(next, id)| {
                         let v = &next.launch_profiles[&id];
                         let owner = self.profile_app(v)?;
-                        flowgo_actions::verify_profile(owner, &self.prefs, v)
+                        flowgo_actions::verify_profile(owner, &next, v)
                             .map_err(|(hint, _)| hint)?;
                         self.commit(next)?;
                         Ok(Some(id))

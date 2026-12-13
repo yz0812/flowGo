@@ -91,6 +91,17 @@ pub fn validate(arguments: &[String]) -> Result<(), &'static str> {
 }
 
 impl LaunchProfile {
+    pub(super) fn validate_template(&self) -> Result<(), &'static str> {
+        substitute(&self.arguments, |key| {
+            if let Some(name) = key.strip_prefix("env:")
+                && self.environment.is_credential(name)
+            {
+                return Err("凭据变量不能用于启动参数。");
+            }
+            Ok(String::new())
+        })
+        .map(drop)
+    }
     /// The result is transient. Never store it in preferences or in a window snapshot.
     pub fn expand(
         &self,

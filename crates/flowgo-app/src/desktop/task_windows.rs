@@ -53,7 +53,18 @@ impl Sessions {
             self.recent.clear();
             self.launches.clear();
         }
+        let group_changed = old.environment_groups != new.environment_groups;
         self.launches.retain(|(_, id)| {
+            let group = old
+                .launch_profiles
+                .get(id)
+                .and_then(|v| v.environment.group.as_ref());
+            if group_changed
+                && group
+                    .is_some_and(|k| old.environment_groups.get(k) != new.environment_groups.get(k))
+            {
+                return false;
+            }
             old.launch_profiles.get(id) == new.launch_profiles.get(id)
                 && old.arguments.get(id) == new.arguments.get(id)
         });
@@ -107,7 +118,8 @@ impl Desktop {
                 .launch_profiles
                 .get(&item.id)
                 .ok_or(CHANGED)?
-                .clone()
+                .effective(&self.prefs)?
+                .into_owned()
         } else {
             let app = self
                 .applications
@@ -478,6 +490,39 @@ mod tests {
         desk.applications[0].sources[0].kind = SourceKind::Indexed;
         assert!(desk.current_picker().is_err());
         desk.applications[0].sources[0].kind = SourceKind::Manual;
+        let mut p = desk.prefs.clone();
+        let group_id = flowgo_core::launch::EnvironmentGroup::new_id();
+        let mut group = flowgo_core::launch::EnvironmentGroup {
+            name: "示例".into(),
+            ..Default::default()
+        };
+        v.environment.group = Some(group_id.clone());
+        p.save_group(group_id.clone(), group.clone()).unwrap();
+        p.launch_profiles.insert(id.clone(), v.clone());
+        desk.commit(p).unwrap();
+        assert!(desk.current_picker().is_err());
+        assert!(
+            !desk
+                .launch_program(&target, Action::Windows, vec![], false)
+                .unwrap()
+        );
+        assert!(desk.current_picker().is_ok());
+        group
+            .environment
+            .variables
+            .push(flowgo_core::launch::Variable {
+                name: "DEMO".into(),
+                value: Some("group".into()),
+            });
+        let mut p = desk.prefs.clone();
+        p.save_group(group_id, group).unwrap();
+        desk.commit(p).unwrap();
+        assert!(desk.current_picker().is_err());
+        assert!(
+            !desk
+                .launch_program(&target, Action::Windows, vec![], false)
+                .unwrap()
+        );
         let mut p = desk.prefs.clone();
         v.arguments.push("changed".into());
         p.launch_profiles.insert(id.clone(), v.clone());

@@ -6,24 +6,27 @@ use flowgo_core::{
     launch::{LaunchProfile, ProcessEnvironment, WindowMode, WindowState},
 };
 use flowgo_platform::windows::{
-    directory_identity, file_identity,
+    directory_identity, file_identity, set_profile_credential,
     tasks::{ProcessStamp, ShowState, elevate_program, spawn_program},
 };
-use std::{env, ffi::OsString, io, process::Command};
+use std::{borrow::Cow, env, ffi::OsString, io, process::Command};
 
 type Failure = (&'static str, io::Error);
 const CHANGED: &str = "应用或程序身份已变化，请刷新应用管理并核对来源。";
 const PATH_ERROR: &str = "PATH 目录不可用，请检查前置和后置目录。";
 
-pub fn verify_profile(
+pub fn verify_profile<'a>(
     app: &Application,
     p: &Preferences,
-    profile: &LaunchProfile,
-) -> Result<(), Failure> {
+    profile: &'a LaunchProfile,
+) -> Result<Cow<'a, LaunchProfile>, Failure> {
     if !profile.matches(app) || !app.can_configure(p) {
         return Err((CHANGED, invalid()));
     }
-    profile.validate().map_err(|hint| (hint, invalid()))?;
+    let profile = profile.effective(p).map_err(|hint| (hint, invalid()))?;
+    if !profile.environment.credentials.is_empty() && !app.ordinary_program() {
+        return Err(("凭据引用仅支持普通权限的本机应用。", invalid()));
+    }
     if profile.dynamic && (!app.ordinary_program() || profile.policy.administrator) {
         return Err(("动态参数仅支持普通权限的本机应用。", invalid()));
     }
@@ -33,7 +36,7 @@ pub fn verify_profile(
     if file_identity(&app.program).map_err(|e| (CHANGED, e))? != profile.program_id {
         return Err((CHANGED, invalid()));
     }
-    Ok(())
+    Ok(profile)
 }
 
 fn joined_path(settings: &ProcessEnvironment, base: Option<OsString>) -> io::Result<OsString> {
@@ -95,6 +98,12 @@ pub fn environment_value(
     profile: &LaunchProfile,
     name: &str,
 ) -> Result<String, &'static str> {
+    if profile.environment.group.is_some() {
+        return Err("请先应用环境组。");
+    }
+    if profile.environment.is_credential(name) {
+        return Err("凭据变量不能用于启动参数。");
+    }
     let upper = name.to_ascii_uppercase();
     if [
         "TOKEN",
@@ -125,12 +134,12 @@ pub fn environment_value(
 }
 
 /// Validate the input directories before either switching windows or starting a new process.
-pub fn verify_launch(
+pub fn verify_launch<'a>(
     app: &Application,
     p: &Preferences,
-    profile: &LaunchProfile,
-) -> Result<(), Failure> {
-    verify_profile(app, p, profile)?;
+    profile: &'a LaunchProfile,
+) -> Result<Cow<'a, LaunchProfile>, Failure> {
+    let profile = verify_profile(app, p, profile)?;
     if let Some(dir) = &profile.working_dir {
         directory_identity(dir).map_err(|e| ("工作目录不可用，请重新选择本机目录。", e))?;
     }
@@ -141,6 +150,18 @@ pub fn verify_launch(
         .chain(&profile.environment.append)
     {
         directory_identity(dir).map_err(|e| (PATH_ERROR, e))?;
+    }
+    Ok(profile)
+}
+
+fn apply_credentials(
+    child: &mut Command,
+    env: &ProcessEnvironment,
+    mut set: impl FnMut(&mut Command, &str, &str) -> io::Result<()>,
+) -> Result<(), Failure> {
+    for credential in &env.credentials {
+        set(child, &credential.name, &credential.reference)
+            .map_err(|_| ("本机凭据不可用，请核对 Windows 通用凭据引用。", invalid()))?;
     }
     Ok(())
 }
@@ -164,7 +185,7 @@ pub fn spawn_profile(
     if profile.dynamic {
         return Err(("启动前需要先解析动态参数。", invalid()));
     }
-    verify_launch(app, p, profile)?;
+    let profile = verify_launch(app, p, profile)?;
     if profile.policy.mode == WindowMode::Only {
         return Err(("仅激活不允许新建进程，请先更改窗口策略。", invalid()));
     }
@@ -183,7 +204,9 @@ pub fn spawn_profile(
         )
         .map_err(elevation_failure);
     }
-    spawn_program(command(app, profile)?, &profile.program_id, state)
+    let mut child = command(app, &profile)?;
+    apply_credentials(&mut child, &profile.environment, set_profile_credential)?;
+    spawn_program(child, &profile.program_id, state)
         .map_err(|e| ("启动失败，请核对程序权限、参数和进程环境。", e))
 }
 
@@ -277,6 +300,36 @@ mod tests {
     }
 
     #[test]
+    fn credential_values_enter_only_the_new_command() {
+        use flowgo_core::launch::CredentialRef;
+        let env = ProcessEnvironment {
+            credentials: vec![CredentialRef {
+                name: "DEMO_NAME".into(),
+                reference: "sample".into(),
+            }],
+            ..Default::default()
+        };
+        let mut cmd = Command::new("fixture");
+        let error = apply_credentials(&mut cmd, &env, |_, _, _| {
+            Err(io::Error::other("synthetic-marker"))
+        })
+        .unwrap_err();
+        assert!(!format!("{error:?}").contains("synthetic-marker"));
+        assert!(cmd.get_envs().next().is_none());
+        apply_credentials(&mut cmd, &env, |cmd, name, reference| {
+            assert_eq!(reference, "sample");
+            cmd.env(name, "synthetic-marker");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            cmd.get_envs().next().unwrap().1.unwrap(),
+            "synthetic-marker"
+        );
+        assert!(cmd.get_args().next().is_none());
+    }
+
+    #[test]
     fn invalid_directories_and_replaced_program_fail_before_launch() -> io::Result<()> {
         use std::fs;
         let root = env::temp_dir().join(flowgo_core::launch::new_id().replace(':', "-"));
@@ -304,6 +357,46 @@ mod tests {
         assert!(verify_launch(&app, &p, &profile).is_err());
         profile.environment.append.clear();
         assert!(verify_launch(&app, &p, &profile).is_ok());
+        let group_id = flowgo_core::launch::EnvironmentGroup::new_id();
+        profile.environment.group = Some(group_id.clone());
+        assert!(verify_profile(&app, &p, &profile).is_err());
+        p.save_group(
+            group_id,
+            flowgo_core::launch::EnvironmentGroup {
+                name: "样例".into(),
+                environment: ProcessEnvironment {
+                    prepend: vec![root.join("absent")],
+                    ..Default::default()
+                },
+            },
+        )
+        .unwrap();
+        assert!(verify_profile(&app, &p, &profile).is_ok());
+        assert!(matches!(
+            verify_launch(&app, &p, &profile),
+            Err((PATH_ERROR, _))
+        ));
+        profile.environment.group = None;
+        profile
+            .environment
+            .credentials
+            .push(flowgo_core::launch::CredentialRef {
+                name: "Demo".into(),
+                reference: "fixture".into(),
+            });
+        profile.arguments = vec!["{env:DEMO}".into()];
+        profile.dynamic = true;
+        assert!(profile.validate().unwrap_err().contains("凭据"));
+        assert!(
+            environment_value(&app, &profile, "dEmO")
+                .unwrap_err()
+                .contains("凭据")
+        );
+        profile.arguments = vec!["{{env:DEMO}}".into()];
+        assert!(profile.validate().is_ok());
+        profile.dynamic = false;
+        profile.arguments.clear();
+        profile.environment.credentials.clear();
         profile.policy.mode = WindowMode::Only;
         assert!(matches!(spawn_profile(&app,&p,&profile),Err((s,_)) if s.starts_with("仅激活")));
         profile.policy.mode = WindowMode::Smart;

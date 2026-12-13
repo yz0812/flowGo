@@ -1,4 +1,5 @@
 //! Windows 桌面和文件系统，所有注册的资源由持有者释放。
+mod credential;
 mod desktop;
 mod directory;
 mod keyboard;
@@ -12,6 +13,7 @@ mod shortcut;
 pub mod tasks;
 mod tray;
 mod version;
+pub use credential::set_profile_credential;
 pub use desktop::{Hotkey, WorkArea, place_window, process_memory};
 pub use directory::{ChangeSignal, JournalWindow, journal_window};
 pub use keyboard::{KeyboardFrame, keyboard_current, keyboard_frame};

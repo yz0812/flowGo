@@ -88,15 +88,16 @@ impl Desktop {
         inputs: Inputs<'_>,
     ) -> Result<Cow<'a, LaunchProfile>, String> {
         if !profile.dynamic {
-            return Ok(Cow::Borrowed(profile));
+            return Ok(profile.effective(&self.prefs)?);
         }
-        flowgo_actions::verify_launch(app, &self.prefs, profile).map_err(|(hint, _)| hint)?;
+        let profile =
+            flowgo_actions::verify_launch(app, &self.prefs, profile).map_err(|(hint, _)| hint)?;
         if profile.policy.mode == flowgo_core::launch::WindowMode::Only {
             return Err("仅激活不能传递动态参数。".into());
         }
         Ok(Cow::Owned(resolve(
             app,
-            profile,
+            &profile,
             inputs,
             self.prefs.private,
         )?))

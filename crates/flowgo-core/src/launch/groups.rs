@@ -40,6 +40,12 @@ impl EnvironmentGroup {
 }
 
 impl ProcessEnvironment {
+    pub fn is_credential(&self, name: &str) -> bool {
+        self.credentials
+            .iter()
+            .any(|c| c.name.eq_ignore_ascii_case(name))
+    }
+
     pub(super) fn validate_references(
         &self,
         names: &mut BTreeSet<String>,

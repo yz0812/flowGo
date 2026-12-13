@@ -160,7 +160,7 @@ impl LaunchProfile {
             return Err("工作目录必须是本机绝对路径。");
         }
         if self.dynamic {
-            template::validate(&self.arguments)?;
+            self.validate_template()?;
         }
         self.policy.validate(&self.environment)?;
         self.environment.validate()
