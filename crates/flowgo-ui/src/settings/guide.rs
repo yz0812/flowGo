@@ -5,10 +5,7 @@ const STEPS: [(&str, &str); 5] = [
         "按下快捷键即可在任意桌面窗口上方打开启动器",
     ),
     ("选择首页展示模式", "随时可在设置中心切换，默认推荐收藏宫格"),
-    (
-        "应用发现与目录范围",
-        "查找开始菜单、桌面、安装目录、PATH 和任务栏，不开启文件索引",
-    ),
+    ("应用发现与目录范围", "未授权不会扫描全盘，不申请提权"),
     (
         "本地数据与启动偏好",
         "收藏与使用记录只保存在本机，开机启动默认关闭",
@@ -46,7 +43,7 @@ impl Guide {
             .overflow_hidden()
             .children(|ui| {
                 ui.row()
-                    .h(70)
+                    .h(if self.step == 2 {46} else {70})
                     .px(24)
                     .w_fill()
                     .items_center()
@@ -54,6 +51,9 @@ impl Guide {
                     .children(|ui| {
                         brand(ui, "flowGo", 30);
                         ui.spacer();
+                        if self.step == 2 {
+                            ui.text("步骤 3 / 5").text_size(12).muted();
+                        }
                         for i in 0..5 {
                             ui.row()
                                 .size(if self.step == i { 24 } else { 8 }, 8)
@@ -68,14 +68,14 @@ impl Guide {
                         .px(32)
                         .pt(8)
                         .pb(10)
-                        .gap(18)
+                        .gap(if self.step == 2 {10} else {18})
                         .items_center()
                         .children(|ui| {
-                            ui.column().w_fill().items_center().gap(4).children(|ui| {
+                            ui.column().w_fill().when(self.step != 2, |c| c.items_center()).gap(4).children(|ui| {
                                 ui.text(STEPS[self.step].0)
-                                    .text_size(24)
+                                    .text_size(if self.step == 2 {19} else {24})
                                     .font_bold()
-                                    .line_height(32);
+                                    .line_height(if self.step == 2 {24} else {32});
                                 ui.text(STEPS[self.step].1)
                                     .text_size(14)
                                     .muted()
@@ -169,7 +169,7 @@ impl Guide {
                                             let active = self.draft.discovery == mode;
                                             ui.column()
                                                 .w_fill()
-                                                .h(70)
+                                                .h(64)
                                                 .p(10)
                                                 .gap(4)
                                                 .rounded(12)
@@ -194,7 +194,8 @@ impl Guide {
                                             .insert(path.clone(), Default::default());
                                         self.draft.folders.push(path.clone());
                                     }
-                                    ui.row().w_fill().items_center().gap(8).children(|ui| {
+                                    ui.row().w_fill().items_center().gap(8).px(12).h(44).bg(t.surface).border(1,t.border).rounded(10).children(|ui| {
+                                        ui.text("当前目录").text_size(13).font_semibold();
                                         let path = self
                                             .draft
                                             .folders
@@ -214,6 +215,18 @@ impl Guide {
                                                 FileDialog::open_folder(),
                                             );
                                         }
+                                    });
+                                    ui.column().w_fill().rounded(10).border(1,t.border).bg(t.surface).children(|ui| {
+                                        settings_row(ui, "从已授权索引发现便携应用",
+                                            if self.draft.discovery == Discovery::Basic {
+                                                "基础模式仅使用本机来源和指定目录"
+                                            } else {
+                                                "索引未启用时等待授权，不扩大范围或开启 MCP。开启后可能增加本机处理耗时。"
+                                            }, 58, |ui| {
+                                                ui.switch(&mut self.draft.indexed_apps, "")
+                                                    .disabled(self.draft.discovery == Discovery::Basic)
+                                                    .aria_label("从已授权索引发现便携应用");
+                                            });
                                     });
                                 }
                                 3 => {
@@ -329,6 +342,10 @@ impl Guide {
                             } else {
                                 save = Some(Preferences {
                                     onboarded: true,
+                                    source_options: if !self.draft.onboarded && self.draft.discovery == Discovery::Basic {
+                                        Default::default()
+                                    } else { self.draft.source_options.clone() },
+                                    indexed_apps: self.draft.discovery != Discovery::Basic && self.draft.indexed_apps,
                                     ..self.draft.clone()
                                 });
                             }

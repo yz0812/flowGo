@@ -124,6 +124,7 @@ pub struct Status<'a> {
     pub applications: &'a [flowgo_core::applications::Application],
     pub reports: &'a [flowgo_core::applications::SourceReport],
     pub scanning: bool,
+    pub indexed_busy: bool,
 }
 
 #[derive(Default)]

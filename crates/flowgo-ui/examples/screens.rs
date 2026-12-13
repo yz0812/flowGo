@@ -194,6 +194,7 @@ impl App for PreferencesScreen {
                     programs: &[("notepad".to_owned(), "记事本".to_owned())],
                     applications: &self.applications,
                     reports: &reports(),
+                    indexed_busy: false,
                     scanning: false,
                 },
             );

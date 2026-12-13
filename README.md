@@ -26,6 +26,7 @@ cargo build --release --locked --bin flowgo
 在「设置 → 搜索与启动」查看来源状态、入口数量和最近刷新时间。跳过引导或升级旧配置时保留基础范围。新安装完成引导后，支持独立开关开始菜单与桌面、系统工具、Program Files、用户安装目录、PATH 命令和任务栏固定项。扫描只读取本机信息，每个根目录最多检查 30,000 项，PATH 最多使用 128 个固定盘目录的顶层。
 
 - 在「目录规则」添加本机文件夹。深度 0 表示只查本层，新目录默认 2 层，旧配置沿用 4 层。可选择 `.exe` 或 `.lnk`，包含和排除支持 `*` 和 `?`，多个模式用分号分开。带路径分隔符的模式匹配相对路径，例如 `build\*;temp\*`。保存后生效。
+- 「从已授权索引发现便携应用」默认关闭。在智能发现、手动确认或自定义模式下可单独启用。只检查已授权且核验通过的索引快照中每个目录根的前 4,096 个可执行文件候选，不解析索引内的快捷方式。暂停、停用或撤销索引后，相应来源移出启动列表，其他来源保留。
 - 同一启动配置可有多个入口，关闭一个来源不影响其他入口。规则不授予文件索引或 MCP 权限。关闭变化跟踪后可手动刷新。
 - 从「应用管理 → 来源与版本详情」查看识别依据、版本、参数和全部来源。产品和公司名来自本机文件，数字签名未验证。白名单只影响收录，隐藏和失效状态仍优先，启动前会再次核对目标。
 
@@ -58,6 +59,7 @@ cargo run --locked -p flowgo-ui --example screens
 ```powershell
 ./scripts/test-desktop.ps1 -Release
 ./scripts/test-desktop.ps1 -Release -Apps
+./scripts/test-desktop.ps1 -Release -Portable
 ./scripts/test-desktop.ps1 -Release -Files
 ./scripts/test-desktop.ps1 -Release -Mcp
 ```

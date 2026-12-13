@@ -79,7 +79,9 @@ impl Application {
                 || (!self.recommended
                     && (p.discovery == Discovery::Smart
                         || self.sources.iter().any(|s| match s.kind {
-                            SourceKind::ProgramFiles | SourceKind::UserPrograms => true,
+                            SourceKind::ProgramFiles
+                            | SourceKind::UserPrograms
+                            | SourceKind::Indexed => true,
                             SourceKind::Folder if p.discovery == Discovery::Custom => {
                                 p.folder_rule(&s.root).smart
                             }

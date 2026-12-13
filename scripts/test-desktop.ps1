@@ -1,9 +1,10 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps)
+param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable)
 if($MeasureMcp){$Mcp=$true}
-if($Mcp){$Files=$true}
+if($Mcp -or $Portable){$Files=$true}
+if($Portable -and $Mcp){throw 'Run portable and MCP tests separately'}
 $ErrorActionPreference="Stop"
 if($Apps -and $Files){throw 'Run the isolated app and file scenarios separately'}
 Add-Type @"
@@ -52,6 +53,16 @@ New-Item -ItemType Directory -Path "$root/Microsoft/Windows/Start Menu/Programs"
 rustc --crate-name flowgo_fixture scripts/fixture.rs -o "$root/Desktop/微信.exe"
 if($LASTEXITCODE -ne 0){throw 'fixture build failed'}
 $envTest=@{LOCALAPPDATA=$root;APPDATA=$root;ProgramData=$root;PUBLIC=$root;USERPROFILE=$root;CPUI_TRACE='1';FLOWGO_FIXTURE=$root}
+if($Portable){
+    $settingsFile="$root/flowGo/config/settings.json"
+    $seed=Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json -AsHashtable
+    $seed.preferences.discovery='Smart'
+    $seed.preferences.indexed_apps=$true
+    $seed | ConvertTo-Json -Depth 15 | Set-Content -LiteralPath $settingsFile -Encoding utf8NoBOM
+    New-Item -ItemType Directory -Path "$root/Project/PortableFixture" | Out-Null
+    Copy-Item -LiteralPath "$root/Desktop/微信.exe" -Destination "$root/Project/PortableFixture/PortableFixture.exe"
+    Copy-Item -LiteralPath "$root/Desktop/微信.exe" -Destination "$root/Project/target/ExcludedFixture.exe"
+}
 if($Apps){
     # Only the temporary desktop, temporary installation roots and a legacy folder are granted.
     $settingsFile="$root/flowGo/config/settings.json"
@@ -82,6 +93,26 @@ function Invoke-FlowButton([IntPtr]$window,[string]$label) {
     }
     if(!$Mcp){Write-Output ($children | ForEach-Object { $_.Current.Name } | Select-Object -First 18)}
     throw "missing $label"
+}
+function Assert-FlowPortable([IntPtr]$window,[bool]$expected) {
+    Invoke-FlowButton $window '应用管理'
+    $node=[System.Windows.Automation.AutomationElement]::FromHandle($window)
+    for($i=0;$i -lt 30;$i++){
+        $children=$node.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+        $names=@($children | ForEach-Object { $_.Current.Name })
+        $present=$names -contains '来源与版本详情'
+        if($present -eq $expected){break}
+        Start-Sleep -Milliseconds 120
+    }
+    if($present -ne $expected){throw "portable source expected=$expected present=$present"}
+    if($expected){
+        Invoke-FlowButton $window '来源与版本详情'
+        $children=$node.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+        $detail=($children | ForEach-Object { $_.Current.Name }) -join ' '
+        if(!$detail.Contains('PortableFixture') -or !$detail.Contains('已授权索引目录')){throw 'unverified portable entry'}
+        Invoke-FlowButton $window '返回应用管理'
+    }
+    Invoke-FlowButton $window '文件索引'
 }
 function Find-FlowWindow([string]$title) {
     for($i=0;$i -lt 40;$i++){
@@ -129,9 +160,28 @@ try{
         if(Test-Path -LiteralPath $cache){throw 'indexed while disabled'}
         Invoke-FlowButton $view '前往文件索引设置'
         $settings=Find-FlowWindow 'flowGo 设置'
+        if($Portable){Assert-FlowPortable $settings $false}
         Invoke-FlowButton $settings '启用本机索引'
         for($i=0;$i -lt 50 -and !(Test-Path -LiteralPath $cache);$i++){Start-Sleep -Milliseconds 120}
         $index=(Get-Content -Raw -LiteralPath $cache | ConvertFrom-Json -AsHashtable).view.coverage[0]
+        if($Portable){
+            if($index.entries.Count -ne 6 -or !$index.entries.ContainsKey('PortableFixture\PortableFixture.exe') -or $index.entries.ContainsKey('target\ExcludedFixture.exe')){throw 'portable index boundaries'}
+            Assert-FlowPortable $settings $true
+            Invoke-FlowButton $settings '暂停索引'
+            Assert-FlowPortable $settings $false
+            Invoke-FlowButton $settings '继续索引'
+            Assert-FlowPortable $settings $true
+            Invoke-FlowButton $settings '撤销授权'
+            Invoke-FlowButton $settings '确认撤销授权'
+            Assert-FlowPortable $settings $false
+            $regular=Get-Content -Raw -LiteralPath "$root/flowGo/applications-v1.cache"
+            if($regular.Contains('PortableFixture') -or (Test-Path "$root/started.txt") -or (Test-Path $cache)){throw 'portable cache or launch leak'}
+            Invoke-FlowButton $settings '常规'
+            Invoke-FlowButton $settings '彻底退出 flowGo'
+            if(!$app.WaitForExit(3500) -or $app.ExitCode -ne 0){throw 'shutdown failure'}
+            Write-Output 'authorized portable discovery, pause, resume and revocation passed'
+            return
+        }
         if($index.entries.Count -ne 4 -or !$index.entries.ContainsKey('src\main.rs') -or $index.entries.ContainsKey('target\main.rs')){
             throw 'index scope mismatch'
         }

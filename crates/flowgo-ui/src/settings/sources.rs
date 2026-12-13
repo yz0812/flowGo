@@ -305,11 +305,40 @@ impl Settings {
                     if i != 0 {
                         divider(ui);
                     }
+                    let indexed = kind == SourceKind::Indexed;
+                    let basic = self.draft.discovery == Discovery::Basic;
+                    let waiting = !self.draft.files.enabled || self.draft.files.roots.is_empty();
+                    let preparing = s.files.coverage.is_empty()
+                        || s.files.coverage.iter().any(|c| {
+                            !c.visible()
+                                && matches!(
+                                    c.phase,
+                                    flowgo_files::Phase::Building | flowgo_files::Phase::Waiting
+                                )
+                        });
                     let Some(on) = self.draft.source_switch(kind) else {
                         continue;
                     };
-                    let (state, desc) =
-                        report(s.reports.iter().filter(|r| r.kind == kind), *on, s.scanning);
+                    let (state, desc) = if indexed && basic {
+                        ("已暂停", "基础模式不读取索引，请先切换识别模式".into())
+                    } else if indexed && !*on {
+                        (
+                            "已关闭",
+                            "只从已授权的文件索引发现便携应用，不扩大索引范围".into(),
+                        )
+                    } else if indexed && waiting {
+                        ("等待授权", "请在文件索引中添加并启用本机目录".into())
+                    } else if indexed && (s.paused || s.read_only) {
+                        ("已暂停", "索引暂停或设置为只读，暂停发现便携应用".into())
+                    } else if indexed && preparing {
+                        ("等待索引", "已授权，等待本机索引完成核验".into())
+                    } else {
+                        report(
+                            s.reports.iter().filter(|r| r.kind == kind),
+                            *on,
+                            if indexed { s.indexed_busy } else { s.scanning },
+                        )
+                    };
                     let t = ui.theme();
                     let color = match state {
                         "已就绪" => t.accent,
@@ -336,7 +365,9 @@ impl Settings {
                                     .truncate()
                                     .tooltip(&desc);
                             });
-                            ui.switch(on, "").aria_label(kind.label());
+                            ui.switch(on, "")
+                                .disabled(s.read_only || (indexed && basic))
+                                .aria_label(kind.label());
                         });
                 }
             },

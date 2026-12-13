@@ -1,5 +1,6 @@
 use cpui::{App, AppControl, Options, Ui, Waker, Window};
 mod files;
+mod portable;
 use files::{FileOps, file_window};
 use flowgo_actions::{Action, Outcome, arguments, perform};
 use flowgo_app::logging::Log;
@@ -42,6 +43,7 @@ enum Message {
     Event(DesktopEvent),
     Hotkey,
     Batch(Ticket, Batch),
+    Indexed(Ticket, portable::Found),
     Hide,
 }
 #[derive(Clone)]
@@ -71,6 +73,7 @@ pub struct Desktop {
     inbox: Option<Receiver<Message>>,
     scan: Generation,
     scanning: bool,
+    indexed: portable::Indexed,
     applications: Vec<Application>,
     reports: Vec<SourceReport>,
     app_cache: AppCache,
@@ -175,6 +178,7 @@ impl Desktop {
             inbox: None,
             scan: Generation::default(),
             scanning: false,
+            indexed: Default::default(),
             applications: vec![],
             reports: vec![],
             app_cache,
@@ -263,6 +267,8 @@ impl Desktop {
             });
         }
         self.applications = batch.apps;
+        self.indexed
+            .attach(&mut self.applications, &mut self.reports);
         self.rebuild();
     }
     fn rebuild(&mut self) {
@@ -589,6 +595,9 @@ impl Desktop {
             || self.prefs.approved_apps != next.approved_apps;
         let index_changed = self.prefs.files != next.files
             || (next.files.enabled && next.private != self.prefs.private);
+        let indexed_changed = self.prefs.indexed_apps != next.indexed_apps
+            || self.prefs.discovery != next.discovery
+            || self.prefs.onboarded != next.onboarded;
         self.prefs = next;
         self.log.configure(self.prefs.errors, self.prefs.private);
         self.settings.draft = self.prefs.clone();
@@ -597,6 +606,9 @@ impl Desktop {
             self.publish_mcp();
             self.configure_index(self.index_paused);
             self.reload_files(true);
+        }
+        if indexed_changed || index_changed {
+            self.refresh_indexed_apps(true);
         }
         if sources {
             self.applications.clear();
@@ -617,6 +629,7 @@ impl Desktop {
         action: Action,
         manual: Option<(String, bool)>,
     ) -> Result<(), String> {
+        self.check_app_source(item)?;
         if item.id.starts_with("temporary:file:") {
             let hit = self
                 .file_ops
@@ -873,6 +886,7 @@ impl Desktop {
             programs: &self.programs,
             applications: &self.applications,
             reports: &self.reports,
+            indexed_busy: self.indexed.busy,
             scanning: self.scanning,
         };
         match self.settings.show(ui, status) {
@@ -927,6 +941,7 @@ impl Desktop {
             Some(SettingEvent::IndexRun(paused)) => {
                 if !self.read_only {
                     self.configure_index(paused);
+                    self.refresh_indexed_apps(true);
                 }
             }
             Some(SettingEvent::LocateApp(path)) => {
@@ -945,7 +960,10 @@ impl Desktop {
                 self.settings.finish_repair(result);
             }
             Some(SettingEvent::CancelRepair) => (),
-            Some(SettingEvent::Rescan) => self.rescan(),
+            Some(SettingEvent::Rescan) => {
+                self.rescan();
+                self.refresh_indexed_apps(false);
+            }
             Some(SettingEvent::Approve(id)) => {
                 let valid = self.applications.iter().any(|app| {
                     app.target.id == id
@@ -953,6 +971,7 @@ impl Desktop {
                             app.state(&self.prefs),
                             AppState::Review | AppState::Included
                         )
+                        && self.check_app_source(&app.target).is_ok()
                         && flowgo_providers::verify(&app.target).is_ok()
                 });
                 if valid {
@@ -999,6 +1018,7 @@ impl Desktop {
             Some(SettingEvent::Detail(level)) => self.log.detail(level),
             Some(SettingEvent::ReadOnly(locked)) if !self.damaged => {
                 self.read_only = locked;
+                self.refresh_indexed_apps(true);
                 if locked {
                     self.server = None;
                     self.mcp.clear();
@@ -1084,7 +1104,22 @@ impl App for Desktop {
                     .iter()
                     .zip(&files.coverage)
                     .any(|(a, b)| a.phase != b.phase);
+            let indexed_changed = self.files.revision != files.revision
+                || self.files.coverage.len() != files.coverage.len()
+                || self
+                    .files
+                    .coverage
+                    .iter()
+                    .zip(&files.coverage)
+                    .any(|(a, b)| {
+                        a.visible() != b.visible()
+                            || a.root != b.root
+                            || !std::sync::Arc::ptr_eq(&a.entries, &b.entries)
+                    });
             self.files = files;
+            if indexed_changed && self.prefs.indexed_apps {
+                self.refresh_indexed_apps(false);
+            }
             self.publish_mcp();
             if changed {
                 self.reload_files(false);
@@ -1098,6 +1133,7 @@ impl App for Desktop {
                 }
                 Message::File(ticket, result) if ticket.current() => self.file_answer(result),
                 Message::Batch(ticket, batch) if ticket.current() => self.publish(batch),
+                Message::Indexed(ticket, batch) if ticket.current() => self.publish_indexed(batch),
                 Message::Event(event) => self.event(app, event),
                 Message::Hotkey if !self.paused => self.event(app, DesktopEvent::Toggle),
                 Message::Hide => {
@@ -1154,6 +1190,7 @@ impl Drop for Desktop {
         self.server = None;
         self.mcp.clear();
         self.scan.cancel();
+        self.indexed.generation.cancel();
         self.key = None;
         self.tray = None;
         let _ = std::fs::remove_file(self.root.join("desktop.endpoint"));

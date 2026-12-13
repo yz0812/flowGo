@@ -9,6 +9,26 @@ use std::{
     time::Duration,
 };
 
+/// Called only for a hit revalidated by the file-index owner. Never walk its
+/// parent or resolve a shortcut into a different authorization scope.
+pub fn indexed_program(root: &Path, path: &Path) -> Option<Application> {
+    let relative = path.strip_prefix(root).ok()?;
+    if !relative.extension()?.eq_ignore_ascii_case("exe")
+        || relative
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let mut app = candidate(path, false, true)?;
+    let scope = Scope {
+        root: root.to_path_buf(),
+        kind: K::Indexed,
+        rule: Default::default(),
+    };
+    classify(&mut app, &scope);
+    Some(app)
+}
 #[derive(Default)]
 pub struct Batch {
     pub scopes: Vec<Scope>,

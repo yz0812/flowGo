@@ -85,6 +85,8 @@ pub struct Preferences {
     pub shortcuts: bool,
     #[serde(default)]
     pub source_options: applications::SourceOptions,
+    /// Separate consent to reuse file-index entries as portable app candidates.
+    pub indexed_apps: bool,
     pub folder_rules: BTreeMap<PathBuf, applications::FolderRule>,
     pub folders: Vec<PathBuf>,
     pub favorites: Vec<String>,
@@ -114,6 +116,7 @@ impl Default for Preferences {
             errors: true,
             shortcuts: true,
             source_options: applications::SourceOptions::fresh(),
+            indexed_apps: false,
             folder_rules: BTreeMap::new(),
             folders: vec![],
             favorites: [

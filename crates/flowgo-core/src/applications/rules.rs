@@ -13,18 +13,20 @@ pub enum SourceKind {
     UserPrograms,
     Path,
     Pinned,
+    Indexed,
     Folder,
     Manual,
 }
 
 impl SourceKind {
-    pub const SWITCHES: [Self; 6] = [
+    pub const SWITCHES: [Self; 7] = [
         Self::Shortcuts,
         Self::System,
         Self::ProgramFiles,
         Self::UserPrograms,
         Self::Path,
         Self::Pinned,
+        Self::Indexed,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -35,6 +37,7 @@ impl SourceKind {
             Self::UserPrograms => "用户安装目录",
             Self::Path => "PATH 命令",
             Self::Pinned => "任务栏固定项",
+            Self::Indexed => "已授权索引目录",
             Self::Folder => "自定义目录",
             Self::Manual => "手动指定",
         }
@@ -85,6 +88,7 @@ impl Preferences {
             SourceKind::UserPrograms => &mut self.source_options.user_programs,
             SourceKind::Path => &mut self.source_options.path,
             SourceKind::Pinned => &mut self.source_options.pinned,
+            SourceKind::Indexed => &mut self.indexed_apps,
             _ => return None,
         })
     }
