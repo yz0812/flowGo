@@ -44,10 +44,7 @@ fn fixture(query: &str) -> Results {
     Results {
         items,
         tiles: if query.is_empty() { 6 } else { 0 },
-        require_choice: false,
-        exact_alias: false,
-        directory: None,
-        warning: None,
+        ..Default::default()
     }
 }
 #[derive(Default)]
@@ -487,6 +484,8 @@ fn enter_action(ctx: &mut Context, surface: &mut Offscreen, view: &mut Screens, 
 mod batch;
 #[path = "screens/browse.rs"]
 mod browse;
+#[path = "screens/mixed.rs"]
+mod mixed;
 #[path = "screens/preview.rs"]
 mod preview;
 #[path = "screens/quick.rs"]
@@ -495,11 +494,15 @@ mod quick;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all("target/screens")?;
     for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
+        mixed::render(dark, scale)?;
+        if std::env::args().any(|arg| arg == "--mixed") {
+            continue;
+        }
         browse::render(dark, scale)?;
         batch::render(dark, scale)?;
         preview::render(dark, scale)?;
     }
-    if std::env::args().any(|arg| arg == "--previews") {
+    if std::env::args().any(|arg| arg == "--previews" || arg == "--mixed") {
         return Ok(());
     }
     directory_screens()?;

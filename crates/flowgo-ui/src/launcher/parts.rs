@@ -10,7 +10,8 @@ pub(super) fn filter_bar(ui: &mut Ui<'_>, active: &mut usize) {
                 (1, "应用"),
                 (2, "文件夹"),
                 (3, "文件"),
-                (4, "设置"),
+                (4, "窗口"),
+                (5, "设置"),
             ],
         )
         .w(96)
@@ -100,7 +101,9 @@ fn badge(ui: &mut Ui<'_>, item: &Target, small: bool) {
         Glyph::Search | Glyph::Globe => (Icon::Globe, 0xdae6d7, 0x00652c),
     };
     let size = if small { 32 } else { 40 };
-    let (icon, bg, fg) = if item.profile_owner.is_some() {
+    let (icon, bg, fg) = if item.destination == Destination::Window {
+        (Icon::WindowRestore, t.secondary, t.accent)
+    } else if item.profile_owner.is_some() {
         (Icon::Terminal, t.secondary, t.accent)
     } else if glyph == Glyph::Settings && t.is_dark() {
         (icon, t.muted, t.foreground)
@@ -179,6 +182,27 @@ pub(super) fn result_row(
                         .tooltip(url);
                 });
                 ui.text("网页搜索").text_size(12).text_color(t.accent);
+                if active {
+                    keycap(ui, "Enter");
+                }
+                return;
+            }
+            if item.destination == Destination::Window {
+                ui.column().w_fill().gap(2).children(|ui| {
+                    ui.text(&item.title)
+                        .w_fill()
+                        .truncate()
+                        .font_semibold()
+                        .text_size(14)
+                        .tooltip(&item.title);
+                    ui.text(item.keywords.split_whitespace().next().unwrap_or(""))
+                        .muted()
+                        .text_size(12)
+                        .truncate()
+                        .w_fill();
+                });
+                ui.text("运行中").text_size(12).text_color(t.accent);
+                ui.text("切换窗口").text_size(12).muted();
                 if active {
                     keycap(ui, "Enter");
                 }
@@ -413,7 +437,9 @@ pub(super) fn action_menu(
     }
     let mut actions = vec![(
         Action::Open,
-        if matches!(item.destination, Destination::Copy(_)) {
+        if item.destination == Destination::Window {
+            "切换窗口"
+        } else if matches!(item.destination, Destination::Copy(_)) {
             "复制结果"
         } else {
             "打开"

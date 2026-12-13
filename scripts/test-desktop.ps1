@@ -1,7 +1,8 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles,[switch]$DynamicArguments,[switch]$EnvironmentGroups,[switch]$ParameterAlias,[switch]$QuickAlias,[switch]$WindowPicker,[switch]$ExpectFocusDenied)
+param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles,[switch]$DynamicArguments,[switch]$EnvironmentGroups,[switch]$ParameterAlias,[switch]$QuickAlias,[switch]$WindowPicker,[switch]$ExpectFocusDenied,[switch]$Mixed)
+if($Mixed){$WindowPicker=$true}
 if($ExpectFocusDenied -and !$WindowPicker){throw 'Use -ExpectFocusDenied only with -WindowPicker on a non-foreground desktop'}
 if($MeasureMcp){$Mcp=$true}
 if(([int]$DynamicArguments.IsPresent + [int]$EnvironmentGroups.IsPresent + [int]$ParameterAlias.IsPresent) -gt 1){throw 'Run profile scenarios separately'}
@@ -64,7 +65,7 @@ public static class FlowSmoke {
 [void][FlowSmoke]::SetThreadDpiAwarenessContext(-4)
 $profileDir=if($Release){'release'}else{'debug'}
 $exe=(Resolve-Path "target/$profileDir/flowgo.exe").Path
-if($Files){
+if($Files -or $Mixed){
     $root=cargo run -q --locked -p flowgo-files --example file_fixture
     if($LASTEXITCODE -ne 0 -or !$root){throw 'file fixture build failed'}
 }else{
@@ -111,6 +112,14 @@ if($Apps){
         $seed.preferences.shortcuts=$false
         $seed.preferences.source_options=@{system=$false}
         $compiler=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+        if($Mixed){
+            $isolated=(Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json -AsHashtable).preferences.files
+            $isolated.enabled=$true
+            $seed.preferences.files=$isolated
+            $custom=Join-Path $root 'Project'
+            $seed.preferences.folders=@($custom)
+            Set-Content -LiteralPath "$custom/FlowWindowFixture.txt" -Value 'sample'
+        }
         $windowFixture=Join-Path $custom 'FlowWindowFixture.exe'
         New-Item -ItemType File -Path "$root/window-test.flag" | Out-Null
         & $compiler /nologo /target:winexe /reference:System.Windows.Forms.dll "/out:$windowFixture" (Join-Path $PSScriptRoot 'window-fixture.cs')
@@ -213,7 +222,7 @@ function Invoke-FlowButton([IntPtr]$window,[string]$label,[int]$skip=0) {
         if ($child.Current.Name -eq $label){
             if($skip -gt 0){$skip--;continue}
             $invoke=$null
-            if(($Files -or $Review -or $Rules -or $LaunchProfiles -or $QuickAlias) -and $child.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$invoke)){
+            if(($Files -or $Review -or $Rules -or $LaunchProfiles -or $QuickAlias -or $Mixed) -and $child.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$invoke)){
                 $invoke.Toggle()
                 Start-Sleep -Milliseconds 450
                 return
@@ -239,7 +248,7 @@ function Assert-FlowPreview([IntPtr]$window,[string]$title,[string]$content,[boo
         $node=[System.Windows.Automation.AutomationElement]::FromHandle($window)
         $children=$node.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
         $labels=@($children | ForEach-Object {$_.Current.Name})
-        if(($labels.Where({$_.Contains($content)}).Count -gt 0) -eq $visible){return}
+        if(($labels.Where({$null -ne $_ -and $_.Contains($content)}).Count -gt 0) -eq $visible){return}
         Start-Sleep -Milliseconds 100
     }
     throw "unexpected preview visibility for $title (expected $visible)"

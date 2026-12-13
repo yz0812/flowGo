@@ -10,10 +10,10 @@ use flowgo_actions::{Action, Outcome, arguments, perform};
 use flowgo_app::logging::Log;
 use flowgo_core::applications::{AppState, Application, Source, SourceKey, SourceReport};
 use flowgo_core::launch::{LaunchProfile, is_profile};
+use flowgo_core::search::{Route, route};
 use flowgo_core::{
     Appearance, Destination, Generation, Preferences, Shortcut, Target, Ticket, diagnostics::*, now,
 };
-use flowgo_files::query::Request;
 use flowgo_files::{Controller, FileView};
 use flowgo_platform::windows::{self, DesktopEvent, Hotkey, Tray, WorkArea};
 use flowgo_providers::{Batch, builtin};
@@ -124,7 +124,7 @@ fn window(title: &str, w: i32, h: i32, p: &Preferences) -> Options {
         .appearance(appearance(p))
 }
 fn view(catalog: &Catalog, q: &str, p: &Preferences, problem: &Option<String>) -> Results {
-    if Request::shortcut(q).is_some() {
+    if matches!(route(q, p), Route::File(_)) {
         return files::loading(p, q);
     }
     let m = catalog.query(q, p, now());
@@ -134,7 +134,7 @@ fn view(catalog: &Catalog, q: &str, p: &Preferences, problem: &Option<String>) -
         require_choice: m.require_choice,
         exact_alias: m.exact_alias,
         warning: m.warning.or_else(|| problem.clone()),
-        directory: None,
+        ..Default::default()
     }
 }
 fn register(key: Shortcut, port: Port) -> io::Result<Hotkey> {
@@ -730,6 +730,13 @@ impl Desktop {
         }
         if alias_changed
             && self.launcher.parameter_input(&self.prefs) != self.launcher.parameter_input(&next)
+            || (next.private != self.prefs.private
+                || next.search.windows != self.prefs.search.windows)
+                && (next.private || !next.search.windows)
+                && matches!(
+                    route(&self.launcher.effective_query(), &self.prefs),
+                    Route::Windows(_)
+                )
         {
             self.launcher.prefill(String::new());
         }
@@ -798,6 +805,15 @@ impl Desktop {
         action: Action,
         manual: Option<(String, bool)>,
     ) -> Result<(), String> {
+        if item.destination == Destination::Window {
+            if manual.is_some() {
+                return Err("窗口不支持启动参数。".into());
+            }
+            self.switch_result(item, action)?;
+            self.launcher.close_menu();
+            self.finish_open(ui, item, false);
+            return Ok(());
+        }
         self.check_display(item, now())?;
         self.check_app_source(item)?;
         if item.id.starts_with("temporary:directory:") {

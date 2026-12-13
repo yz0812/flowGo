@@ -164,6 +164,35 @@ mod tests {
     }
 
     #[test]
+    fn late_unrelated_file_does_not_restart_or_cancel_a_direct_alias_countdown() -> io::Result<()> {
+        let mut d = Demo::new(false, 1., Trigger::Delay(400))?;
+        d.countdown();
+        let mut items = d.app.launcher.results.items.clone();
+        items.push(Target::new(
+            "temporary:file:vm",
+            "vm.txt",
+            flowgo_core::Glyph::File,
+            D::Document("vm.txt".into()),
+            "",
+        ));
+        d.app.launcher.supplement(
+            Results {
+                items,
+                exact_alias: true,
+                ..Default::default()
+            },
+            None,
+        );
+        d.frame(419);
+        assert!(d.app.intents.is_empty());
+        d.frame(420);
+        assert!(matches!(d.app.intents.as_slice(), [Intent::Quick(_)]));
+        d.frame(900);
+        assert_eq!(d.app.intents.len(), 1);
+        Ok(())
+    }
+
+    #[test]
     fn interruptions_never_rearm_on_a_later_redraw() -> io::Result<()> {
         for case in 0..13 {
             let mut d = Demo::new(false, 1., Trigger::Delay(400))?;

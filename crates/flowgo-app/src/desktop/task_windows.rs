@@ -69,12 +69,12 @@ impl Sessions {
                 && old.arguments.get(id) == new.arguments.get(id)
         });
     }
-    fn remember(&mut self, key: WindowKey) {
+    pub(super) fn remember(&mut self, key: WindowKey) {
         self.recent.retain(|k| *k != key);
         self.recent.push_front(key);
         self.recent.truncate(64);
     }
-    fn id(&self, w: &ProgramWindow) -> Option<&str> {
+    pub(super) fn id(&self, w: &ProgramWindow) -> Option<&str> {
         self.launches
             .iter()
             .find(|(stamp, _)| *stamp == w.key.process)

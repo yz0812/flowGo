@@ -37,6 +37,10 @@ function Assert-FlowPicker([IntPtr]$handle) {
 try{
     $launcher=Open-FlowWindowFixture
     $number=Wait-FlowFixture 1
+    if($Mixed){
+        . "$PSScriptRoot/test-mixed.ps1"
+        return
+    }
     if((Get-FlowUsage) -ne 1){throw 'first launch missing'}
     $launcher=Open-FlowWindowFixture
     Assert-FlowPicker $launcher

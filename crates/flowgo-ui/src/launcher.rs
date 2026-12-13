@@ -5,11 +5,12 @@ use flowgo_core::{Destination, Glyph, Home, Preferences, Target};
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
-const FILTERS: [(&str, &str); 5] = [
+const FILTERS: [(&str, &str); 6] = [
     ("全部", ""),
     ("应用", "app "),
     ("文件夹", "d "),
     ("文件", "f "),
+    ("窗口", "w "),
     ("设置", "set "),
 ];
 
@@ -43,6 +44,8 @@ pub enum Intent {
 #[derive(Default)]
 pub struct Results {
     pub items: Vec<Target>,
+    pub groups: Vec<flowgo_core::search::Group>,
+    pub source: Option<&'static str>,
     pub directory: Option<Directory>,
     pub require_choice: bool,
     pub exact_alias: bool,
@@ -101,7 +104,7 @@ impl Launcher {
                 .filter(|(key, _)| {
                     matches!(
                         key.to_ascii_lowercase().as_str(),
-                        "f" | "d" | "es" | "app" | "set"
+                        "f" | "d" | "es" | "app" | "set" | "w"
                     )
                 })
                 .map_or(self.query.as_str(), |(_, q)| q);
@@ -155,7 +158,25 @@ impl Launcher {
                 preserve
                     && (!results.exact_alias || (self.results.exact_alias && self.user_selected))
             })
-            .and_then(|old| results.items.iter().position(|x| x.id == old.id));
+            .and_then(|old| {
+                results
+                    .items
+                    .iter()
+                    .position(|x| x.id == old.id && x.destination == old.destination)
+            });
+        // An app-provider refresh may arrive just before or after the file
+        // watcher. Neither may silently clear the need for another selection.
+        let invalidated = preserve
+            && !results.exact_alias
+            && !self.home()
+            && ((self.results.require_choice && !self.results.exact_alias && !self.user_selected)
+                || (self.results.source.is_some()
+                    && stable.is_none()
+                    && selected.is_some()
+                    && (self.user_selected
+                        || self.preview.open
+                        || self.menu.is_some()
+                        || self.batch.active())));
         if stable.is_none() {
             self.user_selected = false;
             self.close_menu();
@@ -170,7 +191,60 @@ impl Launcher {
             self.first_row = 0;
         }
         self.results = results;
+        if invalidated {
+            self.require_reselection();
+        }
         self.scroll = true;
+    }
+    /// Late sources share the current query. Preserve explicit choices,
+    /// overlays and the quick-alias timer, but allow a better default match.
+    pub fn supplement(&mut self, mut results: Results, previous: Option<&std::path::Path>) {
+        if self.results.require_choice && !self.results.exact_alias {
+            results.require_choice = true;
+            results.warning.clone_from(&self.results.warning);
+        }
+        let locked = self.user_selected
+            || self.menu.is_some()
+            || self.preview.open
+            || self.batch.active()
+            || self.quick.waiting()
+            || self.results.exact_alias;
+        let old = self.results.items.get(self.selected);
+        let same = old.and_then(|t| {
+            results.items.iter().position(|n| {
+                n.id == t.id
+                    && n.destination == t.destination
+                    && (n.destination != Destination::Window || n.title == t.title)
+            })
+        });
+        let restored = previous.and_then(|path| {
+            results
+                .items
+                .iter()
+                .position(|t| t.destination.path() == Some(path))
+        });
+        let index = if locked { same } else { restored }.unwrap_or(0);
+        if locked && old.is_some() && same.is_none() {
+            self.close_menu();
+            self.interrupt_quick();
+            self.user_selected = false;
+            results.require_choice = true;
+            results.warning = Some("刚才选择的目标已失效，请重新选择。".into());
+        }
+        if same != Some(index) {
+            self.preview.clear();
+        }
+        self.batch.retain(&self.results.items, &results.items);
+        self.scroll |= self.selected != index || self.results.groups != results.groups;
+        self.selected = index;
+        self.results = results;
+    }
+    pub fn require_reselection(&mut self) {
+        self.close_menu();
+        self.interrupt_quick();
+        self.user_selected = false;
+        self.results.require_choice = true;
+        self.results.warning = Some("所选目标已变化，请重新选择。".into());
     }
     pub fn menu_open(&self) -> bool {
         self.menu.is_some()
@@ -211,6 +285,15 @@ impl Launcher {
         self.batch = Default::default();
         self.close_menu();
         self.pinned = false;
+        if self.filter == 4
+            || self
+                .query
+                .trim_start()
+                .get(..2)
+                .is_some_and(|key| key.eq_ignore_ascii_case("w "))
+        {
+            self.query.clear();
+        }
         self.filter = 0;
         self.page = 0;
         self.notice = None;
@@ -262,6 +345,9 @@ impl Launcher {
             return 66;
         }
         let mut h = 106 + 32;
+        if self.results.source.is_some() && self.menu.is_none() {
+            h += 16;
+        }
         if self.quick.waiting() {
             h += 66;
         }
@@ -272,7 +358,15 @@ impl Launcher {
             if tiles > 0 {
                 h += 16;
             }
-            if home
+            if !self.results.groups.is_empty() && !self.batch.active() {
+                h += 26
+                    * self
+                        .results
+                        .groups
+                        .iter()
+                        .filter(|g| g.start < rows as usize)
+                        .count() as i32;
+            } else if home
                 || self
                     .results
                     .items
@@ -538,6 +632,7 @@ impl Launcher {
         let parameters = self.parameter_header(p);
         let split_header = self.location.is_none()
             && (self.results.require_choice
+                || self.results.source.is_some()
                 || self.quick.waiting()
                 || self.batch.active()
                 || (self.preview.open && !self.home() && parameters.is_none()))
@@ -636,6 +731,13 @@ impl Launcher {
                                     ui.text("Shift+↑↓ 扩选 · Ctrl+单击切换")
                                         .muted()
                                         .text_size(11);
+                                } else if let Some(source) = self.results.source {
+                                    ui.spacer();
+                                    ui.text(source)
+                                        .text_color(theme.accent)
+                                        .text_size(12)
+                                        .truncate()
+                                        .tooltip(source);
                                 }
                             });
                     }
@@ -737,8 +839,10 @@ impl Launcher {
                     }
                     let mut pick = None;
                     let home = self.home();
-                    let files =
-                        flowgo_files::query::Request::shortcut(&self.effective_query()).is_some();
+                    let files = matches!(
+                        flowgo_core::search::route(&self.effective_query(), p),
+                        flowgo_core::search::Route::File(_)
+                    );
                     let tiles = self.results.tiles.min(self.results.items.len());
                     let n = self.results.items.len();
                     let choosing = self.menu.as_ref().is_some_and(|m| m.profiles.is_some());
@@ -930,107 +1034,163 @@ impl Launcher {
                                             },
                                         );
                                     }
-                                    let list = ui
-                                        .list(n - tiles)
-                                        .fill()
-                                        .row_height(if self.results.directory.is_some() {
+                                    let grouped =
+                                        !self.results.groups.is_empty() && !self.batch.active();
+                                    let list = ui.list(n - tiles).fill();
+                                    let list = if grouped {
+                                        list.estimated_row_height(60)
+                                    } else {
+                                        list.row_height(if self.results.directory.is_some() {
                                             60
                                         } else {
                                             52
                                         })
-                                        .row_key(|i| &self.results.items[tiles + i].id)
+                                    };
+                                    let list = list
+                                        .row_key(|i| {
+                                            (
+                                                &self.results.items[tiles + i].id,
+                                                grouped
+                                                    && self
+                                                        .results
+                                                        .groups
+                                                        .iter()
+                                                        .any(|g| g.start == tiles + i),
+                                            )
+                                        })
                                         .show(|ui, i| {
                                             let index = tiles + i;
                                             let item = &self.results.items[index];
-                                            if self.batch.active() {
-                                                let r = crate::batch::row(
-                                                    ui,
-                                                    item,
-                                                    self.selected == index,
-                                                    self.batch.rows.contains(&index),
-                                                );
-                                                respond(index, r);
-                                                return;
-                                            }
-                                            if matches!(item.destination, Destination::Folder(_))
-                                                && (item.id.starts_with("temporary:file:")
-                                                    || item.id.starts_with("temporary:directory:"))
-                                                && self.menu.is_none()
-                                            {
-                                                ui.row().w_fill().gap(6).items_center().children(
-                                                    |ui| {
-                                                        ui.column().w_fill().children(|ui| {
-                                                            let r = if let Some(dir) =
-                                                                &self.results.directory
-                                                            {
-                                                                dir.row(
-                                                                    ui,
-                                                                    item,
-                                                                    self.selected == index,
-                                                                )
-                                                            } else {
-                                                                result_row(
-                                                                    ui,
-                                                                    item,
-                                                                    self.selected == index,
-                                                                    true,
-                                                                    false,
-                                                                    false,
-                                                                    None,
-                                                                )
-                                                            };
-                                                            respond(index, r);
-                                                        });
-                                                        if browse::enter_button(
+                                            ui.column()
+                                                .w_fill()
+                                                .when(grouped, |b| b.pb(4))
+                                                .children(|ui| {
+                                                    if grouped
+                                                        && let Some(group) = self
+                                                            .results
+                                                            .groups
+                                                            .iter()
+                                                            .find(|g| g.start == index)
+                                                    {
+                                                        ui.row()
+                                                            .w_fill()
+                                                            .h(26)
+                                                            .px(6)
+                                                            .items_center()
+                                                            .children(|ui| {
+                                                                ui.text(group.label)
+                                                                    .text_size(12)
+                                                                    .muted()
+                                                                    .font_semibold();
+                                                                ui.spacer();
+                                                                ui.text(format!(
+                                                                    "{} 项",
+                                                                    group.count
+                                                                ))
+                                                                .text_size(12)
+                                                                .muted();
+                                                            });
+                                                    }
+                                                    if self.batch.active() {
+                                                        let r = crate::batch::row(
                                                             ui,
-                                                            &item.title,
+                                                            item,
                                                             self.selected == index,
-                                                        ) && !blocked
-                                                            && !ui.input().command
-                                                            && !ui.input().shift
-                                                        {
-                                                            intent = Some(Intent::Navigate(
-                                                                Navigation::Enter(index),
-                                                            ));
-                                                        }
-                                                    },
-                                                );
-                                                return;
-                                            }
-                                            if let Some(dir) = &self.results.directory {
-                                                let r = dir.row(ui, item, self.selected == index);
-                                                respond(index, r);
-                                                return;
-                                            }
-                                            let r = result_row(
-                                                ui,
-                                                item,
-                                                !pending && self.selected == index,
-                                                !home,
-                                                i == 0
-                                                    && !self.results.require_choice
-                                                    && parameters.is_none(),
-                                                choosing,
-                                                self.quick.name(),
-                                            );
-                                            respond(index, r);
+                                                            self.batch.rows.contains(&index),
+                                                        );
+                                                        respond(index, r);
+                                                        return;
+                                                    }
+                                                    if matches!(
+                                                        item.destination,
+                                                        Destination::Folder(_)
+                                                    ) && (item.id.starts_with("temporary:file:")
+                                                        || item
+                                                            .id
+                                                            .starts_with("temporary:directory:"))
+                                                        && self.menu.is_none()
+                                                    {
+                                                        ui.row()
+                                                            .w_fill()
+                                                            .gap(6)
+                                                            .items_center()
+                                                            .children(|ui| {
+                                                                ui.column().w_fill().children(
+                                                                    |ui| {
+                                                                        let r = if let Some(dir) =
+                                                                            &self.results.directory
+                                                                        {
+                                                                            dir.row(
+                                                                                ui,
+                                                                                item,
+                                                                                self.selected
+                                                                                    == index,
+                                                                            )
+                                                                        } else {
+                                                                            result_row(
+                                                                                ui,
+                                                                                item,
+                                                                                self.selected
+                                                                                    == index,
+                                                                                true,
+                                                                                false,
+                                                                                false,
+                                                                                None,
+                                                                            )
+                                                                        };
+                                                                        respond(index, r);
+                                                                    },
+                                                                );
+                                                                if browse::enter_button(
+                                                                    ui,
+                                                                    &item.title,
+                                                                    self.selected == index,
+                                                                ) && !blocked
+                                                                    && !ui.input().command
+                                                                    && !ui.input().shift
+                                                                {
+                                                                    intent =
+                                                                        Some(Intent::Navigate(
+                                                                            Navigation::Enter(
+                                                                                index,
+                                                                            ),
+                                                                        ));
+                                                                }
+                                                            });
+                                                        return;
+                                                    }
+                                                    if let Some(dir) = &self.results.directory {
+                                                        let r = dir.row(
+                                                            ui,
+                                                            item,
+                                                            self.selected == index,
+                                                        );
+                                                        respond(index, r);
+                                                        return;
+                                                    }
+                                                    let r = result_row(
+                                                        ui,
+                                                        item,
+                                                        !pending && self.selected == index,
+                                                        !home,
+                                                        i == 0
+                                                            && !self.results.require_choice
+                                                            && parameters.is_none(),
+                                                        choosing,
+                                                        self.quick.name(),
+                                                    );
+                                                    respond(index, r);
+                                                });
                                         });
                                     if scroll && self.selected >= tiles {
                                         ui.scroll_to_row(&list, self.selected - tiles);
                                     }
-                                    self.first_row = (ui.scroll_offset(&list)
-                                        / if self.results.directory.is_some() {
-                                            60.
-                                        } else {
-                                            52.
-                                        })
-                                    .floor()
-                                    .max(0.)
-                                        as usize;
+                                    self.first_row = ui.top_row(&list).0;
                                 });
                             }
                         });
                     if let Some(i) = hover {
+                        self.user_selected = true;
                         self.selected = i;
                         ui.request_repaint();
                     }
@@ -1097,6 +1257,13 @@ impl Launcher {
                         .is_some_and(|t| matches!(t.destination, Destination::Copy(_)))
                     {
                         "复制"
+                    } else if self
+                        .results
+                        .items
+                        .get(self.selected)
+                        .is_some_and(|t| t.destination == Destination::Window)
+                    {
+                        "切换窗口"
                     } else {
                         "打开"
                     };
@@ -1133,7 +1300,13 @@ impl Launcher {
                             FooterMode::Choose
                         } else if self.quick.waiting() {
                             FooterMode::Countdown
-                        } else if files {
+                        } else if files
+                            || self
+                                .results
+                                .items
+                                .get(self.selected)
+                                .is_some_and(|t| t.id.starts_with("temporary:file:"))
+                        {
                             FooterMode::Files
                         } else {
                             FooterMode::Standard

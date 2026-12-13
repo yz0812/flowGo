@@ -1,0 +1,85 @@
+//! Main-search preferences. File grants and window-title access are independent.
+use super::{Preferences, Ui, divider, group, row, toggle};
+use flowgo_core::search::WindowScope;
+
+fn choice<T: Copy + Eq>(ui: &mut Ui<'_>, selected: &mut T, items: [(T, &str); 2], disabled: bool) {
+    ui.row().items_center().gap(4).children(|ui| {
+        for (value, label) in items {
+            let on = *selected == value;
+            if ui
+                .button(label)
+                .small()
+                .disabled(disabled)
+                .when(on, |b| b.primary())
+                .when(!on, |b| b.outline())
+                .clicked()
+            {
+                *selected = value;
+            }
+        }
+    });
+}
+
+pub(super) fn show(ui: &mut Ui<'_>, draft: &mut Preferences) {
+    let p = &mut draft.search;
+    group(ui, "普通搜索", |ui| {
+        toggle(
+            ui,
+            "显示匹配的文件和文件夹",
+            "仅检索文件索引已授权目录。关闭后仍可使用 f、d、es 和专业文件窗口。",
+            &mut p.files,
+        );
+        divider(ui);
+        row(
+            ui,
+            "结果排列",
+            "分组时先显示最多 3 项最佳匹配，其余结果按来源列出。",
+            |ui| {
+                choice(ui, &mut p.grouped, [(true, "分组"), (false, "混排")], false);
+            },
+        );
+    });
+    group(ui, "窗口检索", |ui| {
+        toggle(
+            ui,
+            "按标题和程序查找窗口",
+            if draft.private {
+                "当前处于隐私模式，窗口检索已暂停。"
+            } else {
+                "默认关闭。只在搜索时读取窗口标题，不写入使用历史。"
+            },
+            &mut p.windows,
+        );
+        divider(ui);
+        row(
+            ui,
+            "检索范围",
+            "仅当前桌面可核验的普通权限程序。隐私模式下暂停。",
+            |ui| {
+                choice(
+                    ui,
+                    &mut p.window_scope,
+                    [
+                        (WindowScope::Included, "已收录应用"),
+                        (WindowScope::CurrentUser, "当前用户"),
+                    ],
+                    !p.windows,
+                );
+            },
+        );
+    });
+    group(ui, "快捷筛选示例", |ui| {
+        let t = ui.theme();
+        row(
+            ui,
+            "w 设计评审",
+            "输入 w 和空格，只查找已打开的窗口。",
+            |ui| {
+                ui.text("Enter  切换窗口")
+                    .text_color(t.accent)
+                    .font_semibold()
+                    .text_size(13);
+            },
+        );
+    });
+}

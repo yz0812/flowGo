@@ -1,5 +1,6 @@
 use super::*;
 mod browse;
+mod mixed;
 mod preview;
 use flowgo_core::index::{DirectoryQuery, Root};
 use flowgo_files::query::{Error, Hit, Page, Request};
@@ -16,6 +17,7 @@ pub(super) fn file_window() -> Window {
 pub(super) struct FileOps {
     pub browser: Browser,
     pub quick: Option<Page>,
+    mixed: mixed::Mixed,
     queue: Option<mpsc::Sender<Job>>,
     short: Generation,
     full: Generation,
@@ -30,6 +32,7 @@ enum Job {
     Directory(Ticket, Root),
 }
 pub(super) enum Answer {
+    Supplement(Box<mixed::Supplement>),
     Text(Result<Report, Error>),
     Page(bool, Result<Page, Error>),
     Directory(Root, Result<(), Error>),
@@ -96,6 +99,7 @@ impl FileOps {
     }
     pub(super) fn hide(&mut self) {
         self.short.cancel();
+        self.mixed.clear();
         self.quick_reader.cancel();
         self.quick = None;
         self.previous = None;
@@ -109,6 +113,7 @@ impl FileOps {
 }
 impl Drop for FileOps {
     fn drop(&mut self) {
+        self.mixed.clear();
         self.short.cancel();
         self.full.cancel();
         self.reader.cancel();
@@ -196,6 +201,7 @@ impl Desktop {
             ops.quick_reader.cancel();
             self.launcher.preview.clear();
             let ticket = ops.short.begin();
+            ops.mixed.clear();
             ops.quick = None;
             let input = self.launcher.effective_query();
             let Some(mut request) = self
@@ -203,8 +209,15 @@ impl Desktop {
                 .location
                 .as_ref()
                 .map(|loc| loc.request(&self.launcher.query))
-                .or_else(|| Request::shortcut(&input))
+                .or_else(|| {
+                    if let Route::File(request) = route(&input, &self.prefs) {
+                        Some(request)
+                    } else {
+                        None
+                    }
+                })
             else {
+                self.start_mixed(ticket);
                 return;
             };
             match self.prefs.files.directory_query(&input) {
@@ -247,6 +260,7 @@ impl Desktop {
     pub(super) fn file_answer(&mut self, reply: Answer) {
         let ops = &mut self.file_ops;
         match reply {
+            Answer::Supplement(reply) => self.supplement(*reply),
             Answer::Text(report) => ops.browser.accept_text(report),
             Answer::Directory(root, checked) => {
                 let input = self.launcher.effective_query();
@@ -308,8 +322,15 @@ impl Desktop {
         }
         self.reset_previews();
         self.query_files(false);
-        if self.active && Request::shortcut(&self.launcher.effective_query()).is_some() {
-            self.refresh(!reset);
+        if self.active {
+            if matches!(
+                route(&self.launcher.effective_query(), &self.prefs),
+                Route::File(_)
+            ) {
+                self.refresh(!reset);
+            } else if !reset {
+                self.update_suggestions();
+            }
         }
     }
     pub(super) fn open_files(&mut self, ui: &mut Ui<'_>) {

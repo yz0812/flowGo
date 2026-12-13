@@ -13,6 +13,7 @@ mod sources;
 pub use mcp::McpPage;
 mod recovery;
 mod repair;
+mod results;
 pub use guide::Guide;
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LaunchTab {
@@ -32,7 +33,7 @@ const HOMES: [(Home, &str, &str); 3] = [
     (Home::List, "命令列表", "单列展示应用、命令和最近项目"),
     (Home::Minimal, "极简空框", "只显示搜索框，输入后展开结果"),
 ];
-const PAGES: [(&str, &str, &str); 8] = [
+const PAGES: [(&str, &str, &str); 9] = [
     (
         "常规",
         "管理开机启动、唤醒快捷键与窗口行为",
@@ -72,6 +73,11 @@ const PAGES: [(&str, &str, &str); 8] = [
         "只读 MCP 服务",
         "连接本机客户端与管理授权",
         "mcp http stdio 授权 客户端 端口 凭据 只读服务",
+    ),
+    (
+        "搜索结果",
+        "调整主搜索的来源和排列方式",
+        "普通搜索 混合搜索 窗口检索 窗口标题 检索范围 已收录应用 当前用户 结果排列 分组 混排 window w results",
     ),
 ];
 
@@ -651,6 +657,7 @@ impl Settings {
                                 2 => group(ui, "默认打开时的首页形态", |ui| {
                                     options(ui, &mut self.draft.home, &HOMES)
                                 }),
+                                8 => results::show(ui,&mut self.draft),
                                 4 => {
                                     self.recovery(ui, &status, &mut event);
                                     group(ui, "历史与隐私", |ui| {

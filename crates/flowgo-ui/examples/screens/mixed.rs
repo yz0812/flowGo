@@ -1,0 +1,207 @@
+use super::*;
+use flowgo_core::search::Group;
+
+fn results() -> Results {
+    let items = vec![
+        Target::new(
+            "app:sample",
+            "合成终端 SynthTerm",
+            G::Terminal,
+            D::Program(r"C:\Program Files\SynthTerm\2.4.1\SynthTerm.exe".into()),
+            "",
+        ),
+        Target::new(
+            "temporary:file:doc",
+            "终端启动配置说明.txt",
+            G::File,
+            D::Document(r"D:\Samples\项目甲\docs\终端启动配置说明.txt".into()),
+            "",
+        ),
+        Target::new(
+            "temporary:window:sample",
+            "合成终端 — 本地会话",
+            G::Application,
+            D::Window,
+            "SynthTerm.exe",
+        ),
+        Target::new(
+            "temporary:file:dir",
+            "终端插件目录",
+            G::Folder,
+            D::Folder(r"D:\Tools\SynthTerm\plugins".into()),
+            "",
+        ),
+        Target::new(
+            "temporary:file:config",
+            "term_keymap.json",
+            G::File,
+            D::Document(r"D:\Tools\SynthTerm\settings\term_keymap.json".into()),
+            "",
+        ),
+    ];
+    Results {
+        items,
+        groups: [
+            (0, 2, "最佳匹配"),
+            (2, 1, "窗口"),
+            (3, 1, "文件夹"),
+            (4, 1, "文件"),
+        ]
+        .map(|(start, count, label)| Group {
+            start,
+            count,
+            label,
+        })
+        .to_vec(),
+        source: Some("普通搜索就绪"),
+        ..Default::default()
+    }
+}
+
+pub(super) fn render(dark: bool, scale: f32) -> Result<(), Box<dyn std::error::Error>> {
+    let mut app = Screens::new("term");
+    app.launcher.replace(results(), false);
+    let mut prefs = PreferencesScreen {
+        guide: Guide::new(&Preferences::default()),
+        settings: Settings::default(),
+        wizard: false,
+        applications: vec![],
+        reports: vec![],
+        rescanning: None,
+    };
+    prefs.settings.page = 8;
+    prefs.settings.draft.search.windows = true;
+    for (name, w, h) in [
+        ("mixed-results", 720., 552.),
+        ("mixed-settings", 1020., 700.),
+        ("mixed-settings-small", 780., 520.),
+    ] {
+        let mut surface = Offscreen::new(w, h, scale)?;
+        let mut ctx = Context::new(palette(dark));
+        for _ in 0..6 {
+            if name == "mixed-results" {
+                ctx.frame(&mut surface, &mut app);
+            } else {
+                ctx.frame(&mut surface, &mut prefs);
+            }
+        }
+        save(&surface, &format!("{name}-{}", scale * 100.))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpui::Key;
+    use flowgo_actions::Action;
+
+    #[test]
+    fn late_sections_do_not_steal_a_menu_selection_or_batch() {
+        let mut app = Screens::new("term");
+        let mut page = results();
+        page.items.truncate(2);
+        page.groups.clear();
+        app.launcher.replace(page, false);
+        let mut surface = Offscreen::new(720., 552., 1.).unwrap();
+        let mut ctx = Context::new(palette(false));
+        for _ in 0..4 {
+            ctx.frame(&mut surface, &mut app);
+        }
+        ctx.input.push_key(Key::Down);
+        ctx.frame(&mut surface, &mut app);
+        assert_eq!(app.launcher.selected, 1);
+        ctx.input.push_shortcut(Shortcut::command('k'));
+        ctx.frame(&mut surface, &mut app);
+        assert!(app.launcher.menu_open());
+        let mut late = results();
+        late.items.swap(1, 4);
+        app.launcher.supplement(late, None);
+        for _ in 0..4 {
+            ctx.frame(&mut surface, &mut app);
+        }
+        assert_eq!(app.launcher.selected, 4);
+        assert!(app.launcher.menu_open());
+        app.launcher.close_menu();
+        app.launcher.batch.toggle(4);
+        app.launcher.supplement(results(), None);
+        assert_eq!(app.launcher.selected, 1);
+        assert!(app.launcher.batch.rows.contains(&1));
+        app.launcher.batch.clear();
+        app.launcher.preview.open = true;
+        app.launcher.supplement(
+            Results {
+                items: vec![results().items.remove(1)],
+                ..Default::default()
+            },
+            None,
+        );
+        assert!(app.launcher.preview.open);
+        app.launcher.preview.open = false;
+        app.launcher.supplement(
+            Results {
+                items: vec![results().items.remove(0)],
+                ..Default::default()
+            },
+            None,
+        );
+        assert!(app.launcher.results.require_choice);
+        app.launcher.replace(Results::default(), true);
+        app.launcher.supplement(results(), None);
+        assert!(app.launcher.results.require_choice);
+        ctx.input.push_key(Key::Enter);
+        ctx.frame(&mut surface, &mut app);
+        assert!(app.intent.is_none());
+    }
+
+    #[test]
+    fn a_catalog_refresh_cannot_replace_the_previewed_file_with_another_target() {
+        let mut app = Screens::new("term");
+        app.launcher.replace(results(), false);
+        app.launcher.selected = 1;
+        app.launcher.preview.open = true;
+        app.launcher.replace(
+            Results {
+                items: vec![results().items.remove(0)],
+                ..Default::default()
+            },
+            true,
+        );
+        assert!(app.launcher.results.require_choice);
+        app.launcher.replace(
+            Results {
+                items: vec![results().items.remove(0)],
+                ..Default::default()
+            },
+            true,
+        );
+        assert!(app.launcher.results.require_choice);
+        app.launcher.replace(results(), false);
+        assert!(!app.launcher.results.require_choice);
+    }
+
+    #[test]
+    fn headings_do_not_consume_shortcuts_and_window_queries_expire() {
+        let mut app = Screens::new("term");
+        app.launcher.replace(results(), false);
+        let mut surface = Offscreen::new(720., 552., 1.).unwrap();
+        let mut ctx = Context::new(palette(false));
+        for _ in 0..5 {
+            ctx.frame(&mut surface, &mut app);
+        }
+        for _ in 0..2 {
+            ctx.input.push_key(Key::Down);
+            ctx.frame(&mut surface, &mut app);
+        }
+        assert_eq!(
+            app.launcher.results.items[app.launcher.selected].destination,
+            D::Window
+        );
+        ctx.input.push_key(Key::Enter);
+        ctx.frame(&mut surface, &mut app);
+        assert_eq!(app.intent.take(), Some(Intent::Act(Action::Open, 2)));
+        app.launcher.prefill("w sample".into());
+        app.launcher.suspend(Instant::now(), true);
+        assert!(app.launcher.results.items.is_empty() && app.launcher.query.is_empty());
+    }
+}
