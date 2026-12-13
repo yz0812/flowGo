@@ -1,12 +1,13 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review)
+param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping)
 if($MeasureMcp){$Mcp=$true}
 if($Mcp -or $Portable){$Files=$true}
 if($Portable -and $Mcp){throw 'Run portable and MCP tests separately'}
 $ErrorActionPreference="Stop"
-if($Review){$Apps=$true}
+if($Review -and $Grouping){throw 'Run grouping and review separately'}
+if($Review -or $Grouping){$Apps=$true}
 if($Apps -and $Files){throw 'Run the isolated app and file scenarios separately'}
 Add-Type @"
 using System;
@@ -80,6 +81,28 @@ if($Apps){
         $seed.preferences.discovery='Review'
         foreach($name in @('DemoA','DemoB')){
             Copy-Item -LiteralPath "$root/Desktop/微信.exe" -Destination "$custom/$name.exe"
+        }
+    }
+    if($Grouping){
+        # Synthetic version resources. The targets should never be launched by the editor.
+        $compiler=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+        foreach($n in 1,2){
+            @"
+using System;
+using System.IO;
+using System.Reflection;
+[assembly: AssemblyCompany("Fixture Labs")]
+[assembly: AssemblyProduct("Fixture Term")]
+[assembly: AssemblyFileVersion("$n.0.0.0")]
+class Fixture {
+    public static void Main() {
+        string root = Environment.GetEnvironmentVariable("FLOWGO_FIXTURE");
+        if (!String.IsNullOrEmpty(root)) File.WriteAllText(Path.Combine(root, "started.txt"), "unexpected launch");
+    }
+}
+"@ | Set-Content -LiteralPath "$root/fixture.cs" -Encoding utf8NoBOM
+            & $compiler /nologo /target:winexe "/out:$custom\Version$n.exe" "$root\fixture.cs"
+            if($LASTEXITCODE -ne 0){throw 'version fixture build failed'}
         }
     }
     $seed | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $settingsFile -Encoding utf8NoBOM
@@ -239,6 +262,36 @@ try{
         $launcher=Find-FlowWindow 'flowGo'
         Invoke-FlowLaunch @('--settings')
         $settings=Find-FlowWindow 'flowGo 设置'
+        if($Grouping){
+            $items=(Get-Content -LiteralPath $cache -Raw | ConvertFrom-Json).items
+            $one=($items | Where-Object name -eq 'Version1').id
+            $two=($items | Where-Object name -eq 'Version2').id
+            if(!$one -or !$two -or $one -eq $two -or $items.Count -ne 3){throw 'invalid version fixture identities'}
+            Invoke-FlowButton $settings '应用管理'
+            Invoke-FlowButton $settings '版本分组'
+            Invoke-FlowButton $settings '设为首选'
+            Save-FlowWindow $settings 'versions'
+            Invoke-FlowButton $settings '取消'
+            $p=(Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json -AsHashtable).preferences
+            if($p.version_groups.Count){throw 'cancelled version draft persisted'}
+            Invoke-FlowButton $settings '版本分组'
+            Invoke-FlowButton $settings '设为首选'
+            Invoke-FlowButton $settings '保存'
+            $p=(Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json -AsHashtable).preferences
+            $members=$p.version_groups[$two]
+            if($p.version_groups.Count -ne 1 -or $members.Count -ne 2 -or $one -notin $members -or $two -notin $members){throw 'wrong version group'}
+            Invoke-FlowButton $settings '手动刷新'
+            Invoke-FlowButton $settings '版本分组'
+            Invoke-FlowButton $settings '全部拆分'
+            Invoke-FlowButton $settings '保存'
+            $p=(Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json -AsHashtable).preferences
+            if($p.version_groups.Count -or (Test-Path "$root/started.txt")){throw 'group not removed or unexpected launch'}
+            Invoke-FlowButton $settings '常规'
+            Invoke-FlowButton $settings '彻底退出 flowGo'
+            if(!$app.WaitForExit(3500) -or $app.ExitCode -ne 0){throw 'shutdown failure'}
+            Write-Output 'version grouping, cancel, preferred identity, refresh and split passed'
+            return
+        }
         if($Review){
             Invoke-FlowButton $settings '应用管理'
             Invoke-FlowButton $settings '批量审核'

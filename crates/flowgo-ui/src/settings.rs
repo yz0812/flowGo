@@ -93,6 +93,8 @@ pub enum SettingEvent {
     },
     Save,
     SaveFolder,
+    SaveVersions,
+    CancelVersions,
     Guide,
     OpenLogs,
     ClearLogs,
@@ -349,8 +351,17 @@ impl Settings {
                                 self.sources.summary(ui, &mut self.draft);
                                 return;
                             }
-                            if self.page == 5 && self.manager.evidence.is_some() {
-                                ui.text("来源与版本").text_size(12).font_semibold();
+                            if self.page == 5
+                                && (self.manager.evidence.is_some()
+                                    || self.manager.grouping.is_some())
+                            {
+                                ui.text(if self.manager.grouping.is_some() {
+                                    "版本分组"
+                                } else {
+                                    "来源与版本"
+                                })
+                                .text_size(12)
+                                .font_semibold();
                                 ui.text("应用管理 · 二级详情").text_size(12).muted();
                                 return;
                             }
@@ -388,6 +399,10 @@ impl Settings {
                         ui.text(problem).w_fill().text_color(t.danger).line_clamp(2);
                     }
                     event = self.manager.show(ui, &status, &mut self.draft, self.saved);
+                    if event == Some(SettingEvent::CancelVersions) {
+                        self.leave_subpage();
+                        event = None;
+                    }
                     if let Some(id) = self.manager.repair.take() {
                         self.start_repair(&id);
                     }

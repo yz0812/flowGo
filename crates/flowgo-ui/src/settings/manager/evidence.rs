@@ -108,15 +108,15 @@ impl Manager {
             .gap(11)
             .items_center()
             .children(|ui| {
-                badge(ui, &app.target.title, 38);
+                badge(ui, app.display(p), 38);
                 ui.column().w_fill().gap(2).children(|ui| {
                     ui.row().w_fill().items_center().gap(8).children(|ui| {
-                        ui.text(&app.target.title)
+                        ui.text(app.display(p))
                             .font_bold()
                             .text_size(17)
                             .w_fill()
                             .truncate()
-                            .tooltip(&app.target.title);
+                            .tooltip(app.display(p));
                         ui.text(status)
                             .text_size(12)
                             .text_color(if state == AppState::Included {
@@ -223,7 +223,7 @@ impl Manager {
                         "仅显示本机文件提供的信息",
                         |ui| {
                             ui.column().w_fill().px(14).py(10).gap(8).children(|ui| {
-                                field(ui, "应用名称", &app.target.title);
+                                field(ui, "原始名称", &app.target.title);
                                 field(
                                     ui,
                                     if package {

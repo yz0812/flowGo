@@ -242,7 +242,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for wizard in [true, false] {
-        for i in 0..if wizard { 5 } else { 15 } {
+        for i in 0..if wizard { 5 } else { 16 } {
             for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
                 let mut app = PreferencesScreen {
                     guide: Guide::new(&Preferences::default()),
@@ -269,7 +269,51 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 app.guide.step = i;
                 app.settings.page = i;
-                if i == 14 {
+                if i == 15 {
+                    use flowgo_core::applications::SourceKind;
+                    let p = &mut app.settings.draft;
+                    for (n, (version, alias, suffix)) in [
+                        ("2.4.1", "term", "(2.4.1)"),
+                        ("2.3.0", "term23", "(2.3.0)"),
+                        ("2.4.1-portable", "termp", "便携版"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let a = &mut app.applications[n];
+                        a.metadata.company = "Synth Labs".into();
+                        a.metadata.version = version.into();
+                        a.target.title = "合成终端 SynthTerm".into();
+                        a.sources[0].kind = [
+                            SourceKind::Shortcuts,
+                            SourceKind::UserPrograms,
+                            SourceKind::Folder,
+                        ][n];
+                        if n > 0 {
+                            a.program = PathBuf::from(if n == 1 {
+                                r"C:\Demo\SynthTerm\sterm.exe"
+                            } else {
+                                r"D:\Tools\SynthTerm\sterm.exe"
+                            });
+                            a.sources[0].path = a.program.clone();
+                            a.sources[0].root = a.program.parent().unwrap().to_path_buf();
+                            a.target.destination = D::Program(a.program.clone());
+                            p.arguments.insert(
+                                a.target.id.clone(),
+                                vec![if n == 1 { "--legacy-gpu" } else { "--portable" }.into()],
+                            );
+                        }
+                        p.app_names
+                            .insert(a.target.id.clone(), format!("{} {suffix}", a.target.title));
+                        p.aliases.insert(alias.into(), vec![a.target.id.clone()]);
+                        p.version_groups
+                            .entry("app:0".into())
+                            .or_default()
+                            .insert(a.target.id.clone());
+                    }
+                    app.settings
+                        .open_versions(&app.applications[0], &app.applications);
+                } else if i == 14 {
                     app.settings.draft.discovery = flowgo_core::Discovery::Review;
                     app.settings.start_batch_review();
                     app.applications[2].elevated = true;
@@ -365,6 +409,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut ctx = Context::new(palette(dark));
                 let (name, w, h) = if wizard {
                     ("guide", 720., 494.)
+                } else if i == 15 {
+                    ("versions", 1000., 720.)
                 } else if i == 14 {
                     ("review", 1000., 720.)
                 } else if i == 13 {

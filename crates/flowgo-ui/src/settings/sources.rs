@@ -205,6 +205,10 @@ impl Settings {
             self.error = None;
             true
         } else if self.page == 5 {
+            if self.manager.grouping.take().is_some() {
+                self.error = None;
+                return true;
+            }
             self.manager.evidence.take().is_some()
         } else {
             false

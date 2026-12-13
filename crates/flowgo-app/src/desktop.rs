@@ -1013,7 +1013,7 @@ impl Desktop {
                 let result = self.rebind(&old, &candidate, manual, &arguments);
                 self.settings.finish_repair(result);
             }
-            Some(SettingEvent::CancelRepair) => (),
+            Some(SettingEvent::CancelRepair | SettingEvent::CancelVersions) => (),
             Some(SettingEvent::Rescan) => {
                 self.rescan();
                 self.refresh_indexed_apps(false);
@@ -1041,6 +1041,13 @@ impl Desktop {
                     self.settings.error = Some("应用已改变，请刷新后重新核对。".into());
                     self.rescan();
                 }
+            }
+            Some(SettingEvent::SaveVersions) => {
+                let result = self
+                    .settings
+                    .version_candidate(&self.applications)
+                    .and_then(|p| self.commit(p));
+                self.settings.finish_versions(result);
             }
             Some(SettingEvent::SaveFolder) => {
                 let result = self

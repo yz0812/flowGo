@@ -229,7 +229,7 @@ impl Manager {
         let mut selected = self.checked.contains_key(id);
         if ui
             .checkbox(&mut selected, "")
-            .aria_label(&app.target.title)
+            .aria_label(app.display(p))
             .disabled(!allowed)
             .changed()
         {
@@ -242,12 +242,12 @@ impl Manager {
         }
         ui.column().w_fill().gap(3).children(|ui| {
             ui.row().w_fill().items_center().gap(4).children(|ui| {
-                ui.text(&app.target.title)
+                ui.text(app.display(p))
                     .w_fill()
                     .truncate()
                     .font_semibold()
                     .text_size(13)
-                    .tooltip(&app.target.title);
+                    .tooltip(app.display(p));
                 ui.text(if allowed {
                     "可批量"
                 } else {

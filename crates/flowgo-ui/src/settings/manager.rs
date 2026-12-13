@@ -7,6 +7,7 @@ use flowgo_core::{
 use std::{collections::BTreeSet, path::Path};
 
 mod evidence;
+mod grouping;
 mod review;
 
 const TABS: [(AppState, &str); 4] = [
@@ -19,6 +20,7 @@ const TABS: [(AppState, &str); 4] = [
 #[derive(Default)]
 pub(super) struct Manager {
     pub(super) evidence: Option<String>,
+    pub(super) grouping: Option<grouping::Grouping>,
     pub(super) repair: Option<String>,
     tab: usize,
     reviewing: bool,
@@ -191,6 +193,9 @@ impl Manager {
         saved: bool,
     ) -> Option<SettingEvent> {
         let t = ui.theme();
+        if self.grouping.is_some() {
+            return self.versions(ui, s, p);
+        }
         if self.evidence.is_some() {
             return self.evidence_page(ui, s, p);
         }
@@ -206,6 +211,7 @@ impl Manager {
                     && (self.root.is_empty()
                         || a.sources.iter().any(|s| s.root == Path::new(&self.root)))
                     && (term.is_empty()
+                        || a.display(p).to_lowercase().contains(&term)
                         || a.target.title.to_lowercase().contains(&term)
                         || p.aliases_for(&a.target.id).any(|v| v.contains(&term))
                         || [
@@ -287,14 +293,14 @@ impl Manager {
                                     self.review_row(ui, app, p);
                                     return;
                                 }
-                                badge(ui, &app.target.title, 34);
+                                badge(ui, app.display(p), 34);
                                 ui.column().w_fill().gap(2).children(|ui| {
-                                    ui.text(&app.target.title)
+                                    ui.text(app.display(p))
                                         .font_semibold()
                                         .text_size(13)
                                         .w_fill()
                                         .truncate()
-                                        .tooltip(&app.target.title);
+                                        .tooltip(app.display(p));
                                     let mut sub = sources(app, p);
                                     if !app.metadata.version.is_empty() {
                                         sub.push_str(&format!(" · {}", app.metadata.version));
@@ -353,14 +359,14 @@ impl Manager {
         let link = matches!(app.target.destination, Destination::Link(_));
         let package = matches!(app.target.destination, Destination::Packaged(_));
         ui.row().w_fill().gap(10).items_center().children(|ui| {
-            badge(ui, &app.target.title, 42);
+            badge(ui, app.display(p), 42);
             ui.column().w_fill().gap(3).children(|ui| {
-                ui.text(&app.target.title)
+                ui.text(app.display(p))
                     .text_size(17)
                     .font_bold()
                     .truncate()
                     .w_fill()
-                    .tooltip(&app.target.title);
+                    .tooltip(app.display(p));
                 ui.text(if package {
                     "Windows 打包应用"
                 } else if link {
@@ -476,6 +482,9 @@ impl Manager {
                     .w_fill()
                     .truncate()
                     .tooltip(&label);
+                if ui.button("版本分组").outline().clicked() {
+                    self.grouping = Some(grouping::Grouping::new(app, s.applications, p));
+                }
                 if ui.button("来源与版本详情").outline().clicked() {
                     self.evidence = Some(id.clone());
                 }

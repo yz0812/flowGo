@@ -31,6 +31,7 @@ cargo build --release --locked --bin flowgo
 - 打包应用按系统应用标识核对和启动，不附加命令行参数。已运行应用只读取当前桌面可见主窗口对应的程序路径，单独由这个来源发现的程序只保留在会话内。运行状态约每 30 秒更新，安装登记和打包应用约每 5 分钟刷新，也可手动刷新。
 - 同一启动配置可有多个入口，关闭一个来源不影响其他入口。规则不授予文件索引或 MCP 权限。关闭变化跟踪后可手动刷新。
 - 应用管理支持按来源、版本、路径、便携应用和近七天新增记录筛选。批量审核只接受权限和身份无异常的待确认项，保存前逐项复核，任一入口变化会取消整批写入。
+- 在「应用管理 → 版本分组」中修改显示名称、指定首选版本或拆分。只推荐产品名与公司信息均匹配且文件身份不同的候选，保存前请核对路径。普通搜索同时匹配首选版本时折叠其他组员，仍能用版本号或别名单独查找。各版本的收藏、启动参数和历史独立保留。
 - 从「应用管理 → 来源与版本详情」查看识别依据、版本、参数和全部来源。产品和公司名来自本机文件，数字签名未验证。白名单只影响收录，隐藏和失效状态仍优先，启动前会再次核对目标。
 
 ## 用一个目录试用文件搜索
@@ -63,6 +64,7 @@ cargo run --locked -p flowgo-ui --example screens
 ./scripts/test-desktop.ps1 -Release
 ./scripts/test-desktop.ps1 -Release -Apps
 ./scripts/test-desktop.ps1 -Release -Review
+./scripts/test-desktop.ps1 -Release -Grouping
 ./scripts/test-desktop.ps1 -Release -Portable
 ./scripts/test-desktop.ps1 -Release -Files
 ./scripts/test-desktop.ps1 -Release -Mcp
