@@ -2,7 +2,7 @@
 use cpui::{App, Context, Offscreen, Shortcut, Ui};
 use flowgo_core::applications::{Application, Health, Source};
 use flowgo_core::{Destination as D, Glyph as G, Preferences, Target};
-use flowgo_ui::settings::{Guide, Settings, Status};
+use flowgo_ui::settings::{Guide, LaunchTab, Settings, Status};
 use flowgo_ui::{
     launcher::{Intent, Launcher, Results},
     palette,
@@ -392,7 +392,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for wizard in [true, false] {
-        for i in 0..if wizard { 5 } else { 36 } {
+        for i in 0..if wizard { 5 } else { 38 } {
             for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
                 let mut app = PreferencesScreen {
                     guide: Guide::new(&Preferences::default()),
@@ -421,7 +421,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 app.guide.step = i;
                 app.settings.page = i;
-                if i >= 34 {
+                if i == 34 || i == 35 {
                     let id = profile_fixture(&mut app.settings.draft, &app.applications[0]);
                     app.applications[1].target.title = "便携终端 SynthPortable".into();
                     app.applications[1].program = r"D:\Tools\Portable\sterm.exe".into();
@@ -434,8 +434,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let sample = &mut app.applications[0];
                     sample.program = r"C:\Program Files\SynthTerm\2.4.1\SynthTerm.exe".into();
                     let id = profile_fixture(&mut app.settings.draft, sample);
-                    app.settings
-                        .open_launch_profiles(sample, Some(&id), None, i % 2 == 1);
+                    app.settings.open_launch_profiles(
+                        sample,
+                        Some(&id),
+                        None,
+                        if i >= 36 {
+                            LaunchTab::Policy
+                        } else if i % 2 == 1 {
+                            LaunchTab::Environment
+                        } else {
+                            LaunchTab::Basic
+                        },
+                    );
                 } else if i == 28 || i == 29 {
                     app.settings.draft.discovery = flowgo_core::Discovery::Review;
                     app.settings.open_single_app();
@@ -771,6 +781,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut ctx = Context::new(palette(dark));
                 let (name, w, h) = if wizard {
                     ("guide", 720., 494.)
+                } else if i == 36 {
+                    ("launch-policy", 1000., 720.)
+                } else if i == 37 {
+                    ("launch-policy", 780., 500.)
                 } else if i == 34 {
                     ("alias-bindings", 1000., 720.)
                 } else if i == 35 {

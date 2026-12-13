@@ -1,7 +1,7 @@
 use super::{
     Application, Draft, Manager, Preferences, Profiles, Variable, arguments, display_arguments,
 };
-use crate::settings::{SettingEvent, Status, divider, manager::badge, sources::section};
+use crate::settings::{LaunchTab, SettingEvent, Status, divider, manager::badge, sources::section};
 use cpui::{Color, FileDialog, Ui};
 
 impl Manager {
@@ -161,10 +161,10 @@ impl Profiles {
         ui.key(("launch-page", self.tab, self.draft.id.clone()), |ui| {
             ui.scroll().fill().children(|ui| {
                 ui.column().w_fill().px(22).py(12).gap(11).children(|ui| {
-                    if self.tab == 0 {
+                    if self.tab == LaunchTab::Basic {
                         self.list(ui, p, s.read_only);
-                    } else {
-                        warning(ui);
+                    } else if self.tab==LaunchTab::Environment {
+                        warning(ui,"环境变量只对本次启动的新进程生效，不修改系统或用户环境。普通变量明文保存在本机，请勿填写密钥、令牌或密码。");
                     }
                     ui.column()
                         .w_fill()
@@ -197,15 +197,14 @@ impl Profiles {
                                         .truncate()
                                         .tooltip(&title);
                                     ui.segmented(&mut self.tab).children(|g| {
-                                        g.item(0, "基本与参数");
-                                        g.item(1, "进程环境");
+                                        g.item(LaunchTab::Basic, "基本与参数");
+                                        g.item(LaunchTab::Environment, "进程环境");
+                                        g.item(LaunchTab::Policy,"窗口与权限");
                                     });
                                 });
                             divider(ui);
-                            if self.tab == 0 {
-                                self.draft.basic(ui);
-                            } else {
-                                self.draft.environment(ui);
+                            match self.tab{
+                                LaunchTab::Basic=>self.draft.basic(ui),LaunchTab::Environment=>self.draft.environment(ui),LaunchTab::Policy=>self.draft.policy(ui)
                             }
                         });
                 });
@@ -319,16 +318,26 @@ fn header(ui: &mut Ui<'_>, app: &Application, p: &Preferences) {
             .tooltip(&label);
     });
 }
-fn warning(ui: &mut Ui<'_>) {
+fn warning(ui: &mut Ui<'_>, msg: &str) {
     let dark = ui.theme().is_dark();
     let (bg, fg, edge) = if dark {
         (0x422f14, 0xffda94, 0x835e24)
     } else {
         (0xfff4e0, 0x894509, 0xecd0a0)
     };
-    ui.row().w_fill().rounded(9).border(1,Color::hex(edge)).bg(Color::hex(bg)).px(13).py(9).children(|ui|{
-        ui.text("环境变量只对本次启动的新进程生效，不修改系统或用户环境。普通变量明文保存在本机，请勿填写密钥、令牌或密码。").w_fill().text_size(12).text_color(Color::hex(fg));
-    });
+    ui.row()
+        .w_fill()
+        .rounded(9)
+        .border(1, Color::hex(edge))
+        .bg(Color::hex(bg))
+        .px(13)
+        .py(9)
+        .children(|ui| {
+            ui.text(msg)
+                .w_fill()
+                .text_size(12)
+                .text_color(Color::hex(fg));
+        });
 }
 
 fn input(ui: &mut Ui<'_>, label: &str, text: &mut String, hint: &str) {
@@ -378,6 +387,69 @@ impl Draft {
             });
         });
     }
+    fn policy(&mut self, ui: &mut Ui<'_>) {
+        use crate::settings::settings_row;
+        use flowgo_core::launch::{WindowMode, WindowState};
+        let policy = &mut self.profile.policy;
+        let help = match policy.mode {
+            WindowMode::Smart => "有参数、工作目录或环境设置时优先新开，配置归属不明时先选择窗口。",
+            WindowMode::New => "每次都请求新建窗口。部分应用可能会复用已有窗口。",
+            WindowMode::Recent => "优先切换到最近使用的匹配窗口。没有窗口时请求新建。",
+            WindowMode::Choose => "先显示窗口列表，可按标题或已知项目路径筛选。",
+            WindowMode::Only => "只切换已有窗口。没有窗口时停止，不启动新进程。",
+        };
+        settings_row(ui, "已有窗口", help, 71, |ui| {
+            ui.select(
+                &mut policy.mode,
+                &[
+                    (WindowMode::Smart, "智能（推荐）"),
+                    (WindowMode::New, "始终尝试新建"),
+                    (WindowMode::Recent, "优先激活最近窗口"),
+                    (WindowMode::Choose, "显示窗口选择器"),
+                    (WindowMode::Only, "仅激活"),
+                ],
+            )
+            .w(210)
+            .aria_label("已有窗口");
+        });
+        divider(ui);
+        settings_row(
+            ui,
+            "新窗口状态",
+            "仅请求更改新窗口状态，实际表现由应用决定。",
+            71,
+            |ui| {
+                ui.segmented(&mut policy.state).children(|g| {
+                    g.item(WindowState::Default, "应用默认");
+                    g.item(WindowState::Minimized, "最小化");
+                    g.item(WindowState::Maximized, "最大化");
+                });
+            },
+        );
+        divider(ui);
+        settings_row(
+            ui,
+            "启动权限",
+            "开启后将以管理员身份启动该配置对应的程序。",
+            65,
+            |ui| {
+                ui.text("以管理员身份启动").text_size(13).font_medium();
+                ui.switch(&mut policy.administrator, "")
+                    .aria_label("以管理员身份启动");
+            },
+        );
+        ui.column().px(16).w_fill().children(|ui| {
+            warning(
+                ui,
+                policy
+                    .validate(&self.profile.environment)
+                    .err()
+                    .unwrap_or("需经 Windows 确认，取消即停止。管理员启动不能覆盖进程环境。"),
+            );
+            ui.row().h(16).children(|_| {});
+        });
+    }
+
     fn environment(&mut self, ui: &mut Ui<'_>) {
         let t = ui.theme();
         let env = &mut self.profile.environment;

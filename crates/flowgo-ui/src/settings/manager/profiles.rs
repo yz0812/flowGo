@@ -3,7 +3,7 @@ mod view;
 
 use super::{Application, Manager, Preferences, bind_aliases};
 use crate::settings::{
-    Settings,
+    LaunchTab, Settings,
     bindings::{Bindings, Origin},
 };
 use flowgo_actions::{arguments, display_arguments};
@@ -129,7 +129,7 @@ impl Draft {
 
 pub(in crate::settings) struct Profiles {
     draft: Draft,
-    tab: usize,
+    tab: LaunchTab,
     delete: Option<String>,
     note: Option<String>,
     error: Option<String>,
@@ -155,7 +155,7 @@ impl Profiles {
         );
         Self {
             draft,
-            tab: 0,
+            tab: LaunchTab::Basic,
             delete: None,
             note: None,
             error: None,
@@ -163,16 +163,16 @@ impl Profiles {
     }
     fn replace(&mut self, draft: Draft) {
         self.draft = draft;
-        self.tab = 0;
+        self.tab = LaunchTab::Basic;
         self.delete = None;
         self.note = None;
         self.error = None;
     }
     pub(in crate::settings) fn section(&self) -> &'static str {
-        if self.tab == 1 {
-            "进程环境"
-        } else {
-            "启动配置"
+        match self.tab {
+            LaunchTab::Basic => "启动配置",
+            LaunchTab::Environment => "进程环境",
+            LaunchTab::Policy => "窗口与权限",
         }
     }
 }
@@ -183,7 +183,7 @@ impl Settings {
         app: &Application,
         selected: Option<&str>,
         args: Option<String>,
-        environment: bool,
+        tab: LaunchTab,
     ) {
         self.reset_app_editor();
         self.page = 5;
@@ -205,7 +205,7 @@ impl Settings {
             draft.args = text;
             page.replace(draft);
         }
-        page.tab = usize::from(environment);
+        page.tab = tab;
         self.manager.profiles = Some(page);
     }
 
@@ -322,6 +322,23 @@ mod tests {
         (p, id)
     }
     #[test]
+    fn policy_validation_preserves_the_original_draft_and_copy() {
+        use flowgo_core::launch::{WindowMode, WindowState};
+        let (p, id) = sample();
+        let mut d = Draft::edit(&id, &p.launch_profiles[&id], &p, false);
+        d.profile.policy.administrator = true;
+        assert!(d.apply(&p).is_err());
+        assert!(!p.launch_profiles[&id].policy.administrator);
+        d.profile.policy.administrator = false;
+        d.profile.policy.mode = WindowMode::Choose;
+        d.profile.policy.state = WindowState::Maximized;
+        let (next, _) = d.apply(&p).unwrap();
+        let copy = Draft::edit(&id, &next.launch_profiles[&id], &next, true);
+        assert_eq!(copy.value().unwrap().policy, d.profile.policy);
+        d.profile.policy.mode = WindowMode::Only;
+        assert!(d.value().is_err());
+    }
+    #[test]
     fn editing_is_atomic_and_copy_has_no_shared_bindings() {
         let (p, id) = sample();
         let v = &p.launch_profiles[&id];
@@ -351,7 +368,7 @@ mod tests {
         draft.aliases = "term,copy".into();
         settings.manager.profiles = Some(Profiles {
             draft,
-            tab: 0,
+            tab: LaunchTab::Basic,
             delete: None,
             note: None,
             error: None,

@@ -20,7 +20,7 @@ use flowgo_ui::{
     WIDTH,
     launcher::{Intent, Launcher, Results},
     palette,
-    settings::{Guide, SettingEvent, Settings, Status},
+    settings::{Guide, LaunchTab, SettingEvent, Settings, Status},
 };
 use std::{
     io,
@@ -1563,7 +1563,7 @@ impl App for Desktop {
                         &application,
                         is_profile(&id).then_some(id.as_str()),
                         args,
-                        false,
+                        LaunchTab::Basic,
                     );
                 }
                 Message::Event(event) => self.event(app, event),

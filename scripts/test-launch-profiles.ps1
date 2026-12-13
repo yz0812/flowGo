@@ -57,11 +57,19 @@ Invoke-FlowButton $settings '测试启动'
 $probe=Read-FlowProbe
 if(($probe[0..5] -join ',') -cne 'child-only,,true,true,true,2'){throw "inheritance switch failed $probe"}
 Invoke-FlowButton $settings '继承父进程环境'
+Invoke-FlowButton $settings '窗口与权限'
+Invoke-FlowButton $settings '最大化'
+Save-FlowWindow $settings 'profile-policy'
+Invoke-FlowButton $settings '以管理员身份启动'
+Invoke-FlowButton $settings '保存'
+if((Get-Content -LiteralPath $settingsFile -Raw) -ne $before){throw 'elevated environment override was saved'}
+Invoke-FlowButton $settings '以管理员身份启动'
 Invoke-FlowButton $settings '基本与参数'
 Invoke-FlowButton $settings '保存'
 $p=Read-FlowPreferences
 $id=$p.aliases.terma[0]
 if(!$id -or !$p.launch_profiles.ContainsKey($id) -or $p.favorites -notcontains $id -or $p.history.Count){throw 'saved profile mismatch'}
+if($p.launch_profiles[$id].policy.state -ne 'Maximized' -or $p.launch_profiles[$id].policy.administrator){throw 'window policy mismatch'}
 Invoke-FlowButton $settings '复制'
 Set-FlowValue $settings '显示名称' '离线调试模式'
 Set-FlowValue $settings '触发别名' 'termd,terma'

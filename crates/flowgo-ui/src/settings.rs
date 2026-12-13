@@ -14,6 +14,13 @@ pub use mcp::McpPage;
 mod recovery;
 mod repair;
 pub use guide::Guide;
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LaunchTab {
+    Basic,
+    Environment,
+    Policy,
+}
+
 const HOTKEYS: [(Shortcut, &str); 4] = [
     (Shortcut::AltSpace, "Alt + Space"),
     (Shortcut::CtrlSpace, "Ctrl + Space"),
