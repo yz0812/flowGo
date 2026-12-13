@@ -32,6 +32,10 @@ function Read-FlowProbe {
     }
     throw 'profile fixture was not started'
 }
+if($EnvironmentGroups){
+    . "$PSScriptRoot/test-environment-groups.ps1"
+    return
+}
 if($DynamicArguments){
     . "$PSScriptRoot/test-dynamic-arguments.ps1"
     return

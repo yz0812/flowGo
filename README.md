@@ -58,7 +58,15 @@ cargo build --release --locked --bin flowgo
 
 智能模式遇到临时参数、配置参数、工作目录或自定义环境时会请求新建进程。切换已有窗口不会改变它的参数或环境。选中「仅激活」后，找不到已有窗口或输入了临时参数时会停止并提示。窗口选择只读取目标程序的可见主窗口，配置归属不明确时需手选。标题不会写入使用历史。
 
-普通环境变量以明文保存在本机，请勿填写令牌或密码。管理员启动要求使用默认继承环境。多个目标共用一个别名时，可在「管理绑定」中排序并选择「首项优先」，或保留手动选择。
+多个目标共用一个别名时，可在「管理绑定」中排序并选择「首项优先」，或保留手动选择。
+
+### 进程环境与环境组
+
+在「启动配置 → 进程环境」选择「管理环境组」，可以为多个配置共享普通变量和 PATH 目录。「保存环境组」独立生效，新建的组会选入当前草稿。回到启动配置后点「保存」才会保存该引用。修改组会影响所有引用它的配置下次新建的进程。删除前需先解除各配置的引用。
+
+变量依次来自父进程（可关闭）、环境组和当前配置。后者可以覆盖或移除同名变量，名称不区分大小写。PATH 的顺序为本配置前置、组前置、原路径、组后置、本配置后置。本配置显式覆盖或移除 PATH 时会略过组的 PATH 设置。管理员启动要求使用默认继承环境。
+
+普通变量以明文保存在本机，请勿填写密码或令牌。需要凭据时，先在 Windows 凭据管理器中准备名为 `flowGo/demo-local` 的通用凭据。在具体配置下点「添加凭据引用」，填入变量名和引用名 `demo-local`。flowGo 仅在创建普通权限的本机进程时读取该条目的 UTF-16LE 文本值，读取失败会停止启动。目标程序及其子进程可能读取该环境变量，请仅绑定可信程序。凭据变量不能用于动态参数。环境组和凭据引用都不会进入设置导出，复制配置需重新添加凭据引用。
 
 ### 动态参数
 
@@ -118,6 +126,7 @@ cargo run --locked -p flowgo-ui --example screens
 ./scripts/test-desktop.ps1 -Release -Manual
 ./scripts/test-desktop.ps1 -Release -LaunchProfiles
 ./scripts/test-desktop.ps1 -Release -DynamicArguments
+./scripts/test-desktop.ps1 -Release -EnvironmentGroups
 ./scripts/test-desktop.ps1 -Release -QuickAlias
 ./scripts/test-desktop.ps1 -Release -WindowPicker
 ./scripts/test-desktop.ps1 -Release -Grouping
