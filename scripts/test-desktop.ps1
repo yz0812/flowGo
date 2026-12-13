@@ -1,13 +1,13 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource)
+param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions)
 if($MeasureMcp){$Mcp=$true}
 if($Mcp -or $Portable){$Files=$true}
 if($Portable -and $Mcp){throw 'Run portable and MCP tests separately'}
 $ErrorActionPreference="Stop"
-if(([int]$Review.IsPresent+[int]$Grouping.IsPresent+[int]$SingleSource.IsPresent) -gt 1){throw 'Run app scenarios separately'}
-if($Review -or $Grouping -or $SingleSource){$Apps=$true}
+if(([int]$Review.IsPresent+[int]$Grouping.IsPresent+[int]$SingleSource.IsPresent+[int]$AutoVersions.IsPresent) -gt 1){throw 'Run app scenarios separately'}
+if($Review -or $Grouping -or $SingleSource -or $AutoVersions){$Apps=$true}
 if($Apps -and $Files){throw 'Run the isolated app and file scenarios separately'}
 Add-Type @"
 using System;
@@ -94,7 +94,13 @@ if($Apps){
         $seed.preferences.shortcuts=$false
         $seed.preferences.source_options=@{system=$false}
     }
-    if($Grouping){
+    if($AutoVersions){
+        $seed.preferences.folders=@()
+        $seed.preferences.shortcuts=$false
+        $seed.preferences.auto_versions=$true
+        $seed.preferences.source_options=@{system=$false;user_programs=$true}
+    }
+    if($Grouping -or $AutoVersions){
         # Synthetic version resources. The targets should never be launched by the editor.
         $compiler=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
         foreach($n in 1,2){
@@ -105,6 +111,7 @@ using System.Reflection;
 [assembly: AssemblyCompany("Fixture Labs")]
 [assembly: AssemblyProduct("Fixture Term")]
 [assembly: AssemblyFileVersion("$n.0.0.0")]
+[assembly: AssemblyInformationalVersion("$n.0.0")]
 class Fixture {
     public static void Main() {
         string root = Environment.GetEnvironmentVariable("FLOWGO_FIXTURE");
@@ -112,7 +119,13 @@ class Fixture {
     }
 }
 "@ | Set-Content -LiteralPath "$root/fixture.cs" -Encoding utf8NoBOM
-            & $compiler /nologo /target:winexe "/out:$custom\Version$n.exe" "$root\fixture.cs"
+            $fixturePath="$custom\Version$n.exe"
+            if($AutoVersions){
+                $versionDir=Join-Path $root "Programs\FixtureTerm\$n.0.0"
+                New-Item -ItemType Directory -Path $versionDir -Force | Out-Null
+                $fixturePath=Join-Path $versionDir 'FixtureTerm.exe'
+            }
+            & $compiler /nologo /target:winexe "/out:$fixturePath" "$root\fixture.cs"
             if($LASTEXITCODE -ne 0){throw 'version fixture build failed'}
         }
     }
@@ -302,6 +315,37 @@ try{
             Invoke-FlowButton $settings '彻底退出 flowGo'
             if(!$app.WaitForExit(3500) -or $app.ExitCode -ne 0){throw 'shutdown failure'}
             Write-Output 'two untracked roots, independent rescan and full refresh passed'
+            return
+        }
+        if($AutoVersions){
+            $items=(Get-Content -LiteralPath $cache -Raw | ConvertFrom-Json).items
+            $latest=($items | Where-Object program -like '*\2.0.0\FixtureTerm.exe').id
+            if(!$latest -or $items.Count -ne 2){throw 'missing installed version fixture'}
+            Invoke-FlowButton $settings '应用管理'
+            Invoke-FlowButton $settings '版本分组'
+            Save-FlowWindow $settings 'auto-versions'
+            Invoke-FlowButton $settings '固定为首选'
+            Invoke-FlowButton $settings '保存'
+            $p=(Get-Content -LiteralPath $settingsFile -Raw|ConvertFrom-Json -AsHashtable).preferences
+            if($p.version_groups[$latest].Count -ne 2){throw 'did not pin latest stable version'}
+            Invoke-FlowButton $settings '版本分组'
+            Invoke-FlowButton $settings '全部拆分'
+            Invoke-FlowButton $settings '保存'
+            Invoke-FlowButton $settings '手动刷新'
+            $p=(Get-Content -LiteralPath $settingsFile -Raw|ConvertFrom-Json -AsHashtable).preferences
+            if($p.version_groups.Count -or $p.separate_versions.Count -ne 2){throw 'split was not persisted'}
+            Invoke-FlowButton $settings '版本分组'
+            Invoke-FlowButton $settings '恢复自动'
+            Invoke-FlowButton $settings '保存'
+            $p=(Get-Content -LiteralPath $settingsFile -Raw|ConvertFrom-Json -AsHashtable).preferences
+            if(!$p.auto_versions -or $p.version_groups.Count -or $p.separate_versions.Count -or (Test-Path "$root/started.txt")){throw 'restore automatic failed or program launched'}
+            Invoke-FlowButton $settings '版本分组'
+            Invoke-FlowButton $settings '固定为首选'
+            Invoke-FlowButton $settings '取消'
+            Invoke-FlowButton $settings '常规'
+            Invoke-FlowButton $settings '彻底退出 flowGo'
+            if(!$app.WaitForExit(3500) -or $app.ExitCode -ne 0){throw 'shutdown failure'}
+            Write-Output 'automatic installed versions, pin, persistent split, refresh and restore passed'
             return
         }
         if($Grouping){

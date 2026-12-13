@@ -245,7 +245,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for wizard in [true, false] {
-        for i in 0..if wizard { 5 } else { 19 } {
+        for i in 0..if wizard { 5 } else { 20 } {
             for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
                 let mut app = PreferencesScreen {
                     guide: Guide::new(&Preferences::default()),
@@ -373,7 +373,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         });
                     }
                     app.rescanning = Some((K::Shortcuts, r"C:\Demo\Desktop".into()));
-                } else if i == 15 {
+                } else if i == 15 || i == 19 {
                     use flowgo_core::applications::SourceKind;
                     let p = &mut app.settings.draft;
                     for (n, (version, alias, suffix)) in [
@@ -414,6 +414,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .entry("app:0".into())
                             .or_default()
                             .insert(a.target.id.clone());
+                    }
+                    if i == 19 {
+                        p.version_groups.clear();
+                        p.record_success("app:0", flowgo_core::now());
+                        for a in &mut app.applications[..2] {
+                            p.arguments.remove(&a.target.id);
+                            a.arguments.clear();
+                            a.program = PathBuf::from(r"C:\Program Files\SynthTerm")
+                                .join(&a.metadata.version)
+                                .join("sterm.exe");
+                            a.target.destination = D::Program(a.program.clone());
+                            a.sources[0].root = r"C:\Program Files".into();
+                            a.sources[0].kind = SourceKind::ProgramFiles;
+                            a.sources[0].path = a.program.clone();
+                        }
                     }
                     app.settings
                         .open_versions(&app.applications[0], &app.applications);
@@ -513,6 +528,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut ctx = Context::new(palette(dark));
                 let (name, w, h) = if wizard {
                     ("guide", 720., 494.)
+                } else if i == 19 {
+                    ("auto-versions", 1000., 720.)
                 } else if i == 18 {
                     ("primary-source", 1000., 720.)
                 } else if i == 17 {
