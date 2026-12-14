@@ -24,6 +24,8 @@ cargo build --release --locked --bin flowgo
 
 ## 本地安装包
 
+当前为开发预览，尚未通过 1.0 放行。参见 [Windows x64 放行表、性能样本与待验项目](packaging/windows/READINESS.md)。
+
 在 Windows x64 使用 `./scripts/build-installer.ps1` 构建当前用户安装包，使用 `./scripts/test-installer.ps1` 在独立目录验证安装、升级、离线回退与卸载。在「设置 → 版本与便携 → 选择更新包」可离线检查安装文件、版本、渠道和清单签名。当前预览未配置可信发布者，安装按钮保持禁用。详见[构建条件、默认设置和迁移说明](packaging/windows/README.md)。
 
 ## 便携版
