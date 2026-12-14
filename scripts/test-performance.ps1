@@ -1,12 +1,18 @@
-# Run via test-desktop.ps1 -Release -Measure Resident or -Measure Startup.
+# Run via test-desktop.ps1 -Release -Measure Resident, Startup, Display, Wake, Cycles or Input.
 # Use a separate profile with just the built-in search targets and no history.
-if(!$Measure -or !$envTest -or !$root -or !$Release){throw 'use test-desktop.ps1 -Release -Measure Resident or Startup'}
+if(!$Measure -or !$envTest -or !$root -or !$Release){throw 'use test-desktop.ps1 -Release -Measure <mode>'}
 $envTest.Remove('CPUI_TRACE')
+$interactive=$Measure -in @('Display','Wake','Cycles','Input')
+if($interactive){
+    . "$PSScriptRoot/test-interactive-performance.ps1"
+    New-Item -ItemType Directory -Path "$root/Downloads" | Out-Null
+}
 $settingsFile="$root/flowGo/config/settings.json"
 New-Item -ItemType Directory -Path "$root/flowGo/config" | Out-Null
 @{version=1;preferences=@{
     onboarded=$true;shortcuts=$false;private=$true;errors=$false
-    source_options=@{system=$true};home='List'
+    hide_on_blur=(!$interactive)
+    source_options=@{system=($Measure -notin @('Display','Wake','Cycles'));control_panel=$interactive};home='List'
 }} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $settingsFile -Encoding utf8NoBOM
 $initialHash=(Get-FileHash -LiteralPath $settingsFile).Hash
 
@@ -118,7 +124,7 @@ function Measure-FlowFirstInput {
 
 $machine=Get-FlowHostInfo
 $editCondition=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Edit)
-$count=if($Measure -eq 'Resident'){1}else{20}
+$count=if($Measure -eq 'Startup'){20}else{1}
 $option='--show'
 $rows=@()
 for($iteration=1;$iteration -le $count;$iteration++){
@@ -126,6 +132,12 @@ for($iteration=1;$iteration -le $count;$iteration++){
     try{
         if($Measure -eq 'Resident'){
             $results=Measure-FlowResident
+        }elseif($Measure -eq 'Display'){
+            $results=Measure-FlowDisplay
+        }elseif($Measure -in @('Wake','Cycles')){
+            $results=Measure-FlowWake
+        }elseif($Measure -eq 'Input'){
+            $results=Measure-FlowInput
         }else{
             $row=Measure-FlowFirstInput
             $rows+=$row
@@ -158,5 +170,5 @@ foreach($artifact in @('file-index-v1.cache','clipboard-v1')){
 }
 $results.host=$machine
 $results | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath "$root/$Measure.json" -Encoding utf8NoBOM
-$results.summary | ConvertTo-Json -Compress
+$results.summary | ConvertTo-Json -Compress -Depth 6
 Write-Output "$Measure measurement finished with isolated shutdown"
