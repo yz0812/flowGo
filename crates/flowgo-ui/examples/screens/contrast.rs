@@ -24,9 +24,10 @@ fn theme(dark: bool) -> cpui::Theme {
     flowgo_ui::themes(VisualSettings {
         contrast: Some(contrast),
         reduce_motion: true,
+        accent: None,
     })[0]
 }
-fn files() -> FilesScreen {
+pub(super) fn files() -> FilesScreen {
     let (root, items) = file_sample();
     let mut screen = FilesScreen {
         browser: Default::default(),

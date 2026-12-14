@@ -1,5 +1,6 @@
 //! Use the user's high contrast palette for both appearances without persisting it.
 use cpui::{Color, Theme};
+use flowgo_core::Accent;
 use flowgo_platform::windows::{SystemColors, VisualSettings};
 
 fn luminance(c: Color) -> f32 {
@@ -25,7 +26,7 @@ fn tint(base: Color, ink: Color, weight: f32) -> Color {
         a: 1.,
     }
 }
-fn readable(bg: Color, ink: Color) -> Color {
+pub(crate) fn readable(bg: Color, ink: Color) -> Color {
     if ratio(bg, ink) >= 4.5 {
         ink
     } else if luminance(bg) > 0.179 {
@@ -87,11 +88,62 @@ fn system(colors: SystemColors) -> Theme {
 }
 
 pub fn themes(settings: VisualSettings) -> [Theme; 2] {
+    accent_themes(settings, Accent::Green)
+}
+
+pub(crate) fn source_rgb(accent: Accent, windows: Option<u32>) -> u32 {
+    match accent {
+        Accent::Green => 0x00652c,
+        Accent::Indigo => 0x3857c8,
+        Accent::Violet => 0x7b42bc,
+        Accent::Amber => 0xb26a00,
+        Accent::Windows => windows.unwrap_or(0x00652c),
+        Accent::Custom([r, g, b]) => u32::from_be_bytes([0, r, g, b]),
+    }
+}
+
+pub(super) fn interaction_colors(t: &mut Theme, dark: bool) {
+    let towards = Color::hex(if dark { 0xffffff } else { 0 });
+    t.ring = t.accent;
+    t.accent_hover = tint(t.accent, towards, 0.09);
+    t.accent_active = tint(t.accent, towards, 0.17);
+    t.selection = tint(t.surface, t.accent, 0.22);
+}
+
+fn apply_accent(t: &mut Theme, dark: bool, source: Accent, windows: Option<u32>) {
+    if source == Accent::Green || (source == Accent::Windows && windows.is_none()) {
+        return;
+    }
+    let raw = match (source, dark) {
+        (Accent::Indigo, true) => 0x9fb5ff,
+        _ => source_rgb(source, windows),
+    };
+    let ink = Color::hex(raw);
+    let toward = Color::hex(if dark { 0xffffff } else { 0 });
+    // Text also appears on selected rows. Adjust the displayed color only.
+    for step in 0..=100 {
+        let color = tint(ink, toward, step as f32 / 100.);
+        let selected = tint(t.surface, color, if dark { 0.12 } else { 0.09 });
+        if [t.surface, t.background, t.muted, selected]
+            .into_iter()
+            .all(|bg| ratio(bg, color) >= 4.5)
+        {
+            t.accent = color;
+            t.secondary = selected;
+            t.accent_foreground = readable(color, t.surface);
+            interaction_colors(t, dark);
+            break;
+        }
+    }
+}
+
+pub fn accent_themes(settings: VisualSettings, source: Accent) -> [Theme; 2] {
     if let Some(colors) = settings.contrast {
         return [system(colors); 2];
     }
     [false, true].map(|dark| {
         let mut t = super::palette(dark);
+        apply_accent(&mut t, dark, source, settings.accent);
         if settings.reduce_motion {
             t.motion = 0.;
         }
@@ -152,6 +204,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn accents_keep_text_and_actions_readable_in_both_modes() {
+        let settings = VisualSettings::default();
+        assert_eq!(accent_themes(settings, Accent::Windows), themes(settings));
+        for source in [
+            Accent::Green,
+            Accent::Indigo,
+            Accent::Amber,
+            Accent::Violet,
+            Accent::Custom([255; 3]),
+            Accent::Custom([0; 3]),
+            Accent::Custom([255, 255, 0]),
+            Accent::Custom([86, 85, 91]),
+            Accent::Windows,
+        ] {
+            for t in accent_themes(
+                VisualSettings {
+                    accent: Some(0xff00ff),
+                    ..settings
+                },
+                source,
+            ) {
+                for bg in [t.background, t.muted, t.surface, t.secondary] {
+                    assert!(ratio(bg, t.accent) >= 4.5, "{source:?} on {bg:?}");
+                }
+                for bg in [t.accent, t.accent_hover, t.accent_active] {
+                    assert!(
+                        ratio(bg, t.accent_foreground) >= 4.5,
+                        "{source:?} on {bg:?}"
+                    );
+                }
+                assert!(ratio(t.selection, t.foreground) >= 4.5);
+                assert_eq!(t.danger, super::super::palette(t.is_dark()).danger);
+            }
+        }
+    }
+
+    #[test]
     fn high_contrast_overrides_both_modes_and_keeps_readable_selection() {
         for (background, text, highlight, selected_text, link) in [
             (0, 0xffffff, 0x00ffff, 0, 0xffff00),
@@ -168,8 +257,10 @@ mod tests {
                     link,
                 }),
                 reduce_motion: false,
+                accent: None,
             };
             let [t, dark] = themes(settings);
+            assert_eq!(accent_themes(settings, Accent::Amber), [t, dark]);
             assert_eq!(t, dark);
             assert!(active(t));
             for (a, b) in [

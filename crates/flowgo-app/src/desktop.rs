@@ -1606,7 +1606,12 @@ impl Desktop {
             rescanning: self.rescanning.as_ref(),
         };
         let version_open = self.settings.version_open();
+        let preview = self.settings.appearance_preview();
         let event = self.settings.show(ui, status);
+        if self.settings.appearance_preview() != preview {
+            self.apply_appearance(ui);
+            ui.request_repaint();
+        }
         if version_open && !self.settings.version_open() {
             self.leave_display();
             self.leave_update();
@@ -1856,11 +1861,22 @@ impl Desktop {
                     .and_then(|p| self.commit(p));
                 self.settings.finish_folder(result);
             }
+            Some(SettingEvent::SaveAppearance(appearance, accent)) => {
+                let next = Preferences {
+                    appearance,
+                    accent,
+                    ..self.prefs.clone()
+                };
+                let error = self.commit(next).err();
+                self.settings.finish_appearance(error);
+                self.apply_appearance(ui);
+                ui.request_repaint();
+            }
             Some(SettingEvent::Save) => match self.commit(self.settings.draft.clone()) {
                 Ok(()) => {
                     self.settings.saved = true;
                     self.settings.error = None;
-                    self.appearance.apply(ui, &self.prefs);
+                    self.apply_appearance(ui);
                 }
                 Err(e) => {
                     if matches!(self.settings.page, 2 | 3 | 5 | 9) {
@@ -1938,7 +1954,7 @@ impl Desktop {
             }
             Some(SettingEvent::Restore(choice)) => {
                 match self.apply_recovery(choice) {
-                    Ok(()) => self.appearance.apply(ui, &self.prefs),
+                    Ok(()) => self.apply_appearance(ui),
                     Err(e) => self.settings.recovery_failed(e),
                 }
                 ui.request_repaint();
@@ -2101,7 +2117,7 @@ impl App for Desktop {
         {
             ui.request_repaint_after(std::time::Duration::from_secs((end - stamp).min(3600)));
         }
-        self.appearance.apply(ui, &self.prefs);
+        self.apply_appearance(ui);
         if ui.window() == Window::MAIN {
             self.launcher(ui);
         } else if ui.window() == file_window() {
@@ -2126,6 +2142,7 @@ impl App for Desktop {
     }
     fn close_requested(&mut self, window: Window) -> bool {
         if window == settings_window() {
+            self.settings.cancel_appearance();
             self.settings.close_app_usage();
             self.reports_io.cancel();
             self.settings.close_logs();

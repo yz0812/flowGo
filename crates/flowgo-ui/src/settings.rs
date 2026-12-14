@@ -4,6 +4,7 @@ use flowgo_core::diagnostics::Level;
 use flowgo_core::{Appearance, Discovery, Home, Preferences, Shortcut};
 use std::{path::PathBuf, time::Duration};
 
+mod appearance;
 mod bindings;
 mod bookmarks;
 mod clipboard;
@@ -53,7 +54,7 @@ const PAGES: [(&str, &str, &str); 11] = [
     (
         "外观",
         "设置启动器和设置窗口的主题",
-        "theme 颜色 黑色 深色 浅色 窗口 主题 跟随系统",
+        "theme accent hex 颜色 自定义 主题色 强调色 黑色 深色 浅色 窗口 主题 跟随系统",
     ),
     (
         "首页布局",
@@ -144,6 +145,7 @@ pub enum SettingEvent {
         approve: bool,
     },
     Save,
+    SaveAppearance(Appearance, flowgo_core::Accent),
     SaveFolder,
     SaveBindings,
     SaveLaunch,
@@ -207,6 +209,8 @@ pub struct Settings {
     pub publisher_pinned: bool,
     version: version::Version,
     pub draft: Preferences,
+    pub windows_accent: Option<u32>,
+    look: Option<appearance::Editor>,
     pub error: Option<String>,
     pub filter: String,
     pub page: usize,
@@ -372,7 +376,9 @@ impl Settings {
                 return None;
             }
             if self.filter.is_empty() {
+                self.cancel_appearance();
                 ui.close_window();
+                return None;
             } else {
                 self.filter.clear();
             }
@@ -394,7 +400,10 @@ impl Settings {
                         brand(ui, "flowGo 设置", 28);
                         ui.spacer();
                         if !matches!(self.page, 3 | 5) {
-                            ui.text(env!("CARGO_PKG_VERSION")).text_size(11).mono().muted();
+                            ui.text(env!("CARGO_PKG_VERSION"))
+                                .text_size(11)
+                                .mono()
+                                .muted();
                         }
                     });
                     if ui
@@ -414,16 +423,30 @@ impl Settings {
                         ui.column().w_fill().gap(4).children(|ui| {
                             for (i, (name, _, _)) in PAGES.iter().enumerate() {
                                 let active = i == self.page;
-                                let t=crate::contrast::selected(t,active);
+                                let t = crate::contrast::selected(t, active);
                                 let (clicked, response) = ui
                                     .row()
                                     .w_fill()
                                     .h(39)
                                     .rounded(10)
-                                    .when(active, |c| c.bg(t.secondary).border(1, t.border))
+                                    .when(active, |c| c.bg(t.secondary).border(1, t.ring))
                                     .items_center()
-                                    .when(!active && crate::contrast::active(t), |c| c.hover(|s|s.border(1,t.border)))
-                                    .children_with_response(|ui|ui.with_theme(t,|ui| ui.button(name).ghost().clicked()));
+                                    .when(!active && crate::contrast::active(t), |c| {
+                                        c.hover(|s| s.border(1, t.border))
+                                    })
+                                    .children_with_response(|ui| {
+                                        ui.with_theme(
+                                            if active {
+                                                cpui::Theme {
+                                                    foreground: t.accent,
+                                                    ..t
+                                                }
+                                            } else {
+                                                t
+                                            },
+                                            |ui| ui.button(name).ghost().clicked(),
+                                        )
+                                    });
                                 if clicked || response.clicked() {
                                     self.leave_subpage();
                                     self.close_overview();
@@ -489,6 +512,11 @@ impl Settings {
                         });
                 });
             ui.column().w(1).h_fill().bg(t.border).children(|_| {});
+            if self.page == 1 {
+                event = self.appearance_page(ui, status.read_only);
+                return;
+            }
+            self.cancel_appearance();
             if self.manager.bindings.is_some() && matches!(self.page, 3 | 5) {
                 ui.column().fill().children(|ui| {
                     event = self.bindings_page(ui, &status);
@@ -523,8 +551,8 @@ impl Settings {
                 event = self.bookmarks_page(ui, &status);
                 return;
             }
-            if self.version_open(){
-                event=self.version_page(ui,&status);
+            if self.version_open() {
+                event = self.version_page(ui, &status);
                 return;
             }
             if self.page == 7 {
@@ -662,7 +690,12 @@ impl Settings {
                             match self.page {
                                 0 => {
                                     group(ui, "启动与唤醒", |ui| {
-                                        version::startup(ui,self.portable,&mut self.draft.autostart,"登录后静默驻留后台，随时按下快捷键即可唤醒");
+                                        version::startup(
+                                            ui,
+                                            self.portable,
+                                            &mut self.draft.autostart,
+                                            "登录后静默驻留后台，随时按下快捷键即可唤醒",
+                                        );
                                         divider(ui);
                                         row(
                                             ui,
@@ -718,28 +751,6 @@ impl Settings {
                                         event = Some(SettingEvent::Quit);
                                     }
                                 }
-                                1 => group(ui, "主题模式", |ui| {
-                                    if crate::contrast::active(t) {
-                                        ui.text("正在使用 Windows 高对比度配色。关闭高对比度后将恢复以下选择。").w_fill().text_size(13);
-                                    }
-                                    options(
-                                        ui,
-                                        &mut self.draft.appearance,
-                                        &[
-                                            (
-                                                Appearance::System,
-                                                "跟随系统",
-                                                "自动匹配 Windows 浅色或深色模式",
-                                            ),
-                                            (Appearance::Light, "浅色", "柔和暖白与深森绿焦点"),
-                                            (
-                                                Appearance::Dark,
-                                                "深色",
-                                                "低眩光深灰底色与明亮的绿色焦点",
-                                            ),
-                                        ],
-                                    )
-                                }),
                                 2 => {
                                     group(ui, "默认打开时的首页形态", |ui| {
                                         options(ui, &mut self.draft.home, &HOMES)

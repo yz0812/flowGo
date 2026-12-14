@@ -26,6 +26,16 @@ pub struct SystemColors {
 pub struct VisualSettings {
     pub contrast: Option<SystemColors>,
     pub reduce_motion: bool,
+    pub accent: Option<u32>,
+}
+
+fn windows_accent() -> Option<u32> {
+    use windows::UI::ViewManagement::{UIColorType, UISettings};
+    let color = UISettings::new()
+        .ok()?
+        .GetColorValue(UIColorType::Accent)
+        .ok()?;
+    Some(u32::from_be_bytes([0, color.R, color.G, color.B]))
 }
 
 fn rgb(bgr: u32) -> u32 {
@@ -66,6 +76,7 @@ impl VisualSettings {
             Ok(Self {
                 contrast,
                 reduce_motion,
+                accent: windows_accent(),
             })
         }
     }

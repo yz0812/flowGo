@@ -1,9 +1,11 @@
 use super::*;
+use flowgo_core::Accent;
 use windows::VisualSettings;
 
 pub(super) struct AppearanceState {
     system: VisualSettings,
     themes: [cpui::Theme; 2],
+    source: Accent,
     changed: bool,
 }
 impl Default for AppearanceState {
@@ -12,6 +14,7 @@ impl Default for AppearanceState {
         Self {
             system,
             themes: flowgo_ui::themes(system),
+            source: Accent::Green,
             changed: false,
         }
     }
@@ -23,11 +26,11 @@ impl AppearanceState {
             && next != self.system
         {
             self.system = next;
-            self.themes = flowgo_ui::themes(next);
+            self.themes = flowgo_ui::accent_themes(next, self.source);
             self.changed = true;
         }
     }
-    fn mode(&self, p: &Preferences) -> cpui::Appearance {
+    fn mode(&self, mode: Appearance) -> cpui::Appearance {
         if self.system.contrast.is_some() {
             if self.themes[0].is_dark() {
                 cpui::Appearance::Dark
@@ -35,27 +38,48 @@ impl AppearanceState {
                 cpui::Appearance::Light
             }
         } else {
-            match p.appearance {
+            match mode {
                 Appearance::System => cpui::Appearance::System,
                 Appearance::Light => cpui::Appearance::Light,
                 Appearance::Dark => cpui::Appearance::Dark,
             }
         }
     }
-    pub(super) fn apply(&mut self, ui: &mut Ui<'_>, p: &Preferences) {
-        if std::mem::take(&mut self.changed) {
-            ui.set_themes(self.themes[0], self.themes[1]);
+    fn colors(&self, source: Accent) -> [cpui::Theme; 2] {
+        if self.source == source {
+            self.themes
+        } else {
+            flowgo_ui::accent_themes(self.system, source)
         }
-        ui.set_appearance(self.mode(p));
     }
 }
 
 impl Desktop {
+    fn effective_appearance(&self) -> (Appearance, Accent) {
+        self.settings
+            .appearance_preview()
+            .unwrap_or((self.prefs.appearance, self.prefs.accent))
+    }
+
+    pub(super) fn apply_appearance(&mut self, ui: &mut Ui<'_>) {
+        let (mode, source) = self.effective_appearance();
+        let state = &mut self.appearance;
+        self.settings.windows_accent = state.system.accent;
+        // CPUI propagates the themes to every window after the frame.
+        if std::mem::take(&mut state.changed) || state.source != source {
+            state.themes = state.colors(source);
+            state.source = source;
+            ui.set_themes(state.themes[0], state.themes[1]);
+        }
+        ui.set_appearance(state.mode(mode));
+    }
+
     pub(super) fn window(&self, title: &str, w: i32, h: i32) -> Options {
-        let [light, dark] = self.appearance.themes;
+        let (mode, source) = self.effective_appearance();
+        let [light, dark] = self.appearance.colors(source);
         Options::new(title)
             .size(w, h)
             .themes(light, dark)
-            .appearance(self.appearance.mode(&self.prefs))
+            .appearance(self.appearance.mode(mode))
     }
 }

@@ -3,7 +3,7 @@
 pub mod batch;
 pub mod browse;
 mod contrast;
-pub use contrast::themes;
+pub use contrast::{accent_themes, themes};
 pub mod files;
 pub mod launcher;
 pub mod preview;
@@ -120,6 +120,7 @@ pub fn palette(dark: bool) -> Theme {
     t.secondary_foreground = t.foreground;
     t.border = pair(0xbecabc, 0x3f493f);
     t.danger = pair(0xba1a1a, 0xffb4ab);
+    contrast::interaction_colors(&mut t, dark);
     t
 }
 
