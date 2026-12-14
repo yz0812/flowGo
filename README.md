@@ -22,6 +22,12 @@ cargo build --release --locked --bin flowgo
 | 文件搜索 | 在启动器按 `Ctrl+F` 或执行 `flowgo.exe --files` |
 | 后台运行 | `flowgo.exe --background`，首次引导和异常提示仍可能显示 |
 
+## 界面语言
+
+在「设置 → 常规 → 界面语言」选择「跟随系统」「简体中文」或「English」。首次启动和缺少语言选项的旧配置默认跟随 Windows 显示语言。英文系统使用英文，其他系统使用简体中文。
+
+保存成功后，已打开的窗口同步切换，托盘菜单下次打开时使用新语言。重启保留选择。写入失败时窗口保留原语言，可点「重试保存」。语言设置不改变搜索输入、用户别名、文件名或路径。当前英文界面覆盖常用页面，部分二级编辑器、诊断和错误提示仍显示中文。
+
 ## 外观与主题色
 
 在「设置 → 外观」分别选择显示模式和主题色。显示模式可跟随系统，也可固定为浅色或深色。主题色可选默认绿、靛蓝、紫罗兰、琥珀、Windows 强调色，或输入六位色值，例如 `#3857C8`。输入框旁显示为保证文字可读性调整后的实际颜色。高对比度开启时优先使用 Windows 配色。
@@ -141,6 +147,8 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo run --locked -p flowgo-ui --example screens
 cargo run --locked -p flowgo-ui --example screens -- --appearance
 cargo run --locked -p flowgo-ui --example screens -- --appearance-details
+cargo run --locked -p flowgo-ui --example screens -- --language
+./scripts/test-language-catalog.ps1
 ```
 
 在交互式 Windows 桌面上使用 PowerShell 7.4 及以上版本，构建发布版后可依次运行以下脚本。脚本在 `target` 下创建独立测试配置和样本，借助 UI Automation 操作测试窗口。MCP 场景使用短期回环端口。省略 `-Release` 可测试已构建的调试版。
@@ -148,6 +156,7 @@ cargo run --locked -p flowgo-ui --example screens -- --appearance-details
 ```powershell
 ./scripts/test-desktop.ps1 -Release
 ./scripts/test-desktop.ps1 -Release -Appearance
+./scripts/test-desktop.ps1 -Release -Language
 ./scripts/test-desktop.ps1 -Release -Apps
 ./scripts/test-desktop.ps1 -Release -Review
 ./scripts/test-desktop.ps1 -Release -Rules

@@ -1,0 +1,67 @@
+# Use only the isolated windows and configuration from test-desktop.ps1.
+function Assert-LanguageQuery([string]$expected) {
+    $node=[System.Windows.Automation.AutomationElement]::FromHandle($launcher)
+    foreach($child in $node.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)){
+        $pattern=$null
+        if($child.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern) -and $pattern.Current.Value -ceq $expected){return}
+    }
+    throw 'query changed while switching language'
+}
+function Stop-LanguageDesktop([string]$button) {
+    Invoke-FlowButton $settings $button
+    if(!$app.WaitForExit(5000) -or $app.ExitCode -ne 0 -or (Test-Path "$root/flowGo/desktop.endpoint")){throw 'incomplete shutdown'}
+}
+$systemEnglish=(([FlowSmoke]::GetUserDefaultUILanguage() -band 0x3ff) -eq 9)
+$zh='flowGo 设置'
+$en='flowGo Settings'
+$initialTitle=if($systemEnglish){$en}else{$zh}
+$null=Find-FlowWindow 'flowGo'
+Invoke-FlowLaunch @('--files')
+$filesWindow=Find-FlowWindow $(if($systemEnglish){'flowGo File Search'}else{'flowGo 文件搜索'})
+Invoke-FlowLaunch @('--query','微信')
+$launcher=Find-FlowWindow 'flowGo'
+Invoke-FlowLaunch @('--settings')
+$settings=Find-FlowWindow $initialTitle
+if($systemEnglish){Invoke-FlowButton $settings '简体中文'}
+Assert-FlowPreview $settings $zh '界面语言' $true
+Assert-LanguageQuery '微信'
+$lock=[System.IO.File]::Open($settingsFile,'Open','Read','Read')
+try {
+    Invoke-FlowButton $settings 'English'
+    Assert-FlowPreview $settings $zh '重试保存' $true
+} finally {$lock.Dispose()}
+Invoke-FlowButton $settings '重试保存'
+Assert-FlowPreview $settings $en 'Global hotkey' $true
+Assert-FlowPreview $filesWindow 'flowGo File Search' 'Open File Index Settings' $true
+Assert-LanguageQuery '微信'
+Save-FlowWindow $settings 'english'
+Save-FlowWindow $filesWindow 'files-en'
+Save-FlowWindow $launcher 'launcher-en'
+Invoke-FlowButton $settings 'Appearance'
+Assert-FlowPreview $settings $en 'Accent color' $true
+Invoke-FlowButton $settings 'General'
+Invoke-FlowButton $settings 'Open guide'
+$guide=Find-FlowWindow 'Welcome to flowGo'
+$lock=[System.IO.File]::Open($settingsFile,'Open','Read','Read')
+try {
+    Invoke-FlowButton $settings '简体中文'
+    Assert-FlowPreview $settings $en 'Retry save' $true
+    Assert-FlowPreview $guide 'Welcome to flowGo' 'Change hotkey' $true
+    if((Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json).preferences.language -ne 'English'){throw 'failed write changed stored language'}
+} finally {$lock.Dispose()}
+Invoke-FlowButton $settings 'Retry save'
+Assert-FlowPreview $guide 'flowGo · 首次引导' '随时唤起' $true
+Assert-FlowPreview $filesWindow 'flowGo 文件搜索' '前往文件索引设置' $true
+Invoke-FlowButton $guide '取消'
+Invoke-FlowButton $settings 'English'
+Set-FlowValue $launcher 'Search apps, files or commands' 'wx'
+Assert-LanguageQuery 'wx'
+Assert-FlowPreview $launcher 'flowGo' '微信' $true
+Stop-LanguageDesktop 'Quit flowGo'
+$app=Start-Process -FilePath $exe -ArgumentList '--settings' -PassThru -WindowStyle Hidden -Environment $envTest -RedirectStandardError "$root/restart.err"
+$settings=Find-FlowWindow $en
+Assert-FlowPreview $settings $en 'General' $true
+Invoke-FlowButton $settings 'Follow system'
+if((Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json).preferences.language -ne 'System'){throw 'language not reset'}
+Stop-LanguageDesktop $(if($systemEnglish){'Quit flowGo'}else{'彻底退出 flowGo'})
+Write-Output 'Language save failure, switching, guide, launcher, file window, pinyin and restart passed'

@@ -28,11 +28,12 @@ impl Sample {
         view: &mut impl App,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut ctx = Context::new(self.theme);
+        ctx.set_locale(flowgo_ui::language::locale());
         let mut surface = Offscreen::new(size.0, size.1, self.scale)?;
         for _ in 0..4 {
             ctx.frame(&mut surface, view);
         }
-        if page == "menu" {
+        if page == "menu" || page == "en-menu" {
             ctx.input.shortcuts.push(Shortcut::command('k'));
             for _ in 0..4 {
                 ctx.frame(&mut surface, view);
@@ -44,6 +45,47 @@ impl Sample {
         )?;
         Ok(())
     }
+}
+
+pub(super) fn language_screens() -> Result<(), Box<dyn std::error::Error>> {
+    use flowgo_core::Language;
+    use flowgo_ui::language;
+    language::set_english(true);
+    let p = Preferences {
+        language: Language::English,
+        ..Default::default()
+    };
+    for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
+        let sample = Sample {
+            theme: palette(dark),
+            label: if dark { "dark".into() } else { "light".into() },
+            scale,
+        };
+        for step in 0..5 {
+            let mut view = fixture_for(&p);
+            view.wizard = true;
+            view.guide.step = step;
+            sample.capture(&format!("en-guide{step}"), (720., 494.), &mut view)?;
+        }
+        for page in 0..11 {
+            let mut view = fixture_for(&p);
+            view.settings.page = page;
+            sample.capture(&format!("en-page{page}"), (1000., 720.), &mut view)?;
+            if page < 2 {
+                sample.capture(&format!("en-narrow{page}"), (780., 500.), &mut view)?;
+            }
+        }
+        sample.capture("en-home", (720., 478.), &mut Screens::new(""))?;
+        sample.capture("en-menu", (720., 460.), &mut choice_fixture())?;
+        sample.capture("en-files", (1120., 720.), &mut contrast::files())?;
+        let mut disabled = FilesScreen {
+            browser: Default::default(),
+            prefs: p.clone(),
+            view: Default::default(),
+        };
+        sample.capture("en-disabled", (820., 490.), &mut disabled)?;
+    }
+    Ok(())
 }
 
 impl Sample {

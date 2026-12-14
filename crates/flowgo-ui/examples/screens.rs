@@ -359,7 +359,7 @@ fn choice_fixture() -> Screens {
         ),
         Target::new(
             "web",
-            "网页搜索 “SynthTerm”",
+            format!("{} “SynthTerm”", flowgo_ui::language::tr("网页搜索")),
             G::Globe,
             D::Website("https://example.org/".into()),
             "",
@@ -528,6 +528,9 @@ mod version;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all("target/screens")?;
+    if std::env::args().any(|arg| arg == "--language") {
+        return appearance::language_screens();
+    }
     if let Some(arg) =
         std::env::args().find(|arg| matches!(arg.as_str(), "--appearance" | "--appearance-details"))
     {
