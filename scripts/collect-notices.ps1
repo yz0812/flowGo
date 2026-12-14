@@ -119,5 +119,64 @@ if(!$rows.Count){throw 'empty third-party report'}
 $report=[ordered]@{format=1;target=$target;package='flowgo-app';edges='normal,build';packages=$rows}
 $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath "$folder/manifest.json" -Encoding utf8NoBOM
 $lines | Set-Content -LiteralPath "$folder/THIRD-PARTY.md" -Encoding utf8NoBOM
+# A single installed text file is easier to validate during an offline swap.
+# Include the raw bytes of every notice once. HTML from the Rust distribution
+# remains inert text here. A review can compare every section byte for byte.
+$nsis=Get-Item -LiteralPath "$root/packaging/third-party/nsis/COPYING"
+$blob=git hash-object --no-filters -- $nsis.FullName
+if($LASTEXITCODE -or $blob -cne '2eb41cc7dae4348be02a1b26b5b308b46f1f94d2'){throw 'NSIS COPYING mismatch'}
+$sysroot=rustc --print sysroot
+if($LASTEXITCODE -or !$sysroot){throw 'Rust sysroot unavailable'}
+$rustVersion=rustc --version
+if($LASTEXITCODE -or !$rustVersion){throw 'Rust version unavailable'}
+$rustDocs=Join-Path $sysroot 'share/doc/rust'
+$rustFiles=@(Get-Item -LiteralPath "$rustDocs/COPYRIGHT-library.html")
+$rustFiles+=@(Get-ChildItem -LiteralPath "$rustDocs/licenses" -File -Filter '*.txt' | Sort-Object Name)
+if($rustFiles.Name -cnotcontains 'MIT.txt' -or $rustFiles.Name -cnotcontains 'Apache-2.0.txt'){
+    throw 'install the documentation for the active Rust toolchain before packaging'
+}
+$sections=[ordered]@{}
+foreach($hash in ($hashes.Keys | Sort-Object)){
+    $sections["Cargo $hash"]=Get-Item -LiteralPath "$files/$hash.txt"
+}
+$sections['NSIS 3.13 COPYING (https://github.com/NSIS-Dev/nsis/tree/v313)']=$nsis
+foreach($file in $rustFiles){
+    $sections["Rust $($file.Name)"]=$file
+}
+$encoding=[Text.UTF8Encoding]::new($false,$true)
+$stream=[IO.File]::Open((Join-Path $folder 'THIRD-PARTY.txt'),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
+try {
+    function Write-NoticeLine([string]$line) {
+        $bytes=$encoding.GetBytes($line+"`r`n")
+        $stream.Write($bytes,0,$bytes.Length)
+    }
+    Write-NoticeLine 'flowGo | 第三方组件及声明 | Third-party notices'
+    Write-NoticeLine "Windows x64 / $rustVersion / NSIS 3.13 (w64devkit build, zlib)"
+    Write-NoticeLine '按 SHA-256 查找对应的 Cargo 原文。末尾附安装组件及 Rust 标准库材料。'
+    Write-NoticeLine '包含构建依赖和工具链提供的完整声明，部分组件仅在构建或其他平台上使用。'
+    foreach($row in $rows){
+        Write-NoticeLine "`r`n$($row.name) $($row.version)    $($row.license)"
+        Write-NoticeLine $row.source
+        if($row.data){Write-NoticeLine $row.data}
+        foreach($notice in $row.notices){
+            Write-NoticeLine "  $($notice.sha256)    $($notice.file)"
+        }
+    }
+    foreach($section in $sections.GetEnumerator()){
+        $file=$section.Value
+        if(!$file.Length -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'invalid notice'}
+        $bytes=[IO.File]::ReadAllBytes($file.FullName)
+        if($encoding.GetString($bytes).Contains([char]0)){throw "binary notice $($section.Key)"}
+        $sha=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+        if($section.Key.StartsWith('Cargo ') -and $section.Key -cne "Cargo $sha"){throw 'notice hash mismatch'}
+        Write-NoticeLine "`r`n===== $($section.Key) ====="
+        Write-NoticeLine "SHA-256 $sha   $($bytes.Length) bytes"
+        $stream.Write($bytes,0,$bytes.Length)
+        Write-NoticeLine ''
+    }
+    if($stream.Length -gt 4MB){throw 'installer notice limit exceeded'}
+}finally{
+    $stream.Dispose()
+}
 Write-Host "collected $($rows.Count) packages and $($hashes.Count) distinct texts"
 Write-Output $folder
