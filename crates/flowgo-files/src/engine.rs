@@ -22,6 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod maintenance;
 const CACHE: &str = "file-index-v1.cache";
 const CACHE_LIMIT: u64 = 128 * 1024 * 1024;
 const HISTORY_LIMIT: usize = 4096;
@@ -319,12 +320,15 @@ fn clear(path: &Path) -> bool {
 }
 
 struct Request {
+    purge: bool,
+    pending: maintenance::Pending,
     scope: IndexSettings,
     paused: bool,
     ticket: Ticket,
 }
 type Latest = Arc<Mutex<Option<(Ticket, FileView)>>>;
 pub struct Controller {
+    commands: maintenance::Commands,
     generation: Generation,
     tx: Option<Sender<Request>>,
     latest: Latest,
@@ -347,6 +351,7 @@ impl Controller {
                 run(private, &rx, publish);
             })?;
         Ok(Self {
+            commands: Default::default(),
             generation: Generation::default(),
             tx: Some(tx),
             latest,
@@ -354,6 +359,9 @@ impl Controller {
         })
     }
     pub fn configure(&self, scope: IndexSettings, paused: bool) -> io::Result<()> {
+        self.configure_inner(scope, paused, false)
+    }
+    fn configure_inner(&self, scope: IndexSettings, paused: bool, purge: bool) -> io::Result<()> {
         if !scope.valid() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -362,6 +370,8 @@ impl Controller {
             .as_ref()
             .unwrap()
             .send(Request {
+                purge,
+                pending: self.commands.replace(&scope, paused),
                 scope,
                 paused,
                 ticket,
@@ -395,6 +405,8 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
     let mut view = FileView::default();
     while let Ok(request) = rx.recv() {
         let Request {
+            purge,
+            pending,
             scope: config,
             paused,
             ticket,
@@ -440,6 +452,10 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
         if !ticket.current() {
             continue;
         }
+        if purge {
+            view.cache_failed = maintenance::purge(&path, &config, &view, &ticket).is_err();
+            publish(&ticket, &view);
+        }
         if paused {
             for c in &mut view.coverage {
                 c.watching = false;
@@ -468,6 +484,7 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
         let mut last_check = Instant::now();
         let mut last_sweep = Instant::now();
         while ticket.current() {
+            pending.mark(&config, &mut dirty);
             let mut changed = false;
             for (i, root) in config.roots.iter().enumerate() {
                 if !ticket.current() {
@@ -542,6 +559,7 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
             }
             while !dirty.iter().any(|v| *v) && ticket.current() {
                 thread::sleep(Duration::from_millis(180));
+                pending.mark(&config, &mut dirty);
                 let retry = last_check.elapsed() >= Duration::from_secs(5);
                 let sweep = last_sweep.elapsed() >= Duration::from_secs(15 * 60);
                 if retry {

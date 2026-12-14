@@ -115,8 +115,23 @@ fn local_scopes_pause_restart_changes_and_revocation() -> io::Result<()> {
     assert_eq!(changed.changes[0].kind, ChangeKind::Renamed);
     assert_eq!(changed.changes[0].path, Path::new("b.txt"));
     assert!(initial.coverage[0].entries.contains_key(Path::new("a.txt")));
-    engine.configure(scope.clone(), true)?;
+    let drive = approved.drive().unwrap();
+    engine.rebuild_volume(&scope, drive)?;
+    let rebuilt = wait(&engine, |v| {
+        v.revision > changed.revision && v.coverage[0].phase == Phase::Ready
+    });
+    assert_eq!(rebuilt.changes.len(), 1);
+    assert!(!Arc::ptr_eq(
+        &changed.coverage[0].entries,
+        &rebuilt.coverage[0].entries
+    ));
+    engine.clear_cache(scope.clone(), true)?;
     let paused = wait(&engine, |v| v.coverage[0].phase == Phase::Paused);
+    assert!(engine.rebuild_volume(&scope, drive).is_err());
+    let trimmed = read_cache(&private.join(CACHE), &scope)?.unwrap();
+    assert!(trimmed.coverage[0].entries.is_empty());
+    assert_eq!(trimmed.changes.len(), 1);
+    assert!(trimmed.gap && !trimmed.cache_failed);
     assert_eq!(paused.count(), 1);
     fs::write(&a, "while paused")?;
     engine.configure(scope.clone(), false)?;

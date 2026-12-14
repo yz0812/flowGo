@@ -1,0 +1,124 @@
+//! Maintenance requests apply to the current authorization generation. A
+//! volume rebuild never replaces watchers on other drives.
+use super::*;
+use std::collections::BTreeSet;
+
+#[derive(Default)]
+pub(super) struct Commands {
+    active: Mutex<Option<(IndexSettings, Pending)>>,
+}
+#[derive(Default, Clone)]
+pub(super) struct Pending(Arc<Mutex<BTreeSet<u8>>>);
+
+impl Commands {
+    pub(super) fn replace(&self, scope: &IndexSettings, paused: bool) -> Pending {
+        let pending = Pending::default();
+        *self.active.lock().unwrap() = (scope.enabled && !paused && !scope.roots.is_empty())
+            .then(|| (scope.clone(), pending.clone()));
+        pending
+    }
+    fn schedule(&self, expected: &IndexSettings, drive: u8) -> io::Result<()> {
+        let current = self.active.lock().unwrap();
+        let (scope, pending) = current.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+        if scope != expected || !scope.roots.iter().any(|root| root.drive() == Some(drive)) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        pending.0.lock().unwrap().insert(drive);
+        Ok(())
+    }
+}
+impl Pending {
+    pub(super) fn mark(&self, scope: &IndexSettings, dirty: &mut [bool]) {
+        let mut pending = self.0.lock().unwrap();
+        if pending.is_empty() {
+            return;
+        }
+        for (root, flag) in scope.roots.iter().zip(dirty) {
+            *flag |= root.drive().is_some_and(|drive| pending.contains(&drive));
+        }
+        pending.clear();
+    }
+}
+
+impl Controller {
+    pub fn rebuild_volume(&self, expected: &IndexSettings, drive: u8) -> io::Result<()> {
+        self.commands.schedule(expected, drive)
+    }
+    pub fn clear_cache(&self, scope: IndexSettings, paused: bool) -> io::Result<()> {
+        self.configure_inner(scope, paused, true)
+    }
+}
+
+/// Only purge disposable on-disk snapshots. Keep the live comparison baseline,
+/// change sequence and allowed history, including while indexing is paused.
+pub(super) fn purge(
+    path: &Path,
+    config: &IndexSettings,
+    view: &FileView,
+    ticket: &Ticket,
+) -> io::Result<()> {
+    if !ticket.current() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    if !config.history {
+        return if clear(path) {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::PermissionDenied.into())
+        };
+    }
+    let mut empty = view.clone();
+    empty.gap = true;
+    for row in &mut empty.coverage {
+        row.entries = Arc::default();
+        row.updated = 0;
+        row.visited = 0;
+        row.verified = false;
+        row.phase = Phase::Waiting;
+        row.watching = false;
+    }
+    save_cache(path, config, &empty, ticket)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn selected_volume_keeps_other_notifications_and_rejects_stale_scope() {
+        let mut scope = IndexSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        for (i, path) in [r"C:\docs", r"D:\project", r"C:\code", r"E:\books"]
+            .iter()
+            .enumerate()
+        {
+            scope.roots.push(Root {
+                identity: format!("dir:{i}"),
+                path: path.into(),
+                alias: format!("r{i}"),
+            });
+        }
+        let commands = Commands::default();
+        let pending = commands.replace(&scope, false);
+        assert!(commands.schedule(&scope, b'Q').is_err());
+        commands.schedule(&scope, b'C').unwrap();
+        commands.schedule(&scope, b'C').unwrap();
+        let mut dirty = [false, false, false, true];
+        pending.mark(&scope, &mut dirty);
+        assert_eq!(dirty, [true, false, true, true]);
+        dirty.fill(false);
+        pending.mark(&scope, &mut dirty);
+        assert_eq!(dirty, [false; 4]);
+        commands.schedule(&scope, b'D').unwrap();
+        let mut revoked = scope.clone();
+        revoked.revoke("dir:1");
+        let current = commands.replace(&revoked, false);
+        assert!(commands.schedule(&scope, b'D').is_err());
+        assert!(commands.schedule(&revoked, b'D').is_err());
+        current.mark(&revoked, &mut dirty);
+        assert_eq!(dirty, [false; 4]);
+        commands.replace(&revoked, true);
+        assert!(commands.schedule(&revoked, b'C').is_err());
+    }
+}

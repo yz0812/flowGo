@@ -10,6 +10,20 @@ pub struct Root {
     pub alias: String,
 }
 
+impl Root {
+    /// The drive groups existing scopes for display. Directory identity must
+    /// still be verified separately before every scan.
+    pub fn drive(&self) -> Option<u8> {
+        let Component::Prefix(prefix) = self.path.components().next()? else {
+            return None;
+        };
+        match prefix.kind() {
+            std::path::Prefix::Disk(drive) => Some(drive.to_ascii_uppercase()),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct IndexSettings {
