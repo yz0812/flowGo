@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 pub mod applications;
 pub mod clipboard;
+pub mod recovery;
 use flowgo_core::Preferences;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -49,7 +50,18 @@ fn parse(bytes: &[u8]) -> io::Result<Document> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(invalid());
     }
-    let mut doc: Document = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    let mut doc: Document = serde_json::from_slice(bytes).map_err(|_| {
+        // A newer schema may no longer share any fields with Document.
+        #[derive(Deserialize)]
+        struct Header {
+            version: u64,
+        }
+        if serde_json::from_slice::<Header>(bytes).is_ok_and(|header| header.version > 1) {
+            io::ErrorKind::Unsupported.into()
+        } else {
+            invalid()
+        }
+    })?;
     match doc.version {
         0 => doc.version = 1, // Pre-release settings without the new optional fields.
         1 => (),
@@ -213,7 +225,9 @@ impl Store {
         Ok(parse(&read(&self.path.with_extension("previous"))?)?.preferences)
     }
     pub fn restore_candidate(&self, p: &Preferences) -> io::Result<Preferences> {
-        let mut old = self.previous()?;
+        self.merge_presentation(self.previous()?, p)
+    }
+    fn merge_presentation(&self, mut old: Preferences, p: &Preferences) -> io::Result<Preferences> {
         // Profile bindings are local to the current document. Never restore stale ids.
         old.favorites.extend(
             p.favorites
@@ -282,44 +296,7 @@ impl Store {
                 next.history.clear();
                 prior.preferences.history.clear();
                 if prior.preferences != next {
-                    prior.preferences.folders.clear();
-                    prior.preferences.folder_rules.clear();
-                    prior.preferences.arguments.clear();
-                    prior.preferences.quick_aliases.clear();
-                    prior.preferences.search.windows = false;
-                    prior.preferences.bookmarks = Default::default();
-                    prior.preferences.clipboard = Default::default();
-                    prior.preferences.parameter_aliases.clear();
-                    prior.preferences.launch_profiles.clear();
-                    prior.preferences.environment_groups.clear();
-                    prior
-                        .preferences
-                        .favorites
-                        .retain(|id| !flowgo_core::launch::is_profile(id));
-                    prior
-                        .preferences
-                        .collection
-                        .labels
-                        .retain(|id, _| !flowgo_core::launch::is_profile(id));
-                    prior.preferences.aliases.retain(|_, ids| {
-                        ids.retain(|id| !flowgo_core::launch::is_profile(id));
-                        !ids.is_empty()
-                    });
-                    prior.preferences.prune_alias_defaults();
-                    prior.preferences.approved_apps.clear();
-                    prior.preferences.display_rules = Default::default();
-                    prior.preferences.app_names.clear();
-                    prior.preferences.version_groups.clear();
-                    prior.preferences.separate_versions.clear();
-                    prior.preferences.primary_sources.clear();
-                    prior.preferences.hidden_apps.clear();
-                    prior.preferences.manual_apps.clear();
-                    prior.preferences.files = Default::default();
-                    prior.preferences.saved_searches.clear();
-                    atomic_write(
-                        &self.path.with_extension("previous"),
-                        &serde_json::to_vec_pretty(&prior)?,
-                    )?;
+                    self.checkpoint(&prior.preferences)?;
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
@@ -665,6 +642,7 @@ mod tests {
         store.save(&restored)?;
         assert_eq!(store.restore_candidate(&restored)?.home, p.home);
         fs::remove_file(dest)?;
+        fs::remove_dir_all(dir.join("backups"))?;
         fs::remove_file(&store.path)?;
         fs::remove_file(store.path.with_extension("previous"))?;
         fs::remove_dir(dir.join("config"))?;

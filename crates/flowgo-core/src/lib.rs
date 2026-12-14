@@ -9,6 +9,7 @@ pub mod index;
 pub mod launch;
 pub mod parameters;
 pub mod quick;
+pub mod recovery;
 pub mod search;
 use serde::{Deserialize, Serialize};
 use std::{
