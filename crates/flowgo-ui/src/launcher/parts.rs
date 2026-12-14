@@ -20,6 +20,7 @@ pub(super) fn filter_bar(ui: &mut Ui<'_>, active: &mut usize) {
         ui.row().gap(3).items_center().children(|ui| {
             for (i, (title, _)) in FILTERS.iter().enumerate() {
                 let picked = *active == i;
+                let t = crate::contrast::selected(t, picked);
                 let (_, r) = ui
                     .row()
                     .h(26)
@@ -112,8 +113,14 @@ fn badge(ui: &mut Ui<'_>, item: &Target, small: bool) {
     } else {
         (icon, Color::hex(bg), Color::hex(fg))
     };
+    let (bg, fg) = if crate::contrast::active(t) {
+        (t.surface, t.foreground)
+    } else {
+        (bg, fg)
+    };
     ui.column()
         .size(size, size)
+        .when(crate::contrast::active(t), |c| c.border(1, t.border))
         .center()
         .rounded(if small { 8 } else { 12 })
         .bg(bg)
@@ -125,7 +132,7 @@ fn badge(ui: &mut Ui<'_>, item: &Target, small: bool) {
 }
 
 pub(super) fn tile(ui: &mut Ui<'_>, item: &Target, active: bool) -> Response {
-    let t = ui.theme();
+    let t = crate::contrast::selected(ui.theme(), active);
     ui.column()
         .w_fill()
         .h(88)
@@ -134,13 +141,18 @@ pub(super) fn tile(ui: &mut Ui<'_>, item: &Target, active: bool) -> Response {
         .center()
         .when(active, |c| c.bg(t.secondary).border(2, t.accent))
         .when(!active, |c| c.hover(|s| s.bg(t.muted)))
+        .when(!active && crate::contrast::active(t), |c| {
+            c.hover(|s| s.border(1, t.border))
+        })
         .children_with_response(|ui| {
-            badge(ui, item, false);
-            ui.text(&item.title)
-                .text_size(12)
-                .line_height(16)
-                .font_semibold()
-                .truncate();
+            ui.with_theme(t, |ui| {
+                badge(ui, item, false);
+                ui.text(&item.title)
+                    .text_size(12)
+                    .line_height(16)
+                    .font_semibold()
+                    .truncate();
+            })
         })
         .1
 }
@@ -152,7 +164,7 @@ pub(super) fn bookmark_row(
     blocked: bool,
     index: usize,
 ) -> (Response, Option<Intent>) {
-    let t = ui.theme();
+    let t = crate::contrast::selected(ui.theme(), active);
     let mut action = None;
     let (_, response) = ui
         .row()
@@ -167,47 +179,49 @@ pub(super) fn bookmark_row(
             c.bg(t.surface).border(1, t.border).hover(|s| s.bg(t.muted))
         })
         .children_with_response(|ui| {
-            badge(ui, item, true);
-            ui.column().w_fill().gap(2).children(|ui| {
-                ui.text(&item.title)
-                    .text_size(14)
-                    .font_semibold()
-                    .w_fill()
-                    .truncate()
-                    .tooltip(&item.title);
-                ui.text(&item.keywords)
-                    .text_size(12)
-                    .muted()
-                    .w_fill()
-                    .truncate()
-                    .tooltip(&item.keywords);
-            });
-            if active {
-                if ui
-                    .button(if ui.window_size().0 < 620. {
-                        "打开"
-                    } else {
-                        "默认浏览器打开"
-                    })
-                    .primary()
-                    .small()
-                    .disabled(blocked)
-                    .clicked()
-                {
-                    action = Some(Intent::Act(Action::Open, index));
+            ui.with_theme(t, |ui| {
+                badge(ui, item, true);
+                ui.column().w_fill().gap(2).children(|ui| {
+                    ui.text(&item.title)
+                        .text_size(14)
+                        .font_semibold()
+                        .w_fill()
+                        .truncate()
+                        .tooltip(&item.title);
+                    ui.text(&item.keywords)
+                        .text_size(12)
+                        .muted()
+                        .w_fill()
+                        .truncate()
+                        .tooltip(&item.keywords);
+                });
+                if active {
+                    if ui
+                        .button(if ui.window_size().0 < 620. {
+                            "打开"
+                        } else {
+                            "默认浏览器打开"
+                        })
+                        .primary()
+                        .small()
+                        .disabled(blocked)
+                        .clicked()
+                    {
+                        action = Some(Intent::Act(Action::Open, index));
+                    }
+                    if ui
+                        .button("复制地址")
+                        .outline()
+                        .small()
+                        .disabled(blocked)
+                        .clicked()
+                    {
+                        action = Some(Intent::Act(Action::Copy, index));
+                    }
+                } else {
+                    ui.text("书签").text_size(12).muted();
                 }
-                if ui
-                    .button("复制地址")
-                    .outline()
-                    .small()
-                    .disabled(blocked)
-                    .clicked()
-                {
-                    action = Some(Intent::Act(Action::Copy, index));
-                }
-            } else {
-                ui.text("书签").text_size(12).muted();
-            }
+            })
         });
     (response, action)
 }
@@ -221,7 +235,7 @@ pub(super) fn result_row(
     choosing: bool,
     quick: Option<&str>,
 ) -> Response {
-    let t = ui.theme();
+    let t = crate::contrast::selected(ui.theme(), active);
     ui.row()
         .w_fill()
         .h(48)
@@ -231,150 +245,156 @@ pub(super) fn result_row(
         .items_center()
         .when(active, |c| c.bg(t.secondary).border(1, t.accent))
         .when(!active, |c| c.hover(|s| s.bg(t.muted)))
+        .when(!active && crate::contrast::active(t), |c| {
+            c.hover(|s| s.border(1, t.border))
+        })
         .children_with_response(|ui| {
-            if best && quick.is_some() {
-                crate::app_initials(ui, &item.title, 32);
-            } else {
-                badge(ui, item, true);
-            }
-            if item.id == "temporary:web"
-                && let Destination::Website(url) = &item.destination
-                && url.starts_with("https://github.com/search?")
-            {
-                ui.column().w_fill().gap(2).children(|ui| {
-                    ui.text("搜索 GitHub").text_size(14).font_semibold();
-                    ui.text(url)
-                        .mono()
-                        .text_size(12)
-                        .w_fill()
-                        .truncate()
-                        .tooltip(url);
-                });
-                ui.text("网页搜索").text_size(12).text_color(t.accent);
-                if active {
-                    keycap(ui, "Enter");
-                }
-                return;
-            }
-            if item.destination == Destination::Window {
-                ui.column().w_fill().gap(2).children(|ui| {
-                    ui.text(&item.title)
-                        .w_fill()
-                        .truncate()
-                        .font_semibold()
-                        .text_size(14)
-                        .tooltip(&item.title);
-                    ui.text(item.keywords.split_whitespace().next().unwrap_or(""))
-                        .muted()
-                        .text_size(12)
-                        .truncate()
-                        .w_fill();
-                });
-                ui.text("运行中").text_size(12).text_color(t.accent);
-                ui.text("切换窗口").text_size(12).muted();
-                if active {
-                    keycap(ui, "Enter");
-                }
-                return;
-            }
-            if item.id.starts_with("temporary:file:") {
-                ui.column().w_fill().gap(2).children(|ui| {
-                    ui.text(&item.title)
-                        .text_size(14)
-                        .font_semibold()
-                        .truncate()
-                        .w_fill();
-                    if active && let Some(parent) = item.destination.path().and_then(|p| p.parent())
-                    {
-                        ui.text(parent.display())
-                            .text_size(12)
-                            .muted()
-                            .truncate()
-                            .w_fill()
-                            .tooltip(parent.display());
-                    }
-                });
-                let kind = item
-                    .destination
-                    .path()
-                    .filter(|_| matches!(item.destination, Destination::Document(_)))
-                    .and_then(|p| p.extension())
-                    .and_then(|e| e.to_str())
-                    .map(|e| format!("{} 文件", e.to_uppercase()));
-                ui.text(kind.as_deref().unwrap_or_else(|| item.destination.label()))
-                    .text_size(12)
-                    .muted()
-                    .truncate();
-                return;
-            }
-            let path = item.destination.path().filter(|_| search);
-            ui.row()
-                .w_fill()
-                .items_center()
-                .gap(12)
-                .overflow_hidden()
-                .children(|ui| {
-                    ui.text(&item.title)
-                        .text_size(15)
-                        .line_height(22)
-                        .font_semibold()
-                        .truncate();
-                    if let Some(owner) = &item.profile_owner
-                        && search
-                    {
-                        let label = format!("所属应用 · {owner}");
-                        ui.text(&label)
-                            .text_size(12)
-                            .muted()
-                            .w_fill()
-                            .truncate()
-                            .tooltip(&label);
-                    } else if let Some(path) = path {
-                        ui.text(path.display())
-                            .text_size(12)
-                            .muted()
-                            .w_fill()
-                            .truncate()
-                            .tooltip(path.display());
-                    }
-                });
-            if choosing {
-                return;
-            }
-            if best && let Some(name) = quick {
-                ui.row()
-                    .rounded(6)
-                    .bg(t.surface)
-                    .px(8)
-                    .py(4)
-                    .children(|ui| {
-                        ui.text(format!("别名  {name}"))
-                            .text_size(12)
-                            .font_semibold()
-                            .text_color(t.accent)
-                            .truncate();
-                    });
-                return;
-            }
-            if search && best {
-                ui.text("最佳匹配")
-                    .text_size(12)
-                    .font_semibold()
-                    .text_color(t.accent);
-            } else {
-                ui.text(if item.profile_owner.is_some() {
-                    "启动配置"
-                } else if item.path_command && item.glyph == Glyph::Terminal {
-                    "命令"
+            ui.with_theme(t, |ui| {
+                if best && quick.is_some() {
+                    crate::app_initials(ui, &item.title, 32);
                 } else {
-                    item.destination.label()
-                })
-                .text_size(12)
-                .muted();
-            }
-            if search && active {
-                keycap(ui, "Enter");
-            }
+                    badge(ui, item, true);
+                }
+                if item.id == "temporary:web"
+                    && let Destination::Website(url) = &item.destination
+                    && url.starts_with("https://github.com/search?")
+                {
+                    ui.column().w_fill().gap(2).children(|ui| {
+                        ui.text("搜索 GitHub").text_size(14).font_semibold();
+                        ui.text(url)
+                            .mono()
+                            .text_size(12)
+                            .w_fill()
+                            .truncate()
+                            .tooltip(url);
+                    });
+                    ui.text("网页搜索").text_size(12).text_color(t.accent);
+                    if active {
+                        keycap(ui, "Enter");
+                    }
+                    return;
+                }
+                if item.destination == Destination::Window {
+                    ui.column().w_fill().gap(2).children(|ui| {
+                        ui.text(&item.title)
+                            .w_fill()
+                            .truncate()
+                            .font_semibold()
+                            .text_size(14)
+                            .tooltip(&item.title);
+                        ui.text(item.keywords.split_whitespace().next().unwrap_or(""))
+                            .muted()
+                            .text_size(12)
+                            .truncate()
+                            .w_fill();
+                    });
+                    ui.text("运行中").text_size(12).text_color(t.accent);
+                    ui.text("切换窗口").text_size(12).muted();
+                    if active {
+                        keycap(ui, "Enter");
+                    }
+                    return;
+                }
+                if item.id.starts_with("temporary:file:") {
+                    ui.column().w_fill().gap(2).children(|ui| {
+                        ui.text(&item.title)
+                            .text_size(14)
+                            .font_semibold()
+                            .truncate()
+                            .w_fill();
+                        if active
+                            && let Some(parent) = item.destination.path().and_then(|p| p.parent())
+                        {
+                            ui.text(parent.display())
+                                .text_size(12)
+                                .muted()
+                                .truncate()
+                                .w_fill()
+                                .tooltip(parent.display());
+                        }
+                    });
+                    let kind = item
+                        .destination
+                        .path()
+                        .filter(|_| matches!(item.destination, Destination::Document(_)))
+                        .and_then(|p| p.extension())
+                        .and_then(|e| e.to_str())
+                        .map(|e| format!("{} 文件", e.to_uppercase()));
+                    ui.text(kind.as_deref().unwrap_or_else(|| item.destination.label()))
+                        .text_size(12)
+                        .muted()
+                        .truncate();
+                    return;
+                }
+                let path = item.destination.path().filter(|_| search);
+                ui.row()
+                    .w_fill()
+                    .items_center()
+                    .gap(12)
+                    .overflow_hidden()
+                    .children(|ui| {
+                        ui.text(&item.title)
+                            .text_size(15)
+                            .line_height(22)
+                            .font_semibold()
+                            .truncate();
+                        if let Some(owner) = &item.profile_owner
+                            && search
+                        {
+                            let label = format!("所属应用 · {owner}");
+                            ui.text(&label)
+                                .text_size(12)
+                                .muted()
+                                .w_fill()
+                                .truncate()
+                                .tooltip(&label);
+                        } else if let Some(path) = path {
+                            ui.text(path.display())
+                                .text_size(12)
+                                .muted()
+                                .w_fill()
+                                .truncate()
+                                .tooltip(path.display());
+                        }
+                    });
+                if choosing {
+                    return;
+                }
+                if best && let Some(name) = quick {
+                    ui.row()
+                        .rounded(6)
+                        .bg(t.surface)
+                        .px(8)
+                        .py(4)
+                        .children(|ui| {
+                            ui.text(format!("别名  {name}"))
+                                .text_size(12)
+                                .font_semibold()
+                                .text_color(t.accent)
+                                .truncate();
+                        });
+                    return;
+                }
+                if search && best {
+                    ui.text("最佳匹配")
+                        .text_size(12)
+                        .font_semibold()
+                        .text_color(t.accent);
+                } else {
+                    ui.text(if item.profile_owner.is_some() {
+                        "启动配置"
+                    } else if item.path_command && item.glyph == Glyph::Terminal {
+                        "命令"
+                    } else {
+                        item.destination.label()
+                    })
+                    .text_size(12)
+                    .muted();
+                }
+                if search && active {
+                    keycap(ui, "Enter");
+                }
+            })
         })
         .1
 }
@@ -385,7 +405,7 @@ pub(super) fn keycap(ui: &mut Ui<'_>, key: &str) {
         .h(22)
         .px(8)
         .items_center()
-        .bg(if t.is_dark() {
+        .bg(if t.is_dark() || crate::contrast::active(t) {
             t.muted
         } else {
             Color::hex(0xf4f3f1)
@@ -724,6 +744,7 @@ pub(super) fn action_menu(
                 let list = ui.list(count).fill().row_height(36).show(|ui, i| {
                     let (action, title, key, icon, _) = &actions[i];
                     let active = m.index == i;
+                    let t = crate::contrast::selected(t, active);
                     let (_, r) = ui
                         .row()
                         .h(36)
@@ -734,15 +755,20 @@ pub(super) fn action_menu(
                         .gap(8)
                         .when(active, |c| c.bg(t.secondary))
                         .when(!active, |c| c.hover(|s| s.bg(t.muted)))
+                        .when(!active && crate::contrast::active(t), |c| {
+                            c.hover(|s| s.border(1, t.border))
+                        })
                         .children_with_response(|ui| {
-                            ui.icon(*icon).size(16).text_color(if active {
-                                t.accent
-                            } else {
-                                t.muted_foreground
-                            });
-                            ui.text(title).text_size(13).font_medium();
-                            ui.spacer();
-                            ui.text(key).text_size(11).mono().muted();
+                            ui.with_theme(t, |ui| {
+                                ui.icon(*icon).size(16).text_color(if active {
+                                    t.accent
+                                } else {
+                                    t.muted_foreground
+                                });
+                                ui.text(title).text_size(13).font_medium();
+                                ui.spacer();
+                                ui.text(key).text_size(11).mono().muted();
+                            })
                         });
                     if r.clicked() || (active && keys.enter) {
                         if *action == Action::Profiles {

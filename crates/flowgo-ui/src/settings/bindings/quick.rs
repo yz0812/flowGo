@@ -1,6 +1,6 @@
 use super::{Application, Preferences};
 use crate::settings::{divider, settings_row, sources::section};
-use cpui::{Color, Ui};
+use cpui::Ui;
 use flowgo_core::quick::{Grant, QuickTarget, Trigger};
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -241,11 +241,7 @@ impl Options {
 }
 
 fn hint(ui: &mut Ui<'_>, text: &str) {
-    let (bg, fg, edge) = if ui.theme().is_dark() {
-        (0x422f14, 0xffda94, 0x835e24)
-    } else {
-        (0xfff4e0, 0x894509, 0xecd0a0)
-    };
+    let (bg, fg, edge) = crate::contrast::caution(ui.theme());
     ui.column().w_fill().px(14).py(10).children(|ui| {
         ui.row()
             .w_fill()
@@ -253,16 +249,14 @@ fn hint(ui: &mut Ui<'_>, text: &str) {
             .py(9)
             .gap(7)
             .rounded(8)
-            .border(1, Color::hex(edge))
-            .bg(Color::hex(bg))
+            .border(1, edge)
+            .bg(bg)
             .items_center()
             .children(|ui| {
-                ui.icon(cpui::IconName::Info)
-                    .size(15)
-                    .text_color(Color::hex(fg));
+                ui.icon(cpui::IconName::Info).size(15).text_color(fg);
                 ui.text(text)
                     .text_size(12)
-                    .text_color(Color::hex(fg))
+                    .text_color(fg)
                     .w_fill()
                     .line_clamp(2);
             });

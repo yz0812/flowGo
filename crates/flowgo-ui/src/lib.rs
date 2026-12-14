@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 pub mod batch;
 pub mod browse;
+mod contrast;
+pub use contrast::themes;
 pub mod files;
 pub mod launcher;
 pub mod preview;

@@ -224,7 +224,9 @@ impl Repair {
                                                         t.border
                                                     },
                                                 )
-                                                .bg(if invalid {
+                                                .bg(if invalid && crate::contrast::active(t) {
+                                                    t.background
+                                                } else if invalid {
                                                     cpui::Color::hex(if t.is_dark() {
                                                         0x432626
                                                     } else {

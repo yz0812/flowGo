@@ -1,6 +1,6 @@
 use super::{Bindings, Decision, Origin, Preferences, Status};
 use crate::settings::{divider, manager::badge, sources::section};
-use cpui::{Color, Ui};
+use cpui::Ui;
 
 fn describe(id: &str, s: &Status<'_>, p: &Preferences) -> (String, String) {
     let name = |key: &str| s.programs.iter().find(|v| v.0 == key).map(|v| v.1.clone());
@@ -74,18 +74,14 @@ impl Decision {
                 .unwrap_or_else(|| describe(id, s, p))
         };
         if let Some(id) = self.added.as_deref() {
-            let (bg, fg, edge) = if t.is_dark() {
-                (0x422f14, 0xffda94, 0x835e24)
-            } else {
-                (0xfff4e0, 0x894509, 0xecd0a0)
-            };
+            let (bg, fg, edge) = crate::contrast::caution(ui.theme());
             ui.row()
                 .w_fill()
                 .rounded(9)
                 .px(13)
                 .py(10)
-                .bg(Color::hex(bg))
-                .border(1, Color::hex(edge))
+                .bg(bg)
+                .border(1, edge)
                 .children(|ui| {
                     let text = if self.mode == 0 {
                         "合并会保留原目标，不会自动启动任何程序。"
@@ -95,7 +91,7 @@ impl Decision {
                     ui.text(format!("别名“{}”已被占用。{}", self.name, text))
                         .text_size(12)
                         .w_fill()
-                        .text_color(Color::hex(fg));
+                        .text_color(fg);
                 });
             section(ui, "新增目标", "选择合并或替换原绑定", |ui| {
                 ui.row()

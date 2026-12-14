@@ -370,7 +370,7 @@ impl Desktop {
         self.query_files(false);
         ui.open_window(
             file_window(),
-            window("flowGo 文件搜索", 1160, 780, &self.prefs).min_size(820, 490),
+            self.window("flowGo 文件搜索", 1160, 780).min_size(820, 490),
         );
         if !self.launcher.pinned {
             self.hide(false);
@@ -389,7 +389,7 @@ impl Desktop {
         self.query_files(false);
         app.open_window(
             file_window(),
-            window("flowGo 文件搜索", 1160, 780, &self.prefs).min_size(820, 490),
+            self.window("flowGo 文件搜索", 1160, 780).min_size(820, 490),
         );
         if self.active && !self.launcher.pinned {
             self.hide(false);

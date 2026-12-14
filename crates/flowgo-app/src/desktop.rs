@@ -1,4 +1,5 @@
 use cpui::{App, AppControl, Options, Ui, Waker, Window};
+mod appearance;
 mod arguments;
 mod batch;
 mod bookmarks;
@@ -28,7 +29,6 @@ use flowgo_storage::{Store, atomic_write};
 use flowgo_ui::{
     WIDTH,
     launcher::{Intent, Launcher, Results},
-    palette,
     settings::{Guide, LaunchTab, SettingEvent, Settings, Status},
 };
 use std::{
@@ -115,6 +115,7 @@ pub struct Desktop {
     read_only: bool,
     damaged: bool,
     repair: recovery::Repair,
+    appearance: appearance::AppearanceState,
     tray: Option<Tray>,
     key: Option<Hotkey>,
     paused: bool,
@@ -152,19 +153,6 @@ pub struct Desktop {
     area: Option<WorkArea>,
     was_focused: bool,
     pin_applied: bool,
-}
-fn appearance(p: &Preferences) -> cpui::Appearance {
-    match p.appearance {
-        Appearance::System => cpui::Appearance::System,
-        Appearance::Light => cpui::Appearance::Light,
-        Appearance::Dark => cpui::Appearance::Dark,
-    }
-}
-fn window(title: &str, w: i32, h: i32, p: &Preferences) -> Options {
-    Options::new(title)
-        .size(w, h)
-        .themes(palette(false), palette(true))
-        .appearance(appearance(p))
 }
 fn view(
     catalog: &Catalog,
@@ -251,6 +239,7 @@ impl Desktop {
             read_only,
             damaged: read_only,
             repair: Default::default(),
+            appearance: Default::default(),
             tray: None,
             key: None,
             paused: false,
@@ -295,17 +284,12 @@ impl Desktop {
         app
     }
     pub fn options(&self) -> Options {
-        window(
-            "flowGo",
-            WIDTH,
-            self.launcher.height(&self.prefs),
-            &self.prefs,
-        )
-        .decorations(false)
-        .resizable(false)
-        .skip_taskbar(true)
-        .visible(false)
-        .transparent(true)
+        self.window("flowGo", WIDTH, self.launcher.height(&self.prefs))
+            .decorations(false)
+            .resizable(false)
+            .skip_taskbar(true)
+            .visible(false)
+            .transparent(true)
     }
     fn failure(
         &self,
@@ -606,7 +590,7 @@ impl Desktop {
         }
         app.open_window(
             guide_window(),
-            window("flowGo · 首次引导", 720, 494, &self.prefs)
+            self.window("flowGo · 首次引导", 720, 494)
                 .decorations(false)
                 .resizable(false)
                 .transparent(true),
@@ -624,7 +608,7 @@ impl Desktop {
         }
         app.open_window(
             settings_window(),
-            window("flowGo 设置", 1000, 720, &self.prefs).min_size(780, 500),
+            self.window("flowGo 设置", 1000, 720).min_size(780, 500),
         );
     }
     fn show(&mut self, app: &mut AppControl<'_>, input: String, user_wake: bool) {
@@ -673,10 +657,19 @@ impl Desktop {
         self.launcher.suspend(Instant::now(), restore);
     }
     fn event(&mut self, app: &mut AppControl<'_>, event: DesktopEvent) {
-        if event != DesktopEvent::Clipboard {
+        if !matches!(
+            event,
+            DesktopEvent::Clipboard | DesktopEvent::VisualSettings | DesktopEvent::WorkArea
+        ) {
             self.launcher.interrupt_quick();
         }
         match event {
+            DesktopEvent::VisualSettings | DesktopEvent::WorkArea => {
+                self.appearance.refresh();
+                if event == DesktopEvent::WorkArea && self.active {
+                    self.position = true;
+                }
+            }
             DesktopEvent::Quit => app.quit(),
             DesktopEvent::Clipboard => self.clip_changed(),
             DesktopEvent::Pause => self.paused = !self.paused,
@@ -1825,7 +1818,7 @@ impl Desktop {
                 Ok(()) => {
                     self.settings.saved = true;
                     self.settings.error = None;
-                    ui.set_appearance(appearance(&self.prefs));
+                    self.appearance.apply(ui, &self.prefs);
                 }
                 Err(e) => {
                     if matches!(self.settings.page, 2 | 3 | 5 | 9) {
@@ -1839,7 +1832,7 @@ impl Desktop {
                 self.guide = Guide::new(&self.prefs);
                 ui.open_window(
                     guide_window(),
-                    window("flowGo · 首次引导", 720, 494, &self.prefs)
+                    self.window("flowGo · 首次引导", 720, 494)
                         .decorations(false)
                         .resizable(false)
                         .transparent(true),
@@ -1900,7 +1893,7 @@ impl Desktop {
             }
             Some(SettingEvent::Restore(choice)) => {
                 match self.apply_recovery(choice) {
-                    Ok(()) => ui.set_appearance(appearance(&self.prefs)),
+                    Ok(()) => self.appearance.apply(ui, &self.prefs),
                     Err(e) => self.settings.recovery_failed(e),
                 }
                 ui.request_repaint();
@@ -2056,7 +2049,7 @@ impl App for Desktop {
         {
             ui.request_repaint_after(std::time::Duration::from_secs((end - stamp).min(3600)));
         }
-        ui.set_appearance(appearance(&self.prefs));
+        self.appearance.apply(ui, &self.prefs);
         if ui.window() == Window::MAIN {
             self.launcher(ui);
         } else if ui.window() == file_window() {

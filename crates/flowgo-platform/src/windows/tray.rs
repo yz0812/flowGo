@@ -33,6 +33,8 @@ pub enum DesktopEvent {
     Toggle,
     Wake,
     Clipboard,
+    VisualSettings,
+    WorkArea,
     Settings,
     Show(String),
     Files(String),
@@ -158,6 +160,11 @@ fn decode(payload: &[u8], key: &str) -> Option<DesktopEvent> {
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == WM_DISPLAYCHANGE || (msg == WM_SETTINGCHANGE && w == SPI_SETWORKAREA as usize) {
+        post(DesktopEvent::WorkArea);
+    } else if matches!(msg, WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED) {
+        post(DesktopEvent::VisualSettings);
+    }
     if msg == WM_CLIPBOARDUPDATE {
         post(DesktopEvent::Clipboard);
         return 0;

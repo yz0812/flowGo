@@ -234,7 +234,7 @@ fn divider(ui: &mut Ui<'_>) {
     ui.row()
         .w_fill()
         .h(1)
-        .bg(if t.is_dark() {
+        .bg(if t.is_dark() || crate::contrast::active(t) {
             t.border
         } else {
             Color::hex(0xe3e2e0)
@@ -366,7 +366,7 @@ impl Settings {
                 .px(14)
                 .py(20)
                 .gap(14)
-                .bg(if t.is_dark() {
+                .bg(if t.is_dark() || crate::contrast::active(t) {
                     t.muted
                 } else {
                     Color::hex(0xf4f3f1)
@@ -396,6 +396,7 @@ impl Settings {
                         ui.column().w_fill().gap(4).children(|ui| {
                             for (i, (name, _, _)) in PAGES.iter().enumerate() {
                                 let active = i == self.page;
+                                let t=crate::contrast::selected(t,active);
                                 let (clicked, response) = ui
                                     .row()
                                     .w_fill()
@@ -403,7 +404,8 @@ impl Settings {
                                     .rounded(10)
                                     .when(active, |c| c.bg(t.secondary).border(1, t.border))
                                     .items_center()
-                                    .children_with_response(|ui| ui.button(name).ghost().clicked());
+                                    .when(!active && crate::contrast::active(t), |c| c.hover(|s|s.border(1,t.border)))
+                                    .children_with_response(|ui|ui.with_theme(t,|ui| ui.button(name).ghost().clicked()));
                                 if clicked || response.clicked() {
                                     self.leave_subpage();
                                     self.close_overview();
@@ -700,6 +702,9 @@ impl Settings {
                                     }
                                 }
                                 1 => group(ui, "主题模式", |ui| {
+                                    if crate::contrast::active(t) {
+                                        ui.text("正在使用 Windows 高对比度配色。关闭高对比度后将恢复以下选择。").w_fill().text_size(13);
+                                    }
                                     options(
                                         ui,
                                         &mut self.draft.appearance,

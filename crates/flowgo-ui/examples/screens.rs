@@ -505,6 +505,8 @@ mod bookmarks;
 mod browse;
 #[path = "screens/clipboard.rs"]
 mod clipboard;
+#[path = "screens/contrast.rs"]
+mod contrast;
 #[path = "screens/diagnostics.rs"]
 mod diagnostics;
 #[path = "screens/favorites.rs"]
@@ -522,6 +524,9 @@ mod tools;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all("target/screens")?;
+    if std::env::args().any(|arg| arg == "--contrast") {
+        return contrast::render();
+    }
     if std::env::args().any(|arg| arg == "--recovery") {
         for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
             recovery::render(dark, scale)?;
@@ -1275,15 +1280,9 @@ impl App for FilesScreen {
         self.browser.show(ui, &self.prefs, &self.view, false);
     }
 }
-fn file_screens() -> Result<(), Box<dyn std::error::Error>> {
-    use flowgo_files::{
-        Coverage, Entry, Phase,
-        query::{Hit, Page},
-    };
-    use std::{
-        sync::Arc,
-        time::{Duration, UNIX_EPOCH},
-    };
+fn file_sample() -> (flowgo_core::index::Root, Vec<flowgo_files::query::Hit>) {
+    use flowgo_files::{Entry, query::Hit};
+    use std::time::{Duration, UNIX_EPOCH};
     let root = flowgo_core::index::Root {
         path: r"D:\工作区\项目甲".into(),
         identity: "dir:test".into(),
@@ -1314,6 +1313,15 @@ fn file_screens() -> Result<(), Box<dyn std::error::Error>> {
         },
     })
     .collect::<Vec<_>>();
+    (root, items)
+}
+fn file_screens() -> Result<(), Box<dyn std::error::Error>> {
+    use flowgo_files::{
+        Coverage, Phase,
+        query::{Hit, Page},
+    };
+    use std::sync::Arc;
+    let (root, items) = file_sample();
     for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
         let mut launcher = Screens::new("es ext:rs;toml");
         launcher.launcher.replace(

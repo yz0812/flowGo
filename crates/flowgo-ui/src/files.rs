@@ -85,8 +85,21 @@ pub(crate) fn bytes(bytes: u64) -> String {
     }
 }
 
+fn high_contrast_cell(ui: &mut Ui<'_>, selected: bool, draw: impl FnOnce(&mut Ui<'_>)) {
+    let t = crate::contrast::selected(ui.theme(), selected);
+    ui.row()
+        .fill()
+        .items_center()
+        .px(3)
+        .when(selected, |r| r.bg(t.secondary))
+        .when(!selected, |r| {
+            r.hover(|style| style.border(1, t.foreground))
+        })
+        .children(|ui| ui.with_theme(t, draw));
+}
+
 fn side(ui: &mut Ui<'_>, label: &str, active: bool) -> bool {
-    let t = ui.theme();
+    let t = crate::contrast::selected(ui.theme(), active);
     let (_, r) = ui
         .row()
         .w_fill()
@@ -96,6 +109,9 @@ fn side(ui: &mut Ui<'_>, label: &str, active: bool) -> bool {
         .px(9)
         .when(active, |c| c.bg(t.secondary))
         .when(!active, |c| c.hover(|s| s.bg(t.muted)))
+        .when(!active && crate::contrast::active(t), |c| {
+            c.hover(|s| s.border(1, t.border))
+        })
         .children_with_response(|ui| {
             ui.text(label)
                 .w_fill()
@@ -510,6 +526,8 @@ impl Browser {
                             }
                             let mut checkbox = None;
                             let previous = self.selected;
+                            let single = self.batch.rows.is_empty() && picked.len() == 1;
+                            let high = crate::contrast::active(t);
                             let table = ui
                                 .table(&columns, page.items.len())
                                 .row_height(34)
@@ -520,6 +538,11 @@ impl Browser {
                                 .sort(&mut sort)
                                 .show(|row, i| {
                                     let hit = &page.items[i];
+                                    let selected = if single {
+                                        previous == Some(i)
+                                    } else {
+                                        self.batch.rows.contains(&i)
+                                    };
                                     row.cell(|ui| {
                                         let mut marked = self.batch.rows.contains(&i);
                                         if ui
@@ -532,21 +555,43 @@ impl Browser {
                                     });
                                     if hit.entry.directory && !self.batch.active() {
                                         row.cell(|ui| {
-                                            ui.row().w_fill().items_center().gap(4).children(
-                                                |ui| {
-                                                    ui.text(hit.name())
-                                                        .w_fill()
-                                                        .text_size(13)
-                                                        .font_semibold()
-                                                        .truncate()
-                                                        .tooltip(hit.name());
-                                                    if browse::enter_button(ui, hit.name(), false) {
-                                                        event = Some(Intent::Navigate(
-                                                            Navigation::Enter(i),
-                                                        ));
-                                                    }
-                                                },
-                                            );
+                                            let mut directory = |ui: &mut Ui<'_>| {
+                                                ui.row().w_fill().items_center().gap(4).children(
+                                                    |ui| {
+                                                        ui.text(hit.name())
+                                                            .w_fill()
+                                                            .text_size(13)
+                                                            .font_semibold()
+                                                            .truncate()
+                                                            .tooltip(hit.name());
+                                                        if browse::enter_button(
+                                                            ui,
+                                                            hit.name(),
+                                                            false,
+                                                        ) {
+                                                            event = Some(Intent::Navigate(
+                                                                Navigation::Enter(i),
+                                                            ));
+                                                        }
+                                                    },
+                                                );
+                                            };
+                                            if high {
+                                                high_contrast_cell(ui, selected, directory);
+                                            } else {
+                                                directory(ui);
+                                            }
+                                        });
+                                    } else if high {
+                                        row.cell(|ui| {
+                                            high_contrast_cell(ui, selected, |ui| {
+                                                ui.text(hit.name())
+                                                    .w_fill()
+                                                    .text_size(13)
+                                                    .font_semibold()
+                                                    .truncate()
+                                                    .tooltip(hit.name());
+                                            })
                                         });
                                     } else {
                                         row.text(hit.name())
@@ -565,11 +610,37 @@ impl Browser {
                                                 })
                                             })
                                             .unwrap_or_else(|| hit.path.display().to_string());
-                                    row.text(label).text_size(12).muted().truncate();
-                                    row.text(size(hit)).text_size(12).truncate();
-                                    row.text(stamp(hit.entry.modified)).text_size(12).truncate();
-                                    if !compact {
-                                        row.text(stamp(hit.entry.created)).text_size(12).truncate();
+                                    if high {
+                                        for value in [
+                                            label,
+                                            size(hit),
+                                            stamp(hit.entry.modified),
+                                            stamp(hit.entry.created),
+                                        ]
+                                        .into_iter()
+                                        .take(if compact { 3 } else { 4 })
+                                        {
+                                            row.cell(|ui| {
+                                                high_contrast_cell(ui, selected, |ui| {
+                                                    ui.text(&value)
+                                                        .text_size(12)
+                                                        .w_fill()
+                                                        .truncate()
+                                                        .tooltip(&value);
+                                                })
+                                            });
+                                        }
+                                    } else {
+                                        row.text(label).text_size(12).muted().truncate();
+                                        row.text(size(hit)).text_size(12).truncate();
+                                        row.text(stamp(hit.entry.modified))
+                                            .text_size(12)
+                                            .truncate();
+                                        if !compact {
+                                            row.text(stamp(hit.entry.created))
+                                                .text_size(12)
+                                                .truncate();
+                                        }
                                     }
                                     row.tooltip(hit.path.display());
                                 });

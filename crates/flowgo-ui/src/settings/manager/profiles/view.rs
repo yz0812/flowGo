@@ -1,6 +1,6 @@
 use super::{Application, Draft, Manager, Preferences, Profiles, arguments, display_arguments};
 use crate::settings::{LaunchTab, SettingEvent, Status, divider, manager::badge, sources::section};
-use cpui::{Color, FileDialog, Ui};
+use cpui::{FileDialog, Ui};
 use flowgo_core::launch::template;
 
 impl Manager {
@@ -333,24 +333,16 @@ fn header(ui: &mut Ui<'_>, app: &Application, p: &Preferences) {
     });
 }
 fn warning(ui: &mut Ui<'_>, msg: &str) {
-    let dark = ui.theme().is_dark();
-    let (bg, fg, edge) = if dark {
-        (0x422f14, 0xffda94, 0x835e24)
-    } else {
-        (0xfff4e0, 0x894509, 0xecd0a0)
-    };
+    let (bg, fg, edge) = crate::contrast::caution(ui.theme());
     ui.row()
         .w_fill()
         .rounded(9)
-        .border(1, Color::hex(edge))
-        .bg(Color::hex(bg))
+        .border(1, edge)
+        .bg(bg)
         .px(13)
         .py(9)
         .children(|ui| {
-            ui.text(msg)
-                .w_fill()
-                .text_size(12)
-                .text_color(Color::hex(fg));
+            ui.text(msg).w_fill().text_size(12).text_color(fg);
         });
 }
 

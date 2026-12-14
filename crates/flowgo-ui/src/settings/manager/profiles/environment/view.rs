@@ -7,6 +7,9 @@ use crate::settings::{Icon, SettingEvent, divider, sources::section};
 use cpui::{Color, Ui};
 
 fn highlight(ui: &Ui<'_>) -> Color {
+    if crate::contrast::active(ui.theme()) {
+        return ui.theme().surface;
+    }
     Color::hex(if ui.theme().is_dark() {
         0x482628
     } else {

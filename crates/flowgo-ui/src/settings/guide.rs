@@ -90,7 +90,7 @@ impl Guide {
                                         .gap(14)
                                         .center()
                                         .border(1, t.border)
-                                        .bg(if t.is_dark() {
+                                        .bg(if t.is_dark() || crate::contrast::active(t) {
                                             t.muted
                                         } else {
                                             Color::hex(0xf4f3f1)

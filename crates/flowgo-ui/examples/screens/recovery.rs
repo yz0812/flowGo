@@ -2,7 +2,7 @@ use super::*;
 use flowgo_core::recovery::{Mode, Summary};
 use flowgo_ui::settings::RecoveryChoice as Choice;
 
-fn fixture(mode: Mode) -> PreferencesScreen {
+pub(super) fn fixture(mode: Mode) -> PreferencesScreen {
     let p = Preferences::safe_start();
     let mut settings = Settings::for_prefs(&p);
     let mut rows = vec![];

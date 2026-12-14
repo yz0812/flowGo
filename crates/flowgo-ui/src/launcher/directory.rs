@@ -65,7 +65,7 @@ impl Directory {
     }
 
     pub(super) fn row(&self, ui: &mut Ui<'_>, item: &Target, active: bool) -> Response {
-        let t = ui.theme();
+        let t = crate::contrast::selected(ui.theme(), active);
         let path = item.destination.path();
         let folder = matches!(&item.destination, Destination::Folder(_));
         let open = matches!(self, Self::Open(_));
@@ -90,53 +90,70 @@ impl Directory {
             .gap(11)
             .when(active, |r| r.bg(t.secondary).border(1, t.accent))
             .when(!active, |r| r.hover(|s| s.bg(t.muted)))
+            .when(!active && crate::contrast::active(t), |r| {
+                r.hover(|s| s.border(1, t.border))
+            })
             .children_with_response(|ui| {
-                ui.column()
-                    .size(30, 30)
-                    .rounded(8)
-                    .center()
-                    .bg(if open { t.accent } else { Color::hex(color) })
-                    .children(|ui| {
-                        if open {
-                            ui.icon(Icon::Folder)
-                                .size(17)
-                                .text_color(t.accent_foreground);
-                        } else if abbr.is_empty() {
-                            ui.icon(Icon::FileText)
-                                .size(16)
-                                .text_color(Color::hex(0xffffff));
+                ui.with_theme(t, |ui| {
+                    ui.column()
+                        .size(30, 30)
+                        .rounded(8)
+                        .center()
+                        .bg(if open || crate::contrast::active(t) {
+                            t.accent
                         } else {
-                            ui.text(abbr.chars().take(3).collect::<String>())
-                                .text_size(11)
-                                .font_bold()
-                                .text_color(Color::hex(0xffffff));
+                            Color::hex(color)
+                        })
+                        .children(|ui| {
+                            if open {
+                                ui.icon(Icon::Folder)
+                                    .size(17)
+                                    .text_color(t.accent_foreground);
+                            } else if abbr.is_empty() {
+                                ui.icon(Icon::FileText).size(16).text_color(
+                                    if crate::contrast::active(t) {
+                                        t.accent_foreground
+                                    } else {
+                                        Color::hex(0xffffff)
+                                    },
+                                );
+                            } else {
+                                ui.text(abbr.chars().take(3).collect::<String>())
+                                    .text_size(11)
+                                    .font_bold()
+                                    .text_color(if crate::contrast::active(t) {
+                                        t.accent_foreground
+                                    } else {
+                                        Color::hex(0xffffff)
+                                    });
+                            }
+                        });
+                    ui.column().w_fill().gap(2).children(|ui| {
+                        ui.row().w_fill().gap(8).items_center().children(|ui| {
+                            ui.text(&item.title)
+                                .font_semibold()
+                                .text_size(14)
+                                .truncate()
+                                .tooltip(&item.title);
+                            if let Self::Open(root) = self {
+                                tag(ui, &format!("@{}", root.alias));
+                            }
+                        });
+                        if let Some(dir) = if open {
+                            path
+                        } else {
+                            path.and_then(|p| p.parent())
+                        } {
+                            ui.text(dir.display())
+                                .text_size(12)
+                                .muted()
+                                .w_fill()
+                                .truncate()
+                                .tooltip(dir.display());
                         }
                     });
-                ui.column().w_fill().gap(2).children(|ui| {
-                    ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        ui.text(&item.title)
-                            .font_semibold()
-                            .text_size(14)
-                            .truncate()
-                            .tooltip(&item.title);
-                        if let Self::Open(root) = self {
-                            tag(ui, &format!("@{}", root.alias));
-                        }
-                    });
-                    if let Some(dir) = if open {
-                        path
-                    } else {
-                        path.and_then(|p| p.parent())
-                    } {
-                        ui.text(dir.display())
-                            .text_size(12)
-                            .muted()
-                            .w_fill()
-                            .truncate()
-                            .tooltip(dir.display());
-                    }
-                });
-                ui.text(&kind).text_size(12).muted().truncate();
+                    ui.text(&kind).text_size(12).muted().truncate();
+                })
             })
             .1
     }
@@ -154,8 +171,19 @@ pub(super) fn problem(ui: &mut Ui<'_>, message: &str) -> bool {
             .items_center()
             .gap(11)
             .rounded(10)
-            .bg(Color::hex(if t.is_dark() { 0x392224 } else { 0xfff6f5 }))
-            .border(1, Color::hex(if t.is_dark() { 0x89423b } else { 0xffb4ab }))
+            .bg(if crate::contrast::active(t) {
+                t.surface
+            } else {
+                Color::hex(if t.is_dark() { 0x392224 } else { 0xfff6f5 })
+            })
+            .border(
+                1,
+                if crate::contrast::active(t) {
+                    t.border
+                } else {
+                    Color::hex(if t.is_dark() { 0x89423b } else { 0xffb4ab })
+                },
+            )
             .children(|ui| {
                 ui.icon(Icon::Alert).size(19).text_color(t.danger);
                 ui.column().w_fill().gap(4).children(|ui| {

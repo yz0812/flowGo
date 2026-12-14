@@ -122,7 +122,7 @@ impl Launcher {
                     .aria_label(label)
                     .w_fill()
                     .large()
-                    .unframed()
+                    .when(!crate::contrast::active(theme), |input| input.unframed())
                     .when(self.menu.is_some(), |input| input.read_only())
                     .autofocus()
                     .max_length(1024usize.saturating_sub(offset))
