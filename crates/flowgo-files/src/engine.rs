@@ -23,6 +23,7 @@ use std::{
 };
 
 mod maintenance;
+pub use maintenance::clear_offline_cache;
 mod prepare;
 const CACHE: &str = "file-index-v1.cache";
 const CACHE_LIMIT: u64 = 128 * 1024 * 1024;
@@ -218,6 +219,10 @@ fn read_cache(path: &Path, scope: &IndexSettings) -> io::Result<Option<FileView>
     if file.metadata()?.len() > CACHE_LIMIT {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
+    decode_cache(file, scope)
+}
+
+fn decode_cache(file: impl Read, scope: &IndexSettings) -> io::Result<Option<FileView>> {
     let mut reader = BufReader::with_capacity(64 * 1024, file.take(CACHE_LIMIT + 1));
     let mut state: Stored =
         serde_json::from_reader(&mut reader).map_err(|_| io::ErrorKind::InvalidData)?;

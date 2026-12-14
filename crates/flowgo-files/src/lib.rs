@@ -7,7 +7,9 @@ pub use preview::{Child, DirectoryPreview, Preview, Thumbnail};
 pub mod query;
 mod read;
 pub mod text;
-pub use engine::{Change, ChangeKind, Controller, Coverage, FileView, Phase, authorize};
+pub use engine::{
+    Change, ChangeKind, Controller, Coverage, FileView, Phase, authorize, clear_offline_cache,
+};
 
 use flowgo_platform::windows::ChangeSignal;
 use std::{

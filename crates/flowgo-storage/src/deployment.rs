@@ -6,8 +6,10 @@ use flowgo_platform::windows::{ScopedFile, directory_identity};
 
 mod bundle;
 mod switch;
+mod uninstall;
 pub use bundle::{Bundle, Release};
 use bundle::{digest, installed};
+pub use uninstall::Cleanup;
 #[cfg(test)]
 mod tests;
 
@@ -132,7 +134,11 @@ impl Deployment {
             live: programs.join("flowGo"),
             state,
         };
+        if exists(&this.state.join("pending.json"))? && exists(&this.state.join("removal.json"))? {
+            return Err(invalid());
+        }
         this.reconcile()?;
+        this.finish_removal()?;
         Ok(this)
     }
 

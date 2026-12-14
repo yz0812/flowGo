@@ -76,6 +76,140 @@ fn install_excludes_desktop_and_rechecks_displayed_versions() -> io::Result<()> 
 }
 
 #[test]
+fn interrupted_program_removal_never_replays_data_deletion() -> io::Result<()> {
+    for moved in [false, true] {
+        let f = Fixture::new()?;
+        let mut deploy = f.open()?;
+        f.update(&mut deploy, 1)?;
+        let release = f.update(&mut deploy, 2)?;
+        deploy.store.save(&Preferences::default())?;
+        let plan = serde_json::json!({
+            "program": release,
+            "directory": directory_identity(&deploy.live)?,
+            "previous": deploy.backup()?
+        });
+        atomic_write(
+            &deploy.state.join("removal.json"),
+            &serde_json::to_vec(&plan)?,
+        )?;
+        if moved {
+            fs::rename(&deploy.live, deploy.state.join("uninstalling"))?;
+            fs::remove_file(deploy.state.join("previous/program/flowgo.exe"))?;
+        }
+        drop(deploy);
+        let after = f.open()?;
+        assert_eq!(after.current()?.is_none(), moved);
+        assert_eq!(after.previous()?.is_none(), moved);
+        assert!(!after.state.join("removal.json").exists());
+        assert!(after.store.path.is_file());
+    }
+    Ok(())
+}
+
+#[test]
+fn uninstall_options_are_explicit_and_never_follow_indexed_paths() -> io::Result<()> {
+    for cleanup in [Cleanup::Keep, Cleanup::Cache, Cleanup::Data] {
+        let f = Fixture::new()?;
+        let mut deploy = f.open()?;
+        let a = f.update(&mut deploy, 1)?;
+        let data = f.0.join("flowGo");
+        let source = f.0.join("my-files");
+        fs::create_dir(&source)?;
+        let document = source.join("item.txt");
+        fs::write(&document, b"mine")?;
+        let mut prefs = Preferences::default();
+        prefs.files.roots.push(Root {
+            path: source,
+            identity: "dir:local".into(),
+            alias: "test".into(),
+        });
+        deploy.store.save(&prefs)?;
+        let b = f.update(&mut deploy, 2)?;
+        let cache = data.join("file-index-v1.cache");
+        for name in ["backups", "clipboard-v1", "logs", "quarantine"] {
+            ensure(&data.join(name))?;
+        }
+        let managed = [
+            "config/settings.json",
+            "config/settings.previous",
+            "applications-v1.cache",
+            "logs/flowgo-13000-0.jsonl",
+            "clipboard-v1/0123456789abcdef0123456789abcdef.clip",
+            "quarantine/settings-broken-0123456789abcdef0123456789abcdef.bin",
+            "backups/settings-00000000000000000001-0123456789abcdef0123456789abcdef.json",
+            "desktop.endpoint",
+        ];
+        let foreign = [
+            "logs/manual.jsonl",
+            "clipboard-v1/item.clip",
+            "config/mine.json",
+            "backups/settings-02.json",
+            "quarantine/other.bin",
+        ];
+        for name in managed.iter().skip(2).chain(foreign.iter()) {
+            fs::write(data.join(name), b"sample")?;
+        }
+        fs::write(&cache, b"cache")?;
+        assert!(deploy.uninstall(&a, cleanup, |_, _| panic!()).is_err());
+        let mut cleared = false;
+        deploy.uninstall(&b, cleanup, |root, p| {
+            cleared = true;
+            assert_eq!(p, &prefs);
+            assert_eq!(root, data);
+            fs::remove_file(&cache)
+        })?;
+        assert_eq!(cleared, cleanup == Cleanup::Cache);
+        assert_eq!(cache.exists(), cleanup == Cleanup::Keep);
+        assert_eq!(deploy.current()?, None);
+        assert_eq!(deploy.previous()?, None);
+        assert_eq!(read(&document)?, b"mine");
+        for name in managed {
+            assert_eq!(data.join(name).exists(), cleanup != Cleanup::Data, "{name}");
+        }
+        for name in foreign {
+            assert_eq!(read(&data.join(name))?, b"sample");
+        }
+        f.update(&mut deploy, 1)?;
+        assert_eq!(deploy.previous()?, None);
+    }
+    Ok(())
+}
+
+#[test]
+fn unsafe_data_selection_and_cache_failures_leave_program_available() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let mut deploy = f.open()?;
+    let a = f.update(&mut deploy, 1)?;
+    deploy.store.save(&Preferences::default())?;
+    let data = f.0.join("flowGo");
+    fs::write(data.join("applications-v1.cache"), b"before")?;
+    fs::hard_link(&deploy.store.path, f.0.join("linked"))?;
+    assert!(
+        deploy
+            .uninstall(&a, Cleanup::Data, |_, _| panic!())
+            .is_err()
+    );
+    assert_eq!(read(&data.join("applications-v1.cache"))?, b"before");
+    fs::remove_file(f.0.join("linked"))?;
+    assert!(
+        deploy
+            .uninstall(&a, Cleanup::Cache, |_, _| Err(invalid()))
+            .is_err()
+    );
+    assert_eq!(deploy.current()?.as_ref(), Some(&a));
+    assert!(deploy.store.path.exists());
+    fs::write(&deploy.store.path, br#"{"version":99}"#)?;
+    assert!(
+        deploy
+            .uninstall(&a, Cleanup::Data, |_, _| panic!())
+            .is_err()
+    );
+    deploy.uninstall(&a, Cleanup::Keep, |_, _| panic!())?;
+    assert_eq!(read(&deploy.store.path)?, br#"{"version":99}"#);
+    Ok(())
+}
+
+#[test]
 fn rollback_restores_presentation_only_and_keeps_a_fresh_checkpoint() -> io::Result<()> {
     let f = Fixture::new()?;
     let mut deploy = f.open()?;

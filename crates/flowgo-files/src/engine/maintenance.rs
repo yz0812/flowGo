@@ -80,9 +80,98 @@ pub(super) fn purge(
     save_cache(path, config, &empty, ticket)
 }
 
+/// The caller holds the desktop lock. Do not scan paths from settings during
+/// uninstall. The application catalog contains replacement/repair evidence and
+/// cannot be classified as disposable without the live catalog.
+pub fn clear_offline_cache(root: &Path, prefs: &flowgo_core::Preferences) -> io::Result<()> {
+    use flowgo_platform::windows::ScopedFile;
+    let path = root.join(CACHE);
+    let id = directory_identity(root)?;
+    let file = match ScopedFile::open(root, &id, &path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if file.metadata()?.len() > CACHE_LIMIT {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    let view = decode_cache(file, &prefs.files)?.ok_or(io::ErrorKind::InvalidData)?;
+    if directory_identity(root)? != id {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    purge(&path, &prefs.files, &view, &Generation::default().begin())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn offline_cleanup_preserves_history_and_does_not_touch_the_source() -> io::Result<()> {
+        let root =
+            std::env::temp_dir().join(format!("flowgo-offline-{}-{}", std::process::id(), now()));
+        fs::create_dir(&root)?;
+        let path = root.join(CACHE);
+        let mut prefs = flowgo_core::Preferences::default();
+        let scope = Root {
+            path: root.join("absent"),
+            identity: "dir:local".into(),
+            alias: "example".into(),
+        };
+        prefs.files.roots.push(scope.clone());
+        prefs.files.enabled = true;
+        prefs.files.history = true;
+        let change = Change {
+            object: None,
+            sequence: 1,
+            observed: now(),
+            root: scope.identity.clone(),
+            path: "item.txt".into(),
+            kind: ChangeKind::Added,
+        };
+        let mut entries = Snapshot::new();
+        entries.insert(
+            "item.txt".into(),
+            crate::Entry {
+                number: None,
+                directory: false,
+                size: 65,
+                modified: None,
+                created: None,
+                attributes: 0,
+            },
+        );
+        let view = FileView {
+            sequence: 1,
+            changes: Arc::new(VecDeque::from([change])),
+            coverage: vec![Coverage {
+                root: scope,
+                phase: Phase::Ready,
+                watching: false,
+                verified: true,
+                visited: 1,
+                updated: now(),
+                entries: Arc::new(entries),
+            }],
+            ..Default::default()
+        };
+        save_cache(&path, &prefs.files, &view, &Generation::default().begin())?;
+        clear_offline_cache(&root, &prefs)?;
+        let after = read_cache(&path, &prefs.files)?.unwrap();
+        assert!(after.gap && after.coverage[0].entries.is_empty());
+        assert_eq!(after.changes.len(), 1);
+        assert_eq!(after.sequence, 1);
+        prefs.files.history = false;
+        assert!(clear_offline_cache(&root, &prefs).is_err());
+        assert!(path.exists());
+        save_cache(&path, &prefs.files, &view, &Generation::default().begin())?;
+        fs::hard_link(&path, root.join("shared"))?;
+        assert!(clear_offline_cache(&root, &prefs).is_err());
+        fs::remove_file(root.join("shared"))?;
+        clear_offline_cache(&root, &prefs)?;
+        assert!(!path.exists());
+        fs::remove_dir(root)
+    }
+
     #[test]
     fn selected_volume_keeps_other_notifications_and_rejects_stale_scope() {
         let mut scope = IndexSettings {

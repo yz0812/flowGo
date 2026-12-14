@@ -1,0 +1,164 @@
+//! Only confirmed local data is eligible for removal. A retry can finish
+//! disposing of program files but can never resume a user-data deletion.
+use super::*;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cleanup {
+    #[default]
+    Keep,
+    Cache,
+    /// This includes snapshots that contain personal paths and file history.
+    Data,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Removal {
+    program: Release,
+    directory: String,
+    previous: Option<Snapshot>,
+}
+
+fn generated_id(name: &str, prefix: &str, suffix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .and_then(|s| s.strip_suffix(suffix))
+        .is_some_and(|s| {
+            s.len() == 32
+                && s.bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+}
+
+fn log_name(name: &str) -> bool {
+    name.strip_prefix("flowgo-")
+        .and_then(|s| s.strip_suffix(".jsonl"))
+        .and_then(|s| s.split_once('-'))
+        .and_then(|(d, p)| Some((d.parse::<u64>().ok()?, p.parse::<u32>().ok()?)))
+        .is_some_and(|(d, p)| name == format!("flowgo-{d}-{p}.jsonl"))
+}
+
+fn data_files(root: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for name in [
+        "applications-v1.cache",
+        "file-index-v1.cache",
+        "desktop.endpoint",
+    ] {
+        let path = root.join(name);
+        if exists(&path)? {
+            files.push(path);
+        }
+    }
+    for dir in ["backups", "clipboard-v1", "quarantine", "logs", "config"] {
+        let path = root.join(dir);
+        if !exists(&path)? {
+            continue;
+        }
+        directory_identity(&path)?;
+        for item in fs::read_dir(&path)? {
+            let item = item?;
+            let name = item.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let managed = match dir {
+                "config" => matches!(name, "settings.json" | "settings.previous"),
+                "backups" => recovery::managed_name(name),
+                "clipboard-v1" => generated_id(name, "", ".clip"),
+                "quarantine" => generated_id(name, "settings-broken-", ".bin"),
+                "logs" => log_name(name),
+                _ => false,
+            };
+            if managed {
+                files.push(item.path());
+            }
+        }
+    }
+    // Refuse the whole selection if a single object is a link or reparse point.
+    let id = directory_identity(root)?;
+    for file in &files {
+        drop(ScopedFile::open(root, &id, file)?);
+    }
+    Ok(files)
+}
+
+impl Deployment {
+    pub fn uninstall(
+        &mut self,
+        expected: &Release,
+        cleanup: Cleanup,
+        clear_cache: impl FnOnce(&Path, &Preferences) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.reconcile()?;
+        self.finish_removal()?;
+        if self.current()?.as_ref() != Some(expected) {
+            return Err(invalid());
+        }
+        let removal = Removal {
+            program: expected.clone(),
+            directory: directory_identity(&self.live)?,
+            previous: self.backup()?,
+        };
+        let root = self.state.parent().ok_or_else(invalid)?;
+        let target = self.state.join("uninstalling");
+        if exists(&target)? {
+            return Err(invalid());
+        }
+        match cleanup {
+            Cleanup::Keep => (),
+            Cleanup::Cache => clear_cache(root, &self.store.load()?)?,
+            Cleanup::Data => {
+                // Future settings may have additional private stores we cannot enumerate.
+                if let Err(e) = self.store.load()
+                    && e.kind() != io::ErrorKind::InvalidData
+                {
+                    return Err(e);
+                }
+                for path in data_files(root)? {
+                    remove(&path)?;
+                }
+            }
+        }
+        if self.current()?.as_ref() != Some(expected)
+            || directory_identity(&self.live)? != removal.directory
+            || self.backup()? != removal.previous
+        {
+            return Err(invalid());
+        }
+        atomic_write(
+            &self.state.join("removal.json"),
+            &serde_json::to_vec(&removal)?,
+        )?;
+        let result = fs::rename(&self.live, target);
+        self.finish_removal()?;
+        result
+    }
+
+    pub(super) fn finish_removal(&self) -> io::Result<()> {
+        let marker = self.state.join("removal.json");
+        if !exists(&marker)? {
+            return Ok(());
+        }
+        let plan: Removal = serde_json::from_slice(&read(&marker)?).map_err(|_| invalid())?;
+        let target = self.state.join("uninstalling");
+        let previous = self.state.join("previous");
+        if exists(&target)? {
+            if exists(&self.live)? || directory_identity(&target)? != plan.directory {
+                return Err(invalid());
+            }
+            if let Some(old) = plan.previous {
+                old.discard(&previous)?;
+            } else if exists(&previous)? {
+                return Err(invalid());
+            }
+            bundle::discard(&target, &plan.program)?;
+        } else if exists(&self.live)? {
+            if self.current()?.as_ref() != Some(&plan.program)
+                || directory_identity(&self.live)? != plan.directory
+            {
+                return Err(invalid());
+            }
+        } else if exists(&previous)? {
+            return Err(invalid());
+        }
+        remove(&marker)
+    }
+}

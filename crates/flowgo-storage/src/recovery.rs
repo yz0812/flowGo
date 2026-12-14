@@ -50,7 +50,7 @@ pub(super) fn read_local(path: &Path) -> io::Result<(Vec<u8>, SystemTime)> {
     Ok((bytes, meta.modified()?))
 }
 
-fn managed_name(name: &str) -> bool {
+pub(super) fn managed_name(name: &str) -> bool {
     let Some((stamp, id)) = name
         .strip_prefix("settings-")
         .and_then(|n| n.strip_suffix(".json"))
