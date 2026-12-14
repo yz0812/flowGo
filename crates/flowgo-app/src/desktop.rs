@@ -150,7 +150,6 @@ pub struct Desktop {
     guide: Guide,
     active: bool,
     position: bool,
-    area: Option<WorkArea>,
     was_focused: bool,
     pin_applied: bool,
 }
@@ -271,7 +270,6 @@ impl Desktop {
             guide,
             active: false,
             position: true,
-            area: None,
             was_focused: false,
             pin_applied: false,
         };
@@ -1323,9 +1321,6 @@ impl Desktop {
         self.place(ui);
     }
     fn place(&mut self, ui: &mut Ui<'_>) {
-        if self.position {
-            self.area = WorkArea::at_cursor().ok();
-        }
         let position = std::mem::take(&mut self.position);
         if let Some(id) = handle(ui) {
             if self.pin_applied != self.launcher.pinned
@@ -1333,45 +1328,66 @@ impl Desktop {
             {
                 self.pin_applied = self.launcher.pinned;
             }
-            if position && let Some(a) = self.area {
-                let px = |v: i32| ((i64::from(v) * i64::from(a.dpi) + 48) / 96) as i32;
-                let logical = self.launcher.width(a.width as f32 * 96. / a.dpi as f32);
-                let width = px(logical).min(a.width);
-                let offset = (a.height as f32 * 0.22).round() as i32;
-                let height =
-                    px(self.launcher.height_for(&self.prefs, logical)).min(a.height - offset);
-                if windows::place_window(
-                    id,
-                    a.left + ((a.width - px(WIDTH)) / 2).clamp(0, a.width - width),
-                    a.top + offset,
-                    width,
-                    height,
-                )
-                .is_ok()
+            if position && let Ok(area) = WorkArea::at_cursor() {
+                let logical = self
+                    .launcher
+                    .width(area.width as f32 * 96. / area.dpi as f32);
+                if let Some(p) = flowgo_ui::fit_launcher(
+                    area,
+                    logical,
+                    self.launcher.height_for(&self.prefs, logical),
+                ) && windows::place_window(id, p.x, p.y, p.width, p.height).is_ok()
                 {
                     return;
                 }
             }
         }
-        // A disconnected desktop can deny GetCursorPos. Keep a usable placement
-        // from the window's monitor, also when no native handle is available.
+        // A disconnected desktop can deny GetCursorPos. CPUI exposes this
+        // window's work area in logical coordinates. Never scale the origin again.
         let (current_w, current_h) = ui.window_size();
         let (width, height) = if let Some(monitor) = ui.window_monitor() {
             let work = monitor.work_area;
+            let area = WorkArea {
+                left: 0,
+                top: 0,
+                width: work.w.floor() as i32,
+                height: work.h.floor() as i32,
+                dpi: 96,
+            };
             let logical = self.launcher.width(work.w);
-            let desired = self.launcher.height_for(&self.prefs, logical) as f32;
-            let width = (logical as f32).min(work.w);
-            let top = (work.h * 0.22).round().min((work.h - 154.).max(0.));
-            if position || (current_w - width).abs() >= 1. {
-                let x = ((work.w - WIDTH as f32) / 2.).clamp(0., work.w - width);
-                let y = if position {
-                    work.y + top
+            let Some(p) = flowgo_ui::fit_launcher(
+                area,
+                logical,
+                self.launcher.height_for(&self.prefs, logical),
+            ) else {
+                return;
+            };
+            let (w, h) = (p.width as f32, p.height as f32);
+            let anchor = (work.x + p.x as f32, work.y + p.y as f32);
+            let current = ui.window_position();
+            let (x, y) = current.unwrap_or(anchor);
+            let outside = x < work.x - 1.
+                || y < work.y - 1.
+                || x + w > work.x + work.w + 1.
+                || y + h > work.y + work.h + 1.;
+            if position || (current_w - w).abs() >= 1. || outside {
+                let next = if position {
+                    anchor
                 } else {
-                    ui.window_position().map_or(work.y + top, |(_, y)| y)
+                    (
+                        if (current_w - w).abs() >= 1. {
+                            anchor.0
+                        } else {
+                            x.clamp(work.x, work.x + (work.w - w).max(0.))
+                        },
+                        y.clamp(work.y, work.y + (work.h - h).max(0.)),
+                    )
                 };
-                ui.set_window_position(work.x + x, y);
+                if current.is_none() || (x - next.0).abs() >= 1. || (y - next.1).abs() >= 1. {
+                    ui.set_window_position(next.0, next.1);
+                }
             }
-            (width, desired.min(work.h - top))
+            (w, h)
         } else {
             (WIDTH as f32, self.launcher.height(&self.prefs) as f32)
         };

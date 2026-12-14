@@ -52,6 +52,30 @@ public static class FlowSmoke {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,int flags);
     public struct RECT {public int l,t,r,b;}
+    [StructLayout(LayoutKind.Sequential)] struct MonitorInfo {
+        public int size;
+        public RECT screen, work;
+        public uint flags;
+    }
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr window,uint flags);
+    [DllImport("user32.dll")] static extern bool GetMonitorInfoW(IntPtr monitor,ref MonitorInfo info);
+    public static bool Anchored(int pid, IntPtr h, bool preview) {
+        if (h==IntPtr.Zero || Find(pid,"flowGo")!=h) return false;
+        var info=new MonitorInfo{size=Marshal.SizeOf(typeof(MonitorInfo))};
+        int dpi=GetDpiForWindow(h);
+        RECT box;
+        if(dpi==0 || !GetWindowRect(h,out box) ||
+           !GetMonitorInfoW(MonitorFromWindow(h,2),ref info)) return false;
+        var work=info.work;
+        int width=work.r-work.l, height=work.b-work.t;
+        int basic=720*dpi/96;
+        int expanded=1040*dpi/96;
+        int size=preview && width>=expanded ? expanded : Math.Min(width,basic);
+        int x=work.l+Math.Max(0,Math.Min((width-basic)/2,width-size));
+        int y=work.t+Math.Min((height*22+50)/100,Math.Max(0,height-(152*dpi+48)/96));
+        return Math.Abs(box.t-y)<=2 && Math.Abs(box.l-x)<=2 && Math.Abs(box.r-box.l-size)<=2 &&
+            box.l>=work.l-1 && box.t>=work.t-1 && box.r<=work.r+1 && box.b<=work.b+1;
+    }
     public static IntPtr Find(int pid,string name) {
         IntPtr match=IntPtr.Zero;
         EnumWindows((h,x)=>{int p;GetWindowThreadProcessId(h,out p);
@@ -443,12 +467,16 @@ try{
         }
         Assert-FlowDirectory '@demo' '打开目录' @('main.rs','main.toml','readme.txt') 'scope-root'
         $launcher=Find-FlowWindow 'flowGo'
+        if(![FlowSmoke]::Anchored($app.Id,$launcher,$false)){throw 'unexpected launcher work area or DPI anchor'}
         Invoke-FlowButton $launcher '预览'
         Assert-FlowPreview $launcher 'flowGo' '部分子项' $true
         Assert-FlowPreview $launcher 'flowGo' 'readme.txt' $true
         Assert-FlowPreview $launcher 'flowGo' 'main.rs' $false
         Save-FlowWindow $launcher 'quick-folder-preview'
+        if(![FlowSmoke]::Anchored($app.Id,$launcher,$true)){throw 'preview moved the input or exceeded the work area'}
         Invoke-FlowButton $launcher '关闭预览'
+        if(![FlowSmoke]::Anchored($app.Id,$launcher,$false)){throw 'input did not return to its initial anchor'}
+        Write-Output 'work area, DPI anchor and preview bounds passed'
         Invoke-FlowButton $launcher '进入 Project'
         Assert-FlowPreview $launcher 'flowGo' '进入 src' $true
         Assert-FlowPreview $launcher 'flowGo' 'readme.txt' $true

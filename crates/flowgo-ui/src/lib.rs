@@ -52,25 +52,56 @@ pub struct Placement {
     pub height: i32,
 }
 
-pub fn placement(left: i32, top: i32, width: i32, height: i32, dpi: u32) -> Option<Placement> {
-    if width <= 0 || height <= 0 || dpi == 0 {
+/// Fit the actual launcher (including a side preview) to a work area. The
+/// origin is already in desktop coordinates, only dimensions need DPI scaling.
+pub fn fit_launcher(
+    area: flowgo_platform::windows::WorkArea,
+    logical_width: i32,
+    logical_height: i32,
+) -> Option<Placement> {
+    let flowgo_platform::windows::WorkArea {
+        left,
+        top,
+        width,
+        height,
+        dpi,
+    } = area;
+    if width <= 0 || height <= 0 || logical_width <= 0 || logical_height <= 0 || dpi == 0 {
         return None;
     }
-    let px = |logical: i32| ((i64::from(logical) * i64::from(dpi) + 48) / 96) as i32;
-    let w = px(WIDTH).min(width);
-    let chrome = px(HEADER + FOOTER);
-    let anchor = (height as f64 * 0.22).round() as i32;
-    // Keep the search field anchored when the list shrinks. Only move it up if
-    // the work area cannot fit the input, footer and one item below the anchor.
-    let offset = anchor.min((height - chrome - px(ROW)).max(0));
-    let available = height - offset;
-    let rows = ((available - chrome) / px(ROW).max(1)).clamp(1, ROWS);
-    Some(Placement {
-        x: left + (width - w) / 2,
-        y: top + offset,
+    let px = |v: i32| ((i64::from(v) * i64::from(dpi) + 48) / 96).clamp(1, i32::MAX as i64) as i32;
+    let w = px(logical_width).min(width);
+    let anchor = ((i64::from(height) * 22 + 50) / 100) as i32;
+    let minimum = px(HEADER + FOOTER + ROW);
+    let dy = anchor.min((height - minimum).max(0));
+    // Keep the input in place as the preview grows to the right, moving it
+    // left only as far as the edge of the work area requires.
+    let dx = ((width - px(WIDTH)) / 2).clamp(0, width - w);
+    let out = Placement {
+        x: left.checked_add(dx)?,
+        y: top.checked_add(dy)?,
         width: w,
-        height: px(HEADER + FOOTER + rows * ROW).min(available),
-    })
+        height: px(logical_height).min(height - dy),
+    };
+    out.x.checked_add(out.width)?;
+    out.y.checked_add(out.height)?;
+    Some(out)
+}
+
+pub fn placement(left: i32, top: i32, width: i32, height: i32, dpi: u32) -> Option<Placement> {
+    let area = flowgo_platform::windows::WorkArea {
+        left,
+        top,
+        width,
+        height,
+        dpi,
+    };
+    let mut bounds = fit_launcher(area, WIDTH, HEIGHT)?;
+    // The probe has fixed rows. The product uses a scrollable dynamic layout.
+    let px = |v: i32| ((i64::from(v) * i64::from(dpi) + 48) / 96).clamp(1, i32::MAX as i64) as i32;
+    let rows = ((bounds.height - px(HEADER + FOOTER)) / px(ROW)).clamp(1, ROWS);
+    bounds.height = bounds.height.min(px(HEADER + FOOTER + rows * ROW));
+    Some(bounds)
 }
 
 /// Semantic colors from the existing Stitch FlowKit system. System fonts are used locally.
@@ -108,6 +139,47 @@ mod tests {
             }
         );
     }
+    #[test]
+    fn active_launcher_clamps_expansion_and_preserves_anchor_at_mixed_dpi() {
+        use flowgo_platform::windows::WorkArea;
+        for dpi in [96, 120, 144, 192] {
+            for (left, top, width, height) in [
+                (-1880, -80, 1880, 1080),
+                (0, 72, 3200, 1550),
+                (-690, 32, 640, 1240),
+                (20, -400, 420, 230),
+                (0, 0, 128, 85),
+            ] {
+                let area = WorkArea {
+                    left,
+                    top,
+                    width,
+                    height,
+                    dpi,
+                };
+                let base = fit_launcher(area, WIDTH, 66).unwrap();
+                let list = fit_launcher(area, WIDTH, 650).unwrap();
+                let preview = fit_launcher(area, 1040, 650).unwrap();
+                for p in [&base, &list, &preview] {
+                    assert!(p.width > 0 && p.height > 0);
+                    assert!(p.x >= left && p.x + p.width <= left + width);
+                    assert!(p.y >= top && p.y + p.height <= top + height);
+                }
+                assert_eq!((base.x, base.y), (list.x, list.y));
+                assert_eq!(base.y, preview.y);
+                assert_eq!(preview.x, base.x.min(left + width - preview.width));
+                if height >= 1000 {
+                    assert_eq!(list.y - top, (height as f32 * 0.22).round() as i32);
+                }
+                if height <= 230 {
+                    assert!(list.height >= height.min((152 * dpi / 96) as i32));
+                }
+            }
+        }
+        assert!(placement(i32::MAX - 1, 0, 100, 700, 96).is_none());
+        assert!(placement(0, i32::MAX - 1, 100, 700, 96).is_none());
+    }
+
     #[test]
     fn portrait_and_short_displays_do_not_clip_chrome() {
         for (w, h, dpi) in [
