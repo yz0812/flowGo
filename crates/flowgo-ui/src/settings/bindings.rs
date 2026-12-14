@@ -1,4 +1,5 @@
 //! One transaction for ordering, merging or replacing exact alias targets.
+use crate::language::tr;
 mod quick;
 mod view;
 use super::{SettingEvent, Settings, Status, manager};
@@ -59,14 +60,14 @@ impl Decision {
         if p.aliases.get(&self.name) != Some(&self.original)
             || p.alias_defaults.get(&self.name) != self.original_default.as_ref()
         {
-            return Err("别名绑定已变化，请取消后重新核对。".into());
+            return Err(tr("别名绑定已变化，请取消后重新核对。").into());
         }
         if !manager::valid_alias(&self.name) {
-            return Err("别名与保留前缀冲突或格式无效。".into());
+            return Err(tr("别名与保留前缀冲突或格式无效。").into());
         }
         let targets = self.selected();
         if targets.is_empty() || targets.iter().collect::<BTreeSet<_>>().len() != targets.len() {
-            return Err("请至少保留一个目标，并移除重复项。".into());
+            return Err(tr("请至少保留一个目标，并移除重复项。").into());
         }
         if targets != self.original {
             p.quick_aliases.remove(&self.name);
@@ -130,9 +131,9 @@ impl Bindings {
     }
     pub(super) fn section(&self) -> &'static str {
         match &self.decisions[self.index].quick {
-            Some(options) if options.parameters => "空格传参",
-            Some(_) => "极速执行",
-            None => "冲突处理 · 目标顺序",
+            Some(options) if options.parameters => tr("空格传参"),
+            Some(_) => tr("极速执行"),
+            None => tr("冲突处理 · 目标顺序"),
         }
     }
     pub(super) fn profile_id(&self) -> Option<&str> {
@@ -164,7 +165,7 @@ impl Settings {
         apps: &[Application],
         programs: &[(String, String)],
     ) -> Result<Preferences, String> {
-        let page = self.manager.bindings.as_ref().ok_or("请选择别名。")?;
+        let page = self.manager.bindings.as_ref().ok_or(tr("请选择别名。"))?;
         let mut next = page.merge(p)?;
         let decision = &page.decisions[0];
         if let Some(options) = &decision.quick {
@@ -174,11 +175,11 @@ impl Settings {
         if let Some(id) = added
             && !programs.iter().any(|(key, _)| key == id)
         {
-            return Err("新增目标已不可用，请重新选择。".into());
+            return Err(tr("新增目标已不可用，请重新选择。").into());
         }
         if page.origin == Origin::Application {
             self.manager
-                .apply_binding(&mut next, apps, added.ok_or("请选择应用。")?)?;
+                .apply_binding(&mut next, apps, added.ok_or(tr("请选择应用。"))?)?;
         }
         Ok(next)
     }

@@ -111,7 +111,7 @@ pub struct Matches {
     pub require_choice: bool,
     pub exact_alias: bool,
     pub tiles: usize,
-    pub warning: Option<String>,
+    pub warning: Option<&'static str>,
 }
 // Keep all bindings in the catalog. Deduplicate only after ranking, so an
 // explicit alias selects its own id. Links may have independent launch options.
@@ -325,9 +325,9 @@ impl Catalog {
             tools::augment(&mut items, raw, p);
         }
         let warning = aliases.and_then(|_| match p.alias_default(term) {
-            None => Some("别名匹配多个目标，请先用方向键或点选目标，再按回车。".into()),
+            None => Some("别名匹配多个目标，请先用方向键或点选目标，再按回车。"),
             Some(id) if items.first().is_none_or(|t| t.id != id) => {
-                Some("别名首选目标不可用，请手动选择其他目标。".into())
+                Some("别名首选目标不可用，请手动选择其他目标。")
             }
             _ => None,
         });
@@ -453,9 +453,9 @@ fn fold_groups(
     });
 }
 
-fn warning(s: &str) -> Matches {
+fn warning(s: &'static str) -> Matches {
     Matches {
-        warning: Some(s.into()),
+        warning: Some(s),
         ..Default::default()
     }
 }

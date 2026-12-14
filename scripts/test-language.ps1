@@ -64,6 +64,18 @@ Assert-FlowPreview $settings $en 'General' $true
 # Make the first restore point explicitly Chinese, independent of Windows language.
 Invoke-FlowButton $settings '简体中文'
 Invoke-FlowButton $settings 'English'
+Invoke-FlowButton $settings 'Read-only MCP'
+$beforeMcp=(Get-FileHash -LiteralPath $settingsFile).Hash
+Invoke-FlowButton $settings 'Grant access'
+Assert-FlowPreview $settings $en 'New client access' $true
+Assert-FlowPreview $settings $en 'No write access' $true
+Set-FlowValue $settings 'Client name' '本机测试'
+Invoke-FlowButton $settings 'Back'
+Invoke-FlowButton $settings 'Diagnostics'
+Assert-FlowPreview $settings $en 'No listening port or stdio forwarding' $true
+Assert-FlowPreview $settings $en '<PLACEHOLDER_TOKEN>' $true
+Invoke-FlowButton $settings 'Back'
+if((Get-FileHash -LiteralPath $settingsFile).Hash -ne $beforeMcp){throw 'MCP preview changed preferences'}
 Invoke-FlowButton $settings 'Privacy & Diagnostics'
 Invoke-FlowButton $settings 'Open logs'
 Assert-FlowPreview $settings $en 'Filter local logs' $true

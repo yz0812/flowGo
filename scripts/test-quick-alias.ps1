@@ -95,6 +95,21 @@ Invoke-FlowButton $settings '保存绑定'
 $p=Read-FlowQuickSettings
 if($p.quick_aliases.ContainsKey('vm') -or $p.quick_aliases.v.trigger.Delay -ne 350){throw 'grant revocation affected another alias'}
 Invoke-FlowButton $settings '常规'
+Invoke-FlowButton $settings 'English'
+Invoke-FlowButton $settings 'Search & Launch'
+Invoke-FlowButton $settings 'Aliases & arguments'
+Assert-FlowPreview $settings 'flowGo Settings' 'Press Ctrl+K on a search result' $true
+Invoke-FlowButton $settings 'Bindings'
+Assert-FlowPreview $settings 'flowGo Settings' 'Manage alias · v' $true
+Assert-FlowPreview $settings 'flowGo Settings' 'Longer alias vm' $true
+$before=Get-Content -LiteralPath $settingsFile -Raw
+Set-FlowValue $settings 'Delay in milliseconds' '0'
+Invoke-FlowButton $settings 'Save bindings'
+Assert-FlowPreview $settings 'flowGo Settings' 'Enter a whole number' $true
+Invoke-FlowButton $settings 'Cancel'
+if((Get-Content -LiteralPath $settingsFile -Raw) -cne $before){throw 'invalid delay or cancel changed the grant'}
+Invoke-FlowButton $settings 'General'
+Invoke-FlowButton $settings '简体中文'
 Invoke-FlowButton $settings '彻底退出 flowGo'
 if(!$app.WaitForExit(3500) -or $app.ExitCode -ne 0 -or (Test-Path -LiteralPath "$root/flowGo/desktop.endpoint")){throw 'shutdown failure'}
 Write-Output 'quick alias consent, conflicts, delay, independent immediate, prefill/UIA/message suppression, manual Enter, revocation and shutdown passed'

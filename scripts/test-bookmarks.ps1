@@ -46,6 +46,22 @@ Invoke-FlowButton $settings '撤销'
 Save-FlowWindow $settings 'bookmarks-confirm'
 Invoke-FlowButton $settings '取消'
 Assert-FlowBookmarkQuery 'bm DesignFixture' @($changed,$homeBookmark) @() ''
+Invoke-FlowButton $settings '常规'
+Invoke-FlowButton $settings 'English'
+Invoke-FlowButton $settings 'Modules'
+Invoke-FlowButton $settings 'Manage bookmarks'
+Assert-FlowPreview $settings 'flowGo Settings' 'Authorized sources · 2 / 8' $true
+Assert-FlowPreview $settings 'flowGo Settings' 'Ready ·' $true
+$before=Get-Content -LiteralPath $settingsFile -Raw
+Invoke-FlowButton $settings 'Revoke'
+Assert-FlowPreview $settings 'flowGo Settings' 'Confirm removal' $true
+Invoke-FlowButton $settings 'Cancel'
+if((Get-Content -LiteralPath $settingsFile -Raw) -cne $before){throw 'English cancel changed bookmark grants'}
+Assert-FlowBookmarkQuery 'bm DesignFixture' @($changed,$homeBookmark,'Bookmarks · URL parameters hidden') @() ''
+Invoke-FlowButton $settings 'General'
+Invoke-FlowButton $settings '简体中文'
+Invoke-FlowButton $settings '功能模块'
+Invoke-FlowButton $settings '管理书签'
 Invoke-FlowButton $settings '撤销'
 Invoke-FlowButton $settings '确认撤销'
 Assert-FlowBookmarkQuery 'bm DesignFixture' @($homeBookmark) @($changed) 'bookmarks-revoked'

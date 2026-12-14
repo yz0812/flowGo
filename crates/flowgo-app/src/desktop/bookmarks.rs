@@ -2,6 +2,7 @@
 use super::*;
 use flowgo_core::bookmarks::{Bookmarks, Grant, State};
 use flowgo_providers::bookmarks::{self, Snapshot};
+use flowgo_ui::language::tr;
 use flowgo_ui::settings::BookmarkEvent;
 use std::sync::Arc;
 
@@ -35,9 +36,9 @@ impl Cache {
 
     pub(super) fn status(&self) -> Option<&'static str> {
         if self.states.contains(&State::Loading) {
-            Some("正在读取已授权书签…")
+            Some(tr("正在读取已授权书签…"))
         } else if self.states.iter().any(|s| !matches!(s, State::Ready(_))) {
-            Some("部分书签不可用，请在功能模块中核对")
+            Some(tr("部分书签不可用，请在功能模块中核对"))
         } else {
             None
         }
@@ -140,10 +141,10 @@ impl Desktop {
 
     pub(super) fn change_bookmarks(&mut self, event: BookmarkEvent) -> Result<(), String> {
         if self.read_only {
-            return Err("只读状态下不能更改授权。".into());
+            return Err(tr("只读状态下不能更改授权。").into());
         }
         let mut next = self.prefs.clone();
-        let stale = "来源已变化，请重新选择。";
+        let stale = tr("来源已变化，请重新选择。");
         let config = &mut next.bookmarks;
         match event {
             BookmarkEvent::Enable(enabled) => config.enabled = enabled,
@@ -162,7 +163,7 @@ impl Desktop {
                     .position(|g| *g == grant)
                     .ok_or(stale)?;
                 if self.bookmarks.states.contains(&State::Loading) {
-                    return Err("请等待当前书签读取完成。".into());
+                    return Err(tr("请等待当前书签读取完成。").into());
                 }
                 self.sync_bookmarks(Some(index));
                 self.refresh(true);
@@ -170,16 +171,16 @@ impl Desktop {
             }
             BookmarkEvent::Authorize(browser, profile, path) if config.enabled && !next.private => {
                 if config.sources.len() >= Bookmarks::LIMIT {
-                    return Err("最多授权 8 个书签来源。".into());
+                    return Err(tr("最多授权 8 个书签来源。").into());
                 }
                 config
                     .sources
-                    .push(bookmarks::authorize(browser, &profile, path)?);
+                    .push(bookmarks::authorize(browser, &profile, path).map_err(tr)?);
                 if !config.valid() {
-                    return Err("该目录已授权，或同一浏览器的配置名重复。".into());
+                    return Err(tr("该目录已授权，或同一浏览器的配置名重复。").into());
                 }
             }
-            _ => return Err("当前已暂停读取书签。".into()),
+            _ => return Err(tr("当前已暂停读取书签。").into()),
         }
         self.commit(next)
     }
@@ -190,15 +191,15 @@ impl Desktop {
             || !matches!(action, Action::Open | Action::Copy)
             || !self.launcher.results.items.contains(item)
         {
-            return Err("该书签或操作已不可用。".into());
+            return Err(tr("该书签或操作已不可用。").into());
         }
         let url = self
             .bookmarks
             .resolve(&self.prefs.bookmarks.sources, item)
-            .ok_or("书签文件已变化或不可读，请刷新来源后重新选择。")?;
+            .ok_or(tr("书签文件已变化或不可读，请刷新来源后重新选择。"))?;
         let mut resolved = item.clone();
         resolved.destination = Destination::Website(url.into());
-        perform(&resolved, action, &[]).map_err(|_| "无法处理书签，请检查默认浏览器。".into())
+        perform(&resolved, action, &[]).map_err(|_| tr("无法处理书签，请检查默认浏览器。").into())
     }
 }
 

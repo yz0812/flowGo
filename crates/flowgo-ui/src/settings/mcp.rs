@@ -1,6 +1,6 @@
 //! Management, one-time credentials and local diagnostics share the desktop registry.
 use super::{Key, SettingEvent, Settings, Status, Ui, divider, index::section};
-use crate::language::tr;
+use crate::language::{self, tr};
 use flowgo_core::index::IndexSettings;
 use flowgo_mcp::{Client, Global, Grant, NAMES, Registry, Stats, VERSION};
 use std::time::{Duration, Instant};
@@ -149,7 +149,7 @@ fn tools(ui: &mut Ui<'_>, stats: Option<&Stats>) {
                                         .tooltip(NAMES[i]);
                                     let label = stats.map_or_else(
                                         || labels[i].to_owned(),
-                                        |s| format!("{} 次", s.by_tool[i]),
+                                        |s| language::tool_calls(s.by_tool[i]),
                                     );
                                     ui.text(label).text_size(11).text_color(t.accent);
                                 });
@@ -418,32 +418,27 @@ impl Editor {
                         Global::Ask => tr("逐次审核"),
                         Global::Allow => tr("允许"),
                     };
-                    let hint = format!(
-                        "{} 个目录 · {} · 全局名称{}",
-                        g.roots.len(),
-                        rights.join("、"),
-                        global
-                    );
+                    let hint =
+                        language::client_rights(g.roots.len(), &rights.join(tr("、")), global);
                     row(
                         ui,
                         &format!("{}   ·   {}", g.name, id.label()),
                         &hint,
                         |ui| {
                             if ui.button(tr("详情")).outline().clicked() {
-                                self.notice = format!(
-                                    "{} 的授权目录为 {}。工具为 {}",
-                                    g.name,
-                                    g.roots
+                                self.notice = language::client_details(
+                                    &g.name,
+                                    &g.roots
                                         .iter()
                                         .map(|r| r.path.display().to_string())
                                         .collect::<Vec<_>>()
-                                        .join("、"),
-                                    NAMES
+                                        .join(tr("、")),
+                                    &NAMES
                                         .iter()
                                         .copied()
                                         .filter(|n| g.enabled(n))
                                         .collect::<Vec<_>>()
-                                        .join("、")
+                                        .join(tr("、")),
                                 );
                             }
                             if ui.button(tr("轮换凭据")).outline().clicked() {

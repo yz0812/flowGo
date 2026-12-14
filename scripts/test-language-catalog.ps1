@@ -14,4 +14,11 @@ foreach ($source in Get-ChildItem -LiteralPath $uiSource,$desktopSource -Filter 
         if (!$keys.Contains($key)) { throw "Missing translation in $($source.Name) for $key" }
     }
 }
+$searchSource = Join-Path $PSScriptRoot '../crates/flowgo-search/src'
+foreach ($source in Get-ChildItem -LiteralPath $searchSource -Filter '*.rs' -File -Recurse) {
+    $rust = Get-Content -LiteralPath $source.FullName -Raw
+    foreach ($call in [regex]::Matches($rust, '\bwarning\(\s*"([^"\r\n]+)"')) {
+        if (!$keys.Contains($call.Groups[1].Value)) { throw "Missing search warning in $($source.Name) for $($call.Groups[1].Value)" }
+    }
+}
 Write-Output "Checked literal UI keys against $($keys.Count) language pairs"

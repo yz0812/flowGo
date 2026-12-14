@@ -1,5 +1,6 @@
 use super::*;
 use flowgo_core::{Accent, Appearance};
+use flowgo_ui::settings::McpPage;
 
 fn fixture_for(p: &Preferences) -> PreferencesScreen {
     let mut settings = Settings::for_prefs(p);
@@ -108,6 +109,16 @@ pub(super) fn language_screens() -> Result<(), Box<dyn std::error::Error>> {
                 "dynamic",
                 "environment",
                 "policy",
+                "aliases",
+                "quick",
+                "arguments",
+                "favorites",
+                "favorite-edit",
+                "bookmarks",
+                "clipboard",
+                "clipboard-clear",
+                "mcp-auth",
+                "mcp-diagnostics",
             ] {
                 let mut view = app_page(&p, page);
                 sample.capture(&format!("en-{page}-{}", size.0), size, &mut view)?;
@@ -123,6 +134,46 @@ fn app_page(p: &Preferences, page: &str) -> PreferencesScreen {
     settings.page = 5;
     let first = &mut view.applications[0];
     match page {
+        "aliases" => {
+            let id = profile_fixture(&mut settings.draft, first);
+            settings
+                .draft
+                .aliases
+                .insert("term".into(), vec!["app:0".into(), "app:1".into()]);
+            settings.open_alias_bindings("term", Some(&id));
+        }
+        "quick" | "arguments" => {
+            first.program = r"D:\Samples\SynthTerm.exe".into();
+            first.target.destination = D::Program(first.program.clone());
+            first.arguments.clear();
+            let p = &mut settings.draft;
+            p.aliases.insert("vm".into(), vec![first.target.id.clone()]);
+            if page == "arguments" {
+                p.parameter_aliases
+                    .insert("vm".into(), first.target.id.clone());
+            }
+            settings.open_alias_bindings("vm", None);
+        }
+        "favorites" | "favorite-edit" => {
+            let p = &mut settings.draft;
+            p.favorites = ["app:0", "notepad", "app:1", "missing"]
+                .map(String::from)
+                .into();
+            p.collection.set_group(None, "开发").unwrap();
+            p.label_favorite("app:0", "工作终端", "开发").unwrap();
+            p.label_favorite("missing", "旧版编辑器", "").unwrap();
+            settings.open_favorites((page == "favorite-edit").then(|| "app:0".into()));
+        }
+        "bookmarks" => {
+            bookmarks::add_sources(&mut settings.draft);
+            settings.open_bookmarks();
+        }
+        "clipboard" | "clipboard-clear" => {
+            settings.draft.clipboard.history = true;
+            settings.open_clipboard(page == "clipboard-clear");
+        }
+        "mcp-auth" => settings.open_mcp(McpPage::Authorization),
+        "mcp-diagnostics" => settings.open_mcp(McpPage::Diagnostics),
         "rules" => {
             use flowgo_core::applications::{Condition, DisplayRule, Visibility};
             settings.draft.display_rules = vec![DisplayRule {
@@ -219,7 +270,6 @@ fn app_page(p: &Preferences, page: &str) -> PreferencesScreen {
 
 impl Sample {
     fn details(&self, p: &Preferences) -> Result<(), Box<dyn std::error::Error>> {
-        use flowgo_ui::settings::McpPage;
         for step in 1..5 {
             let mut view = fixture_for(p);
             view.wizard = true;

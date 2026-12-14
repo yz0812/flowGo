@@ -347,7 +347,7 @@ function Invoke-FlowButton([IntPtr]$window,[string]$label,[int]$skip=0) {
                 Start-Sleep -Milliseconds 450
                 return
             }
-            if(($SingleSource -or $LaunchProfiles -or $QuickAlias -or $Appearance -or $Language -or $Diagnostics) -and $child.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$invoke)){
+            if(($SingleSource -or $LaunchProfiles -or $QuickAlias -or $Appearance -or $Language -or $Diagnostics -or $Favorites -or $Clips -or $Bookmarks) -and $child.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$invoke)){
                 $invoke.Select()
                 Start-Sleep -Milliseconds 450
                 return

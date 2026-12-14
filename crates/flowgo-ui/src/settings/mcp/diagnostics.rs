@@ -31,12 +31,12 @@ impl Editor {
         let t = ui.theme();
         let state = if let Some(server) = s.server {
             match (server.port(), server.stdio()) {
-                (Some(_), true) => "HTTP 和 stdio 已启动。连接需要本次会话的客户端凭据。",
-                (Some(_), _) => "仅 HTTP 回环已启动。请使用当前端口和授权凭据。",
-                _ => "仅 stdio 已启动。转发进程必须与桌面程序使用同一账户和程序文件。",
+                (Some(_), true) => tr("HTTP 和 stdio 已启动。连接需要本次会话的客户端凭据。"),
+                (Some(_), _) => tr("仅 HTTP 回环已启动。请使用当前端口和授权凭据。"),
+                _ => tr("仅 stdio 已启动。转发进程必须与桌面程序使用同一账户和程序文件。"),
             }
         } else {
-            "服务已停止。当前没有监听端口，也不接受 stdio 转发。"
+            tr("服务已停止。当前没有监听端口，也不接受 stdio 转发。")
         };
         ui.column()
             .w_fill()
@@ -51,13 +51,13 @@ impl Editor {
                     .text_size(13);
             });
         ui.row().w_fill().gap(10).items_center().children(|ui| {
-            ui.text("客户端配置模板")
+            ui.text(tr("客户端配置模板"))
                 .text_size(14)
                 .font_semibold()
                 .w_fill();
             ui.segmented(&mut self.stdio).small().children(|group| {
-                group.item(false, "HTTP 回环模板");
-                group.item(true, "stdio 管道模板");
+                group.item(false, tr("HTTP 回环模板"));
+                group.item(true, tr("stdio 管道模板"));
             });
         });
         let url = self.address();
@@ -78,7 +78,7 @@ impl Editor {
                     .items_center()
                     .children(|ui| {
                         ui.segmented(&mut self.template).small().children(|group| {
-                            for (i, name) in ["通用", "Codex", "Claude Code", "Cursor"]
+                            for (i, name) in [tr("通用"), "Codex", "Claude Code", "Cursor"]
                                 .iter()
                                 .enumerate()
                             {
@@ -92,7 +92,7 @@ impl Editor {
                     ui.text(if valid || self.stdio {
                         &data
                     } else {
-                        "请先设置有效端口"
+                        tr("请先设置有效端口")
                     })
                     .w_fill()
                     .mono()
@@ -108,19 +108,19 @@ impl Editor {
                     .gap(10)
                     .children(|ui| {
                         let hint = if self.template == 0 {
-                            "替换凭据占位符。stdio 请指定当前程序的完整路径。"
+                            tr("替换凭据占位符。stdio 请指定当前程序的完整路径。")
                         } else {
-                            "在客户端环境设置 FLOWGO_MCP_TOKEN。stdio 请指定当前程序路径。"
+                            tr("在客户端环境设置 FLOWGO_MCP_TOKEN。stdio 请指定当前程序路径。")
                         };
                         ui.text(hint).w_fill().text_size(12).muted().line_clamp(3);
                         if ui
-                            .button("复制配置模板")
+                            .button(tr("复制配置模板"))
                             .primary()
                             .disabled(!valid && !self.stdio)
                             .clicked()
                         {
                             ui.copy_text(&data);
-                            self.notice = "模板已复制，未修改任何客户端配置。".into();
+                            self.notice = tr("模板已复制，未修改任何客户端配置。").into();
                         }
                     });
             });
@@ -128,14 +128,14 @@ impl Editor {
         let port = s
             .server
             .and_then(|server| server.port())
-            .map_or_else(|| "未监听".into(), |p| p.to_string());
+            .map_or_else(|| tr("未监听").into(), |p| p.to_string());
         let mut action = None;
         section(
             ui,
-            "本机诊断摘要",
+            tr("本机诊断摘要"),
             |ui| {
                 if ui
-                    .button("停止服务")
+                    .button(tr("停止服务"))
                     .outline()
                     .disabled(s.server.is_none())
                     .clicked()
@@ -143,7 +143,7 @@ impl Editor {
                     action = Some(Confirm::Stop);
                 }
                 if ui
-                    .button("全部撤权")
+                    .button(tr("全部撤权"))
                     .outline()
                     .disabled(s.mcp.clients().is_empty())
                     .clicked()
@@ -156,27 +156,27 @@ impl Editor {
                     metrics(
                         ui,
                         &[
-                            ("回环端口", port),
-                            ("协议版本", VERSION.into()),
-                            ("在途请求", s.mcp.running().to_string()),
+                            (tr("回环端口"), port),
+                            (tr("协议版本"), VERSION.into()),
+                            (tr("在途请求"), s.mcp.running().to_string()),
                         ],
                     );
                     let success = if stats.calls == 0 {
-                        "暂无调用".to_string()
+                        tr("暂无调用").to_string()
                     } else {
                         format!("{:.1}%", stats.succeeded as f64 / stats.calls as f64 * 100.)
                     };
-                    ui.text(format!(
-                        "成功率 {success}  ·  平均 {} ms  ·  P95 {} ms  ·  结果 {} B",
+                    ui.text(language::client_stats(
+                        &success,
                         stats.average_ms(),
                         stats.p95_ms(),
-                        stats.bytes
+                        stats.bytes,
                     ))
                     .text_size(12)
                     .w_fill();
                     ui.text(stats.last_failure.map_or_else(
-                        || format!("最近错误类别  {}", stats.last_error.unwrap_or("无")),
-                        |(code, id)| format!("最近调用失败  {code}  ·  {}", id.id()),
+                        || language::client_error(stats.last_error.unwrap_or(tr("无"))),
+                        |(code, id)| language::client_failure(code, &id.id()),
                     ))
                     .text_size(12)
                     .muted()

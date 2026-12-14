@@ -28,7 +28,7 @@ cargo build --release --locked --bin flowgo
 
 保存成功后，已打开的窗口同步切换，托盘菜单下次打开时使用新语言。重启保留选择。写入失败时窗口保留原语言，可点「重试保存」。
 
-应用来源、展示规则、版本分组、启动配置、环境组、恢复、日志和开发者诊断均支持英文。切换语言时，搜索输入、用户别名、文件名、路径和启动参数保持原样。动态参数下拉框会翻译变量说明，`{query}` 等变量名保持不变。部分二级编辑器和错误提示仍显示中文。
+应用管理、启动配置、环境组、别名绑定、收藏、浏览器书签、剪贴板、MCP 授权与诊断、恢复和日志等页面支持英文。切换语言时，搜索输入、用户别名、自定义分类名、文件名、路径和启动参数保持原样。动态参数下拉框会翻译变量说明，`{query}` 等变量名保持不变。目录规则、来源状态、单个程序和安装包校验等页面仍有中文提示。
 
 在「设置 → 隐私与诊断 → 查看恢复点」中点「预览」，可查看恢复后的界面语言。取消不会写入配置。正常会话中确认恢复后立即切换语言。配置损坏时，安全模式按系统语言显示，修复后需退出并重启才能加载恢复的设置。
 
@@ -172,6 +172,9 @@ cargo run --locked -p flowgo-ui --example screens -- --language
 ./scripts/test-desktop.ps1 -Release -EnvironmentGroups
 ./scripts/test-desktop.ps1 -Release -ParameterAlias
 ./scripts/test-desktop.ps1 -Release -QuickAlias
+./scripts/test-desktop.ps1 -Release -Favorites
+./scripts/test-desktop.ps1 -Release -Bookmarks
+./scripts/test-desktop.ps1 -Release -Clips
 ./scripts/test-desktop.ps1 -Release -WindowPicker
 ./scripts/test-desktop.ps1 -Release -Grouping
 ./scripts/test-desktop.ps1 -Release -AutoVersions
@@ -183,13 +186,16 @@ cargo run --locked -p flowgo-ui --example screens -- --language
 
 `--appearance` 在 `target/screens` 生成引导、首页、结果、菜单、文件窗口、11 个设置主页和外观窄窗的截图，覆盖明暗模式、绿蓝两色和三档缩放。`--appearance-details` 用同样的组合补测引导后四步和 21 个二级页面与确认状态。`-Appearance` 在未开启系统高对比度的桌面上比对窗口颜色，并在临时配置上验证取消、关闭、写入失败、重试和重启。
 
-`--language` 在 `target/screens` 生成英文截图，覆盖浅色 100%、深色 150% 和浅色 200%。应用管理、启动配置、诊断和恢复页分别生成 1000×720 与 780×500 两种尺寸。
+`--language` 在 `target/screens` 生成英文截图，覆盖浅色 100%、深色 150% 和浅色 200%。应用管理、启动配置、别名绑定、收藏、书签、剪贴板、MCP 授权与诊断、恢复等二级页面分别生成 1000×720 与 780×500 两种尺寸。
 
 - `-DynamicArguments` 验证切换到英文后的变量校验、取消编辑和实际启动结果。
 - `-EnvironmentGroups` 验证英文界面保留中文组名，拒绝重复名称后已保存的配置保持原样。
 - `-Maintenance` 验证英文诊断信息和清理确认，取消后比对缓存、样例文件与日志的哈希。
+- `-Language` 在服务停止时检查英文 MCP 授权页和模板占位符，返回后比对设置文件。
+- `-Favorites` 检查中文收藏名和分类名，验证取消编辑和拒绝重名时保留原配置。
+- `-Bookmarks` 检查取消撤销后仍能搜索两个合成来源。`-Clips` 在暂停监听时检查取消清空后记录数量不变。
 
-`-QuickAlias` 使用隔离的合成程序验证授权、冲突、延迟、预填和自动化输入、手动启动和撤权。倒计时和立即执行的正向用例在离屏测试中使用可控输入和时钟，桌面脚本不会向全局发送按键。
+`-QuickAlias` 使用隔离的合成程序验证授权、冲突、延迟、预填和自动化输入、手动启动和撤权，并检查英文界面拒绝无效延迟后保留原授权。倒计时和立即执行的正向用例在离屏测试中使用可控输入和时钟，桌面脚本不会向全局发送按键。
 
 `-WindowPicker` 使用临时双窗口程序验证最小化恢复、切换、关闭确认和新建。正常切换场景需要可取得前台焦点的桌面。在系统拒绝切换前台窗口的环境中，可另运行 `./scripts/test-desktop.ps1 -Release -WindowPicker -ExpectFocusDenied`，检查失败后保留筛选条件、未启动其他进程且未增加使用次数。两种场景都不会发起管理员启动。
 

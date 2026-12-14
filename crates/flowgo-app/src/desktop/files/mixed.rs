@@ -5,6 +5,7 @@ use super::*;
 use flowgo_core::search::WindowScope;
 use flowgo_platform::windows::tasks::{SearchWindow, searchable_windows};
 use flowgo_search::mixed::{equivalents, matching_windows, merge};
+use flowgo_ui::language::tr;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -98,22 +99,22 @@ struct Query {
 impl Query {
     fn status(&self) -> &'static str {
         match (self.waiting_files, self.waiting_windows) {
-            (true, true) => "正在检索文件和窗口…",
-            (true, false) => "正在检索文件和目录…",
-            (false, true) => "正在检索窗口…",
-            _ if self.waiting_bookmarks => "正在检索书签…",
+            (true, true) => tr("正在检索文件和窗口…"),
+            (true, false) => tr("正在检索文件和目录…"),
+            (false, true) => tr("正在检索窗口…"),
+            _ if self.waiting_bookmarks => tr("正在检索书签…"),
             _ => self
                 .file_error
                 .or(self.window_error)
                 .or(self.bookmark_note)
                 .unwrap_or(if self.file_partial || self.window_partial {
-                    "部分来源未完成"
+                    tr("部分来源未完成")
                 } else if self.scope == Scope::Bookmarks {
-                    "书签范围 · 已隐藏网址参数"
+                    tr("书签范围 · 已隐藏网址参数")
                 } else if self.scope == Scope::Windows {
-                    "窗口范围"
+                    tr("窗口范围")
                 } else {
-                    "普通搜索就绪"
+                    tr("普通搜索就绪")
                 }),
         }
     }
@@ -208,9 +209,9 @@ impl Desktop {
         if !find_windows && !find_files && !find_bookmarks {
             if self.read_only {
                 if scope == Scope::Windows && self.prefs.search.windows {
-                    self.launcher.results.warning = Some("只读模式下已暂停窗口检索".into());
+                    self.launcher.results.warning = Some(tr("只读模式下已暂停窗口检索").into());
                 } else if scope == Scope::Bookmarks && self.prefs.bookmarks.enabled {
-                    self.launcher.results.warning = Some("只读模式下已暂停书签检索".into());
+                    self.launcher.results.warning = Some(tr("只读模式下已暂停书签检索").into());
                 }
             }
             return;
@@ -251,7 +252,7 @@ impl Desktop {
                     })
                     .is_ok();
                 if !q.waiting_bookmarks {
-                    q.bookmark_note = Some("书签来源不可用");
+                    q.bookmark_note = Some(tr("书签来源不可用"));
                 }
             }
         }
@@ -269,7 +270,7 @@ impl Desktop {
                 })
                 .is_ok();
             if !q.waiting_windows {
-                q.window_error = Some("窗口来源不可用");
+                q.window_error = Some(tr("窗口来源不可用"));
             }
         }
         self.launcher.results.source = Some(q.status());
@@ -308,7 +309,7 @@ impl Desktop {
             })
             .is_ok();
         if !q.waiting_files {
-            q.file_error = Some("文件来源不可用");
+            q.file_error = Some(tr("文件来源不可用"));
         }
         self.launcher.results.source = Some(q.status());
     }
@@ -333,8 +334,8 @@ impl Desktop {
                         q.file_partial = page.partial;
                         self.file_ops.quick = Some(page);
                     }
-                    Err(Error::Unavailable) => q.file_error = Some("文件索引尚未就绪"),
-                    _ => q.file_error = Some("文件检索未完成"),
+                    Err(Error::Unavailable) => q.file_error = Some(tr("文件索引尚未就绪")),
+                    _ => q.file_error = Some(tr("文件检索未完成")),
                 }
                 if let Some(prior) = prior_page {
                     let changed = |index: usize| {
@@ -368,7 +369,7 @@ impl Desktop {
                     if rows.len() > limit {
                         rows.truncate(limit);
                         if exclusive {
-                            q.bookmark_note = Some("仅显示前 256 项，请缩小书签范围");
+                            q.bookmark_note = Some(tr("仅显示前 256 项，请缩小书签范围"));
                         }
                     }
                     q.bookmarks = rows;
@@ -393,7 +394,7 @@ impl Desktop {
                             .filter_map(|target| hits.remove(&target.id).map(|hit| (target, hit)))
                             .collect();
                     }
-                    _ => q.window_error = Some("窗口检索未完成"),
+                    _ => q.window_error = Some(tr("窗口检索未完成")),
                 }
             }
         }
@@ -441,14 +442,14 @@ impl Desktop {
         target: &Target,
         action: Action,
     ) -> Result<(), String> {
-        let stale = "窗口已变化，请重新检索。";
+        let stale = tr("窗口已变化，请重新检索。");
         if action != Action::Open
             || !self.active
             || !self.prefs.search.windows
             || self.prefs.private
             || self.read_only
         {
-            return Err("此窗口只能在启用窗口检索后切换。".into());
+            return Err(tr("此窗口只能在启用窗口检索后切换。").into());
         }
         let q = self.file_ops.mixed.query.as_ref().ok_or(stale)?;
         let (_, hit) = q.windows.iter().find(|(t, _)| t == target).ok_or(stale)?;
@@ -463,7 +464,7 @@ impl Desktop {
             return Err(stale.into());
         }
         hit.activate()
-            .map_err(|_| "窗口已变化或系统拒绝切换，请核对窗口。")?;
+            .map_err(|_| tr("窗口已变化或系统拒绝切换，请核对窗口。"))?;
         self.sessions.remember(hit.window.key);
         Ok(())
     }

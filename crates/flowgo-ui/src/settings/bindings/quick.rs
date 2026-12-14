@@ -1,4 +1,5 @@
 use super::{Application, Preferences};
+use crate::language::{self, tr};
 use crate::settings::{divider, settings_row, sources::section};
 use cpui::Ui;
 use flowgo_core::quick::{Grant, QuickTarget, Trigger};
@@ -43,13 +44,13 @@ impl Options {
         apps: &[Application],
     ) -> Result<(), String> {
         if p.quick_aliases.get(name) != self.original.as_ref() {
-            return Err("极速执行授权已变化，请重新打开绑定。".into());
+            return Err(tr("极速执行授权已变化，请重新打开绑定。").into());
         }
         if p.parameter_aliases.get(name) != self.previous_target.as_ref() {
-            return Err("空格传参设置已变化，请重新打开绑定。".into());
+            return Err(tr("空格传参设置已变化，请重新打开绑定。").into());
         }
         if self.parameters {
-            let id = p.parameter_target(name, apps)?.to_owned();
+            let id = p.parameter_target(name, apps).map_err(tr)?.to_owned();
             p.quick_aliases.remove(name);
             p.parameter_aliases.insert(name.into(), id);
             return Ok(());
@@ -66,16 +67,16 @@ impl Options {
                     .parse::<u16>()
                     .ok()
                     .filter(|ms| Trigger::RANGE.contains(ms))
-                    .ok_or("请输入 100 到 10000 之间的整数毫秒数。")?,
+                    .ok_or(tr("请输入 100 到 10000 之间的整数毫秒数。"))?,
             ),
         };
-        let target = p.quick_target(name, apps)?;
+        let target = p.quick_target(name, apps).map_err(tr)?;
         if self.consent.as_ref() != Some(&target) {
-            return Err("请核对目标并勾选自动执行授权。".into());
+            return Err(tr("请核对目标并勾选自动执行授权。").into());
         }
         let grant = Grant { target, trigger };
         if !p.grant_valid(name, &grant) {
-            return Err("存在前缀冲突，请选择延迟执行或手动回车。".into());
+            return Err(tr("存在前缀冲突，请选择延迟执行或手动回车。").into());
         }
         p.quick_aliases.insert(name.into(), grant);
         Ok(())
@@ -90,33 +91,38 @@ impl Options {
     ) {
         let available = p.parameter_target(name, apps).is_ok();
         if available || self.previous_target.is_some() {
-            section(ui, "空格传参", "单个别名的参数模式", |ui| {
-                settings_row(
-                    ui,
-                    "空格后输入临时参数",
-                    &format!("输入 {name} 加空格，按回车运行一次。"),
-                    60,
-                    |ui| {
-                        let disabled = !available && !self.parameters;
-                        ui.switch(&mut self.parameters, "")
-                            .aria_label("空格后输入临时参数")
-                            .disabled(disabled);
-                    },
-                );
-                if self.parameters {
-                    divider(ui);
-                    hint(
+            section(
+                ui,
+                tr("空格传参"),
+                tr("单个别名的参数模式"),
+                |ui| {
+                    settings_row(
                         ui,
-                        if available {
-                            "仅传给当前程序，不会自动启动。"
-                        } else {
-                            "目标已不可用，请关闭空格传参或重新核对绑定。"
+                        tr("空格后输入临时参数"),
+                        &language::binding_input(name),
+                        60,
+                        |ui| {
+                            let disabled = !available && !self.parameters;
+                            ui.switch(&mut self.parameters, "")
+                                .aria_label(tr("空格后输入临时参数"))
+                                .disabled(disabled);
                         },
                     );
-                }
-            });
+                    if self.parameters {
+                        divider(ui);
+                        hint(
+                            ui,
+                            if available {
+                                tr("仅传给当前程序，不会自动启动。")
+                            } else {
+                                tr("目标已不可用，请关闭空格传参或重新核对绑定。")
+                            },
+                        );
+                    }
+                },
+            );
         }
-        let current = p.quick_target(name, apps);
+        let current = p.quick_target(name, apps).map_err(tr);
         let longer = p.longer_alias(name);
         let blocked = self.parameters || current.is_err();
         if blocked
@@ -132,28 +138,28 @@ impl Options {
         let t = ui.theme();
         let narrow = ui.window_size().0 < 870.;
         let hint_text = if self.parameters {
-            "空格传参需要手动确认"
+            tr("空格传参需要手动确认")
         } else {
-            "仅对当前别名生效"
+            tr("仅对当前别名生效")
         };
-        section(ui, "极速执行", hint_text, |ui| {
+        section(ui, tr("极速执行"), hint_text, |ui| {
             let before = self.mode;
             settings_row(
                 ui,
-                "触发方式",
+                tr("触发方式"),
                 if narrow {
                     ""
                 } else if self.parameters {
-                    "空格传参开启时仅支持手动回车运行"
+                    tr("空格传参开启时仅支持手动回车运行")
                 } else {
-                    "精确匹配唯一目标时的运行方式"
+                    tr("精确匹配唯一目标时的运行方式")
                 },
                 60,
                 |ui| {
                     ui.segmented(&mut self.mode).children(|g| {
-                        g.item(Mode::Manual, "手动回车");
-                        g.item(Mode::Delay, "延迟执行").disabled(blocked);
-                        g.item(Mode::Immediate, "立即执行")
+                        g.item(Mode::Manual, tr("手动回车"));
+                        g.item(Mode::Delay, tr("延迟执行")).disabled(blocked);
+                        g.item(Mode::Immediate, tr("立即执行"))
                             .disabled(blocked || longer.is_some());
                     });
                 },
@@ -170,7 +176,7 @@ impl Options {
                     .items_center()
                     .bg(t.muted)
                     .children(|ui| {
-                        ui.text("关闭空格传参后可设置极速执行。")
+                        ui.text(tr("关闭空格传参后可设置极速执行。"))
                             .text_size(12)
                             .muted();
                     });
@@ -179,36 +185,36 @@ impl Options {
             if let Err(reason) = current.as_ref() {
                 hint(ui, reason);
             } else if let Some(alias) = longer {
-                hint(ui, &format!("存在更长别名 {alias}，可使用延迟执行。"));
+                hint(ui, &language::binding_longer(alias));
             }
             divider(ui);
             let manual = self.mode == Mode::Manual;
             settings_row(
                 ui,
-                "等待时间",
-                "停止键入后等待 100 至 10000 毫秒再启动目标",
+                tr("等待时间"),
+                tr("停止键入后等待 100 至 10000 毫秒再启动目标"),
                 54,
                 |ui| {
                     ui.text_input(&mut self.delay)
                         .w(86)
                         .max_length(5)
-                        .aria_label("等待时间（毫秒）")
+                        .aria_label(tr("等待时间（毫秒）"))
                         .disabled(self.mode != Mode::Delay);
-                    ui.text("毫秒").muted().text_size(12);
+                    ui.text(tr("毫秒")).muted().text_size(12);
                 },
             );
             divider(ui);
             settings_row(
                 ui,
-                "中断与取消",
-                "输入其他字符、切换目标、失焦或按 Esc 可取消。",
+                tr("中断与取消"),
+                tr("输入其他字符、切换目标、失焦或按 Esc 可取消。"),
                 52,
                 |_| {},
             );
             divider(ui);
             hint(
                 ui,
-                "仅限直接键入。粘贴、输入法组合、预填、带参数或提权的目标不会自动运行。",
+                tr("仅限直接键入。粘贴、输入法组合、预填、带参数或提权的目标不会自动运行。"),
             );
             ui.column().w_fill().px(14).pb(12).children(|ui| {
                 ui.row()
@@ -221,15 +227,15 @@ impl Options {
                     .rounded(8)
                     .children(|ui| {
                         let mut allow = self.consent.is_some();
-                        ui.checkbox(&mut allow, "允许此别名自动执行当前目标")
+                        ui.checkbox(&mut allow, tr("允许此别名自动执行当前目标"))
                             .disabled(manual);
                         self.consent = if allow && !manual { current.ok() } else { None };
                         if !narrow {
                             ui.spacer();
                             ui.text(if manual {
-                                "手动回车无需自动执行授权"
+                                tr("手动回车无需自动执行授权")
                             } else {
-                                "需明确勾选才可保存非手动模式"
+                                tr("需明确勾选才可保存非手动模式")
                             })
                             .text_size(12)
                             .muted();

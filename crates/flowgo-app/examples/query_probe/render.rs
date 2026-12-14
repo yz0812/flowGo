@@ -26,7 +26,7 @@ fn results(catalog: &Catalog, prefs: &Preferences, query: &str) -> Results {
         tiles: m.tiles,
         require_choice: m.require_choice,
         exact_alias: m.exact_alias,
-        warning: m.warning,
+        warning: m.warning.map(flowgo_ui::language::tr).map(str::to_owned),
         ..Default::default()
     }
 }

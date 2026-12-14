@@ -1,7 +1,16 @@
 use super::{Icon, Preferences, SettingEvent, Settings, Status, Ui, divider, group, settings_row};
+use crate::language::{self, tr};
 use flowgo_core::favorites::{Filter, Label};
 mod edit;
 use edit::Edit;
+
+fn category_name(filter: &Filter) -> &str {
+    match filter {
+        Filter::All => tr("全部收藏"),
+        Filter::Unsorted => tr("未分类"),
+        Filter::Group(name) => name,
+    }
+}
 
 fn caption<'a>(s: &'a Status<'_>, id: &str) -> Option<&'a str> {
     s.programs.iter().find(|v| v.0 == id).map(|v| v.1.as_str())
@@ -79,19 +88,19 @@ impl Settings {
                 .gap(10)
                 .items_center()
                 .children(|ui| {
-                    if ui.button("返回").outline().clicked() {
+                    if ui.button(tr("返回")).outline().clicked() {
                         back = true;
                     }
                     ui.column().w_fill().gap(2).children(|ui| {
-                        ui.text("首页布局 · 收藏管理").muted().text_size(12);
-                        ui.text("收藏管理").font_bold().text_size(18);
+                        ui.text(tr("首页布局 · 收藏管理")).muted().text_size(12);
+                        ui.text(tr("收藏管理")).font_bold().text_size(18);
                     });
-                    ui.text("仅管理引用与分类，不改动原目标")
+                    ui.text(tr("仅管理引用与分类，不改动原目标"))
                         .text_size(12)
                         .text_color(t.accent);
                 });
             divider(ui);
-            if let Some(problem) = self.error.as_deref().or(m.problem) {
+            if let Some(problem) = self.error.as_deref().or(m.problem.map(tr)) {
                 ui.text(problem).w_fill().text_color(t.danger);
             }
             if let Some(edit) = m.edit.as_mut() {
@@ -120,10 +129,14 @@ impl Manager {
         let width = if ui.window_size().0 < 920. { 144 } else { 190 };
         ui.column().w(width).h_fill().p(10).gap(8).children(|ui| {
             ui.row().w_fill().gap(4).items_center().children(|ui| {
-                ui.text("分类").font_semibold().text_size(13);
+                ui.text(tr("分类")).font_semibold().text_size(13);
                 ui.spacer();
                 if ui
-                    .button("新增")
+                    .button(if language::english() {
+                        tr("添加")
+                    } else {
+                        "新增"
+                    })
                     .primary()
                     .small()
                     .disabled(locked)
@@ -152,7 +165,7 @@ impl Manager {
                             .rounded(8)
                             .when(active, |r| r.bg(t.secondary))
                             .children_with_response(|ui| {
-                                if ui.button(f.title()).ghost().small().clicked() {
+                                if ui.button(category_name(&f)).ghost().small().clicked() {
                                     self.scope = f.clone();
                                     self.form = None;
                                     self.problem = None;
@@ -179,7 +192,7 @@ impl Manager {
             }
             if let Filter::Group(name) = &self.scope {
                 ui.row().w_fill().gap(4).children(|ui| {
-                    for (button, by) in [("上移", -1), ("下移", 1)] {
+                    for (button, by) in [(tr("上移"), -1), (tr("下移"), 1)] {
                         if ui
                             .button(button)
                             .outline()
@@ -193,7 +206,7 @@ impl Manager {
                     }
                 });
                 if ui
-                    .button("重命名")
+                    .button(tr("重命名"))
                     .outline()
                     .small()
                     .w_fill()
@@ -204,7 +217,7 @@ impl Manager {
                     self.problem = None;
                 }
                 if ui
-                    .button("删除分类")
+                    .button(tr("删除分类"))
                     .outline()
                     .small()
                     .w_fill()
@@ -229,8 +242,8 @@ impl Manager {
                 .w_fill()
                 .icon(Icon::Search)
                 .clearable()
-                .placeholder("筛选收藏名称或目标路径…")
-                .aria_label("筛选收藏")
+                .placeholder(tr("筛选收藏名称或目标路径…"))
+                .aria_label(tr("筛选收藏"))
                 .max_length(128);
             let term = self.query.trim().to_lowercase();
             let visible = p
@@ -251,15 +264,18 @@ impl Manager {
                 })
                 .cloned()
                 .collect::<Vec<_>>();
-            ui.text(format!("{} · 共 {} 项", self.scope.title(), visible.len()))
-                .text_size(12)
-                .muted();
+            ui.text(language::favorites_total(
+                category_name(&self.scope),
+                visible.len(),
+            ))
+            .text_size(12)
+            .muted();
             let mut movement = None;
             let mut remove = None;
             ui.scroll().fill().children(|ui| {
                 ui.column().w_fill().gap(8).children(|ui| {
                     if visible.is_empty() {
-                        ui.text("当前没有匹配的收藏。在搜索结果中按 Ctrl+D 添加。")
+                        ui.text(tr("当前没有匹配的收藏。在搜索结果中按 Ctrl+D 添加。"))
                             .w_fill()
                             .line_clamp(3)
                             .muted();
@@ -274,7 +290,7 @@ impl Manager {
                                 format!(
                                     "{} · {}",
                                     if category.is_empty() {
-                                        "未分类"
+                                        tr("未分类")
                                     } else {
                                         category
                                     },
@@ -283,13 +299,13 @@ impl Manager {
                                         .unwrap_or_else(|| original.unwrap_or(id))
                                 )
                             } else if s.scanning {
-                                "正在核对来源…".into()
+                                tr("正在核对来源…").into()
                             } else {
-                                "目标不可用或来源未启用".into()
+                                tr("目标不可用或来源未启用").into()
                             };
                             let mut actions = |ui: &mut Ui<'_>| {
                                 for (title, to) in
-                                    [("上移", i.checked_sub(1)), ("下移", Some(i + 1))]
+                                    [(tr("上移"), i.checked_sub(1)), (tr("下移"), Some(i + 1))]
                                 {
                                     let other = to.and_then(|v| visible.get(v));
                                     if ui
@@ -305,7 +321,7 @@ impl Manager {
                                 }
                                 if !available
                                     && ui
-                                        .button("修复")
+                                        .button(tr("修复"))
                                         .outline()
                                         .small()
                                         .disabled(s.read_only || s.scanning)
@@ -314,7 +330,7 @@ impl Manager {
                                     self.edit = Some(Edit::new(id.clone(), p, true));
                                 }
                                 if ui
-                                    .button("编辑")
+                                    .button(tr("编辑"))
                                     .outline()
                                     .small()
                                     .disabled(s.read_only)
@@ -323,7 +339,7 @@ impl Manager {
                                     self.edit = Some(Edit::new(id.clone(), p, false));
                                 }
                                 if ui
-                                    .button("取消收藏")
+                                    .button(tr("取消收藏"))
                                     .outline()
                                     .small()
                                     .disabled(s.read_only)
@@ -346,7 +362,7 @@ impl Manager {
                                             .button("⠿")
                                             .ghost()
                                             .small()
-                                            .aria_label("拖动排序")
+                                            .aria_label(tr("拖动排序"))
                                             .disabled(s.read_only)
                                             .response();
                                         if !s.read_only
@@ -397,7 +413,7 @@ impl Manager {
             if let Some((from, to)) = movement {
                 p.move_favorite(&from, &to, &self.scope);
             }
-            ui.text("拖动手柄排序或放到左侧分类。取消收藏只移除入口。")
+            ui.text(tr("拖动手柄排序或放到左侧分类。取消收藏只移除入口。"))
                 .w_fill()
                 .muted()
                 .text_size(12);
@@ -411,17 +427,17 @@ impl Manager {
                 Form::Name(old, value) => {
                     ui.text_input(value)
                         .w_fill()
-                        .aria_label("分类名称")
-                        .placeholder("输入分类名称")
+                        .aria_label(tr("分类名称"))
+                        .placeholder(tr("输入分类名称"))
                         .max_length(24)
                         .autofocus()
                         .disabled(locked);
                     ui.row().gap(8).children(|ui| {
                         if ui
                             .button(if old.is_some() {
-                                "保存分类"
+                                tr("保存分类")
                             } else {
-                                "创建分类"
+                                tr("创建分类")
                             })
                             .primary()
                             .disabled(locked)
@@ -435,18 +451,18 @@ impl Manager {
                                 Err(e) => self.problem = Some(e),
                             }
                         }
-                        if ui.button("取消").outline().clicked() {
+                        if ui.button(tr("取消")).outline().clicked() {
                             close = true;
                         }
                     });
                 }
                 Form::Delete(name) => {
-                    ui.text(format!("删除「{name}」并将其中的收藏移到未分类？"))
+                    ui.text(language::remove_category(name))
                         .w_fill()
                         .line_clamp(2);
                     ui.row().gap(8).children(|ui| {
                         if ui
-                            .button("确认删除分类")
+                            .button(tr("确认删除分类"))
                             .outline()
                             .disabled(locked)
                             .clicked()
@@ -455,7 +471,7 @@ impl Manager {
                             self.scope = Filter::Unsorted;
                             close = true;
                         }
-                        if ui.button("取消").outline().clicked() {
+                        if ui.button(tr("取消")).outline().clicked() {
                             close = true;
                         }
                     });

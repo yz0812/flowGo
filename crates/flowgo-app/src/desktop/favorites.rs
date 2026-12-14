@@ -1,4 +1,5 @@
 use super::*;
+use flowgo_ui::language::tr;
 
 impl Desktop {
     pub(super) fn manage_favorites(&mut self, id: Option<String>) {
@@ -21,20 +22,20 @@ impl Desktop {
             || !self.on_home(to)
             || !p.move_favorite(id, to, &self.launcher.category)
         {
-            return Err("收藏位置已变化，请重新选择。".into());
+            return Err(tr("收藏位置已变化，请重新选择。").into());
         }
         self.commit(p)
     }
     pub(super) fn assign_favorite(&mut self, id: &str, group: &str) -> Result<(), String> {
         if !self.on_home(id) {
-            return Err("收藏已变化，请重新选择。".into());
+            return Err(tr("收藏已变化，请重新选择。").into());
         }
         if self.prefs.collection.category(id) == group {
             return Ok(());
         }
         let mut p = self.prefs.clone();
         let label = self.prefs.collection.display(id, "");
-        p.label_favorite(id, label, group)?;
+        p.label_favorite(id, label, group).map_err(tr)?;
         self.commit(p)
     }
     pub(super) fn replace_favorite(
@@ -44,16 +45,16 @@ impl Desktop {
         title: &str,
     ) -> Result<(), String> {
         if self.scanning || self.rescanning.is_some() || self.indexed.busy {
-            return Err("正在刷新来源，请稍后重试。".into());
+            return Err(tr("正在刷新来源，请稍后重试。").into());
         }
         if self.catalog.get(old).is_some() || !self.prefs.favorite(old) {
-            return Err("原目标已恢复或收藏已移除。".into());
+            return Err(tr("原目标已恢复或收藏已移除。").into());
         }
         let target = self
             .catalog
             .get(id)
             .filter(|t| t.persistent() && t.title == title && !self.prefs.favorite(id))
-            .ok_or("新目标已变化或已在收藏中，请重新选择。")?;
+            .ok_or(tr("新目标已变化或已在收藏中，请重新选择。"))?;
         self.check_display(target, now())?;
         self.check_app_source(target)?;
         if is_profile(id) {
@@ -61,16 +62,16 @@ impl Desktop {
                 .prefs
                 .launch_profiles
                 .get(id)
-                .ok_or("启动配置已移除。")?;
+                .ok_or(tr("启动配置已移除。"))?;
             let app = self.profile_app(profile)?;
             if target.destination.path() != Some(app.program.as_path()) {
-                return Err("启动目标已变化。".into());
+                return Err(tr("启动目标已变化。").into());
             }
-            flowgo_providers::verify(&app.target).map_err(|_| "应用已变化，请重新选择。")?;
+            flowgo_providers::verify(&app.target).map_err(|_| tr("应用已变化，请重新选择。"))?;
         }
-        flowgo_providers::verify(target).map_err(|_| "目标已变化，请重新选择。")?;
+        flowgo_providers::verify(target).map_err(|_| tr("目标已变化，请重新选择。"))?;
         let mut p = self.prefs.clone();
-        p.replace_favorite(old, id)?;
+        p.replace_favorite(old, id).map_err(tr)?;
         self.commit(p)
     }
 }

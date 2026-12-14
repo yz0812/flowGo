@@ -1,6 +1,7 @@
 use super::*;
 use flowgo_core::clipboard::{Clipboard, Content, History, Read, Status as ClipStatus};
 use flowgo_platform::windows::clipboard as native;
+use flowgo_ui::language::tr;
 use flowgo_ui::launcher::ClipAction;
 use std::sync::Arc;
 mod worker;
@@ -32,7 +33,7 @@ impl Clips {
             count: self.history.rows().len(),
             image_bytes: self.history.image_bytes(),
             listening: self.listening,
-            error: self.failure,
+            error: self.failure.map(tr),
             suggestion,
         }
     }
@@ -47,17 +48,17 @@ impl Clips {
             None
         };
         let source = if warning.is_some() {
-            "剪贴板历史"
+            tr("剪贴板历史")
         } else if self.loading {
-            "正在打开本机历史…"
+            tr("正在打开本机历史…")
         } else if self.listening {
-            "本机历史 · 7 天内"
+            tr("本机历史 · 7 天内")
         } else {
-            "本机历史 · 已暂停监听"
+            tr("本机历史 · 已暂停监听")
         };
         Results {
             source: Some(source),
-            warning: warning.or(self.failure).map(str::to_owned),
+            warning: warning.or(self.failure).map(tr).map(str::to_owned),
             items: if warning.is_none() {
                 self.history.query(term, now())
             } else {
@@ -69,7 +70,7 @@ impl Clips {
     fn send(&mut self, job: Job) -> Result<(), String> {
         if !self.tx.as_ref().is_some_and(|tx| tx.try_send(job).is_ok()) {
             self.failure = Some("剪贴板任务繁忙或已停止，请重试。");
-            return Err("剪贴板任务繁忙或已停止，请重试。".into());
+            return Err(tr("剪贴板任务繁忙或已停止，请重试。").into());
         }
         Ok(())
     }
@@ -88,7 +89,7 @@ impl Desktop {
             return Ok(());
         }
         let Some(port) = self.port.clone() else {
-            return Err("剪贴板服务未就绪。".into());
+            return Err(tr("剪贴板服务未就绪。").into());
         };
         let (tx, rx) = mpsc::sync_channel(16);
         let ticket = self.clips.generation.begin();
@@ -97,7 +98,7 @@ impl Desktop {
         thread::Builder::new()
             .name("flowgo-clipboard".into())
             .spawn(move || worker::run(root, config, ticket, port, rx))
-            .map_err(|_| "无法启动剪贴板模块。")?;
+            .map_err(|_| tr("无法启动剪贴板模块。"))?;
         self.clips.tx = Some(tx);
         Ok(())
     }
@@ -241,7 +242,7 @@ impl Desktop {
                     || self.clips.suggestion_revision != native::sequence()
                 {
                     self.launcher.clear_clip_suggestion();
-                    return Err("剪贴板已更新或建议不可用，请重新唤醒。".into());
+                    return Err(tr("剪贴板已更新或建议不可用，请重新唤醒。").into());
                 }
                 self.launcher.open_clip_suggestion();
                 Ok(())
@@ -255,7 +256,7 @@ impl Desktop {
             }
             ClipAction::Pause => {
                 if self.prefs.private || self.read_only || !self.prefs.clipboard.history {
-                    return Err("剪贴板历史已停用。".into());
+                    return Err(tr("剪贴板历史已停用。").into());
                 }
                 let mut next = self.prefs.clone();
                 next.clipboard.paused = !next.clipboard.paused;
@@ -268,7 +269,7 @@ impl Desktop {
                     .items
                     .get(i)
                     .cloned()
-                    .ok_or("剪贴板记录已更新。")?;
+                    .ok_or(tr("剪贴板记录已更新。"))?;
                 self.clip_entry(
                     ui,
                     &hit,
@@ -287,7 +288,7 @@ impl Desktop {
         target: &Target,
         op: OperationKind,
     ) -> Result<(), String> {
-        let stale = "记录已过期或不可用，请重新选择。";
+        let stale = tr("记录已过期或不可用，请重新选择。");
         if !self.active
             || self.prefs.private
             || self.read_only
@@ -310,7 +311,7 @@ impl Desktop {
                 return self.clips.send(Job::Favorite(id.to_owned()));
             }
             OperationKind::Act(Action::Open | Action::Copy) => {
-                let tray = self.tray.as_ref().ok_or("剪贴板服务不可用。")?;
+                let tray = self.tray.as_ref().ok_or(tr("剪贴板服务不可用。"))?;
                 match &entry.data {
                     Content::Text(s) => tray.copy_text(s),
                     Content::Bitmap {
@@ -326,18 +327,18 @@ impl Desktop {
                                     .is_none_or(|p| windows::directory_identity(p).is_err())
                                 || std::fs::symlink_metadata(path).is_err()
                             {
-                                return Err("文件引用已失效，请从原位置重新复制。".into());
+                                return Err(tr("文件引用已失效，请从原位置重新复制。").into());
                             }
                         }
                         tray.copy_files(paths)
                     }
                 }
-                .map_err(|_| "无法写入剪贴板，请稍后重试。")?;
+                .map_err(|_| tr("无法写入剪贴板，请稍后重试。"))?;
             }
             OperationKind::Paste => {
-                let lost = "原编辑框已变化或不支持回填，请手动复制。";
+                let lost = tr("原编辑框已变化或不支持回填，请手动复制。");
                 let paste = self.clips.paste.ok_or(lost)?;
-                let text = entry.data.text().ok_or("图片不支持纯文本回填。")?;
+                let text = entry.data.text().ok_or(tr("图片不支持纯文本回填。"))?;
                 paste
                     .insert(handle(ui).ok_or(lost)?, &text, |p| {
                         self.prefs.clipboard.accepts_owner(p)
@@ -345,7 +346,7 @@ impl Desktop {
                     .map_err(|_| lost)?;
                 self.clips.paste = None;
             }
-            _ => return Err("剪贴板记录不支持该操作。".into()),
+            _ => return Err(tr("剪贴板记录不支持该操作。").into()),
         }
         self.finish_open(ui, target, false);
         Ok(())
@@ -361,10 +362,10 @@ impl Desktop {
                 self.launcher.clear_clip_suggestion();
                 Ok(())
             }
-            _ if self.read_only => Err("只读模式下无法修改剪贴板记录。".into()),
+            _ if self.read_only => Err(tr("只读模式下无法修改剪贴板记录。").into()),
             ClipboardEvent::Clear => {
                 if self.prefs.private {
-                    return Err("请退出隐私模式后再清空历史。".into());
+                    return Err(tr("请退出隐私模式后再清空历史。").into());
                 }
                 self.start_clips()?;
                 self.clips.send(Job::Clear)
@@ -379,12 +380,12 @@ impl Desktop {
                         .is_none_or(|parent| windows::directory_identity(parent).is_err())
                     || windows::file_identity(&path).is_err()
                 {
-                    return Err("请选择可核验的本机程序。".into());
+                    return Err(tr("请选择可核验的本机程序。").into());
                 }
                 let mut next = self.prefs.clone();
                 next.clipboard.excluded.push(path);
                 if !next.clipboard.valid() {
-                    return Err("程序已排除或超过 64 个排除项。".into());
+                    return Err(tr("程序已排除或超过 64 个排除项。").into());
                 }
                 self.commit(next)
             }

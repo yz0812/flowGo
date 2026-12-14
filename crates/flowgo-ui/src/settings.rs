@@ -939,7 +939,7 @@ impl Settings {
                     .collect();
                 row(
                     ui,
-                    &format!("{alias}  →  {}", names.join("、")),
+                    &format!("{alias}  →  {}", names.join(tr("、"))),
                     if let Some(grant) = self.draft.quick_aliases.get(alias) {
                         match grant.trigger {
                             flowgo_core::quick::Trigger::Immediate => tr("立即执行"),
@@ -1022,7 +1022,7 @@ impl Settings {
                 self.draft.arguments.remove(&id);
             }
             ui.row().px(16).pb(12).children(|ui| {
-                ui.text("在搜索结果中按 Ctrl+K，选择「启动参数」可编辑配置。")
+                ui.text(tr("在搜索结果中按 Ctrl+K，选择「启动参数」可编辑配置。"))
                     .text_size(12)
                     .muted();
             });

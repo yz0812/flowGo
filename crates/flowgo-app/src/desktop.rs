@@ -184,7 +184,11 @@ fn view(
         tiles: m.tiles,
         require_choice: m.require_choice,
         exact_alias: m.exact_alias,
-        warning: m.warning.or_else(|| problem.clone()),
+        warning: m
+            .warning
+            .map(flowgo_ui::language::tr)
+            .map(str::to_owned)
+            .or_else(|| problem.clone()),
         ..Default::default()
     }
 }
@@ -969,20 +973,20 @@ impl Desktop {
                 || !self.prefs.favorite(&item.id)
                 || self.catalog.get(&item.id) != Some(item)
             {
-                return Err("收藏已变化，请重新选择。".into());
+                return Err(flowgo_ui::language::tr("收藏已变化，请重新选择。").into());
             }
             self.manage_favorites(Some(item.id.clone()));
             return Ok(());
         }
         if item.destination == Destination::Clip {
             if manual.is_some() {
-                return Err("剪贴板记录不能作为启动参数执行。".into());
+                return Err(flowgo_ui::language::tr("剪贴板记录不能作为启动参数执行。").into());
             }
             return self.clip_entry(ui, item, clipboard::OperationKind::Act(action));
         }
         if item.destination == Destination::Bookmark {
             if manual.is_some() {
-                return Err("书签不支持启动参数。".into());
+                return Err(flowgo_ui::language::tr("书签不支持启动参数。").into());
             }
             if let Outcome::Copy(value) = self.bookmark_action(item, action)? {
                 ui.copy_text(value);
@@ -1678,16 +1682,21 @@ impl Desktop {
                     Ok(service) => {
                         self.server = Some(service);
                         self.settings.mcp_notice(
-                            "服务已启动。停服或退出时将撤销本次会话的所有授权。".into(),
+                            flowgo_ui::language::tr(
+                                "服务已启动。停服或退出时将撤销本次会话的所有授权。",
+                            )
+                            .into(),
                         );
                     }
                     Err(e) => {
                         let message = match e.kind() {
-                            io::ErrorKind::AddrInUse => "端口已被占用，请更换端口",
-                            io::ErrorKind::PermissionDenied => {
-                                "请使用普通用户权限，并检查端口或管道是否可用"
+                            io::ErrorKind::AddrInUse => {
+                                flowgo_ui::language::tr("端口已被占用，请更换端口")
                             }
-                            _ => "无法启动本机服务，请检查端口与传输方式",
+                            io::ErrorKind::PermissionDenied => flowgo_ui::language::tr(
+                                "请使用普通用户权限，并检查端口或管道是否可用",
+                            ),
+                            _ => flowgo_ui::language::tr("无法启动本机服务，请检查端口与传输方式"),
                         };
                         let error = self.failure(
                             Module::Mcp,
@@ -1704,7 +1713,7 @@ impl Desktop {
             Some(SettingEvent::McpStop) => {
                 self.server = None;
                 self.settings
-                    .mcp_notice("服务已停止，全部会话授权已撤销。".into());
+                    .mcp_notice(flowgo_ui::language::tr("服务已停止，全部会话授权已撤销。").into());
             }
             Some(SettingEvent::IndexRoot(path, alias)) => {
                 self.settings.error = self.add_file_root(path, alias).err();

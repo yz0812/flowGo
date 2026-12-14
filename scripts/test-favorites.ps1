@@ -64,6 +64,24 @@ Invoke-FlowLaunch @('--query','配置中心')
 $launcher=Find-FlowWindow 'flowGo'
 Assert-FlowPreview $launcher 'flowGo' '配置中心' $true
 Invoke-FlowButton $settings '常规'
+Invoke-FlowButton $settings 'English'
+Invoke-FlowButton $settings 'Home Layout'
+Invoke-FlowButton $settings 'Manage favorites'
+Assert-FlowPreview $settings 'flowGo Settings' '备用' $true
+Assert-FlowPreview $settings 'flowGo Settings' '配置中心' $true
+$before=Get-Content -LiteralPath $settingsFile -Raw
+Invoke-FlowButton $settings 'Edit'
+Set-FlowValue $settings 'Favorite name' 'Draft only'
+Invoke-FlowButton $settings 'Cancel'
+Invoke-FlowButton $settings 'Add'
+Set-FlowValue $settings 'Category name' '备用'
+Invoke-FlowButton $settings 'Create category'
+Assert-FlowPreview $settings 'flowGo Settings' 'Category name already in use' $true
+Invoke-FlowButton $settings 'Cancel'
+if((Get-Content -LiteralPath $settingsFile -Raw) -cne $before){throw 'English draft or duplicate category changed favorites'}
+Invoke-FlowButton $settings 'Back'
+Invoke-FlowButton $settings 'General'
+Invoke-FlowButton $settings '简体中文'
 Invoke-FlowButton $settings '彻底退出 flowGo'
 if(!$app.WaitForExit(3500) -or $app.ExitCode -ne 0){throw 'favorite shutdown failure'}
 Write-Output 'named favorites, empty filter, edit, repair, reorder, group lifecycle, unpin and shutdown passed'

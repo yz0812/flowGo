@@ -52,6 +52,20 @@ Assert-FlowPreview $settings 'flowGo 设置' '确认清空历史' $true
 Save-FlowWindow $settings 'clip-confirm'
 Invoke-FlowButton $settings '取消'
 Assert-FlowClipCount 3
+Invoke-FlowButton $settings '常规'
+Invoke-FlowButton $settings 'English'
+Invoke-FlowButton $settings 'Modules'
+Invoke-FlowButton $settings 'Clipboard settings'
+Assert-FlowPreview $settings 'flowGo Settings' 'History · 3 items' $true
+Invoke-FlowButton $settings 'Clear history'
+Assert-FlowPreview $settings 'flowGo Settings' 'Clear all local history, including favorites?' $true
+Invoke-FlowButton $settings 'Cancel'
+Assert-FlowPreview $settings 'flowGo Settings' 'History · 3 items' $true
+Assert-FlowClipCount 3
+Invoke-FlowButton $settings 'General'
+Invoke-FlowButton $settings '简体中文'
+Invoke-FlowButton $settings '功能模块'
+Invoke-FlowButton $settings '管理剪贴板'
 Invoke-FlowButton $settings '清空历史'
 Invoke-FlowButton $settings '确认清空历史'
 Assert-FlowClipCount 0

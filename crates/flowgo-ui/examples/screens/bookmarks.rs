@@ -46,21 +46,7 @@ pub(super) fn render(dark: bool, scale: f32) -> Result<(), Box<dyn std::error::E
     save(&surface, &format!("bookmark-results-{}", scale * 100.))?;
 
     let mut p = Preferences::default();
-    p.bookmarks.enabled = true;
-    for (browser, profile, id) in [
-        (Browser::Edge, "工作账号", "a"),
-        (Browser::Chrome, "设计空间", "b"),
-    ] {
-        p.bookmarks.sources.push(Grant {
-            browser,
-            profile: profile.into(),
-            directory: format!("dir:{}", id.repeat(40)),
-            path: PathBuf::from(format!(
-                r"D:\Sample\{}\User Data\Profile 1\Bookmarks",
-                browser.name()
-            )),
-        });
-    }
+    add_sources(&mut p);
     for (w, h, private) in [(1000., 720., false), (780., 500., true)] {
         p.private = private;
         let mut prefs = PreferencesScreen {
@@ -80,6 +66,24 @@ pub(super) fn render(dark: bool, scale: f32) -> Result<(), Box<dyn std::error::E
         save(&surface, &format!("bookmark-settings-{w}-{}", scale * 100.))?;
     }
     Ok(())
+}
+
+pub(super) fn add_sources(p: &mut Preferences) {
+    p.bookmarks.enabled = true;
+    for (browser, profile, id) in [
+        (Browser::Edge, "工作账号", "a"),
+        (Browser::Chrome, "设计空间", "b"),
+    ] {
+        p.bookmarks.sources.push(Grant {
+            browser,
+            profile: profile.into(),
+            directory: format!("dir:{}", id.repeat(40)),
+            path: PathBuf::from(format!(
+                r"D:\Sample\{}\User Data\Profile 1\Bookmarks",
+                browser.name()
+            )),
+        });
+    }
 }
 
 #[test]
