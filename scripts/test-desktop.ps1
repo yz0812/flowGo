@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles,[switch]$DynamicArguments,[switch]$EnvironmentGroups,[switch]$ParameterAlias,[switch]$QuickAlias,[switch]$WindowPicker,[switch]$ExpectFocusDenied,[switch]$Mixed,[switch]$Tools,[switch]$Bookmarks,[switch]$Clips,[switch]$Favorites,[switch]$Diagnostics,[switch]$Maintenance,[switch]$Recovery)
+param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles,[switch]$DynamicArguments,[switch]$EnvironmentGroups,[switch]$ParameterAlias,[switch]$QuickAlias,[switch]$WindowPicker,[switch]$ExpectFocusDenied,[switch]$Mixed,[switch]$Tools,[switch]$Bookmarks,[switch]$Clips,[switch]$Favorites,[switch]$Diagnostics,[switch]$Maintenance,[switch]$Recovery,[ValidateSet("Resident","Startup")][string]$Measure)
 if($Maintenance){$Diagnostics=$true}
 if($Mixed){$WindowPicker=$true}
 if($ExpectFocusDenied -and !$WindowPicker){throw 'Use -ExpectFocusDenied only with -WindowPicker on a non-foreground desktop'}
@@ -13,6 +13,7 @@ if($Portable -and $Mcp){throw 'Run portable and MCP tests separately'}
 $ErrorActionPreference="Stop"
 if(([int]$Review.IsPresent+[int]$Grouping.IsPresent+[int]$SingleSource.IsPresent+[int]$AutoVersions.IsPresent+[int]$Rules.IsPresent+[int]$Smart.IsPresent+[int]$Manual.IsPresent+[int]$LaunchProfiles.IsPresent+[int]$QuickAlias.IsPresent+[int]$WindowPicker.IsPresent+[int]$Tools.IsPresent+[int]$Bookmarks.IsPresent+[int]$Clips.IsPresent+[int]$Favorites.IsPresent+[int]$Diagnostics.IsPresent) -gt 1){throw 'Run app scenarios separately'}
 if($Review -or $Grouping -or $SingleSource -or $AutoVersions -or $Rules -or $Smart -or $Manual -or $LaunchProfiles -or $QuickAlias -or $WindowPicker -or $Tools -or $Bookmarks -or $Clips -or $Favorites -or $Diagnostics){$Apps=$true}
+if($Measure -and (!$Release -or $Apps -or $Files -or $Recovery)){throw 'measure a Release build separately'}
 if($Recovery -and ($Apps -or $Files)){throw 'Run recovery as an isolated scenario'}
 if($Apps -and $Files){throw 'Run the isolated app and file scenarios separately'}
 Add-Type @"
@@ -400,6 +401,10 @@ function Invoke-FlowEnter([IntPtr]$window) {
 function Invoke-FlowLaunch([string[]]$cli) {
     $other=Start-Process -FilePath $exe -ArgumentList $cli -PassThru -WindowStyle Hidden -Environment $envTest -RedirectStandardError "$root/secondary.err"
     if(!$other.WaitForExit(5000) -or $other.ExitCode -ne 0){throw "secondary failed $($other.ExitCode)"}
+}
+if($Measure){
+    . "$PSScriptRoot/test-performance.ps1"
+    return
 }
 if($Mcp){
     $envTest.Remove('CPUI_TRACE')
