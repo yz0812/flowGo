@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([string]$InstalledFixture,[switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles,[switch]$DynamicArguments,[switch]$EnvironmentGroups,[switch]$ParameterAlias,[switch]$QuickAlias,[switch]$WindowPicker,[switch]$ExpectFocusDenied,[switch]$Mixed,[switch]$Tools,[switch]$Bookmarks,[switch]$Clips,[switch]$Favorites,[switch]$Diagnostics,[switch]$Maintenance,[switch]$Recovery,[ValidateSet("Resident","Startup","Display","Wake","Cycles","Input")][string]$Measure)
+param([string]$InstalledFixture,[string]$TravelFixture,[switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles,[switch]$DynamicArguments,[switch]$EnvironmentGroups,[switch]$ParameterAlias,[switch]$QuickAlias,[switch]$WindowPicker,[switch]$ExpectFocusDenied,[switch]$Mixed,[switch]$Tools,[switch]$Bookmarks,[switch]$Clips,[switch]$Favorites,[switch]$Diagnostics,[switch]$Maintenance,[switch]$Recovery,[ValidateSet("Resident","Startup","Display","Wake","Cycles","Input")][string]$Measure)
 if($Maintenance){$Diagnostics=$true}
 if($Mixed){$WindowPicker=$true}
 if($ExpectFocusDenied -and !$WindowPicker){throw 'Use -ExpectFocusDenied only with -WindowPicker on a non-foreground desktop'}
@@ -92,7 +92,18 @@ public static class FlowSmoke {
 [void][FlowSmoke]::SetThreadDpiAwarenessContext(-4)
 $profileDir=if($Release){'release'}else{'debug'}
 $exe=(Resolve-Path "target/$profileDir/flowgo.exe").Path
-if($InstalledFixture){
+if($TravelFixture){
+    if(!$Release -or $PSBoundParameters.Count -ne 2){throw 'use TravelFixture with Release only'}
+    $sandbox=(Resolve-Path -LiteralPath $TravelFixture).Path
+    if((Split-Path $sandbox -Parent) -ne (Resolve-Path target).Path -or (Split-Path $sandbox -Leaf) -cnotmatch '^travel-[0-9a-f]{32}$'){
+        throw 'invalid portable test sandbox'
+    }
+    $root=Join-Path $sandbox 'Local'
+    $medium=Join-Path $sandbox '便携 样本'
+    $portableExe=Join-Path $medium 'flowgo-portable.exe'
+    if((Get-FileHash $portableExe).Hash -ne (Get-FileHash $exe).Hash){throw 'portable executable mismatch'}
+    $exe=$portableExe
+}elseif($InstalledFixture){
     if(!$Release -or $PSBoundParameters.Count -ne 2){throw 'use InstalledFixture with Release only'}
     $sandbox=(Resolve-Path -LiteralPath $InstalledFixture).Path
     $id=Get-Content -LiteralPath "$sandbox/fixture.id" -Raw
@@ -123,7 +134,7 @@ $fixture=if($LaunchProfiles){'scripts/profile-fixture.rs'}else{'scripts/fixture.
 rustc --crate-name flowgo_fixture $fixture -o "$root/Desktop/微信.exe"
 if($LASTEXITCODE -ne 0){throw 'fixture build failed'}
 $envTest=@{LOCALAPPDATA=$root;APPDATA=$root;ProgramData=$root;PUBLIC=$root;USERPROFILE=$root;CPUI_TRACE='1';FLOWGO_FIXTURE=$root}
-if($InstalledFixture){
+if($InstalledFixture -or $TravelFixture){
     $envTest.ProgramFiles=$root
     $envTest['ProgramFiles(x86)']=$root
     $envTest.PATH=$root
@@ -942,6 +953,10 @@ try{
     }
     $guide=Find-FlowWindow 'flowGo · 首次引导'
     Save-FlowWindow $guide 'guide'
+    if($TravelFixture){
+        . "$PSScriptRoot/test-portable-display.ps1"
+        return
+    }
     if($InstalledFixture){
         $busy=Start-Process -FilePath "$sandbox/setup-b.exe" -ArgumentList '/S' -WorkingDirectory $sandbox -PassThru -WindowStyle Hidden
         if(!$busy.WaitForExit(30000) -or $busy.ExitCode -ne 10){throw 'running desktop did not block the update'}

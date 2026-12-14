@@ -17,7 +17,9 @@ mod index;
 mod manager;
 mod mcp;
 mod sources;
+mod version;
 pub use mcp::McpPage;
+pub use version::DisplayAction;
 mod modules;
 mod recovery;
 pub use recovery::Choice as RecoveryChoice;
@@ -42,7 +44,7 @@ const HOMES: [(Home, &str, &str); 3] = [
     (Home::List, "命令列表", "单列展示应用、命令和最近项目"),
     (Home::Minimal, "极简空框", "只显示搜索框，输入后展开结果"),
 ];
-const PAGES: [(&str, &str, &str); 10] = [
+const PAGES: [(&str, &str, &str); 11] = [
     (
         "常规",
         "管理开机启动、唤醒快捷键与窗口行为",
@@ -93,10 +95,16 @@ const PAGES: [(&str, &str, &str); 10] = [
         "管理离线工具、智能建议和可选数据源",
         "本地工具 工具箱 模块 智能建议 二维码 时间戳 单位换算 颜色 JSON URL Base64 文本 tools 浏览器 书签 收藏夹 授权 bm Chrome Edge 剪贴板 剪贴板历史 复制 排除 clip clipboard",
     ),
+    (
+        "版本与便携",
+        "当前版本、更新校验与便携显示设置",
+        "更新 升级 签名 检查更新 便携模式 便携版 便携显示设置 version portable update",
+    ),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingEvent {
+    Display(DisplayAction),
     Bookmark(BookmarkEvent),
     Clipboard(ClipboardEvent),
     ReplaceFavorite(String, String, String),
@@ -194,6 +202,8 @@ pub struct Status<'a> {
 
 #[derive(Default)]
 pub struct Settings {
+    pub portable: bool,
+    version: version::Version,
     pub draft: Preferences,
     pub error: Option<String>,
     pub filter: String,
@@ -343,6 +353,9 @@ impl Settings {
             && ui.take_key(Key::Escape)
             && self.confirm.take().is_none()
         {
+            if self.reviewing_display() {
+                return Some(SettingEvent::Display(DisplayAction::Cancel));
+            }
             if self.back_from_logs()
                 || self.back_from_recovery()
                 || self.back_from_overview()
@@ -376,7 +389,7 @@ impl Settings {
                         brand(ui, "flowGo 设置", 28);
                         ui.spacer();
                         if !matches!(self.page, 3 | 5) {
-                            ui.text("M1").text_size(11).mono().muted();
+                            ui.text(env!("CARGO_PKG_VERSION")).text_size(11).mono().muted();
                         }
                     });
                     if ui
@@ -503,6 +516,10 @@ impl Settings {
             }
             if self.page == 9 && self.bookmarks.is_some() {
                 event = self.bookmarks_page(ui, &status);
+                return;
+            }
+            if self.version_open(){
+                event=self.version_page(ui,&status);
                 return;
             }
             if self.page == 7 {
@@ -640,12 +657,7 @@ impl Settings {
                             match self.page {
                                 0 => {
                                     group(ui, "启动与唤醒", |ui| {
-                                        toggle(
-                                            ui,
-                                            "Windows 开机自启动",
-                                            "登录后静默驻留后台，随时按下快捷键即可唤醒",
-                                            &mut self.draft.autostart,
-                                        );
+                                        version::startup(ui,self.portable,&mut self.draft.autostart,"登录后静默驻留后台，随时按下快捷键即可唤醒");
                                         divider(ui);
                                         row(
                                             ui,
@@ -995,4 +1007,5 @@ fn search_keys() {
     assert_eq!(find_page("hotkey"), Some(0));
     assert_eq!(find_page("黑色"), Some(1));
     assert_eq!(find_page("missing"), None);
+    assert_eq!(find_page("便携模式"), Some(10));
 }

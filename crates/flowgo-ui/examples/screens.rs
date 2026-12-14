@@ -521,9 +521,17 @@ mod quick;
 mod recovery;
 #[path = "screens/tools.rs"]
 mod tools;
+#[path = "screens/version.rs"]
+mod version;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all("target/screens")?;
+    if std::env::args().any(|arg| arg == "--version-page") {
+        for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
+            version::render(dark, scale)?;
+        }
+        return Ok(());
+    }
     if std::env::args().any(|arg| arg == "--contrast") {
         return contrast::render();
     }

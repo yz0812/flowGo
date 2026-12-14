@@ -27,6 +27,12 @@ fn display_selection_is_limited_to_three_properties_and_checked_at_confirmation(
     let selection = DisplayReview::inspect(&dir)?;
     assert_eq!(fs::read_dir(&dir)?.count(), 0);
     assert_eq!(selection.display(), None);
+    assert!(
+        selection
+            .save_if(DisplayProfile::from(&prefs), || false)
+            .is_err()
+    );
+    assert_eq!(fs::read_dir(&dir)?.count(), 0);
     assert!(selection.load().is_err());
     selection.save(DisplayProfile::from(&prefs))?;
     assert!(selection.save(DisplayProfile::from(&prefs)).is_err());

@@ -14,6 +14,7 @@ const STEPS: [(&str, &str); 5] = [
 ];
 #[derive(Default)]
 pub struct Guide {
+    pub portable: bool,
     pub draft: Preferences,
     pub step: usize,
     pub error: Option<String>,
@@ -245,12 +246,7 @@ impl Guide {
                                                 },
                                             );
                                             divider(ui);
-                                            toggle(
-                                                ui,
-                                                "Windows 开机自启动",
-                                                "登录后静默驻留后台",
-                                                &mut self.draft.autostart,
-                                            );
+                                            version::startup(ui,self.portable,&mut self.draft.autostart,"登录后静默驻留后台");
                                             divider(ui);
                                             toggle(
                                                 ui,

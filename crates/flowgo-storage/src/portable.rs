@@ -110,13 +110,21 @@ impl DisplayReview {
     }
 
     pub fn save(&self, p: DisplayProfile) -> io::Result<()> {
+        self.save_if(p, || true)
+    }
+
+    pub fn save_if(&self, p: DisplayProfile, current: impl FnOnce() -> bool) -> io::Result<()> {
         let dir = self.verify()?;
         let path = dir.profile();
         let bytes = serde_json::to_vec_pretty(&Document {
             version: 1,
             display: p,
         })?;
-        atomic_write_with(&path, |f| f.write_all(&bytes), || self.verify().is_ok())?;
+        atomic_write_with(
+            &path,
+            |f| f.write_all(&bytes),
+            || self.verify().is_ok() && current(),
+        )?;
         if dir.read_profile()? != bytes {
             return Err(invalid());
         }

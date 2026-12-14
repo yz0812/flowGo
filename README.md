@@ -26,6 +26,10 @@ cargo build --release --locked --bin flowgo
 
 在 Windows x64 使用 `./scripts/build-installer.ps1` 构建当前用户安装包，使用 `./scripts/test-installer.ps1` 在独立目录验证安装、升级、离线回退与卸载。当前包未签名，普通构建拒绝更换版本。详见[构建条件、默认设置和迁移说明](packaging/windows/README.md)。
 
+## 便携版
+
+用 `./scripts/build-portable.ps1` 生成独立 ZIP，运行 `./scripts/test-portable.ps1` 可验证解压、设置差异预览、确认和重启。保留 `flowgo-portable.exe` 文件名。便携版不修改开机启动，配置、索引与授权在本机单独保存。在「设置 → 版本与便携」可手动保存或应用外观、首页和失焦隐藏，详见[便携版说明](packaging/windows/PORTABLE.md)。
+
 ## 应用来源与识别
 
 在「设置 → 搜索与启动」查看来源状态、入口数量和最近刷新时间。跳过引导或升级旧配置时保留基础范围。新安装完成引导后，支持独立开关开始菜单与桌面、App Paths 安装记录、打包应用、系统工具、Program Files、用户安装目录、PATH 命令、任务栏固定项、已运行应用和控制面板。只接受登记名称与文件名一致的本机可执行文件路径，不读取卸载命令。扫描只读取本机信息，每个根目录最多检查 30,000 项，PATH 最多使用 128 个固定盘目录的顶层。

@@ -1,0 +1,316 @@
+use super::*;
+use flowgo_core::portable::DisplayProfile;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DisplayAction {
+    Inspect(PathBuf),
+    ProgramDirectory,
+    Apply,
+    Save,
+    Cancel,
+}
+
+#[derive(Default)]
+pub(super) struct Version {
+    review: Option<(PathBuf, Option<DisplayProfile>)>,
+    notice: Option<Result<String, String>>,
+}
+
+fn labels(profile: DisplayProfile) -> [&'static str; 3] {
+    [
+        match profile.appearance {
+            Appearance::System => "跟随系统",
+            Appearance::Light => "浅色",
+            Appearance::Dark => "深色",
+        },
+        match profile.home {
+            Home::Grid => "收藏宫格",
+            Home::List => "命令列表",
+            Home::Minimal => "极简空框",
+        },
+        if profile.hide_on_blur {
+            "开启"
+        } else {
+            "关闭"
+        },
+    ]
+}
+
+pub(super) fn startup(ui: &mut Ui<'_>, portable: bool, on: &mut bool, desc: &str) {
+    if portable {
+        row(
+            ui,
+            "Windows 开机自启动",
+            "便携版不会修改本机的开机启动设置。",
+            |ui| {
+                ui.text("不可用").muted().text_size(13);
+            },
+        );
+    } else {
+        toggle(ui, "Windows 开机自启动", desc, on);
+    }
+}
+
+impl Settings {
+    pub fn version_open(&self) -> bool {
+        self.page == 10
+    }
+    pub fn review_display(&mut self, path: PathBuf, display: Option<DisplayProfile>) {
+        self.page = 10;
+        self.version.notice = None;
+        self.version.review = Some((path, display));
+    }
+    pub fn finish_display(&mut self, notice: Option<Result<String, String>>) {
+        self.version.review = None;
+        self.version.notice = notice;
+    }
+    pub fn reviewing_display(&self) -> bool {
+        self.page == 10 && self.version.review.is_some()
+    }
+    pub(super) fn version_page(
+        &mut self,
+        ui: &mut Ui<'_>,
+        status: &Status<'_>,
+    ) -> Option<SettingEvent> {
+        let mut action = None;
+        let locked = status.read_only;
+        if !locked
+            && self.version.review.is_none()
+            && let Some(path) = ui
+                .file_dialog_result("display-directory")
+                .and_then(|paths| paths.first())
+        {
+            action = Some(DisplayAction::Inspect(path.clone()));
+        }
+        let t = ui.theme();
+        let active = self.version.review.is_some();
+        let compact = ui.window_size().1 < 600.0;
+        ui.column().fill().children(|ui| {
+            ui.row()
+                .w_fill()
+                .h(if compact { 58 } else { 72 })
+                .px(24)
+                .gap(12)
+                .items_center()
+                .children(|ui| {
+                    if active && ui.button("返回").outline().clicked() {
+                        action = Some(DisplayAction::Cancel);
+                    }
+                    ui.column().w_fill().gap(3).children(|ui| {
+                        ui.text(if active {
+                            "设置中心  ·  便携目录确认"
+                        } else {
+                            "设置中心  ·  版本与便携"
+                        })
+                        .muted()
+                        .text_size(12);
+                        ui.text(if active {
+                            "便携版 · 目录确认"
+                        } else {
+                            "版本与便携"
+                        })
+                        .text_size(20)
+                        .font_bold();
+                    });
+                    ui.text(if locked {
+                        "只读安全模式"
+                    } else if active {
+                        "已通过可写性检查"
+                    } else {
+                        "默认不联网"
+                    })
+                    .text_color(t.accent)
+                    .text_size(12);
+                });
+            divider(ui);
+            ui.scroll().fill().children(|ui| {
+                ui.column()
+                    .w_fill()
+                    .px(24)
+                    .py(if compact { 8 } else { 20 })
+                    .gap(if compact { 10 } else { 16 })
+                    .children(|ui| {
+                        if let Some((path, profile)) = &self.version.review {
+                            group(ui, "所选目录", |ui| {
+                                row(
+                                    ui,
+                                    &path.to_string_lossy(),
+                                    if profile.is_some() {
+                                        "已找到 display-profile.json，确认后才会应用。"
+                                    } else {
+                                        "尚未保存显示设置。确认后创建 display-profile.json。"
+                                    },
+                                    |_| {},
+                                );
+                            });
+                            let local = labels(DisplayProfile::from(&self.draft));
+                            let remote = profile.map(labels).unwrap_or(["尚未保存"; 3]);
+                            group(ui, "本机设置与便携设置对比", |ui| {
+                                for (i, name) in ["外观", "首页布局", "失焦隐藏"].iter().enumerate()
+                                {
+                                    if i != 0 {
+                                        divider(ui);
+                                    }
+                                    ui.row()
+                                        .w_fill()
+                                        .min_h(if compact { 52 } else { 74 })
+                                        .items_center()
+                                        .gap(12)
+                                        .px(16)
+                                        .children(|ui| {
+                                            ui.text(name).w(80).text_size(14).font_semibold();
+                                            for (title, value) in [
+                                                ("本机当前设置", local[i]),
+                                                ("所选目录", remote[i]),
+                                            ] {
+                                                ui.column().w_fill().gap(4).children(|ui| {
+                                                    ui.text(title).text_size(12).muted();
+                                                    ui.text(value)
+                                                        .text_size(14)
+                                                        .font_semibold()
+                                                        .text_color(
+                                                            if title == "所选目录"
+                                                                && profile.is_some()
+                                                            {
+                                                                t.accent
+                                                            } else {
+                                                                t.foreground
+                                                            },
+                                                        );
+                                                });
+                                            }
+                                        });
+                                }
+                            });
+                            ui.text("只传递以上三项。收藏、历史、路径和访问授权保留在本机。")
+                                .w_fill()
+                                .text_size(13)
+                                .muted();
+                        } else {
+                            group(ui, "当前程序版本与离线更新", |ui| {
+                                row(
+                                    ui,
+                                    &format!(
+                                        "flowGo  {}  ·  {}",
+                                        env!("CARGO_PKG_VERSION"),
+                                        if self.portable {
+                                            "便携版"
+                                        } else {
+                                            "桌面版"
+                                        }
+                                    ),
+                                    "未签名的本地预览，未配置可信发布者。",
+                                    |_| {},
+                                );
+                                divider(ui);
+                                row(
+                                    ui,
+                                    "本地校验",
+                                    "版本、发布者签名和安装文件摘要均通过校验后，方可更换版本。",
+                                    |ui| {
+                                        ui.text("未启用自动更新").muted().text_size(12);
+                                    },
+                                );
+                            });
+                            group(ui, "便携显示设置", |ui| {
+                                row(
+                                    ui,
+                                    "选择可写目录",
+                                    "先核对显示差异，确认后再保存或使用。",
+                                    |ui| {
+                                        if self.portable
+                                            && ui
+                                                .button("使用程序目录")
+                                                .outline()
+                                                .disabled(locked)
+                                                .clicked()
+                                        {
+                                            action = Some(DisplayAction::ProgramDirectory);
+                                        }
+                                        if ui
+                                            .button("选择目录")
+                                            .primary()
+                                            .disabled(locked)
+                                            .clicked()
+                                        {
+                                            ui.show_file_dialog(
+                                                "display-directory",
+                                                FileDialog::open_folder(),
+                                            );
+                                        }
+                                    },
+                                );
+                                divider(ui);
+                                ui.row().w_fill().gap(12).p(14).children(|ui| {
+                                    for (title, text) in [
+                                        ("随目录携带", "外观、首页布局、失焦隐藏"),
+                                        ("只留在本机", "收藏、历史、路径、授权、凭据和缓存"),
+                                    ] {
+                                        ui.column()
+                                            .w_fill()
+                                            .min_h(90)
+                                            .rounded(10)
+                                            .p(12)
+                                            .gap(8)
+                                            .border(1, t.border)
+                                            .children(|ui| {
+                                                ui.text(title).text_size(14).font_semibold();
+                                                ui.text(text).text_size(13).w_fill().muted();
+                                            });
+                                    }
+                                });
+                            });
+                            if let Some(message) = &self.version.notice {
+                                let (text, color) = match message {
+                                    Ok(s) => (s, t.accent),
+                                    Err(s) => (s, t.danger),
+                                };
+                                ui.text(text).text_color(color).w_fill().text_size(13);
+                            }
+                        }
+                    });
+            });
+            if let Some((_, profile)) = &self.version.review {
+                divider(ui);
+                ui.row()
+                    .w_fill()
+                    .h(if compact { 56 } else { 68 })
+                    .items_center()
+                    .px(20)
+                    .gap(8)
+                    .children(|ui| {
+                        ui.spacer();
+                        if ui.button("取消").outline().clicked() {
+                            action = Some(DisplayAction::Cancel);
+                        }
+                        if profile.is_some() {
+                            if ui
+                                .button("用本机设置覆盖文件")
+                                .outline()
+                                .disabled(locked)
+                                .clicked()
+                            {
+                                action = Some(DisplayAction::Save);
+                            }
+                            if ui
+                                .button("使用便携设置")
+                                .primary()
+                                .disabled(locked)
+                                .clicked()
+                            {
+                                action = Some(DisplayAction::Apply);
+                            }
+                        } else if ui
+                            .button("保存显示设置")
+                            .primary()
+                            .disabled(locked)
+                            .clicked()
+                        {
+                            action = Some(DisplayAction::Save);
+                        }
+                    });
+            }
+        });
+        action.map(SettingEvent::Display)
+    }
+}

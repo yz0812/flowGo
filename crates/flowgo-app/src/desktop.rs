@@ -5,6 +5,7 @@ mod batch;
 mod bookmarks;
 mod clipboard;
 mod diagnostics;
+mod display_profile;
 mod favorites;
 mod files;
 mod portable;
@@ -78,6 +79,7 @@ fn guide_window() -> Window {
 }
 
 enum Message {
+    Display(Ticket, io::Result<display_profile::ResultPage>),
     McpReview,
     Bookmarks(Ticket, bookmarks::Loaded),
     Clipboard(Ticket, clipboard::Answer),
@@ -115,6 +117,7 @@ pub struct Desktop {
     read_only: bool,
     damaged: bool,
     repair: recovery::Repair,
+    display: display_profile::Session,
     appearance: appearance::AppearanceState,
     tray: Option<Tray>,
     key: Option<Hotkey>,
@@ -212,7 +215,9 @@ impl Desktop {
         let mut settings = Settings::for_prefs(&prefs);
         let read_only = protection.is_some();
         settings.error = protection.as_ref().and_then(|start| start.warning.clone());
-        let guide = Guide::new(&prefs);
+        settings.portable = flowgo_core::portable::data_boundary(&root) != root;
+        let mut guide = Guide::new(&prefs);
+        guide.portable = settings.portable;
         let app_cache = if read_only {
             AppCache::default()
         } else {
@@ -238,6 +243,7 @@ impl Desktop {
             read_only,
             damaged: read_only,
             repair: Default::default(),
+            display: Default::default(),
             appearance: Default::default(),
             tray: None,
             key: None,
@@ -585,6 +591,7 @@ impl Desktop {
     fn open_guide(&mut self, app: &mut AppControl<'_>) {
         if !app.windows().contains(&guide_window()) {
             self.guide = Guide::new(&self.prefs);
+            self.guide.portable = self.settings.portable;
         }
         app.open_window(
             guide_window(),
@@ -771,6 +778,9 @@ impl Desktop {
             }
         }
         let startup = next.autostart != self.prefs.autostart;
+        if startup && self.settings.portable {
+            return Err("便携版不修改 Windows 开机启动设置。".into());
+        }
         if startup {
             windows::set_startup(next.autostart).map_err(|e| {
                 self.failure(
@@ -1587,7 +1597,13 @@ impl Desktop {
             scanning: self.scanning || self.rescanning.is_some(),
             rescanning: self.rescanning.as_ref(),
         };
-        match self.settings.show(ui, status) {
+        let version_open = self.settings.version_open();
+        let event = self.settings.show(ui, status);
+        if version_open && !self.settings.version_open() {
+            self.leave_display();
+        }
+        match event {
+            Some(SettingEvent::Display(action)) => self.request_display(action),
             Some(SettingEvent::ReplaceFavorite(old, id, title)) => {
                 let result = self.replace_favorite(&old, &id, &title);
                 if result.is_ok() {
@@ -1846,6 +1862,7 @@ impl Desktop {
             },
             Some(SettingEvent::Guide) => {
                 self.guide = Guide::new(&self.prefs);
+                self.guide.portable = self.settings.portable;
                 ui.open_window(
                     guide_window(),
                     self.window("flowGo · 首次引导", 720, 494)
@@ -1996,6 +2013,7 @@ impl App for Desktop {
                     self.settings.open_mcp(flowgo_ui::settings::McpPage::Manage);
                     self.open_settings(app);
                 }
+                Message::Display(ticket, result) if ticket.current() => self.display_answer(result),
                 Message::File(ticket, result) if ticket.current() => self.file_answer(result),
                 Message::Clipboard(ticket, result) if ticket.current() => self.receive_clip(result),
                 Message::Bookmarks(ticket, result) if ticket.current() => {
@@ -2100,6 +2118,7 @@ impl App for Desktop {
             self.settings.close_favorites();
             self.settings.close_bookmarks();
             self.settings.close_clipboard();
+            self.leave_display();
             self.settings.clear_mcp();
         }
         if window == file_window() {
