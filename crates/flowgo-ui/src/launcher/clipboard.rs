@@ -24,6 +24,18 @@ impl Launcher {
     pub fn clear_clip_suggestion(&mut self) {
         self.clip_suggestion = None;
     }
+    /// Closing the card alone does not discard an open tool's private copy.
+    pub fn revoke_clip_suggestion(&mut self) {
+        self.clear_clip_suggestion();
+        if self
+            .tools
+            .as_ref()
+            .is_some_and(|panel| panel.from_clipboard)
+        {
+            self.tools = None;
+            self.focus = true;
+        }
+    }
     pub fn set_clip_suggestion(&mut self, text: String) {
         if !self.home()
             || self.tools.is_some()
@@ -58,7 +70,9 @@ impl Launcher {
             self.close_menu();
             self.batch = Default::default();
             self.preview = Default::default();
-            self.tools = Some(tools::Panel::new(s.tool, s.input, s.op));
+            let mut panel = tools::Panel::new(s.tool, s.input, s.op);
+            panel.from_clipboard = true;
+            self.tools = Some(panel);
             self.focus = false;
         }
     }

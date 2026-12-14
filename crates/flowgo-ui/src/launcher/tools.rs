@@ -21,6 +21,7 @@ pub(super) struct Panel {
     generation: u64,
     dialog: bool,
     pub(super) back: bool,
+    pub(super) from_clipboard: bool,
 }
 
 impl Panel {
@@ -38,6 +39,7 @@ impl Panel {
             generation: 0,
             dialog: false,
             back: false,
+            from_clipboard: false,
         };
         panel.schedule(Instant::now());
         panel

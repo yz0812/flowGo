@@ -95,6 +95,19 @@ fn history_copy_never_executes_and_hidden_content_is_not_restored() {
 }
 
 #[test]
+fn revoking_clipboard_access_drops_an_open_suggestion_tool() {
+    let mut view = Screens::new("");
+    view.prefs.clipboard.suggestions = true;
+    let normal = view.launcher.height(&view.prefs);
+    view.launcher.set_clip_suggestion("1700000000".into());
+    view.launcher.open_clip_suggestion();
+    assert_ne!(view.launcher.height(&view.prefs), normal);
+    view.launcher.revoke_clip_suggestion();
+    assert_eq!(view.launcher.height(&view.prefs), normal);
+    assert!(!view.launcher.has_clip_suggestion());
+}
+
+#[test]
 fn paste_shortcut_dispatches_only_a_guarded_target_request() {
     let mut app = results();
     let mut ctx = Context::new(palette(false));

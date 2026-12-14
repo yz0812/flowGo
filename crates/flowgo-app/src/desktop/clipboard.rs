@@ -103,7 +103,16 @@ impl Desktop {
     }
     pub(super) fn sync_clips(&mut self) {
         self.clips = Default::default();
-        self.launcher.clear_clip_suggestion();
+        if self.prefs.private
+            || self.read_only
+            || !self.prefs.onboarded
+            || !self.prefs.clipboard.suggestions
+            || !self.prefs.modules.tools
+        {
+            self.launcher.revoke_clip_suggestion();
+        } else {
+            self.launcher.clear_clip_suggestion();
+        }
         let stopped = self
             .tray
             .as_mut()
