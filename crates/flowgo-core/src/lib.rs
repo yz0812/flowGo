@@ -4,6 +4,7 @@ pub mod applications;
 pub mod bookmarks;
 pub mod clipboard;
 pub mod diagnostics;
+pub mod favorites;
 pub mod index;
 pub mod launch;
 pub mod parameters;
@@ -104,6 +105,8 @@ pub struct Preferences {
     pub folder_rules: BTreeMap<PathBuf, applications::FolderRule>,
     pub folders: Vec<PathBuf>,
     pub favorites: Vec<String>,
+    #[serde(skip_serializing_if = "favorites::Collection::is_empty")]
+    pub collection: favorites::Collection,
     pub history: Vec<Usage>,
     /// Ordered targets. Multiple bindings require a choice unless a default was confirmed.
     pub alias_defaults: BTreeMap<String, String>,
@@ -156,6 +159,7 @@ impl Default for Preferences {
             indexed_apps: false,
             folder_rules: BTreeMap::new(),
             folders: vec![],
+            collection: Default::default(),
             favorites: [
                 "explorer",
                 "terminal",
@@ -207,7 +211,8 @@ impl Preferences {
     }
     pub fn toggle_favorite(&mut self, id: &str) {
         if self.favorite(id) {
-            self.favorites.retain(|x| x != id)
+            self.favorites.retain(|x| x != id);
+            self.collection.labels.remove(id);
         } else {
             self.favorites.push(id.to_owned())
         }

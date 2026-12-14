@@ -505,6 +505,8 @@ mod bookmarks;
 mod browse;
 #[path = "screens/clipboard.rs"]
 mod clipboard;
+#[path = "screens/favorites.rs"]
+mod favorites;
 #[path = "screens/mixed.rs"]
 mod mixed;
 #[path = "screens/preview.rs"]
@@ -516,6 +518,12 @@ mod tools;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all("target/screens")?;
+    if std::env::args().any(|arg| arg == "--favorites") {
+        for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
+            favorites::render(dark, scale)?;
+        }
+        return Ok(());
+    }
     if std::env::args().any(|arg| arg == "--clipboard") {
         for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
             clipboard::render(dark, scale)?;

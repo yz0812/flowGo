@@ -13,6 +13,7 @@ impl Settings {
         self.page = 9;
         self.clipboard = Some(clear);
         self.close_bookmarks();
+        self.close_favorites();
         self.saved = false;
     }
     pub fn close_clipboard(&mut self) {

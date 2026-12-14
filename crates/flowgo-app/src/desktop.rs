@@ -3,6 +3,7 @@ mod arguments;
 mod batch;
 mod bookmarks;
 mod clipboard;
+mod favorites;
 mod files;
 mod portable;
 mod quick;
@@ -78,6 +79,7 @@ enum Message {
     McpReview,
     Bookmarks(Ticket, bookmarks::Loaded),
     Clipboard(Ticket, clipboard::Answer),
+    ManageFavorites(Option<String>),
     ManageProfiles(String, Option<String>),
     File(Ticket, files::Answer),
     Event(DesktopEvent),
@@ -166,6 +168,7 @@ fn view(
     problem: &Option<String>,
     clips: &clipboard::Clips,
     read_only: bool,
+    category: &flowgo_core::favorites::Filter,
 ) -> Results {
     if let Route::Clipboard(term) = route(q, p) {
         return clips.results(term, p, read_only);
@@ -173,7 +176,11 @@ fn view(
     if matches!(route(q, p), Route::File(_)) {
         return files::loading(p, q);
     }
-    let m = catalog.query(q, p, now());
+    let m = if q.is_empty() {
+        catalog.home_in(p, now(), category)
+    } else {
+        catalog.query(q, p, now())
+    };
     Results {
         items: m.items,
         tiles: m.tiles,
@@ -408,9 +415,14 @@ impl Desktop {
             .iter()
             .map(|t| (t.id.clone(), t.title.clone()))
             .collect();
-        self.catalog = Catalog::new(all).with_versions(
-            flowgo_core::applications::inferred_versions(&self.applications, &self.prefs),
-        );
+        self.catalog = Catalog::new(
+            all.into_iter()
+                .map(|target| self.prefs.collection.decorate(target)),
+        )
+        .with_versions(flowgo_core::applications::inferred_versions(
+            &self.applications,
+            &self.prefs,
+        ));
         self.refresh(true);
     }
     fn refresh(&mut self, preserve: bool) {
@@ -429,6 +441,7 @@ impl Desktop {
             &self.source_warning,
             &self.clips,
             self.read_only,
+            &self.launcher.category,
         );
         self.launcher.replace(results, preserve);
         if self.active {
@@ -774,7 +787,9 @@ impl Desktop {
             || self.prefs.manual_apps != next.manual_apps
             || self.prefs.primary_sources != next.primary_sources;
         let groups_changed = self.prefs.environment_groups != next.environment_groups;
+        let collection_changed = self.prefs.collection != next.collection;
         let rules = groups_changed
+            || collection_changed
             || self.prefs.discovery != next.discovery
             || self.prefs.folder_rules != next.folder_rules
             || self.prefs.app_names != next.app_names
@@ -796,6 +811,7 @@ impl Desktop {
             || self.prefs.quick_aliases != next.quick_aliases
             || self.prefs.parameter_aliases != next.parameter_aliases;
         if alias_changed
+            || collection_changed
             || groups_changed
             || self.prefs.launch_profiles != next.launch_profiles
             || self.prefs.favorites != next.favorites
@@ -833,6 +849,9 @@ impl Desktop {
             || self.prefs.onboarded != next.onboarded
             || self.prefs.modules.tools != next.modules.tools;
         self.prefs = next;
+        if !self.launcher.category.available(&self.prefs.collection) {
+            self.launcher.set_category(Default::default());
+        }
         if clips_changed {
             self.sync_clips();
         }
@@ -899,6 +918,16 @@ impl Desktop {
         action: Action,
         manual: Option<(String, bool)>,
     ) -> Result<(), String> {
+        if action == Action::EditFavorite && manual.is_none() {
+            if !item.persistent()
+                || !self.prefs.favorite(&item.id)
+                || self.catalog.get(&item.id) != Some(item)
+            {
+                return Err("收藏已变化，请重新选择。".into());
+            }
+            self.manage_favorites(Some(item.id.clone()));
+            return Ok(());
+        }
         if item.destination == Destination::Clip {
             if manual.is_some() {
                 return Err("剪贴板记录不能作为启动参数执行。".into());
@@ -1127,6 +1156,7 @@ impl Desktop {
             })
             .map(windows::keyboard_frame)
             .unwrap_or_default();
+        let category = self.launcher.category.clone();
         let event =
             self.launcher
                 .show_with_apps(ui, &self.prefs, keyboard, &self.applications, |q| {
@@ -1138,6 +1168,7 @@ impl Desktop {
                         &self.source_warning,
                         &self.clips,
                         self.read_only,
+                        &category,
                     )
                 });
         if changed {
@@ -1147,6 +1178,22 @@ impl Desktop {
             self.query_files(true);
         }
         match event {
+            Some(Intent::ManageFavorites) => self.manage_favorites(None),
+            Some(Intent::Category(filter)) if filter.available(&self.prefs.collection) => {
+                self.launcher.set_category(filter);
+                self.refresh(false);
+            }
+            Some(Intent::Category(_)) => self.launcher.notice = Some("分类已被移除。".into()),
+            Some(Intent::MoveFavorite(id, to)) => {
+                if let Err(e) = self.move_favorite(&id, &to) {
+                    self.launcher.notice = Some(e);
+                }
+            }
+            Some(Intent::AssignFavorite(id, group)) => {
+                if let Err(e) = self.assign_favorite(&id, &group) {
+                    self.launcher.notice = Some(e);
+                }
+            }
             Some(Intent::Clip(action)) => {
                 if let Err(e) = self.clip_intent(ui, action) {
                     self.launcher.notice = Some(e);
@@ -1496,6 +1543,14 @@ impl Desktop {
             rescanning: self.rescanning.as_ref(),
         };
         match self.settings.show(ui, status) {
+            Some(SettingEvent::ReplaceFavorite(old, id, title)) => {
+                let result = self.replace_favorite(&old, &id, &title);
+                if result.is_ok() {
+                    self.settings.replaced_favorite();
+                }
+                self.settings.saved = result.is_ok();
+                self.settings.error = result.err();
+            }
             Some(SettingEvent::Clipboard(event)) => {
                 let result = self.edit_clips(event);
                 self.settings.error = result.err();
@@ -1737,7 +1792,7 @@ impl Desktop {
                     ui.set_appearance(appearance(&self.prefs));
                 }
                 Err(e) => {
-                    if matches!(self.settings.page, 3 | 5 | 9) {
+                    if matches!(self.settings.page, 2 | 3 | 5 | 9) {
                         self.settings.draft = self.prefs.clone();
                     }
                     self.settings.error = Some(e);
@@ -1901,6 +1956,14 @@ impl App for Desktop {
                 }
                 Message::Batch(ticket, batch) if ticket.current() => self.publish(batch),
                 Message::Indexed(ticket, batch) if ticket.current() => self.publish_indexed(batch),
+                Message::ManageFavorites(id) => {
+                    self.open_settings(app);
+                    let valid = id.filter(|key| {
+                        self.prefs.favorite(key)
+                            && self.catalog.get(key).is_some_and(Target::persistent)
+                    });
+                    self.settings.open_favorites(valid);
+                }
                 Message::ManageProfiles(id, args) => {
                     let profile = self.prefs.launch_profiles.get(&id);
                     let owner = profile.map_or(id.as_str(), |v| v.application.as_str());
@@ -1969,6 +2032,7 @@ impl App for Desktop {
     fn close_requested(&mut self, window: Window) -> bool {
         if window == settings_window() {
             self.settings.close_app_usage();
+            self.settings.close_favorites();
             self.settings.close_bookmarks();
             self.settings.close_clipboard();
             self.settings.clear_mcp();

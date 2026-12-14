@@ -622,6 +622,15 @@ pub(super) fn action_menu(
             "qdcs arguments",
         ));
     }
+    if item.persistent() && p.favorite(&item.id) {
+        actions.push((
+            Action::EditFavorite,
+            "编辑收藏",
+            "",
+            Icon::Star,
+            "bjsc edit favorite",
+        ));
+    }
     let mut output = None;
     let find = m.query.trim().to_lowercase();
     actions.retain(|(_, title, _, _, keywords)| title.contains(&find) || keywords.contains(&find));

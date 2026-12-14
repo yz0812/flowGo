@@ -271,6 +271,7 @@ impl Preferences {
             return false;
         }
         self.favorites.retain(|v| v != id);
+        self.collection.labels.remove(id);
         self.history.retain(|v| v.id != id);
         self.aliases.retain(|_, ids| {
             ids.retain(|v| v != id);

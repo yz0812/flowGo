@@ -1,0 +1,179 @@
+use super::*;
+use flowgo_core::favorites::Filter;
+
+struct Drag(String);
+
+pub(super) fn dragging(ui: &Ui<'_>) -> bool {
+    ui.drag_payload::<Drag>().is_some()
+}
+
+pub(super) fn tile_drag(
+    ui: &mut Ui<'_>,
+    r: &Response,
+    item: &Target,
+    blocked: bool,
+) -> Option<Intent> {
+    if blocked {
+        return None;
+    }
+    if ui.drag_source(r, || Drag(item.id.clone())) {
+        ui.drag_preview(|ui| {
+            ui.text(&item.title).font_semibold();
+        });
+    }
+    let Drag(from) = ui.drop_target::<Drag>(r).drop()?;
+    (from != item.id).then(|| Intent::MoveFavorite(from, item.id.clone()))
+}
+
+impl Launcher {
+    pub fn set_category(&mut self, filter: Filter) {
+        self.category = filter;
+        self.selected = 0;
+        self.page = 0;
+        self.first_row = 0;
+        self.user_selected = false;
+        self.focus = true;
+        self.close_menu();
+    }
+}
+
+pub(super) fn header(
+    ui: &mut Ui<'_>,
+    view: &mut Launcher,
+    p: &Preferences,
+    blocked: bool,
+) -> Option<Intent> {
+    let t = ui.theme();
+    let tiles = view.results.tiles;
+    let pages = tiles.div_ceil(6);
+    let mut intent = None;
+    ui.row()
+        .w_fill()
+        .h(28)
+        .gap(6)
+        .items_center()
+        .children(|ui| {
+            ui.text("固定收藏").text_size(13).font_semibold().muted();
+            let compact = ui.window_size().0 < 690.
+                || pages > 1
+                || p.collection.groups.len() > 3
+                || p.collection
+                    .groups
+                    .iter()
+                    .map(|s| s.chars().count())
+                    .sum::<usize>()
+                    > 8;
+            if compact {
+                let mut current = view.category.clone();
+                let options = p
+                    .collection
+                    .filters()
+                    .map(|v| {
+                        let title = v.title().to_owned();
+                        (v, title)
+                    })
+                    .collect::<Vec<_>>();
+                if ui
+                    .select(&mut current, &options)
+                    .w(135)
+                    .aria_label("首页收藏分类")
+                    .disabled(blocked)
+                    .changed()
+                {
+                    intent = Some(Intent::Category(current));
+                }
+            } else {
+                let scopes = std::iter::once(Filter::All)
+                    .chain(p.collection.groups.iter().cloned().map(Filter::Group))
+                    .chain([Filter::Unsorted]);
+                for f in scopes {
+                    let title = if f == Filter::All {
+                        "全部"
+                    } else {
+                        f.title()
+                    };
+                    let (_, r) = ui
+                        .row()
+                        .h(26)
+                        .px(3)
+                        .rounded(7)
+                        .items_center()
+                        .when(view.category == f, |c| c.bg(t.secondary))
+                        .children_with_response(|ui| {
+                            if ui.button(title).ghost().small().disabled(blocked).clicked() {
+                                intent = Some(Intent::Category(f.clone()));
+                            }
+                        });
+                    if !blocked
+                        && f != Filter::All
+                        && let Some(Drag(id)) = ui.drop_target::<Drag>(&r).drop()
+                    {
+                        let group = if let Filter::Group(g) = f {
+                            g
+                        } else {
+                            String::new()
+                        };
+                        intent = Some(Intent::AssignFavorite(id, group));
+                    }
+                }
+            }
+            ui.spacer();
+            if pages > 1 {
+                ui.text(format!("{}/{}", view.page + 1, pages))
+                    .muted()
+                    .text_size(12);
+                let prev = ui
+                    .button("上一页")
+                    .small()
+                    .outline()
+                    .disabled(blocked || view.page == 0)
+                    .clicked();
+                let next = ui
+                    .button("下一页")
+                    .small()
+                    .outline()
+                    .disabled(blocked || view.page + 1 >= pages)
+                    .clicked();
+                if prev || next {
+                    view.page = if prev {
+                        view.page.saturating_sub(1)
+                    } else {
+                        (view.page + 1).min(pages - 1)
+                    };
+                    view.selected = view.page * 6;
+                    view.focus = true;
+                }
+            } else if tiles > 1 && ui.window_size().0 >= 670. {
+                for (name, to) in [
+                    ("前移", view.selected.checked_sub(1)),
+                    ("后移", Some(view.selected + 1)),
+                ] {
+                    let dest = to.filter(|i| *i < tiles && view.selected < tiles);
+                    if ui
+                        .button(name)
+                        .small()
+                        .outline()
+                        .disabled(blocked || dest.is_none())
+                        .clicked()
+                        && let Some(i) = dest
+                    {
+                        intent = Some(Intent::MoveFavorite(
+                            view.results.items[view.selected].id.clone(),
+                            view.results.items[i].id.clone(),
+                        ));
+                    }
+                }
+            }
+            if ui
+                .button("管理")
+                .small()
+                .outline()
+                .tooltip("管理收藏和分类，支持拖动排序")
+                .disabled(blocked)
+                .clicked()
+            {
+                intent = Some(Intent::ManageFavorites);
+            }
+        });
+    intent
+}

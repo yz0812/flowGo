@@ -409,6 +409,9 @@ impl Preferences {
         if old == new {
             return None;
         }
+        if self.collection.labels.contains_key(new) && self.favorite(old) {
+            return Some("候选已有命名收藏或分类");
+        }
         if self.profiles_for(new).next().is_some() {
             return Some("候选已有启动配置");
         }
@@ -455,6 +458,7 @@ impl Preferences {
             self.approved_apps.insert(new.clone());
             return true;
         }
+        self.collection.move_label(old, new);
         for ids in self
             .aliases
             .values_mut()
@@ -1045,6 +1049,7 @@ mod tests {
             vec!["old".into(), "other".into(), "app:new".into()],
         );
         p.favorites.push("old".into());
+        p.label_favorite("old", "收藏 A", "").unwrap();
         p.arguments.insert("old".into(), vec!["--old".into()]);
         p.arguments.insert("app:new".into(), vec!["--new".into()]);
         p.record_success("old", 1);
@@ -1069,6 +1074,7 @@ mod tests {
         assert_eq!(p.aliases["wx"], ["app:new", "other"]);
         assert_eq!(p.arguments["app:new"], ["--old"]);
         assert!(p.favorite("app:new") && p.hidden_apps.contains("old"));
+        assert_eq!(p.collection.display("app:new", ""), "收藏 A");
         assert_eq!(p.history[0].id, "old");
     }
 }

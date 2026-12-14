@@ -21,6 +21,8 @@ pub(super) struct Editor {
 impl Settings {
     pub fn open_bookmarks(&mut self) {
         self.page = 9;
+        self.close_favorites();
+        self.close_clipboard();
         self.saved = false;
         self.bookmarks = Some(Editor::default());
     }

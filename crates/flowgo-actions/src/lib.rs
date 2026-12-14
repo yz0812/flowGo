@@ -16,6 +16,7 @@ pub enum Action {
     Locate,
     Copy,
     Favorite,
+    EditFavorite,
     Arguments,
     Profiles,
     Windows,

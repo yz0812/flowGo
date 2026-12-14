@@ -163,7 +163,7 @@ impl Catalog {
     }
     pub fn query(&self, input: &str, p: &Preferences, now: u64) -> Matches {
         if input.is_empty() {
-            return self.home(p, now);
+            return self.home_in(p, now, &flowgo_core::favorites::Filter::All);
         }
         let raw = input.trim_start();
         if let Some(expr) = raw.strip_prefix('=') {
@@ -339,7 +339,12 @@ impl Catalog {
             ..Default::default()
         }
     }
-    fn home(&self, p: &Preferences, now: u64) -> Matches {
+    pub fn home_in(
+        &self,
+        p: &Preferences,
+        now: u64,
+        scope: &flowgo_core::favorites::Filter,
+    ) -> Matches {
         if p.home == Home::Minimal {
             return Matches::default();
         }
@@ -347,12 +352,13 @@ impl Catalog {
         let mut items: Vec<_> = p
             .favorites
             .iter()
+            .filter(|id| scope.includes(&p.collection, id))
             .filter_map(|id| self.get(id))
             .filter(&mut keep)
             .cloned()
             .collect();
         let tiles = if p.home == Home::Grid { items.len() } else { 0 };
-        if !p.private {
+        if !p.private && *scope == flowgo_core::favorites::Filter::All {
             items.extend(
                 p.history
                     .iter()
@@ -367,7 +373,7 @@ impl Catalog {
                     .cloned(),
             );
         }
-        if p.home == Home::List {
+        if p.home == Home::List && *scope == flowgo_core::favorites::Filter::All {
             let fixed = items.len();
             items.extend(
                 self.entries
@@ -724,6 +730,30 @@ mod tests {
         assert_eq!(c.query("", &p, 3).items.len(), 1);
         p.home = Home::Minimal;
         assert!(c.query("", &p, 3).items.is_empty());
+    }
+    #[test]
+    fn favorite_category_never_adds_history_or_unrelated_apps() {
+        use flowgo_core::favorites::Filter;
+        let mut p = Preferences {
+            favorites: vec!["微信".into(), "向导".into()],
+            ..Default::default()
+        };
+        p.record_success("记事本", 10);
+        p.collection.set_group(None, "工作").unwrap();
+        p.label_favorite("微信", "即时通讯", "工作").unwrap();
+        let c = catalog();
+        for home in [Home::Grid, Home::List, Home::Minimal] {
+            p.home = home;
+            let result = c.home_in(&p, 11, &Filter::Group("工作".into()));
+            if home == Home::Minimal {
+                assert!(result.items.is_empty());
+                continue;
+            }
+            assert_eq!(result.items.len(), 1);
+            assert_eq!(result.items[0].id, "微信");
+            assert_eq!(result.tiles, usize::from(home == Home::Grid));
+            assert_eq!(c.home_in(&p, 11, &Filter::Unsorted).items[0].id, "向导");
+        }
     }
     #[test]
     fn scoped_program_arguments_only_return_the_bound_target() {

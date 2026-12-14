@@ -9,6 +9,7 @@ mod bookmarks;
 mod clipboard;
 pub use bookmarks::BookmarkEvent;
 pub use clipboard::ClipboardEvent;
+mod favorites;
 mod guide;
 mod index;
 mod manager;
@@ -52,7 +53,7 @@ const PAGES: [(&str, &str, &str); 10] = [
     (
         "首页布局",
         "选择打开启动器时的首页形态",
-        "home 收藏 宫格 命令 列表 极简",
+        "home 收藏 收藏管理 命名收藏 分类 排序 编辑 修复 宫格 命令 列表 极简 favorite",
     ),
     (
         "搜索与启动",
@@ -95,6 +96,7 @@ const PAGES: [(&str, &str, &str); 10] = [
 pub enum SettingEvent {
     Bookmark(BookmarkEvent),
     Clipboard(ClipboardEvent),
+    ReplaceFavorite(String, String, String),
     McpStart {
         port: Option<u16>,
         stdio: bool,
@@ -201,6 +203,7 @@ pub struct Settings {
     mcp: mcp::Editor,
     bookmarks: Option<bookmarks::Editor>,
     clipboard: Option<bool>,
+    favorites: Option<favorites::Manager>,
 }
 fn brand(ui: &mut Ui<'_>, name: &str, size: i32) {
     let t = ui.theme();
@@ -330,7 +333,11 @@ impl Settings {
             && ui.take_key(Key::Escape)
             && self.confirm.take().is_none()
         {
-            if self.cancel_clear_clipboard() || self.cancel_revoke() || self.leave_subpage() {
+            if self.cancel_favorite_edit()
+                || self.cancel_clear_clipboard()
+                || self.cancel_revoke()
+                || self.leave_subpage()
+            {
                 return None;
             }
             if self.filter.is_empty() {
@@ -449,6 +456,10 @@ impl Settings {
                 ui.column().fill().children(|ui| {
                     event = self.bindings_page(ui, &status);
                 });
+                return;
+            }
+            if self.page==2 && self.favorites.is_some() {
+                event=self.favorites_page(ui,&status);
                 return;
             }
             if self.page == 3 {
@@ -570,6 +581,7 @@ impl Settings {
                                                 self.draft = Preferences {
                                                     onboarded: true,
                                                     favorites: self.draft.favorites.clone(),
+                                                    collection: self.draft.collection.clone(),
                                                     aliases: self.draft.aliases.clone(),
                                                     alias_defaults: self
                                                         .draft
@@ -678,9 +690,14 @@ impl Settings {
                                         ],
                                     )
                                 }),
-                                2 => group(ui, "默认打开时的首页形态", |ui| {
-                                    options(ui, &mut self.draft.home, &HOMES)
-                                }),
+                                2 => {
+                                    group(ui,"默认打开时的首页形态",|ui|options(ui,&mut self.draft.home,&HOMES));
+                                    group(ui,"固定收藏与分类",|ui|{
+                                        row(ui,"收藏管理","自定义收藏显示名、分类、排序和失效目标。",|ui|{
+                                            if ui.button("管理收藏").outline().clicked(){self.open_favorites(None);}
+                                        });
+                                    });
+                                }
                                 8 => results::show(ui, &mut self.draft),
                                 9 => {
                                     modules::show(ui, &mut self.draft);

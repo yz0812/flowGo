@@ -362,7 +362,10 @@ impl Settings {
     }
 
     pub(super) fn leave_subpage(&mut self) -> bool {
-        if self.bookmarks.take().is_some() || self.clipboard.take().is_some() {
+        if self.favorites.take().is_some()
+            || self.bookmarks.take().is_some()
+            || self.clipboard.take().is_some()
+        {
             self.error = None;
             return true;
         }

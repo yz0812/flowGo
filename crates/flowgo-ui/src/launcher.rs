@@ -18,6 +18,7 @@ pub use flowgo_actions::Action;
 mod clipboard;
 pub use clipboard::ClipAction;
 mod directory;
+mod favorites;
 mod parameters;
 mod quick;
 use flowgo_platform::windows::KeyboardFrame;
@@ -30,6 +31,10 @@ pub use windows::{WindowAction, WindowRow};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Intent {
+    ManageFavorites,
+    Category(flowgo_core::favorites::Filter),
+    MoveFavorite(String, String),
+    AssignFavorite(String, String),
     Clip(ClipAction),
     Tool(usize),
     SaveCode(std::path::PathBuf, Vec<u8>),
@@ -71,6 +76,7 @@ struct Menu {
 
 #[derive(Default)]
 pub struct Launcher {
+    pub category: flowgo_core::favorites::Filter,
     pub query: String,
     pub selected: usize,
     pub pinned: bool,
@@ -398,7 +404,9 @@ impl Launcher {
             h += 66;
         }
         if tiles > 0 {
-            h += if tiles > 6 { 124 } else { 112 };
+            h += 124;
+        } else if home && p.home != Home::Minimal {
+            h += 44;
         }
         if rows > 0 {
             if tiles > 0 {
@@ -965,6 +973,8 @@ impl Launcher {
                     let scroll = std::mem::take(&mut self.scroll);
                     let mut hover = None;
                     let suggestion = self.has_suggestion();
+                    let hoverable =
+                        !self.batch.active() && !self.results.exact_alias && pointer_moved;
                     let mut respond = |index: usize, r: Response| {
                         if blocked {
                             return;
@@ -973,11 +983,7 @@ impl Launcher {
                             pick = Some((index, true));
                         } else if r.clicked() {
                             pick = Some((index, false));
-                        } else if !self.batch.active()
-                            && !self.results.exact_alias
-                            && pointer_moved
-                            && r.hovered()
-                        {
+                        } else if hoverable && r.hovered() {
                             hover = Some(index);
                         }
                     };
@@ -1059,6 +1065,13 @@ impl Launcher {
                             {
                                 intent = Some(action);
                             }
+                            if home
+                                && p.home != Home::Minimal
+                                && tiles == 0
+                                && let Some(action) = favorites::header(ui, self, p, blocked)
+                            {
+                                intent = Some(action);
+                            }
                             if n == 0 {
                                 ui.column().fill().center().gap(8).children(|ui| {
                                     ui.icon(if home { Icon::Star } else { Icon::Search })
@@ -1077,6 +1090,8 @@ impl Launcher {
                                         ui.text(
                                             if self.location.is_some() && self.query.is_empty() {
                                                 "当前目录没有可显示的子项"
+                                            } else if home && self.category != Default::default() {
+                                                "这个分类暂无可用收藏，可切换分类或前往管理"
                                             } else if home {
                                                 "暂无收藏，搜索后按 Ctrl+D 添加"
                                             } else {
@@ -1090,51 +1105,21 @@ impl Launcher {
                             }
                             if tiles > 0 {
                                 ui.column().w_fill().gap(8).children(|ui| {
-                                    if tiles <= 6 {
-                                        heading(ui, "固定收藏");
-                                    } else {
-                                        let pages = tiles.div_ceil(6);
-                                        ui.row().w_fill().h(28).gap(6).items_center().children(
-                                            |ui| {
-                                                heading(
-                                                    ui,
-                                                    &format!(
-                                                        "固定收藏（第 {}/{} 页）",
-                                                        self.page + 1,
-                                                        pages
-                                                    ),
-                                                );
-                                                ui.spacer();
-                                                let prev = ui
-                                                    .button("上一页")
-                                                    .small()
-                                                    .outline()
-                                                    .disabled(self.page == 0)
-                                                    .clicked();
-                                                let next = ui
-                                                    .button("下一页")
-                                                    .small()
-                                                    .outline()
-                                                    .disabled(self.page + 1 >= pages)
-                                                    .clicked();
-                                                if !blocked && (prev || next) {
-                                                    self.page = if prev {
-                                                        self.page.saturating_sub(1)
-                                                    } else {
-                                                        (self.page + 1).min(pages - 1)
-                                                    };
-                                                    self.selected = self.page * 6;
-                                                    self.focus = true;
-                                                }
-                                            },
-                                        );
+                                    if let Some(action) = favorites::header(ui, self, p, blocked) {
+                                        intent = Some(action);
                                     }
                                     let start = self.page * 6;
                                     ui.grid_cols(6).w_fill().gap(8).h(88).children(|ui| {
                                         for i in start..(start + 6).min(tiles) {
                                             let item = &self.results.items[i];
                                             let r = tile(ui, item, self.selected == i);
-                                            respond(i, r);
+                                            if let Some(action) =
+                                                favorites::tile_drag(ui, &r, item, blocked)
+                                            {
+                                                intent = Some(action);
+                                            } else if !favorites::dragging(ui) {
+                                                respond(i, r);
+                                            }
                                         }
                                     });
                                 });
@@ -1354,7 +1339,16 @@ impl Launcher {
                                                         choosing,
                                                         self.quick.name(),
                                                     );
-                                                    respond(index, r);
+                                                    if home
+                                                        && p.favorite(&item.id)
+                                                        && let Some(action) = favorites::tile_drag(
+                                                            ui, &r, item, blocked,
+                                                        )
+                                                    {
+                                                        intent = Some(action);
+                                                    } else if !favorites::dragging(ui) {
+                                                        respond(index, r);
+                                                    }
                                                 });
                                         });
                                     if scroll && self.selected >= tiles {
@@ -1369,7 +1363,16 @@ impl Launcher {
                         self.selected = i;
                         ui.request_repaint();
                     }
-                    if let Some((i, menu)) = pick {
+                    if let Some((i, menu)) = pick
+                        && !matches!(
+                            intent,
+                            Some(
+                                Intent::MoveFavorite(..)
+                                    | Intent::AssignFavorite(..)
+                                    | Intent::Category(_)
+                            )
+                        )
+                    {
                         let pending = self.waiting_for_choice();
                         let previous = self.selected;
                         self.selected = i;

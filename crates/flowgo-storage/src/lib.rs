@@ -61,6 +61,7 @@ fn parse(bytes: &[u8]) -> io::Result<Document> {
     if !p.files.valid()
         || !p.bookmarks.valid()
         || !p.clipboard.valid()
+        || !p.collection.valid(&p.favorites)
         || !p.valid_app_display()
         || !p.valid_profiles()
         || p.alias_defaults.iter().any(|(name, id)| {
@@ -177,7 +178,10 @@ pub fn export_settings(p: &Preferences, path: &Path) -> io::Result<()> {
                 .is_some_and(|ids| ids.len() > 1 && ids.first() == Some(id))
         })
         .collect::<std::collections::BTreeMap<_, _>>();
+    let mut collection = p.collection.clone();
+    collection.labels.retain(|id, _| allowed(id));
     let payload = serde_json::json!({
+        "collection":collection,
         "format":"flowGo-settings","version":1,"appearance":p.appearance,"home":p.home,
         "shortcut":p.shortcut,"hide_on_blur":p.hide_on_blur,"private":p.private,"errors":p.errors,
         "favorites":p.favorites.iter().filter(|id|allowed(id)).collect::<Vec<_>>(),"aliases":aliases,"alias_defaults":alias_defaults
@@ -217,6 +221,18 @@ impl Store {
                 .filter(|id| p.launch_profiles.contains_key(*id))
                 .cloned(),
         );
+        for (id, label) in &p.collection.labels {
+            if p.launch_profiles.contains_key(id) {
+                let mut label = label.clone();
+                if !label.category.is_empty()
+                    && !old.collection.groups.contains(&label.category)
+                    && old.collection.set_group(None, &label.category).is_err()
+                {
+                    label.category.clear();
+                }
+                old.collection.labels.insert(id.clone(), label);
+            }
+        }
         for (name, ids) in &p.aliases {
             if ids.iter().any(|id| p.launch_profiles.contains_key(id)) {
                 old.aliases.insert(name.clone(), ids.clone());
@@ -234,6 +250,7 @@ impl Store {
             hide_on_blur: old.hide_on_blur,
             shortcut: old.shortcut,
             favorites: old.favorites,
+            collection: old.collection,
             aliases: old.aliases,
             alias_defaults: old.alias_defaults,
             quick_aliases: Default::default(),
@@ -279,6 +296,11 @@ impl Store {
                         .preferences
                         .favorites
                         .retain(|id| !flowgo_core::launch::is_profile(id));
+                    prior
+                        .preferences
+                        .collection
+                        .labels
+                        .retain(|id, _| !flowgo_core::launch::is_profile(id));
                     prior.preferences.aliases.retain(|_, ids| {
                         ids.retain(|id| !flowgo_core::launch::is_profile(id));
                         !ids.is_empty()
@@ -432,6 +454,8 @@ mod tests {
         invalid.environment_groups.clear();
         assert!(store.save(&invalid).is_err());
         p.toggle_favorite(&id);
+        p.collection.set_group(None, "常用").unwrap();
+        p.label_favorite(&id, "local-favorite", "常用").unwrap();
         p.aliases.insert("localalias".into(), vec![id.clone()]);
         p.record_success(&id, 5);
         store.save(&p)?;
@@ -447,6 +471,7 @@ mod tests {
                 "localalias",
                 "local-sample-value",
                 "local-arg",
+                "local-favorite",
                 "local-profile",
                 "local-environment",
                 "local-credential",
@@ -456,6 +481,7 @@ mod tests {
         }
         let restored = store.restore_candidate(&p)?;
         assert!(restored.favorite(&id) && restored.valid_profiles());
+        assert_eq!(restored.collection, p.collection);
         assert_eq!(restored.aliases, p.aliases);
         assert_eq!(restored.launch_profiles, p.launch_profiles);
         assert_eq!(restored.environment_groups, p.environment_groups);
