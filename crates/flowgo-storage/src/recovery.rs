@@ -34,7 +34,7 @@ fn projection(p: &Preferences) -> Preferences {
     safe
 }
 
-fn read_local(path: &Path) -> io::Result<(Vec<u8>, u64)> {
+pub(super) fn read_local(path: &Path) -> io::Result<(Vec<u8>, SystemTime)> {
     let parent = path.parent().ok_or_else(invalid)?;
     let identity = directory_identity(parent)?;
     let file = ScopedFile::open(parent, &identity, path)?;
@@ -47,12 +47,7 @@ fn read_local(path: &Path) -> io::Result<(Vec<u8>, u64)> {
     if bytes.len() as u64 != meta.len() {
         return Err(invalid());
     }
-    let stamp = meta
-        .modified()?
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    Ok((bytes, stamp))
+    Ok((bytes, meta.modified()?))
 }
 
 fn managed_name(name: &str) -> bool {
@@ -103,7 +98,7 @@ fn encode(p: &Preferences) -> io::Result<Vec<u8>> {
 
 struct Point {
     path: PathBuf,
-    saved: u64,
+    saved: SystemTime,
     safe: Preferences,
 }
 impl Point {
@@ -131,7 +126,15 @@ impl Recovery {
     pub fn summaries(&self) -> Vec<Summary> {
         self.points
             .iter()
-            .map(|v| Summary::new(&v.safe, v.saved))
+            .map(|v| {
+                Summary::new(
+                    &v.safe,
+                    v.saved
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs(),
+                )
+            })
             .collect()
     }
     fn selected(&self, index: usize) -> io::Result<Preferences> {
@@ -149,17 +152,18 @@ impl Store {
         let previous = self.path.with_extension("previous");
         let next = encode(p)?;
         let current = match read_local(&previous) {
-            Ok((bytes, _)) => parse(&bytes)
-                .ok()
-                .map(|v| encode(&v.preferences))
-                .transpose()?,
+            Ok((bytes, modified)) => match parse(&bytes) {
+                Ok(v) => Some((encode(&v.preferences)?, modified)),
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => None,
+                Err(e) => return Err(e),
+            },
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
-        if current.as_ref() == Some(&next) {
+        if current.as_ref().is_some_and(|(prior, _)| prior == &next) {
             return Ok(());
         }
-        if let Some(prior) = current {
+        if let Some((prior, modified)) = current {
             let dir = self.private_root().join("backups");
             fs::create_dir_all(&dir)?;
             directory_identity(&dir)?;
@@ -171,7 +175,14 @@ impl Store {
                 "settings-{stamp:020}-{}.json",
                 Uuid::new_v4().simple()
             ));
-            atomic_write(&dest, &prior)?;
+            atomic_write_with(
+                &dest,
+                |file| {
+                    file.write_all(&prior)?;
+                    file.set_modified(modified)
+                },
+                || true,
+            )?;
             for path in archives(&dir)?.into_iter().skip(KEEP - 1) {
                 fs::remove_file(path)?;
             }

@@ -106,11 +106,7 @@ fn parse(bytes: &[u8]) -> io::Result<Document> {
 }
 
 fn read(path: &Path) -> io::Result<Vec<u8>> {
-    let mut bytes = vec![];
-    File::open(path)?
-        .take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    Ok(bytes)
+    recovery::read_local(path).map(|(bytes, _)| bytes)
 }
 
 /// Keep the old document intact until the replacement has been flushed.
@@ -284,7 +280,7 @@ impl Store {
             return Err(invalid());
         }
         fs::create_dir_all(self.path.parent().unwrap())?;
-        match read(&self.path) {
+        let prior_bytes = match read(&self.path) {
             Ok(old) => {
                 let mut prior = parse(&old)?;
                 if old == bytes {
@@ -298,11 +294,19 @@ impl Store {
                 if prior.preferences != next {
                     self.checkpoint(&prior.preferences)?;
                 }
+                Some(old)
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
-        }
-        atomic_write(&self.path, &bytes)
+        };
+        atomic_write_with(
+            &self.path,
+            |f| f.write_all(&bytes),
+            || match read(&self.path) {
+                Ok(current) => prior_bytes.as_ref() == Some(&current),
+                Err(e) => prior_bytes.is_none() && e.kind() == io::ErrorKind::NotFound,
+            },
+        )
     }
 }
 

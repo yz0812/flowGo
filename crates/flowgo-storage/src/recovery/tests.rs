@@ -118,6 +118,14 @@ fn unsupported_formats_links_and_failed_quarantine_do_not_replace_current_data()
     fs::write(&store.path, "broken")?;
     let alias = dir.join("alias");
     fs::hard_link(&store.path, &alias)?;
+    assert_eq!(
+        store.load().unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        store.save(&Preferences::default()).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
     assert!(store.recovery(Mode::Corrupt).is_err());
     fs::remove_file(alias)?;
     let session = store.recovery(Mode::Corrupt)?;
@@ -127,5 +135,49 @@ fn unsupported_formats_links_and_failed_quarantine_do_not_replace_current_data()
     fs::remove_file(dir.join("quarantine"))?;
     store.repair(&session, None)?;
     assert_eq!(store.load()?, Preferences::safe_start());
+    fs::remove_dir_all(dir)
+}
+
+#[test]
+fn archive_preserves_checkpoint_time_and_rejects_future_backup() -> io::Result<()> {
+    let (dir, store) = profile()?;
+    let mut p = Preferences::default();
+    store.save(&p)?;
+    p.hide_on_blur = !p.hide_on_blur;
+    store.save(&p)?;
+    let previous = store.path.with_extension("previous");
+    let modified = UNIX_EPOCH + std::time::Duration::from_secs(1_704_067_200);
+    File::options()
+        .write(true)
+        .open(&previous)?
+        .set_modified(modified)?;
+    p.appearance = Appearance::Dark;
+    store.save(&p)?;
+    let entries = store.recovery(Mode::Normal)?;
+    assert_eq!(entries.points[1].saved, modified);
+    let future = br#"{"version":42,"next":true}"#;
+    fs::write(&previous, future)?;
+    let mut alternative = p.clone();
+    alternative.hide_on_blur = !p.hide_on_blur;
+    assert_eq!(
+        store.save(&alternative).unwrap_err().kind(),
+        io::ErrorKind::Unsupported
+    );
+    assert_eq!(fs::read(previous)?, future);
+    assert_eq!(store.load()?, p);
+    fs::remove_dir_all(dir)
+}
+
+#[test]
+fn oversized_settings_cannot_start_a_repair_session() -> io::Result<()> {
+    let (dir, store) = profile()?;
+    fs::write(&store.path, vec![b' '; MAX_BYTES as usize + 1])?;
+    assert_eq!(
+        store.load().unwrap_err().kind(),
+        io::ErrorKind::FileTooLarge
+    );
+    assert!(store.recovery(Mode::Corrupt).is_err());
+    assert!(store.save(&Preferences::default()).is_err());
+    assert_eq!(fs::metadata(&store.path)?.len(), MAX_BYTES + 1);
     fs::remove_dir_all(dir)
 }
