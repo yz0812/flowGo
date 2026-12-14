@@ -87,10 +87,28 @@ fn version(raw: &str) -> io::Result<[u32; 3]> {
     Ok(version)
 }
 
+#[cfg(feature = "installer-fixture")]
+fn publisher() -> Option<[u8; 384]> {
+    let digits = option_env!("FLOWGO_TEST_PUBLISHER")?;
+    if digits.len() != 768 || !digits.is_ascii() {
+        return None;
+    }
+    let mut key = [0u8; 384];
+    for (byte, pair) in key.iter_mut().zip(digits.as_bytes().as_chunks::<2>().0) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(key)
+}
+
+#[cfg(not(feature = "installer-fixture"))]
+fn publisher() -> Option<[u8; 384]> {
+    flowgo_storage::update::PUBLISHER.copied()
+}
+
 fn run() -> io::Result<u8> {
     require_unelevated()?;
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let [operation, label] = args.as_slice() else {
+    let [operation, label, package] = args.as_slice() else {
         return Err(invalid());
     };
     let op = operation.to_str().ok_or_else(invalid)?;
@@ -143,17 +161,34 @@ fn run() -> io::Result<u8> {
             if current.as_ref().is_some_and(|r| r.version >= version) {
                 return Ok(17);
             }
-            // No trusted production publisher is configured for the local preview.
-            if current.is_some() && !FIXTURE {
-                return Ok(15);
-            }
-            let bundle = Bundle::from_installer(
-                source,
-                version,
-                option_env!("FLOWGO_PACKAGE_PROGRAM").ok_or_else(invalid)?,
-                option_env!("FLOWGO_PACKAGE_NOTICES").ok_or_else(invalid)?,
-            )?;
+            let program = option_env!("FLOWGO_PACKAGE_PROGRAM").ok_or_else(invalid)?;
+            let notices = option_env!("FLOWGO_PACKAGE_NOTICES").ok_or_else(invalid)?;
+            let verified = if let Some(prior) = &current {
+                use flowgo_storage::update::{self, Channel};
+                let channel = if FIXTURE {
+                    Channel::Preview
+                } else {
+                    Channel::Stable
+                };
+                let Ok(review) = update::check(
+                    Path::new(package),
+                    prior.version,
+                    channel,
+                    publisher().as_ref(),
+                    || true,
+                ) else {
+                    return Ok(15);
+                };
+                if !review.matches_payload(version, program, notices) {
+                    return Ok(15);
+                }
+                Some(review)
+            } else {
+                None
+            };
+            let bundle = Bundle::from_installer(source, version, program, notices)?;
             deployment.install(current.as_ref(), bundle)?;
+            drop(verified);
             if op == "install-menu"
                 && current.is_none()
                 && !folders.menu.is_some_and(|menu| {

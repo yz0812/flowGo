@@ -5,6 +5,7 @@ pub mod clipboard;
 pub mod deployment;
 pub mod portable;
 pub mod recovery;
+pub mod update;
 use flowgo_core::Preferences;
 use serde::{Deserialize, Serialize};
 use std::{

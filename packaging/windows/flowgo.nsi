@@ -51,7 +51,7 @@ UninstPage custom un.Maintenance un.Confirm
   ${ElseIf} $Status == 13
     !insertmacro StopWith 13 "请用普通用户运行，检查目录权限、链接及文件占用。"
   ${ElseIf} $Status == 15
-    !insertmacro StopWith 15 "本地预览尚未配置可信发布者，已阻止更换版本。"
+    !insertmacro StopWith 15 "更新清单、签名或安装文件校验未通过，已阻止更换版本。"
   ${ElseIf} $Status == 16
     IfSilent +2
       MessageBox MB_OK|MB_ICONEXCLAMATION "程序文件已处理，开始菜单快捷方式未更改。"
@@ -71,7 +71,7 @@ UninstPage custom un.Maintenance un.Confirm
 
 !macro InvokeHelper Mode
   ClearErrors
-  ExecWait '"$PLUGINSDIR\flowgo-maintenance.exe" ${MODE_PREFIX}${Mode} ${VERSION}' $Status
+  ExecWait '"$PLUGINSDIR\flowgo-maintenance.exe" ${MODE_PREFIX}${Mode} ${VERSION} "$EXEPATH"' $Status
   IfErrors 0 +2
     StrCpy $Status 14
   !insertmacro CheckResult

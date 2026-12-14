@@ -56,6 +56,22 @@ $initial=(Get-FileHash -LiteralPath $marker).Hash
 Assert-FixturePage '升级'
 Invoke-IsolatedMaintenance setup-a 17
 Invoke-IsolatedMaintenance damaged 11
+$package=Join-Path $folder 'setup-b.exe'
+$signature=[IO.File]::ReadAllBytes("$package.sig")
+$manifest=[IO.File]::ReadAllBytes("$package.json")
+try{
+    Copy-Item -LiteralPath "$package.foreign" -Destination "$package.sig" -Force
+    Invoke-IsolatedMaintenance setup-b 15
+    [IO.File]::WriteAllBytes("$package.sig",$signature)
+    [IO.File]::AppendAllText("$package.json",' ')
+    Invoke-IsolatedMaintenance setup-b 15
+    [IO.File]::WriteAllBytes("$package.json",$manifest)
+    [IO.File]::WriteAllBytes("$package.sig",[byte[]]::new(383))
+    Invoke-IsolatedMaintenance setup-b 15
+}finally{
+    [IO.File]::WriteAllBytes("$package.sig",$signature)
+    [IO.File]::WriteAllBytes("$package.json",$manifest)
+}
 if((Get-FileHash -LiteralPath $marker).Hash -ne $initial -or (Get-FileHash -LiteralPath $settings).Hash -ne $original){
     throw 'invalid update replaced a live file'
 }

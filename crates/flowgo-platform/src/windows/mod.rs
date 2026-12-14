@@ -16,6 +16,8 @@ mod shell;
 mod shortcut;
 pub mod tasks;
 mod tray;
+mod update_signature;
+pub use update_signature::verify_manifest_signature;
 mod version;
 pub use appearance::{SystemColors, VisualSettings};
 pub use credential::set_profile_credential;

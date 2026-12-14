@@ -12,6 +12,7 @@ pub mod portable;
 pub mod quick;
 pub mod recovery;
 pub mod search;
+pub mod update;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
