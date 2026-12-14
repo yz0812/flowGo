@@ -20,7 +20,7 @@ mod tray;
 mod update_signature;
 pub use update_signature::verify_manifest_signature;
 mod version;
-pub use appearance::{SystemColors, VisualSettings};
+pub use appearance::{SystemColors, VisualSettings, english_ui};
 pub use credential::set_profile_credential;
 pub use desktop::{Hotkey, WorkArea, place_window, process_memory};
 pub use directory::{ChangeSignal, JournalWindow, journal_window};

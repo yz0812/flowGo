@@ -38,6 +38,27 @@ fn windows_accent() -> Option<u32> {
     Some(u32::from_be_bytes([0, color.R, color.G, color.B]))
 }
 
+fn is_english(lang_id: u16) -> bool {
+    // The low ten bits are the primary language, independent of region.
+    const LANG_ENGLISH: u16 = 0x09;
+    lang_id & 0x03ff == LANG_ENGLISH
+}
+
+pub fn english_ui() -> bool {
+    // SAFETY: read-only thread-independent query with no pointer arguments.
+    is_english(unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() })
+}
+
+#[test]
+fn ui_language_uses_english_regions_and_falls_back_to_chinese() {
+    for id in [0x0409, 0x0809, 0x0c09] {
+        assert!(is_english(id));
+    }
+    for id in [0, 0x0804, 0x0404, 0x0411, 0x040c] {
+        assert!(!is_english(id));
+    }
+}
+
 fn rgb(bgr: u32) -> u32 {
     let [r, g, b, _] = bgr.to_le_bytes();
     u32::from_be_bytes([0, r, g, b])

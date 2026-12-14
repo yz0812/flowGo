@@ -46,6 +46,24 @@ pub enum Appearance {
     Dark,
 }
 
+#[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Language {
+    #[default]
+    System,
+    SimplifiedChinese,
+    English,
+}
+
+impl Language {
+    pub fn english(self, system_english: bool) -> bool {
+        match self {
+            Self::System => system_english,
+            Self::SimplifiedChinese => false,
+            Self::English => true,
+        }
+    }
+}
+
 /// Store the source, never the OS color or a contrast-adjusted rendering.
 #[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Accent {
@@ -110,6 +128,7 @@ pub struct Preferences {
     pub onboarded: bool,
     pub shortcut: Shortcut,
     pub appearance: Appearance,
+    pub language: Language,
     pub accent: Accent,
     pub home: Home,
     pub discovery: Discovery,
@@ -172,6 +191,7 @@ impl Default for Preferences {
             onboarded: false,
             shortcut: Shortcut::default(),
             appearance: Appearance::System,
+            language: Language::System,
             accent: Accent::default(),
             home: Home::Grid,
             discovery: Discovery::Basic,

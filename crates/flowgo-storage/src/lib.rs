@@ -193,7 +193,7 @@ pub fn export_settings(p: &Preferences, path: &Path) -> io::Result<()> {
     collection.labels.retain(|id, _| allowed(id));
     let payload = serde_json::json!({
         "collection":collection,
-        "format":"flowGo-settings","version":1,"appearance":p.appearance,"accent":p.accent,"home":p.home,
+        "format":"flowGo-settings","version":1,"appearance":p.appearance,"accent":p.accent,"language":p.language,"home":p.home,
         "shortcut":p.shortcut,"hide_on_blur":p.hide_on_blur,"private":p.private,"errors":p.errors,
         "favorites":p.favorites.iter().filter(|id|allowed(id)).collect::<Vec<_>>(),"aliases":aliases,"alias_defaults":alias_defaults
     });
@@ -259,6 +259,7 @@ impl Store {
         // arguments, privacy settings and history stay with the running instance.
         Ok(Preferences {
             appearance: old.appearance,
+            language: old.language,
             accent: old.accent,
             home: old.home,
             hide_on_blur: old.hide_on_blur,
@@ -518,6 +519,29 @@ mod tests {
         assert!(
             parse(br#"{"version":1,"preferences":{"folder_rules":{"C:\\Tools":{}}}}"#).is_err()
         );
+    }
+
+    #[test]
+    fn language_defaults_and_local_restore_do_not_change_user_text() -> io::Result<()> {
+        use flowgo_core::Language;
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let store = Store::new(&dir);
+        let mut p = parse(br#"{"version":1,"preferences":{}}"#)?.preferences;
+        assert_eq!(p.language, Language::System);
+        assert!(p.language.english(true) && !p.language.english(false));
+        p.aliases
+            .insert("设置".to_owned(), vec!["notepad".to_owned()]);
+        p.language = Language::English;
+        assert!(p.language.english(false));
+        store.save(&p)?;
+        assert_eq!(store.load()?, p);
+        p.language = Language::SimplifiedChinese;
+        assert!(!p.language.english(true));
+        store.save(&p)?;
+        let restored = store.restore_candidate(&store.load()?)?;
+        assert_eq!(restored.language, Language::English);
+        assert_eq!(restored.aliases, p.aliases);
+        fs::remove_dir_all(dir)
     }
 
     #[test]
