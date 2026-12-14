@@ -143,6 +143,7 @@ pub struct Desktop {
     sessions: task_windows::Sessions,
     settings: Settings,
     reports_io: diagnostics::Reports,
+    runtime: diagnostics::Runtime,
     guide: Guide,
     active: bool,
     position: bool,
@@ -270,6 +271,7 @@ impl Desktop {
             sessions: Default::default(),
             settings,
             reports_io: Default::default(),
+            runtime: Default::default(),
             guide,
             active: false,
             position: true,
@@ -345,20 +347,24 @@ impl Desktop {
         }
         self.reports = batch.reports;
         if self.prefs.source_options.system {
+            let start = Instant::now();
             self.reports.push(SourceReport {
                 kind: flowgo_core::applications::SourceKind::System,
                 entries: builtin()
                     .iter()
                     .filter(|t| matches!(t.destination, flowgo_core::Destination::Program(_)))
                     .count(),
+                elapsed: Some(start.elapsed()),
                 refreshed: now(),
                 ..Default::default()
             });
         }
         if self.prefs.source_options.control_panel {
+            let start = Instant::now();
             self.reports.push(SourceReport {
                 kind: flowgo_core::applications::SourceKind::ControlPanel,
                 entries: flowgo_providers::control_panel().len(),
+                elapsed: Some(start.elapsed()),
                 refreshed: now(),
                 ..Default::default()
             });
@@ -437,6 +443,7 @@ impl Desktop {
             .filter(|t| preserve && t.id.starts_with("temporary:file:"))
             .and_then(|t| t.destination.path())
             .map(PathBuf::from);
+        let start = Instant::now();
         let results = view(
             &self.catalog,
             &self.launcher.effective_query(),
@@ -446,6 +453,9 @@ impl Desktop {
             self.read_only,
             &self.launcher.category,
         );
+        if !self.prefs.private && !self.launcher.query.is_empty() && !preserve {
+            self.runtime.search(start.elapsed(), results.items.len());
+        }
         self.launcher.replace(results, preserve);
         if self.active {
             self.query_files(true);
@@ -606,6 +616,7 @@ impl Desktop {
         );
     }
     fn show(&mut self, app: &mut AppControl<'_>, input: String, user_wake: bool) {
+        self.runtime.begin_wake(self.prefs.private);
         self.clips.paste = if user_wake
             && !self.active
             && self.prefs.clipboard.history
@@ -851,6 +862,9 @@ impl Desktop {
             || self.prefs.private != next.private
             || self.prefs.onboarded != next.onboarded
             || self.prefs.modules.tools != next.modules.tools;
+        if next.private {
+            self.runtime.reset();
+        }
         self.prefs = next;
         if !self.launcher.category.available(&self.prefs.collection) {
             self.launcher.set_category(Default::default());
@@ -1136,6 +1150,7 @@ impl Desktop {
         if !self.active {
             return;
         }
+        self.runtime.end_wake();
         if !ui.window_focused() && self.was_focused {
             self.clips.paste = None;
         }
@@ -1164,7 +1179,8 @@ impl Desktop {
             self.launcher
                 .show_with_apps(ui, &self.prefs, keyboard, &self.applications, |q| {
                     changed = true;
-                    view(
+                    let start = Instant::now();
+                    let results = view(
                         &self.catalog,
                         q,
                         &self.prefs,
@@ -1172,7 +1188,11 @@ impl Desktop {
                         &self.clips,
                         self.read_only,
                         &category,
-                    )
+                    );
+                    if !q.is_empty() && !self.prefs.private {
+                        self.runtime.search(start.elapsed(), results.items.len());
+                    }
+                    results
                 });
         if changed {
             self.clips.focus.cancel();
@@ -1521,6 +1541,7 @@ impl Desktop {
     }
 
     fn settings(&mut self, ui: &mut Ui<'_>) {
+        self.sample_status(ui);
         let (failed, dropped) = self.log.status();
         let status = Status {
             bookmarks: &self.bookmarks.states,
@@ -1875,6 +1896,16 @@ impl Desktop {
                     Err(e) => self.settings.error = Some(e),
                 }
             }
+            Some(SettingEvent::ClearCaches) => {
+                let result = self.purge_caches();
+                self.settings.maintenance_result(result);
+                ui.request_repaint();
+            }
+            Some(SettingEvent::RebuildVolume(drive)) => {
+                let result = self.rebuild_volume(drive);
+                self.settings.maintenance_result(result);
+                ui.request_repaint();
+            }
             Some(SettingEvent::ReadLogs(filter)) => self.read_logs(filter),
             Some(SettingEvent::SaveReport(path)) => self.save_report(path),
             Some(SettingEvent::ClearLogs) => {
@@ -2043,6 +2074,8 @@ impl App for Desktop {
             self.settings.close_app_usage();
             self.reports_io.cancel();
             self.settings.close_logs();
+            self.settings.close_overview();
+            self.runtime.stop_sampling();
             self.settings.close_favorites();
             self.settings.close_bookmarks();
             self.settings.close_clipboard();

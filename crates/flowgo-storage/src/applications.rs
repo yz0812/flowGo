@@ -52,6 +52,36 @@ impl AppCache {
         atomic_write(&path, &bytes)
     }
 
+    /// Discard reconstructible snapshots only. Keep repair evidence, approval
+    /// decisions, bound targets, and this session's baseline for the next scan.
+    pub fn clear_derived(
+        &self,
+        root: &Path,
+        live: &[Application],
+        p: &flowgo_core::Preferences,
+    ) -> io::Result<()> {
+        let ordinary: HashSet<_> = live
+            .iter()
+            .filter(|a| {
+                a.health == Health::Available
+                    && !a.changed
+                    && a.state(p) == flowgo_core::applications::AppState::Included
+                    && !p.bound(&a.target.id)
+            })
+            .map(|a| a.target.id.as_str())
+            .collect();
+        Self {
+            items: self
+                .items
+                .iter()
+                .filter(|i| i.changed || !ordinary.contains(i.id.as_str()))
+                .cloned()
+                .collect(),
+            seen: HashMap::new(),
+        }
+        .save(root)
+    }
+
     pub fn reconcile(
         &mut self,
         live: &mut Vec<Application>,
@@ -198,6 +228,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cleanup_retains_review_records_and_bindings_without_mutating_the_live_baseline()
+    -> io::Result<()> {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir)?;
+        let mut cache = AppCache::default();
+        let mut prefs = Preferences::default();
+        let mut live = ["app:plain", "app:fixed", "app:missing", "app:review"]
+            .map(|k| example(&dir, k))
+            .to_vec();
+        prefs.toggle_favorite("app:fixed");
+        cache.reconcile(&mut live, &[], &HashSet::new(), &prefs);
+        live[2].health = Health::Missing;
+        live[3].changed = true;
+        cache.clear_derived(&dir, &live, &prefs)?;
+        let kept = AppCache::load(&dir)?;
+        assert_eq!(
+            kept.items.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+            ["app:fixed", "app:missing", "app:review"]
+        );
+        assert_eq!(cache.items.len(), 4);
+        std::fs::remove_dir_all(dir)
+    }
     #[test]
     fn transient_sources_do_not_enter_repair_metadata() {
         let root = Path::new(r"C:\Fixture");

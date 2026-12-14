@@ -967,6 +967,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             );
                         }
                         app.reports.push(SourceReport {
+                            elapsed: Some(std::time::Duration::from_millis(32)),
                             kind,
                             root: root.into(),
                             entries,

@@ -10,6 +10,7 @@ mod clipboard;
 pub use bookmarks::BookmarkEvent;
 pub use clipboard::ClipboardEvent;
 mod diagnostics;
+pub use diagnostics::RuntimeSnapshot;
 mod favorites;
 mod guide;
 mod index;
@@ -64,7 +65,7 @@ const PAGES: [(&str, &str, &str); 10] = [
     (
         "隐私与诊断",
         "控制本地记录、历史和排障日志",
-        "log 日志 隐私 诊断 开发者 脱敏报告 操作 ID 筛选 清空数据 历史 详细 备份 bfen 导出 恢复上一版 只读 安全模式",
+        "log 日志 隐私 诊断 开发者 脱敏报告 操作 ID 筛选 清理缓存 按卷重建 CPU 内存 清空数据 历史 详细 备份 bfen 导出 恢复上一版 只读 安全模式",
     ),
     (
         "应用管理",
@@ -146,6 +147,8 @@ pub enum SettingEvent {
     SaveVersions,
     CancelVersions,
     Guide,
+    ClearCaches,
+    RebuildVolume(u8),
     ReadLogs(flowgo_core::diagnostics::report::Filter),
     SaveReport(PathBuf),
     OpenLogs,
@@ -207,6 +210,7 @@ pub struct Settings {
     bookmarks: Option<bookmarks::Editor>,
     clipboard: Option<bool>,
     log_view: Option<diagnostics::Logs>,
+    overview: Option<diagnostics::Overview>,
     favorites: Option<favorites::Manager>,
 }
 fn brand(ui: &mut Ui<'_>, name: &str, size: i32) {
@@ -338,6 +342,7 @@ impl Settings {
             && self.confirm.take().is_none()
         {
             if self.back_from_logs()
+                || self.back_from_overview()
                 || self.cancel_favorite_edit()
                 || self.cancel_clear_clipboard()
                 || self.cancel_revoke()
@@ -398,6 +403,7 @@ impl Settings {
                                     .children_with_response(|ui| ui.button(name).ghost().clicked());
                                 if clicked || response.clicked() {
                                     self.leave_subpage();
+                                    self.close_overview();
                                     self.page = i;
                                     self.mcp.reset();
                                     self.filter.clear();
@@ -465,6 +471,10 @@ impl Settings {
             }
             if self.page==4 && self.log_view.is_some() {
                 event=self.logs_page(ui,&status);
+                return;
+            }
+            if self.overview_visible() {
+                event=self.overview_page(ui,&status);
                 return;
             }
             if self.page==2 && self.favorites.is_some() {
@@ -718,6 +728,10 @@ impl Settings {
                                 }
                                 4 => {
                                     group(ui,"本机排障",|ui|{
+                                        row(ui,"开发者诊断","进程、响应耗时、来源及缓存维护",|ui|{
+                                            if ui.button("本机诊断").outline().clicked(){self.open_overview();}
+                                        });
+                                        divider(ui);
                                         row(ui,"日志筛选与脱敏报告","预览后保存到本机，不自动上传",|ui|{
                                             if ui.button("打开本机日志").primary().clicked(){
                                                 event=Some(self.open_logs());

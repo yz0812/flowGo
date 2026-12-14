@@ -1,7 +1,8 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles,[switch]$DynamicArguments,[switch]$EnvironmentGroups,[switch]$ParameterAlias,[switch]$QuickAlias,[switch]$WindowPicker,[switch]$ExpectFocusDenied,[switch]$Mixed,[switch]$Tools,[switch]$Bookmarks,[switch]$Clips,[switch]$Favorites,[switch]$Diagnostics)
+param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles,[switch]$DynamicArguments,[switch]$EnvironmentGroups,[switch]$ParameterAlias,[switch]$QuickAlias,[switch]$WindowPicker,[switch]$ExpectFocusDenied,[switch]$Mixed,[switch]$Tools,[switch]$Bookmarks,[switch]$Clips,[switch]$Favorites,[switch]$Diagnostics,[switch]$Maintenance)
+if($Maintenance){$Diagnostics=$true}
 if($Mixed){$WindowPicker=$true}
 if($ExpectFocusDenied -and !$WindowPicker){throw 'Use -ExpectFocusDenied only with -WindowPicker on a non-foreground desktop'}
 if($MeasureMcp){$Mcp=$true}
@@ -71,7 +72,7 @@ if($Clips){
 }elseif($Bookmarks){
     $root=cargo run -q --locked -p flowgo-providers --example bookmark_fixture
     if($LASTEXITCODE -ne 0 -or !$root){throw 'bookmark fixture build failed'}
-}elseif($Files -or $Mixed){
+}elseif($Files -or $Mixed -or $Maintenance){
     $root=cargo run -q --locked -p flowgo-files --example file_fixture
     if($LASTEXITCODE -ne 0 -or !$root){throw 'file fixture build failed'}
 }else{
@@ -112,6 +113,12 @@ if($Apps){
     }
     if($Clips){
         $seed.preferences.clipboard=@{history=$true;paused=$true;suggestions=$false}
+    }
+    if($Maintenance){
+        $scope=(Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json -AsHashtable).preferences.files
+        $scope.enabled=$true
+        $scope.history=$true
+        $seed.preferences.files=$scope
     }
     if($Diagnostics){
         $seed.preferences.errors=$false
@@ -542,6 +549,10 @@ try{
         $launcher=Find-FlowWindow 'flowGo'
         Invoke-FlowLaunch @('--settings')
         $settings=Find-FlowWindow 'flowGo 设置'
+        if($Maintenance){
+            . "$PSScriptRoot/test-maintenance.ps1"
+            return
+        }
         if($Diagnostics){
             . "$PSScriptRoot/test-diagnostics.ps1"
             return

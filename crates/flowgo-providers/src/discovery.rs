@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::mpsc::{Receiver, RecvTimeoutError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Called only for a hit revalidated by the file-index owner. Never walk its
@@ -335,6 +335,7 @@ fn classify(app: &mut Application, scope: &Scope) {
 
 #[derive(Default)]
 struct Snapshot {
+    elapsed: Duration,
     items: Vec<Application>,
     errors: usize,
     limited: bool,
@@ -377,6 +378,7 @@ fn refresh(
         if !ticket.current() {
             return None;
         }
+        let start = Instant::now();
         let watch = &mut watches[i];
         watch.snapshot = Snapshot::default();
         let root = &watch.scope.root;
@@ -431,6 +433,7 @@ fn refresh(
         } else {
             watch.snapshot.errors += 1;
         }
+        watch.snapshot.elapsed = start.elapsed();
     }
     while let Some((dir, mut owners)) = dirs.pop_first() {
         if !ticket.current() {
@@ -440,12 +443,16 @@ fn refresh(
         if owners.is_empty() {
             continue;
         }
+        let start = Instant::now();
         let Ok(entries) = directory_identity(&dir).and_then(|_| fs::read_dir(&dir)) else {
+            let elapsed = start.elapsed();
             for &i in &owners {
+                watches[i].snapshot.elapsed += elapsed;
                 watches[i].snapshot.errors += 1;
             }
             continue;
         };
+        let participants = owners.clone();
         for entry in entries {
             if !ticket.current() {
                 return None;
@@ -509,12 +516,18 @@ fn refresh(
                 }
             }
         }
+        let elapsed = start.elapsed();
+        for i in participants {
+            watches[i].snapshot.elapsed += elapsed;
+        }
     }
     for i in pending {
+        let start = Instant::now();
         let snapshot = &mut watches[i].snapshot;
         snapshot
             .items
             .sort_by(|a, b| a.sources[0].path.cmp(&b.sources[0].path));
+        snapshot.elapsed += start.elapsed();
         snapshot.refreshed = flowgo_core::now();
     }
     Some(())
@@ -532,6 +545,7 @@ fn combine(watches: &[Watch], p: &Preferences) -> Batch {
             root: scope.root.clone(),
             entries: part.items.len(),
             errors: part.errors,
+            elapsed: Some(part.elapsed),
             refreshed: part.refreshed,
             limited: part.limited,
         });

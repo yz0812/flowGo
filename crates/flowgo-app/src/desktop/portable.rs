@@ -48,6 +48,7 @@ fn collect(files: &FileView, scope: &IndexSettings, ticket: &Ticket) -> Option<F
             }
             continue;
         }
+        let start = Instant::now();
         let mut checked = 0;
         for (rel, entry) in c.entries.iter() {
             if !ticket.current() {
@@ -99,6 +100,7 @@ fn collect(files: &FileView, scope: &IndexSettings, ticket: &Ticket) -> Option<F
                 found.apps.push(app);
             }
         }
+        report.elapsed = Some(start.elapsed());
         found.reports.push(report);
     }
     ticket.current().then_some(found)

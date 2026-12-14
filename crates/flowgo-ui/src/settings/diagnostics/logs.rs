@@ -100,7 +100,7 @@ impl Logs {
                 .w(112)
                 .aria_label("日志模块");
             ui.select(&mut filter.level, &LEVELS)
-                .w(105)
+                .w(120)
                 .aria_label("日志级别");
         };
         if narrow {

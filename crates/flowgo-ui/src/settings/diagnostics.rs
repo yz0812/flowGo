@@ -5,6 +5,9 @@ use flowgo_core::diagnostics::{
 };
 use std::sync::Arc;
 mod logs;
+mod overview;
+pub(super) use overview::Overview;
+pub use overview::RuntimeSnapshot;
 
 #[derive(Default)]
 pub(super) struct Logs {

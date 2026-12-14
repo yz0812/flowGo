@@ -52,6 +52,28 @@ fn fixture(preview: bool) -> PreferencesScreen {
 
 pub(super) fn render(dark: bool, scale: f32) -> Result<(), Box<dyn std::error::Error>> {
     for (width, height) in [(1000., 720.), (780., 500.)] {
+        let mut overview = fixture(false);
+        overview.reports = reports();
+        overview.settings.open_overview();
+        overview
+            .settings
+            .update_runtime(flowgo_ui::settings::RuntimeSnapshot {
+                memory: Some((71303168, 38510592)),
+                cpu: Some(0.8),
+                wake: Some(std::time::Duration::from_millis(14)),
+                query: Some((std::time::Duration::from_millis(9), 18)),
+                app_cache: Some(11_400_008),
+                index_cache: Some(7_000_009),
+            });
+        let mut ctx = Context::new(palette(dark));
+        let mut surface = Offscreen::new(width, height, scale)?;
+        for _ in 0..4 {
+            ctx.frame(&mut surface, &mut overview);
+        }
+        save(
+            &surface,
+            &format!("diagnostics-overview-{width}-{}", scale * 100.),
+        )?;
         for preview in [false, true] {
             let mut view = fixture(preview);
             let mut ctx = Context::new(palette(dark));

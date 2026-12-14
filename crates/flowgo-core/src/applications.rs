@@ -143,6 +143,8 @@ pub type SourceKey = (SourceKind, PathBuf);
 
 #[derive(Default, Clone, Debug)]
 pub struct SourceReport {
+    /// Shared directory work counts toward each participating source.
+    pub elapsed: Option<std::time::Duration>,
     pub kind: SourceKind,
     pub root: PathBuf,
     pub entries: usize,
