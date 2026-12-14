@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 pub mod applications;
 pub mod clipboard;
+pub mod deployment;
 pub mod recovery;
 use flowgo_core::Preferences;
 use serde::{Deserialize, Serialize};

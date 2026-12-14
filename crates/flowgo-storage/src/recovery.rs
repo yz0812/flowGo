@@ -10,7 +10,7 @@ use std::{
 
 const KEEP: usize = 5;
 
-fn projection(p: &Preferences) -> Preferences {
+pub(super) fn projection(p: &Preferences) -> Preferences {
     let allowed = |id: &str| !flowgo_core::launch::is_profile(id) && !id.starts_with("temporary:");
     let mut safe = Preferences {
         onboarded: p.onboarded,
@@ -87,7 +87,7 @@ fn archives(dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn encode(p: &Preferences) -> io::Result<Vec<u8>> {
+pub(super) fn encode(p: &Preferences) -> io::Result<Vec<u8>> {
     let bytes = serde_json::to_vec_pretty(&Document {
         version: 1,
         preferences: projection(p),
