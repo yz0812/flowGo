@@ -1,4 +1,5 @@
 //! Bounded local diagnostics. Only the writer owns the files.
+pub mod report;
 use flowgo_core::{diagnostics::*, now};
 use std::{
     fs::{self, File},
@@ -28,6 +29,7 @@ struct State {
 }
 enum Message {
     Write(Event, u64, u64),
+    Read(report::Request),
     Clear,
     Finish,
 }
@@ -121,6 +123,19 @@ impl Log {
                             disk.append(e, at)
                         }
                         Message::Write(..) => continue,
+                        Message::Read(request) => {
+                            // A pending error may have arrived while this worker
+                            // was waiting for a normal-priority request.
+                            for message in high.try_iter().take(32) {
+                                if let Message::Write(e, at, epoch) = message
+                                    && epoch == status.epoch.load(Relaxed)
+                                {
+                                    status.failed.store(disk.append(e, at).is_err(), Relaxed);
+                                }
+                            }
+                            request.start(&disk);
+                            continue;
+                        }
                         Message::Clear => disk.maintain(now(), 0, true).map(|_| ()),
                         Message::Finish => {
                             while let Ok(Message::Write(e, at, epoch)) = high.try_recv() {
@@ -268,11 +283,7 @@ impl Disk {
         Ok((self.dir.join(format!("flowgo-{day}-{part}.jsonl")), exists))
     }
     fn append(&mut self, e: Event, at: u64) -> io::Result<()> {
-        let mut bytes = serde_json::to_vec(&serde_json::json!({
-            "utc_s":at,"version":env!("CARGO_PKG_VERSION"),"level":e.level,"module":e.module,
-            "event":e.code,"operation":e.operation.id(),"stage":e.stage,"elapsed_ms":e.elapsed_ms,
-            "result":if e.code.is_some(){"failure"}else{"success"},"os_error":e.os_error
-        }))?;
+        let mut bytes = serde_json::to_vec(&flowgo_core::diagnostics::report::Entry::new(e, at))?;
         bytes.push(b'\n');
         let len = bytes.len() as u64;
         if len > self.file_cap.min(self.total_cap) {

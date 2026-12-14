@@ -1,7 +1,8 @@
 //! Diagnostics accept no free-form payloads.
-use serde::Serialize;
+pub mod report;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Code {
     HotkeyConflict,
     LaunchFailed,
@@ -14,7 +15,7 @@ pub enum Code {
     SearchFailed,
     WakeFailed,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Module {
     Desktop,
     Settings,
@@ -24,14 +25,14 @@ pub enum Module {
     Mcp,
     Search,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Level {
     Error,
     Warn,
     Info,
     Debug,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Stage {
     Start,
     Register,

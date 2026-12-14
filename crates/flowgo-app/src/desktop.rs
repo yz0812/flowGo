@@ -3,6 +3,7 @@ mod arguments;
 mod batch;
 mod bookmarks;
 mod clipboard;
+mod diagnostics;
 mod favorites;
 mod files;
 mod portable;
@@ -141,6 +142,7 @@ pub struct Desktop {
     launcher: Launcher,
     sessions: task_windows::Sessions,
     settings: Settings,
+    reports_io: diagnostics::Reports,
     guide: Guide,
     active: bool,
     position: bool,
@@ -267,6 +269,7 @@ impl Desktop {
             launcher: Launcher::default(),
             sessions: Default::default(),
             settings,
+            reports_io: Default::default(),
             guide,
             active: false,
             position: true,
@@ -1872,8 +1875,13 @@ impl Desktop {
                     Err(e) => self.settings.error = Some(e),
                 }
             }
+            Some(SettingEvent::ReadLogs(filter)) => self.read_logs(filter),
+            Some(SettingEvent::SaveReport(path)) => self.save_report(path),
             Some(SettingEvent::ClearLogs) => {
-                if !self.log.clear() {
+                self.reports_io.cancel();
+                let queued = self.log.clear();
+                self.settings.logs_cleared(queued);
+                if !queued {
                     self.settings.error = Some("日志队列繁忙，请稍后重试".into());
                 }
             }
@@ -1885,6 +1893,7 @@ impl Desktop {
             Some(SettingEvent::Quit) => ui.quit(),
             None => (),
         }
+        self.poll_reports(ui);
     }
 }
 impl App for Desktop {
@@ -2032,6 +2041,8 @@ impl App for Desktop {
     fn close_requested(&mut self, window: Window) -> bool {
         if window == settings_window() {
             self.settings.close_app_usage();
+            self.reports_io.cancel();
+            self.settings.close_logs();
             self.settings.close_favorites();
             self.settings.close_bookmarks();
             self.settings.close_clipboard();

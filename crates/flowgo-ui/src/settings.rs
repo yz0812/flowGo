@@ -9,6 +9,7 @@ mod bookmarks;
 mod clipboard;
 pub use bookmarks::BookmarkEvent;
 pub use clipboard::ClipboardEvent;
+mod diagnostics;
 mod favorites;
 mod guide;
 mod index;
@@ -63,7 +64,7 @@ const PAGES: [(&str, &str, &str); 10] = [
     (
         "隐私与诊断",
         "控制本地记录、历史和排障日志",
-        "log 日志 隐私 诊断 清空数据 历史 详细 备份 bfen 导出 恢复上一版 只读 安全模式",
+        "log 日志 隐私 诊断 开发者 脱敏报告 操作 ID 筛选 清空数据 历史 详细 备份 bfen 导出 恢复上一版 只读 安全模式",
     ),
     (
         "应用管理",
@@ -145,6 +146,8 @@ pub enum SettingEvent {
     SaveVersions,
     CancelVersions,
     Guide,
+    ReadLogs(flowgo_core::diagnostics::report::Filter),
+    SaveReport(PathBuf),
     OpenLogs,
     ClearLogs,
     Detail(Option<Level>),
@@ -203,6 +206,7 @@ pub struct Settings {
     mcp: mcp::Editor,
     bookmarks: Option<bookmarks::Editor>,
     clipboard: Option<bool>,
+    log_view: Option<diagnostics::Logs>,
     favorites: Option<favorites::Manager>,
 }
 fn brand(ui: &mut Ui<'_>, name: &str, size: i32) {
@@ -333,7 +337,8 @@ impl Settings {
             && ui.take_key(Key::Escape)
             && self.confirm.take().is_none()
         {
-            if self.cancel_favorite_edit()
+            if self.back_from_logs()
+                || self.cancel_favorite_edit()
                 || self.cancel_clear_clipboard()
                 || self.cancel_revoke()
                 || self.leave_subpage()
@@ -456,6 +461,10 @@ impl Settings {
                 ui.column().fill().children(|ui| {
                     event = self.bindings_page(ui, &status);
                 });
+                return;
+            }
+            if self.page==4 && self.log_view.is_some() {
+                event=self.logs_page(ui,&status);
                 return;
             }
             if self.page==2 && self.favorites.is_some() {
@@ -708,6 +717,13 @@ impl Settings {
                                     }
                                 }
                                 4 => {
+                                    group(ui,"本机排障",|ui|{
+                                        row(ui,"日志筛选与脱敏报告","预览后保存到本机，不自动上传",|ui|{
+                                            if ui.button("打开本机日志").primary().clicked(){
+                                                event=Some(self.open_logs());
+                                            }
+                                        });
+                                    });
                                     self.recovery(ui, &status, &mut event);
                                     group(ui, "历史与隐私", |ui| {
                                         toggle(

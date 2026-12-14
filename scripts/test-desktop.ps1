@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles,[switch]$DynamicArguments,[switch]$EnvironmentGroups,[switch]$ParameterAlias,[switch]$QuickAlias,[switch]$WindowPicker,[switch]$ExpectFocusDenied,[switch]$Mixed,[switch]$Tools,[switch]$Bookmarks,[switch]$Clips,[switch]$Favorites)
+param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles,[switch]$DynamicArguments,[switch]$EnvironmentGroups,[switch]$ParameterAlias,[switch]$QuickAlias,[switch]$WindowPicker,[switch]$ExpectFocusDenied,[switch]$Mixed,[switch]$Tools,[switch]$Bookmarks,[switch]$Clips,[switch]$Favorites,[switch]$Diagnostics)
 if($Mixed){$WindowPicker=$true}
 if($ExpectFocusDenied -and !$WindowPicker){throw 'Use -ExpectFocusDenied only with -WindowPicker on a non-foreground desktop'}
 if($MeasureMcp){$Mcp=$true}
@@ -10,8 +10,8 @@ if($DynamicArguments -or $EnvironmentGroups -or $ParameterAlias){$LaunchProfiles
 if($Mcp -or $Portable){$Files=$true}
 if($Portable -and $Mcp){throw 'Run portable and MCP tests separately'}
 $ErrorActionPreference="Stop"
-if(([int]$Review.IsPresent+[int]$Grouping.IsPresent+[int]$SingleSource.IsPresent+[int]$AutoVersions.IsPresent+[int]$Rules.IsPresent+[int]$Smart.IsPresent+[int]$Manual.IsPresent+[int]$LaunchProfiles.IsPresent+[int]$QuickAlias.IsPresent+[int]$WindowPicker.IsPresent+[int]$Tools.IsPresent+[int]$Bookmarks.IsPresent+[int]$Clips.IsPresent+[int]$Favorites.IsPresent) -gt 1){throw 'Run app scenarios separately'}
-if($Review -or $Grouping -or $SingleSource -or $AutoVersions -or $Rules -or $Smart -or $Manual -or $LaunchProfiles -or $QuickAlias -or $WindowPicker -or $Tools -or $Bookmarks -or $Clips -or $Favorites){$Apps=$true}
+if(([int]$Review.IsPresent+[int]$Grouping.IsPresent+[int]$SingleSource.IsPresent+[int]$AutoVersions.IsPresent+[int]$Rules.IsPresent+[int]$Smart.IsPresent+[int]$Manual.IsPresent+[int]$LaunchProfiles.IsPresent+[int]$QuickAlias.IsPresent+[int]$WindowPicker.IsPresent+[int]$Tools.IsPresent+[int]$Bookmarks.IsPresent+[int]$Clips.IsPresent+[int]$Favorites.IsPresent+[int]$Diagnostics.IsPresent) -gt 1){throw 'Run app scenarios separately'}
+if($Review -or $Grouping -or $SingleSource -or $AutoVersions -or $Rules -or $Smart -or $Manual -or $LaunchProfiles -or $QuickAlias -or $WindowPicker -or $Tools -or $Bookmarks -or $Clips -or $Favorites -or $Diagnostics){$Apps=$true}
 if($Apps -and $Files){throw 'Run the isolated app and file scenarios separately'}
 Add-Type @"
 using System;
@@ -113,6 +113,22 @@ if($Apps){
     if($Clips){
         $seed.preferences.clipboard=@{history=$true;paused=$true;suggestions=$false}
     }
+    if($Diagnostics){
+        $seed.preferences.errors=$false
+        $stamp=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        $day=[Math]::Floor($stamp/86400)
+        $logFolder=New-Item -ItemType Directory -Path "$root/flowGo/logs" -Force
+        $logFile=Join-Path $logFolder "flowgo-$day-0.jsonl"
+        $op=[guid]::NewGuid().ToString('N')
+        @(
+            foreach($i in 0..11){
+                $id=if($i -eq 0){$op}else{[guid]::NewGuid().ToString('N')}
+                @{utc_s=$stamp;version='0.1.0';module='Desktop';level='Error';event='HotkeyConflict';operation=$id;stage='Register';elapsed_ms=$i;result='failure';os_error=1409;unlisted='PrivateSampleMarker'} | ConvertTo-Json -Compress
+            }
+            'badlog'
+        ) | Set-Content -LiteralPath $logFile -Encoding utf8NoBOM
+        Set-Content -LiteralPath "$logFolder/other.txt" -Value 'keep'
+    }
     if($Favorites){
         $seed.preferences.favorites=@('settings','old-fixture')
         $seed.preferences.collection=@{groups=@('工作');labels=@{
@@ -120,7 +136,7 @@ if($Apps){
             'old-fixture'=@{category='工作';name='旧版工具'}
         }}
     }
-    if($QuickAlias -or $Tools -or $Bookmarks -or $Clips -or $Favorites){
+    if($QuickAlias -or $Tools -or $Bookmarks -or $Clips -or $Favorites -or $Diagnostics){
         $seed.preferences.hide_on_blur=$false
         $seed.preferences.shortcuts=$false
         $seed.preferences.source_options=@{system=$false}
@@ -241,7 +257,7 @@ function Invoke-FlowButton([IntPtr]$window,[string]$label,[int]$skip=0) {
         if ($child.Current.Name -eq $label){
             if($skip -gt 0){$skip--;continue}
             $invoke=$null
-            if(($Files -or $Review -or $Rules -or $LaunchProfiles -or $QuickAlias -or $Mixed -or $Tools -or $Bookmarks -or $Clips -or $Favorites) -and $child.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$invoke)){
+            if(($Files -or $Review -or $Rules -or $LaunchProfiles -or $QuickAlias -or $Mixed -or $Tools -or $Bookmarks -or $Clips -or $Favorites -or $Diagnostics) -and $child.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$invoke)){
                 $invoke.Toggle()
                 Start-Sleep -Milliseconds 450
                 return
@@ -526,6 +542,10 @@ try{
         $launcher=Find-FlowWindow 'flowGo'
         Invoke-FlowLaunch @('--settings')
         $settings=Find-FlowWindow 'flowGo 设置'
+        if($Diagnostics){
+            . "$PSScriptRoot/test-diagnostics.ps1"
+            return
+        }
         if($Favorites){
             . "$PSScriptRoot/test-favorites.ps1"
             return
