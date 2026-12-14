@@ -1,5 +1,6 @@
 //! Only row indices cross the UI boundary. The coordinator owns the live window keys.
 use super::{Color, Icon, Intent, Keys, Launcher, Shortcut, Ui, parts::keycap};
+use crate::language::{self, tr};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowAction {
@@ -98,15 +99,15 @@ impl WindowRow {
     fn detail(&self) -> String {
         let screen = self
             .screen
-            .map_or_else(|| "显示器未知".into(), |n| format!("显示器 {n}"));
+            .map_or_else(|| tr("显示器未知").into(), language::screen);
         let state = if self.minimized {
-            "已最小化"
+            tr("已最小化")
         } else if self.recent {
-            "最近使用"
+            tr("最近使用")
         } else {
-            "窗口状态正常"
+            tr("窗口状态正常")
         };
-        let profile = self.profile.as_deref().unwrap_or("无法确认启动配置");
+        let profile = self.profile.as_deref().unwrap_or(tr("无法确认启动配置"));
         let mut detail = format!("{screen} · {state} · {profile}");
         if let Some(dir) = &self.directory {
             detail.push_str(" · ");
@@ -165,7 +166,7 @@ impl Picker {
                     .items_center()
                     .children(|ui| {
                         if ui
-                            .button("‹  返回")
+                            .button(tr("‹  返回"))
                             .outline()
                             .small()
                             .disabled(locked)
@@ -180,13 +181,13 @@ impl Picker {
                             .tooltip(&self.name);
                         tag(
                             ui,
-                            &format!("{} 个窗口", self.rows.len()),
+                            &language::window_count(self.rows.len()),
                             t.accent,
                             t.secondary,
                         );
                         ui.spacer();
                         if ui
-                            .button("刷新")
+                            .button(tr("刷新"))
                             .small()
                             .outline()
                             .disabled(locked)
@@ -195,11 +196,11 @@ impl Picker {
                             event = Some(WindowAction::Refresh);
                         }
                         if ui
-                            .button("＋ 新建窗口")
+                            .button(tr("＋ 新建窗口"))
                             .small()
                             .primary()
                             .disabled(locked || !self.allow_new)
-                            .aria_label("新建窗口")
+                            .aria_label(tr("新建窗口"))
                             .clicked()
                         {
                             event = Some(WindowAction::New);
@@ -216,8 +217,8 @@ impl Picker {
                         let r = ui
                             .text_input(&mut self.filter)
                             .w_fill()
-                            .placeholder("按窗口标题或已知项目路径筛选")
-                            .aria_label("筛选窗口")
+                            .placeholder(tr("按窗口标题或已知项目路径筛选"))
+                            .aria_label(tr("筛选窗口"))
                             .max_length(512)
                             .when(locked, |i| i.read_only())
                             .response();
@@ -232,11 +233,11 @@ impl Picker {
                     });
                 let unknown = self.rows.iter().any(|r| r.profile.is_none());
                 let tip = notice.unwrap_or(if !self.allow_new {
-                    "仅激活模式不会新建进程。切换窗口不会应用新的参数或环境。"
+                    tr("仅激活模式不会新建进程。切换窗口不会应用新的参数或环境。")
                 } else if unknown {
-                    "部分窗口的配置归属无法确认，请核对标题。切换窗口不会应用新的参数或环境。"
+                    tr("部分窗口的配置归属无法确认，请核对标题。切换窗口不会应用新的参数或环境。")
                 } else {
-                    "切换窗口不会应用新的参数或环境。需要应用时请选择新建窗口。"
+                    tr("切换窗口不会应用新的参数或环境。需要应用时请选择新建窗口。")
                 });
                 ui.row()
                     .w_fill()
@@ -281,9 +282,9 @@ impl Picker {
                 ui.column().fill().px(15).py(12).children(|ui| {
                     if matches.is_empty() {
                         ui.text(if self.rows.is_empty() {
-                            "未找到可切换的窗口，请刷新后重试。"
+                            tr("未找到可切换的窗口，请刷新后重试。")
                         } else {
-                            "没有匹配的窗口，请调整筛选条件。"
+                            tr("没有匹配的窗口，请调整筛选条件。")
                         })
                         .text_size(13)
                         .muted();
@@ -322,16 +323,16 @@ impl Picker {
                         ui.text("flowGo").font_semibold().text_size(13);
                         ui.spacer();
                         if locked {
-                            ui.text("Enter 不用于确认关闭").text_size(12).muted();
-                            ui.text("取消确认").text_size(12).text_color(t.accent);
+                            ui.text(tr("Enter 不用于确认关闭")).text_size(12).muted();
+                            ui.text(tr("取消确认")).text_size(12).text_color(t.accent);
                         } else {
-                            ui.text("切换").text_size(12).muted();
+                            ui.text(tr("切换")).text_size(12).muted();
                             keycap(ui, "Enter");
                             if self.allow_new {
-                                ui.text("新建").text_size(12).muted();
+                                ui.text(tr("新建")).text_size(12).muted();
                                 keycap(ui, "Ctrl N");
                             }
-                            ui.text("返回").text_size(12).muted();
+                            ui.text(tr("返回")).text_size(12).muted();
                         }
                         keycap(ui, "Esc");
                     });
@@ -383,7 +384,7 @@ impl Picker {
             t.border
         };
         let title = if row.title.is_empty() {
-            "无标题窗口"
+            tr("无标题窗口")
         } else {
             &row.title
         };
@@ -422,18 +423,18 @@ impl Picker {
                             .truncate()
                             .tooltip(title);
                         if row.minimized {
-                            tag(ui, "最小化", t.muted_foreground, t.muted);
+                            tag(ui, tr("最小化"), t.muted_foreground, t.muted);
                         }
                         if !confirm {
                             if row.profile.is_some() {
-                                tag(ui, "已核实配置", t.accent, t.secondary);
+                                tag(ui, tr("已核实配置"), t.accent, t.secondary);
                             } else {
-                                tag(ui, "配置归属待确认", amber, wash);
+                                tag(ui, tr("配置归属待确认"), amber, wash);
                             }
                         }
                     });
                     if confirm {
-                        ui.text("请求关闭此窗口？应用可能提示保存。")
+                        ui.text(tr("请求关闭此窗口？应用可能提示保存。"))
                             .w_fill()
                             .text_size(12)
                             .text_color(t.danger);
@@ -448,19 +449,19 @@ impl Picker {
                     }
                 });
                 if confirm {
-                    if ui.button("取消").small().outline().clicked() {
+                    if ui.button(tr("取消")).small().outline().clicked() {
                         self.confirming = None;
                         self.focus = true;
                         ui.request_repaint();
                     }
-                    if ui.button("确认关闭").small().danger().clicked() && !gated {
+                    if ui.button(tr("确认关闭")).small().danger().clicked() && !gated {
                         self.confirming = None;
                         self.focus = true;
                         event = Some(WindowAction::Close(index));
                     }
                 } else {
                     if ui
-                        .button("切换")
+                        .button(tr("切换"))
                         .small()
                         .when(active, |b| b.primary())
                         .when(!active, |b| b.outline())
@@ -480,7 +481,7 @@ impl Picker {
                         Color::hex(0xf1bdb7)
                     };
                     if ui.with_theme(close_theme, |ui| {
-                        ui.button("关闭")
+                        ui.button(tr("关闭"))
                             .small()
                             .outline()
                             .disabled(locked)

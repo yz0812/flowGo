@@ -4,10 +4,7 @@ use std::path::Path;
 
 fn scope_label(spec: &Content) -> String {
     if let Some(folder) = &spec.filter.folder {
-        format!(
-            "{} · 仅当前层",
-            spec.directory.join(&folder.relative).display()
-        )
+        language::folder_level(&spec.directory.join(&folder.relative).display().to_string())
     } else {
         spec.directory.display().to_string()
     }
@@ -72,24 +69,26 @@ impl Browser {
                 .children(|ui| {
                     ui.row().w_fill().items_center().gap(10).children(|ui| {
                         ui.icon(Icon::Zap).text_color(t.accent).size(16);
-                        ui.text("专业文件搜索 · 按需正文").font_bold().text_size(13);
+                        ui.text(tr("专业文件搜索 · 按需正文"))
+                            .font_bold()
+                            .text_size(13);
                         ui.text_input(&mut self.request.input)
                             .max_length(1024)
                             .w_fill()
                             .autofocus()
                             .clearable()
-                            .aria_label("正文查找");
+                            .aria_label(tr("正文查找"));
                         if state.running {
-                            clear |= ui.button("取消查找").outline().clicked();
+                            clear |= ui.button(tr("取消查找")).outline().clicked();
                         } else {
                             start |= ui
-                                .button("手动开始读取")
+                                .button(tr("手动开始读取"))
                                 .primary()
                                 .disabled(spec.is_err() || gated)
                                 .clicked();
                         }
                         clear |= ui
-                            .button("清除结果")
+                            .button(tr("清除结果"))
                             .outline()
                             .disabled(state.report.is_none() && !state.running)
                             .clicked();
@@ -97,9 +96,9 @@ impl Browser {
                     ui.row().w_fill().items_center().gap(12).children(|ui| {
                         if ui
                             .button(if state.regex {
-                                "正则逐行 · 开启"
+                                tr("正则逐行 · 开启")
                             } else {
-                                "正则逐行 · 关闭"
+                                tr("正则逐行 · 关闭")
                             })
                             .outline()
                             .small()
@@ -108,16 +107,16 @@ impl Browser {
                             state.regex = !state.regex;
                             changed = true;
                         }
-                        ui.text("单文件 ≤ 512 KiB    总量 ≤ 4 MiB    不保存正文")
+                        ui.text(tr("单文件 ≤ 512 KiB    总量 ≤ 4 MiB    不保存正文"))
                             .text_size(12)
                             .muted();
                         ui.spacer();
                         ui.text(if state.running {
-                            "正在读取…"
+                            tr("正在读取…")
                         } else if state.report.is_some() {
-                            "本次查找已完成"
+                            tr("本次查找已完成")
                         } else {
-                            "等待手动确认"
+                            tr("等待手动确认")
                         })
                         .text_size(12)
                         .text_color(t.accent);
@@ -132,42 +131,42 @@ impl Browser {
                     .p(12)
                     .gap(8)
                     .children(|ui| {
-                        heading(ui, "限定索引目录");
+                        heading(ui, tr("限定索引目录"));
                         if let Ok(spec) = &spec {
                             ui.text(scope_label(spec))
                                 .text_size(12)
                                 .w_fill()
                                 .line_clamp(4)
                                 .tooltip(scope_label(spec));
-                            heading(ui, "匹配规则");
+                            heading(ui, tr("匹配规则"));
                             ui.text(&spec.filter.input)
                                 .text_size(12)
                                 .w_fill()
                                 .line_clamp(4);
                         } else {
-                            ui.text("请用 @别名 限定目录").text_size(12).w_fill();
+                            ui.text(tr("请用 @别名 限定目录")).text_size(12).w_fill();
                         }
-                        ui.text("跳过二进制、敏感配置、构建产物和无权读取的文件。")
+                        ui.text(tr("跳过二进制、敏感配置、构建产物和无权读取的文件。"))
                             .muted()
                             .text_size(12)
                             .w_fill();
-                        heading(ui, "隐私");
-                        ui.text("匹配行只留在本次窗口内。关闭窗口或清除结果即释放。")
+                        heading(ui, tr("隐私"));
+                        ui.text(tr("匹配行只留在本次窗口内。关闭窗口或清除结果即释放。"))
                             .muted()
                             .text_size(12)
                             .w_fill();
                         ui.spacer();
-                        settings = ui.button("索引设置").outline().clicked();
-                        cancel |= ui.button("返回名称搜索").outline().clicked();
+                        settings = ui.button(tr("索引设置")).outline().clicked();
+                        cancel |= ui.button(tr("返回名称搜索")).outline().clicked();
                     });
                 split(ui);
                 ui.column().fill().children(|ui| {
                     if let Some(report) = &state.report {
                         let columns = [
-                            TableColumn::new("文件").w(130).resizable(),
-                            TableColumn::new("行号").w(62),
-                            TableColumn::new("逐行匹配内容").w_fill(),
-                            TableColumn::new("所在目录").w(128).resizable(),
+                            TableColumn::new(tr("文件")).w(130).resizable(),
+                            TableColumn::new(tr("行号")).w(62),
+                            TableColumn::new(tr("逐行匹配内容")).w_fill(),
+                            TableColumn::new(tr("所在目录")).w(128).resizable(),
                         ];
                         ui.table(&columns, report.lines.len())
                             .selected(&mut state.selected)
@@ -194,22 +193,21 @@ impl Browser {
                                 row.tooltip(line.path.display());
                             });
                         ui.column().w_fill().p(12).gap(5).children(|ui| {
-                            ui.text(format!(
-                                "{} 条匹配 · 已读 {} 个文件 · 跳过 {} 个 · {} 字节",
+                            ui.text(language::content_stats(
                                 report.lines.len(),
                                 report.files,
                                 report.skipped,
-                                report.bytes
+                                report.bytes,
                             ))
                             .w_fill()
                             .text_size(12);
                             if report.truncated {
-                                ui.text("已达预算或候选上限，结果不完整。")
+                                ui.text(tr("已达预算或候选上限，结果不完整。"))
                                     .text_color(t.danger)
                                     .text_size(12);
                             }
                             if report.skipped > 0 {
-                                ui.text("部分文件不可读、类型不支持或超过上限。")
+                                ui.text(tr("部分文件不可读、类型不支持或超过上限。"))
                                     .text_size(12)
                                     .muted();
                             }
@@ -226,9 +224,9 @@ impl Browser {
                                 .gap(16)
                                 .children(|ui| {
                                     ui.text(if state.running {
-                                        "正在逐行查找…"
+                                        tr("正在逐行查找…")
                                     } else {
-                                        "按需正文查找确认（仅限本次会话）"
+                                        tr("按需正文查找确认（仅限本次会话）")
                                     })
                                     .font_bold()
                                     .text_size(16);
@@ -247,38 +245,36 @@ impl Browser {
                                                 .p(14)
                                                 .gap(8)
                                                 .children(|ui| {
-                                                    ui.text(format!(
-                                                        "查询范围   {}",
-                                                        scope_label(spec)
-                                                    ))
+                                                    ui.text(language::content_scope(&scope_label(
+                                                        spec,
+                                                    )))
                                                     .w_fill()
                                                     .line_clamp(3)
                                                     .text_size(13);
-                                                    ui.text(format!(
-                                                        "文件条件   {}",
-                                                        spec.filter.input
+                                                    ui.text(language::content_filter(
+                                                        &spec.filter.input,
                                                     ))
                                                     .w_fill()
                                                     .line_clamp(2)
                                                     .text_size(13);
-                                                    ui.text(
+                                                    ui.text(tr(
                                                         "最多检查 1000 个候选，返回 200 条匹配。",
-                                                    )
+                                                    ))
                                                     .w_fill()
                                                     .text_size(13);
-                                                    ui.text(
+                                                    ui.text(tr(
                                                         "不建立正文索引，不将匹配内容写入磁盘。",
-                                                    )
+                                                    ))
                                                     .w_fill()
                                                     .text_size(13);
                                                 });
                                         }
                                     }
                                     ui.row().w_fill().items_center().children(|ui| {
-                                        cancel |= ui.button("取消").outline().clicked();
+                                        cancel |= ui.button(tr("取消")).outline().clicked();
                                         ui.spacer();
                                         start |= ui
-                                            .button("手动开始读取")
+                                            .button(tr("手动开始读取"))
                                             .primary()
                                             .disabled(state.running || gated || spec.is_err())
                                             .clicked();
@@ -296,21 +292,26 @@ impl Browser {
                         .p(14)
                         .gap(13)
                         .children(|ui| {
-                            ui.text("行上下文（只读）").font_semibold().text_size(13);
+                            ui.text(tr("行上下文（只读）"))
+                                .font_semibold()
+                                .text_size(13);
                             let line = state
                                 .report
                                 .as_ref()
                                 .and_then(|r| state.selected.and_then(|i| r.lines.get(i)));
                             if let Some(line) = line {
-                                ui.text(format!("{} · 第 {} 行", line.path.display(), line.number))
-                                    .w_fill()
-                                    .text_size(12)
-                                    .muted();
+                                ui.text(language::content_line(
+                                    &line.path.display().to_string(),
+                                    line.number,
+                                ))
+                                .w_fill()
+                                .text_size(12)
+                                .muted();
                                 ui.scroll().fill().children(|ui| {
                                     ui.text(&line.snippet).mono().text_size(12).w_fill();
                                 });
                             } else {
-                                ui.text("手动开始后，选择匹配行可在这里查看文本。")
+                                ui.text(tr("手动开始后，选择匹配行可在这里查看文本。"))
                                     .text_size(12)
                                     .muted()
                                     .w_fill();

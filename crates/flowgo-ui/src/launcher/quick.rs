@@ -1,5 +1,6 @@
 //! An exact match can arm only at the end of one uninterrupted typed prefix.
 use super::{Duration, Icon, Instant, Launcher, Preferences, Ui, keycap};
+use crate::language::{self, tr};
 use cpui::{Input, Shortcut};
 use flowgo_core::quick::{Grant, Trigger};
 use flowgo_platform::windows::KeyboardFrame;
@@ -118,13 +119,13 @@ impl Quick {
                     .items_center()
                     .children(|ui| {
                         ui.icon(Icon::Clock).size(14).text_color(t.accent);
-                        ui.text(format!("将在 {ms} 毫秒后启动"))
+                        ui.text(language::quick_delay(ms))
                             .w_fill()
                             .text_size(12)
                             .font_semibold()
                             .text_color(t.accent);
                         keycap(ui, "Esc");
-                        ui.text("取消").text_size(12).text_color(t.accent);
+                        ui.text(tr("取消")).text_size(12).text_color(t.accent);
                     });
                 let fraction = left.as_secs_f32() / wait.duration.as_secs_f32();
                 let width = ((ui.window_size().0 - 40.) * fraction).round() as i32;

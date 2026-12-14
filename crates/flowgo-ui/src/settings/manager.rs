@@ -1,5 +1,6 @@
 use super::bindings::{Bindings, Origin};
 use super::{Icon, SettingEvent, Status, divider};
+use crate::language::tr;
 use cpui::Ui;
 use flowgo_core::{
     Destination, Preferences,
@@ -46,10 +47,10 @@ pub(super) use flowgo_core::quick::valid_alias;
 
 fn root_name(path: &Path) -> String {
     if path.ends_with(r"Start Menu\Programs") {
-        return "开始菜单".into();
+        return tr("开始菜单").into();
     }
     if path.ends_with("Desktop") {
-        return "桌面".into();
+        return tr("桌面").into();
     }
     path.file_name()
         .unwrap_or(path.as_os_str())
@@ -112,7 +113,7 @@ fn edited(
     arguments: &str,
 ) -> Result<(), String> {
     let args = flowgo_actions::arguments(arguments)
-        .map_err(|_| "请检查启动参数的长度和双引号。".to_owned())?;
+        .map_err(|_| tr("请检查启动参数的长度和双引号。").to_owned())?;
     let id = &app.target.id;
     bind_aliases(p, id, alias)?;
     if matches!(app.target.destination, Destination::Program(_)) {
@@ -133,7 +134,7 @@ fn bind_aliases(p: &mut Preferences, id: &str, alias: &str) -> Result<(), String
         .collect::<BTreeSet<_>>();
     for value in &values {
         if !valid_alias(value) {
-            return Err("别名不能含空格、保留前缀或超过 32 个字符。".into());
+            return Err(tr("别名不能含空格、保留前缀或超过 32 个字符。").into());
         }
         if p.aliases
             .get(value)
@@ -170,7 +171,7 @@ impl Manager {
             .find(|a| {
                 a.target.id == id && self.selected == id && a.state(next) == AppState::Included
             })
-            .ok_or("应用已变化，请重新选择。")?;
+            .ok_or(tr("应用已变化，请重新选择。"))?;
         edited(next, app, &self.alias, &self.args)
     }
     fn select(&mut self, app: &Application, p: &Preferences) {
@@ -244,28 +245,28 @@ impl Manager {
                     .size(24)
                     .text_color(t.muted_foreground);
                 ui.text(if s.scanning {
-                    "正在检查应用来源…"
+                    tr("正在检查应用来源…")
                 } else if !term.is_empty() || !self.root.is_empty() {
-                    "没有匹配的应用"
+                    tr("没有匹配的应用")
                 } else {
                     [
-                        "当前没有收录的应用",
-                        "没有待确认的应用",
-                        "没有失效应用",
-                        "没有隐藏的应用",
-                        "尚未发现应用",
-                        "未发现便携应用",
-                        "过去七天没有新增应用",
+                        tr("当前没有收录的应用"),
+                        tr("没有待确认的应用"),
+                        tr("没有失效应用"),
+                        tr("没有隐藏的应用"),
+                        tr("尚未发现应用"),
+                        tr("未发现便携应用"),
+                        tr("过去七天没有新增应用"),
                     ][self.tab]
                 })
                 .muted();
                 if !term.is_empty() || !self.root.is_empty() {
-                    if ui.button("清除筛选").outline().clicked() {
+                    if ui.button(tr("清除筛选")).outline().clicked() {
                         self.filter.clear();
                         self.root.clear();
                     }
                 } else if self.tab == 0 {
-                    ui.text("可在「搜索与启动」添加本机应用目录。")
+                    ui.text(tr("可在「搜索与启动」添加本机应用目录。"))
                         .text_size(12)
                         .muted();
                 }
@@ -377,22 +378,22 @@ impl Manager {
                     .w_fill()
                     .tooltip(display_name.as_ref());
                 ui.text(if package {
-                    "Windows 打包应用"
+                    tr("Windows 打包应用")
                 } else if link {
-                    "Windows 快捷方式"
+                    tr("Windows 快捷方式")
                 } else {
-                    "本机应用程序"
+                    tr("本机应用程序")
                 })
                 .text_size(12)
                 .muted();
             });
-            if app.can_configure(p) && ui.button("启动配置").outline().clicked() {
+            if app.can_configure(p) && ui.button(tr("启动配置")).outline().clicked() {
                 self.profiles = Some(profiles::Profiles::new(app, p, None));
             }
             if self.reviewing
                 && state == AppState::Review
                 && ui
-                    .button("单项收录")
+                    .button(tr("单项收录"))
                     .primary()
                     .disabled(s.read_only)
                     .clicked()
@@ -402,14 +403,18 @@ impl Manager {
             if state == AppState::Hidden
                 && let Some(i) = matched
             {
-                if ui.button("查看规则").outline().clicked() {
+                if ui.button(tr("查看规则")).outline().clicked() {
                     self.filters = Some(filters::RulesPage::new(p, Some(i)));
                 }
                 return;
             }
             let hidden = state == AppState::Hidden;
             if ui
-                .button(if hidden { "取消隐藏" } else { "隐藏" })
+                .button(if hidden {
+                    tr("取消隐藏")
+                } else {
+                    tr("隐藏")
+                })
                 .outline()
                 .disabled(s.read_only)
                 .clicked()
@@ -468,12 +473,12 @@ impl Manager {
             && app.primary_unavailable(p)
         {
             ui.row().w_fill().gap(8).items_center().children(|ui| {
-                ui.text("指定的主要来源不可用，已暂停此项。")
+                ui.text(tr("指定的主要来源不可用，已暂停此项。"))
                     .w_fill()
                     .text_size(12)
                     .text_color(t.danger);
                 if ui
-                    .button("恢复自动选择")
+                    .button(tr("恢复自动选择"))
                     .outline()
                     .disabled(s.read_only || s.scanning)
                     .clicked()
@@ -487,15 +492,15 @@ impl Manager {
         } else if state == AppState::Broken {
             ui.row().w_fill().items_center().gap(8).children(|ui| {
                 ui.text(if app.program_id.is_some() {
-                    "请确认新位置和启动参数"
+                    tr("请确认新位置和启动参数")
                 } else {
-                    "没有可核对的原始文件标识"
+                    tr("没有可核对的原始文件标识")
                 })
                 .text_size(12)
                 .text_color(t.danger)
                 .w_fill();
                 if ui
-                    .button("修复绑定")
+                    .button(tr("修复绑定"))
                     .outline()
                     .disabled(s.read_only || app.program_id.is_none())
                     .clicked()
@@ -505,18 +510,18 @@ impl Manager {
             });
         }
         if !self.reviewing && state == AppState::Review {
-            card(ui, "确认应用来源", |ui| {
+            card(ui, tr("确认应用来源"), |ui| {
                 ui.text(if app.elevated {
-                    "快捷方式请求管理员权限，请核对目标与参数。"
+                    tr("快捷方式请求管理员权限，请核对目标与参数。")
                 } else if app.changed {
-                    "原入口的程序或启动配置已改变，原绑定不会自动转移。"
+                    tr("原入口的程序或启动配置已改变，原绑定不会自动转移。")
                 } else {
-                    "请核对应用的实际目标。确认收录不会启动程序。"
+                    tr("请核对应用的实际目标。确认收录不会启动程序。")
                 })
                 .text_size(13)
                 .w_fill();
                 if ui
-                    .button("确认收录")
+                    .button(tr("确认收录"))
                     .primary()
                     .disabled(s.read_only)
                     .clicked()
@@ -525,11 +530,11 @@ impl Manager {
                 }
             });
         }
-        card(ui, "程序来源与身份信息", |ui| {
+        card(ui, tr("程序来源与身份信息"), |ui| {
             let label = sources(app, p);
             let narrow = ui.window_size().0 < 970.;
             let mut usage_button = |ui: &mut Ui<'_>| {
-                if ui.button("使用与占用").outline().clicked() {
+                if ui.button(tr("使用与占用")).outline().clicked() {
                     self.usage = Some(usage::UsagePage::new(app));
                 }
             };
@@ -548,97 +553,97 @@ impl Manager {
                 if !narrow {
                     usage_button(ui);
                 }
-                if ui.button("版本分组").outline().clicked() {
+                if ui.button(tr("版本分组")).outline().clicked() {
                     self.grouping = Some(grouping::Grouping::new(app, s.applications, p));
                 }
-                if ui.button("来源与版本详情").outline().clicked() {
+                if ui.button(tr("来源与版本详情")).outline().clicked() {
                     self.evidence = Some(id.clone());
                 }
             });
             if self.reviewing {
-                field(ui, "识别理由", evidence::explanation(app));
+                field(ui, tr("识别理由"), evidence::explanation(app));
             }
             for src in &app.sources {
                 field(
                     ui,
                     if package {
-                        "应用标识"
+                        tr("应用标识")
                     } else if src
                         .path
                         .extension()
                         .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
                     {
-                        "快捷方式"
+                        tr("快捷方式")
                     } else {
-                        "来源入口"
+                        tr("来源入口")
                     },
                     &src.path.to_string_lossy(),
                 );
             }
             if !app.program.as_os_str().is_empty() {
-                field(ui, "目标路径", &app.program.to_string_lossy());
+                field(ui, tr("目标路径"), &app.program.to_string_lossy());
             }
             if !app.working_dir.as_os_str().is_empty() {
-                field(ui, "工作目录", &app.working_dir.to_string_lossy());
+                field(ui, tr("工作目录"), &app.working_dir.to_string_lossy());
             }
             field(
                 ui,
-                "身份核实",
+                tr("身份核实"),
                 match app.health {
                     Health::Available if app.primary_unavailable(p) => {
-                        "主要来源不可用，请重新选择入口"
+                        tr("主要来源不可用，请重新选择入口")
                     }
-                    Health::Available if package => "启动时重新核对系统应用标识",
-                    Health::Available => "已记录本机文件标识，启动前再次核对",
-                    Health::Missing => "目标已移除或路径改变，已暂停启动",
-                    Health::Unavailable => "来源或工作目录暂不可访问",
-                    Health::Unsupported => "无法读取快捷方式，请核对原文件",
+                    Health::Available if package => tr("启动时重新核对系统应用标识"),
+                    Health::Available => tr("已记录本机文件标识，启动前再次核对"),
+                    Health::Missing => tr("目标已移除或路径改变，已暂停启动"),
+                    Health::Unavailable => tr("来源或工作目录暂不可访问"),
+                    Health::Unsupported => tr("无法读取快捷方式，请核对原文件"),
                 },
             );
             if app.elevated {
-                field(ui, "启动权限", "请求管理员权限");
+                field(ui, tr("启动权限"), tr("请求管理员权限"));
             }
         });
         if let Some(msg) = &self.problem {
             ui.text(msg).text_size(12).w_fill().text_color(t.danger);
         }
-        card(ui, "启动参数与别名设置", |ui| {
+        card(ui, tr("启动参数与别名设置"), |ui| {
             if package {
-                ui.text("使用 Windows 应用标识启动，不附加参数。")
+                ui.text(tr("使用 Windows 应用标识启动，不附加参数。"))
                     .text_size(12)
                     .muted()
                     .w_fill();
             } else if link {
                 field(
                     ui,
-                    "原始参数",
+                    tr("原始参数"),
                     if app.arguments.is_empty() {
-                        "无"
+                        tr("无")
                     } else {
                         &app.arguments
                     },
                 );
-                ui.text("启动时使用快捷方式中保存的参数。")
+                ui.text(tr("启动时使用快捷方式中保存的参数。"))
                     .text_size(12)
                     .muted()
                     .w_fill();
             } else {
                 ui.row().items_center().w_fill().gap(8).children(|ui| {
-                    ui.text("启动参数").text_size(12).w(64);
+                    ui.text(tr("启动参数")).text_size(12).w(64);
                     ui.text_input(&mut self.args)
-                        .placeholder("可选")
+                        .placeholder(tr("可选"))
                         .w_fill()
-                        .aria_label("启动参数");
+                        .aria_label(tr("启动参数"));
                 });
             }
             ui.row().items_center().w_fill().gap(8).children(|ui| {
-                ui.text("触发别名").text_size(12).w(64);
+                ui.text(tr("触发别名")).text_size(12).w(64);
                 ui.text_input(&mut self.alias)
-                    .placeholder("多个别名用逗号分隔")
+                    .placeholder(tr("多个别名用逗号分隔"))
                     .w_fill()
-                    .aria_label("触发别名");
+                    .aria_label(tr("触发别名"));
                 if ui
-                    .button("保存")
+                    .button(tr("保存"))
                     .primary()
                     .disabled(s.read_only || state != AppState::Included)
                     .clicked()
@@ -653,13 +658,17 @@ impl Manager {
                 }
             });
             if state != AppState::Included {
-                ui.text("仅已收录的应用可保存修改。")
+                ui.text(tr("仅已收录的应用可保存修改。"))
                     .muted()
                     .text_size(12)
                     .w_fill();
             }
             if app.sources.len() > 1 {
-                field(ui, "已合并来源", &format!("{} 个入口", app.sources.len()));
+                field(
+                    ui,
+                    tr("已合并来源"),
+                    &format!("{} 个入口", app.sources.len()),
+                );
             }
         });
         event

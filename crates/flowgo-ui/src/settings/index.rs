@@ -1,4 +1,5 @@
 use super::{FileDialog, Preferences, SettingEvent, Status, Ui, divider, row, toggle};
+use crate::language::tr;
 use flowgo_files::{ChangeKind, Phase};
 use std::path::PathBuf;
 
@@ -67,73 +68,73 @@ impl Editor {
         let f = &mut p.files;
         let running = f.enabled && !f.roots.is_empty();
         let label = if !f.enabled {
-            "已关闭"
+            tr("已关闭")
         } else if f.roots.is_empty() {
-            "待添加目录"
+            tr("待添加目录")
         } else if s.paused {
-            "已暂停"
+            tr("已暂停")
         } else if s
             .files
             .coverage
             .iter()
             .any(|c| matches!(c.phase, Phase::Failed | Phase::Offline))
         {
-            "部分范围不可用"
+            tr("部分范围不可用")
         } else if s.files.coverage.len() != f.roots.len()
             || s.files.coverage.iter().any(|c| c.phase != Phase::Ready)
         {
-            "正在索引"
+            tr("正在索引")
         } else {
-            "已就绪"
+            tr("已就绪")
         };
         ui.column().fill().children(|ui|{
             ui.row().w_fill().min_h(78).px(26).items_center().gap(12).children(|ui|{
                 ui.column().w_fill().gap(3).children(|ui|{
-                    ui.text("文件索引设置").font_bold().text_size(20);
-                    ui.text("仅索引指定目录，不申请管理员权限。关闭后仍可搜索应用。").text_size(12).muted().w_fill();
+                    ui.text(tr("文件索引设置")).font_bold().text_size(20);
+                    ui.text(tr("仅索引指定目录，不申请管理员权限。关闭后仍可搜索应用。")).text_size(12).muted().w_fill();
                 });
                 ui.text(label).text_size(12).muted();
-                ui.switch(&mut f.enabled,"").aria_label("启用本机文件索引");
+                ui.switch(&mut f.enabled,"").aria_label(tr("启用本机文件索引"));
             });
             divider(ui);
             ui.scroll().fill().children(|ui|{
                 ui.column().w_fill().px(26).py(16).gap(14).children(|ui| {
                     if let Some(e)=error {ui.text(e).text_color(t.danger).w_fill();}
-                    if s.files.cache_failed {ui.text("索引缓存无法写入或清理，请检查可用空间和目录权限。").text_color(t.danger).w_fill();}
-                    if s.read_only {ui.text("只读模式下不能修改索引配置。").text_color(t.danger);}
+                    if s.files.cache_failed {ui.text(tr("索引缓存无法写入或清理，请检查可用空间和目录权限。")).text_color(t.danger).w_fill();}
+                    if s.read_only {ui.text(tr("只读模式下不能修改索引配置。")).text_color(t.danger);}
                     ui.row().w_fill().rounded(10).bg(t.secondary).border(1,t.border).p(14).gap(10).items_center().children(|ui|{
-                        let msg=if !f.enabled {"索引当前已关闭。仅保留目录配置，不会在后台扫描文件。".into()}
-                            else if !running {"请添加本机目录。应用来源不会自动加入文件索引。".into()}
+                        let msg=if !f.enabled {tr("索引当前已关闭。仅保留目录配置，不会在后台扫描文件。").into()}
+                            else if !running {tr("请添加本机目录。应用来源不会自动加入文件索引。").into()}
                             else {format!("{} 个授权目录 · 已覆盖 {} 项 · 普通用户权限", f.roots.len(),s.files.count())};
                         ui.text(msg).w_fill().text_size(13).text_color(t.accent);
-                        if !f.enabled && ui.button("启用本机索引").primary().disabled(s.read_only).clicked(){f.enabled=true;}
+                        if !f.enabled && ui.button(tr("启用本机索引")).primary().disabled(s.read_only).clicked(){f.enabled=true;}
                     });
                     if running {
                         ui.row().w_fill().p(14).rounded(10).bg(t.muted).children(|ui| {
-                            ui.text("使用普通目录通知和定时对账，未读取卷日志。覆盖范围仅限下方授权目录。").w_fill().text_size(12);
+                            ui.text(tr("使用普通目录通知和定时对账，未读取卷日志。覆盖范围仅限下方授权目录。")).w_fill().text_size(12);
                         });
                     }
-                    section(ui,"索引运行控制",|ui|{ui.text(label).muted().text_size(12);},|ui| {
-                        row(ui,"暂停、重建与清理","清理缓存会同时关闭索引，保留目录配置",|ui|{
-                            if ui.button(if s.paused {"继续索引"} else {"暂停索引"}).outline().disabled(!running || s.read_only).clicked(){
+                    section(ui,tr("索引运行控制"),|ui|{ui.text(label).muted().text_size(12);},|ui| {
+                        row(ui,tr("暂停、重建与清理"),tr("清理缓存会同时关闭索引，保留目录配置"),|ui|{
+                            if ui.button(if s.paused {tr("继续索引")} else {tr("暂停索引")}).outline().disabled(!running || s.read_only).clicked(){
                                 event=Some(SettingEvent::IndexRun(!s.paused));
                             }
-                            if ui.button("重建索引").outline().disabled(!running || s.read_only).clicked(){
+                            if ui.button(tr("重建索引")).outline().disabled(!running || s.read_only).clicked(){
                                 event=Some(SettingEvent::IndexRun(false));
                             }
-                            if ui.button("清理索引").outline().disabled(s.read_only).clicked(){self.confirm=Some(String::new());}
+                            if ui.button(tr("清理索引")).outline().disabled(s.read_only).clicked(){self.confirm=Some(String::new());}
                         });
                     });
                     if let Some(id)=self.confirm.clone() {
                         let clear=id.is_empty();
-                        let msg=if clear {"清理本机索引缓存及其变更历史并关闭索引？保留目录配置。".into()} else {
+                        let msg=if clear {tr("清理本机索引缓存及其变更历史并关闭索引？保留目录配置。").into()} else {
                             let dir=f.roots.iter().find(|r|r.identity==id).map(|r|r.path.display().to_string()).unwrap_or_default();
                             format!("撤销 {dir} 的授权并清理相应索引？原文件会保留。")
                         };
                         ui.row().w_fill().p(12).rounded(10).bg(t.surface).gap(8).items_center().children(|ui|{
                             ui.text(msg).w_fill().text_size(13).text_color(t.danger);
-                            if ui.button("取消").outline().clicked(){self.confirm=None;}
-                            if ui.button(if clear {"确认清理并关闭"} else {"确认撤销授权"}).danger().disabled(s.read_only).clicked(){
+                            if ui.button(tr("取消")).outline().clicked(){self.confirm=None;}
+                            if ui.button(if clear {tr("确认清理并关闭")} else {tr("确认撤销授权")}).danger().disabled(s.read_only).clicked(){
                                 if clear {
                                     if !f.enabled { event=Some(SettingEvent::IndexRun(false)); }
                                     f.enabled=false;
@@ -142,58 +143,58 @@ impl Editor {
                             }
                         });
                     }
-                    section(ui,"本机索引目录与按卷覆盖范围",|ui|{
-                        if ui.button("添加本机目录").primary().disabled(s.read_only).clicked(){ui.show_file_dialog("file-root",FileDialog::open_folder());}
+                    section(ui,tr("本机索引目录与按卷覆盖范围"),|ui|{
+                        if ui.button(tr("添加本机目录")).primary().disabled(s.read_only).clicked(){ui.show_file_dialog("file-root",FileDialog::open_folder());}
                     },|ui|{
                         if let Some(path)=self.pending.clone() {
                             ui.column().w_fill().p(14).gap(8).children(|ui|{
                                 ui.text(path.display().to_string()).w_fill().line_clamp(2);
                                 ui.row().w_fill().gap(8).items_center().children(|ui|{
-                                    ui.text("目录别名  @").text_size(12);
-                                    ui.text_input(&mut self.alias).max_length(64).w_fill().placeholder("字母、数字、中文、短横线或下划线");
-                                    if ui.button("取消").outline().clicked(){self.pending=None;}
-                                    if ui.button("确认添加").primary().disabled(self.alias.is_empty() || s.read_only).clicked(){
+                                    ui.text(tr("目录别名  @")).text_size(12);
+                                    ui.text_input(&mut self.alias).max_length(64).w_fill().placeholder(tr("字母、数字、中文、短横线或下划线"));
+                                    if ui.button(tr("取消")).outline().clicked(){self.pending=None;}
+                                    if ui.button(tr("确认添加")).primary().disabled(self.alias.is_empty() || s.read_only).clicked(){
                                         event=Some(SettingEvent::IndexRoot(path,self.alias.clone()));self.pending=None;
                                     }
                                 });
                             });
                         }
                         if f.roots.is_empty() && self.pending.is_none() {
-                            ui.column().p(16).children(|ui|{ui.text("未添加目录，当前没有文件访问范围。").text_size(12).muted();});
+                            ui.column().p(16).children(|ui|{ui.text(tr("未添加目录，当前没有文件访问范围。")).text_size(12).muted();});
                         }
                         for root in &f.roots {
                             let info=s.files.coverage.iter().find(|c|c.root.identity==root.identity);
                             let status=if let Some(c)=info{
-                                format!("{} · {} 项 · {}",c.phase.label(),c.visited,if c.watching {"目录通知"} else if c.phase==Phase::Ready {"定时对账"} else {"未监听"})
-                            } else {"未监听".into()};
+                                format!("{} · {} 项 · {}",c.phase.label(),c.visited,if c.watching {tr("目录通知")} else if c.phase==Phase::Ready {tr("定时对账")} else {tr("未监听")})
+                            } else {tr("未监听").into()};
                             row(ui,&root.path.display().to_string(),&format!("@{}  ·  {status}",root.alias),|ui|{
-                                if ui.button("撤销授权").outline().disabled(s.read_only).clicked(){self.confirm=Some(root.identity.clone());}
+                                if ui.button(tr("撤销授权")).outline().disabled(s.read_only).clicked(){self.confirm=Some(root.identity.clone());}
                             });
                         }
                     });
 
-                    section(ui,"排除目录与规则",|ui|{
-                        if ui.button("添加排除项").outline().disabled(f.roots.is_empty() || s.read_only).clicked(){
+                    section(ui,tr("排除目录与规则"),|ui|{
+                        if ui.button(tr("添加排除项")).outline().disabled(f.roots.is_empty() || s.read_only).clicked(){
                             ui.show_file_dialog("file-exclude",FileDialog::open_folder());
                         }
                     },|ui|{
                         let mut remove=None;
                         for (i,path) in f.excluded.iter().enumerate(){
-                            row(ui,&path.display().to_string(),"不索引此目录及其子目录",|ui|{
-                                if ui.button("移除排除").outline().disabled(s.read_only).clicked(){remove=Some(i);}
+                            row(ui,&path.display().to_string(),tr("不索引此目录及其子目录"),|ui|{
+                                if ui.button(tr("移除排除")).outline().disabled(s.read_only).clicked(){remove=Some(i);}
                             });
                         }
                         if let Some(i)=remove {f.excluded.remove(i);}
-                        if f.excluded.is_empty() {ui.column().p(14).children(|ui|{ui.text("仅可选择已授权目录内的子目录。").text_size(12).muted();});}
+                        if f.excluded.is_empty() {ui.column().p(14).children(|ui|{ui.text(tr("仅可选择已授权目录内的子目录。")).text_size(12).muted();});}
                     });
-                    section(ui,"变更历史与覆盖缺口",|_|{},|ui|{
-                        toggle(ui,"保留文件变更历史","本机保留至多 7 天、4096 条。隐私模式下停止记录。",&mut f.history);
+                    section(ui,tr("变更历史与覆盖缺口"),|_|{},|ui|{
+                        toggle(ui,tr("保留文件变更历史"),tr("本机保留至多 7 天、4096 条。隐私模式下停止记录。"),&mut f.history);
                         if f.history && !p.private {
                             ui.column().w_fill().px(16).pb(14).gap(6).children(|ui| {
-                                if s.files.gap {ui.text("监听中断或记录已截断，历史可能不完整。").text_color(t.danger).text_size(12);}
-                                if s.files.changes.is_empty() {ui.text("尚无变更记录").muted().text_size(12);}
+                                if s.files.gap {ui.text(tr("监听中断或记录已截断，历史可能不完整。")).text_color(t.danger).text_size(12);}
+                                if s.files.changes.is_empty() {ui.text(tr("尚无变更记录")).muted().text_size(12);}
                                 for change in s.files.changes.iter().take(12){
-                                    let kind=match change.kind {ChangeKind::Added=>"新增",ChangeKind::Removed=>"移除",ChangeKind::Modified=>"修改",ChangeKind::Renamed=>"重命名",ChangeKind::Moved=>"移动"};
+                                    let kind=match change.kind {ChangeKind::Added=>tr("新增"),ChangeKind::Removed=>tr("移除"),ChangeKind::Modified=>tr("修改"),ChangeKind::Renamed=>tr("重命名"),ChangeKind::Moved=>tr("移动")};
                                     ui.text(format!("#{:<4} {kind}   {}",change.sequence,change.path.display())).text_size(12).w_fill().truncate();
                                 }
                             });

@@ -1,5 +1,6 @@
 //! UI02–04. Only the desktop coordinator can dispatch an intent to the OS.
 use crate::browse::{self, Location, Navigation};
+use crate::language::{self, tr};
 use cpui::{Color, IconName as Icon, Key, Place, Response, Shortcut, Ui};
 use flowgo_core::{Destination, Glyph, Home, Preferences, Target};
 use std::borrow::Cow;
@@ -245,7 +246,7 @@ impl Launcher {
             self.interrupt_quick();
             self.user_selected = false;
             results.require_choice = true;
-            results.warning = Some("刚才选择的目标已失效，请重新选择。".into());
+            results.warning = Some(tr("刚才选择的目标已失效，请重新选择。").into());
         }
         if same != Some(index) {
             self.preview.clear();
@@ -260,7 +261,7 @@ impl Launcher {
         self.interrupt_quick();
         self.user_selected = false;
         self.results.require_choice = true;
-        self.results.warning = Some("所选目标已变化，请重新选择。".into());
+        self.results.warning = Some(tr("所选目标已变化，请重新选择。").into());
     }
     fn has_suggestion(&self) -> bool {
         !self.batch.active()
@@ -580,7 +581,7 @@ impl Launcher {
                 if item.configurable && matches!(item.destination, Destination::Program(_)) {
                     return Some(Intent::Act(Action::Administrator, self.selected));
                 }
-                self.notice = Some("该目标不支持管理员启动。".into());
+                self.notice = Some(tr("该目标不支持管理员启动。").into());
             }
         }
         let menu_at_start = self.menu.is_some();
@@ -777,7 +778,8 @@ impl Launcher {
                                 changed |= self.filter != before;
                             }
                             ui.row().gap(4).items_center().children(|ui| {
-                                if compact_header && tool_button(ui, Icon::Close, "清空搜索", false)
+                                if compact_header
+                                    && tool_button(ui, Icon::Close, tr("清空搜索"), false)
                                 {
                                     self.query.clear();
                                     self.focus = true;
@@ -788,15 +790,15 @@ impl Launcher {
                                     ui,
                                     Icon::Pin,
                                     if self.pinned {
-                                        "取消固定"
+                                        tr("取消固定")
                                     } else {
-                                        "固定窗口"
+                                        tr("固定窗口")
                                     },
                                     self.pinned,
                                 ) {
                                     intent = Some(Intent::Pin);
                                 }
-                                if tool_button(ui, Icon::Gear, "设置", false) {
+                                if tool_button(ui, Icon::Gear, tr("设置"), false) {
                                     intent = Some(Intent::Settings);
                                 }
                             });
@@ -826,12 +828,12 @@ impl Launcher {
                                     flowgo_core::search::Route::Bookmarks(_)
                                 ) && !self.batch.active()
                                 {
-                                    ui.text(self.results.source.unwrap_or("书签范围"))
+                                    ui.text(self.results.source.unwrap_or(tr("书签范围")))
                                         .text_size(12)
                                         .text_color(theme.accent)
                                         .w_fill()
                                         .truncate();
-                                    ui.text(format!("匹配 {} 项", self.results.items.len()))
+                                    ui.text(language::matches(self.results.items.len()))
                                         .text_size(12)
                                         .muted();
                                     return;
@@ -841,7 +843,7 @@ impl Launcher {
                                 changed |= self.filter != before;
                                 if self.batch.active() && ui.window_size().0 >= 690. {
                                     ui.spacer();
-                                    ui.text("Shift+↑↓ 扩选 · Ctrl+单击切换")
+                                    ui.text(tr("Shift+↑↓ 扩选 · Ctrl+单击切换"))
                                         .muted()
                                         .text_size(11);
                                 } else if let Some(source) = self.results.source {
@@ -999,13 +1001,16 @@ impl Launcher {
                             .children(|ui| {
                                 ui.icon(Icon::Info).size(15).text_color(theme.accent);
                                 let note = if pending {
-                                    self.results.warning.as_deref().unwrap_or("请先选择目标。")
+                                    self.results
+                                        .warning
+                                        .as_deref()
+                                        .unwrap_or(tr("请先选择目标。"))
                                 } else if choosing {
-                                    "请选择启动配置。"
+                                    tr("请选择启动配置。")
                                 } else if self.menu.is_some() {
-                                    "请选择操作。"
+                                    tr("请选择操作。")
                                 } else {
-                                    "已选择目标，按回车打开。"
+                                    tr("已选择目标，按回车打开。")
                                 };
                                 ui.text(note)
                                     .text_size(12)
@@ -1078,24 +1083,25 @@ impl Launcher {
                                         .size(24)
                                         .text_color(theme.muted_foreground);
                                     if files && (!p.files.enabled || p.files.roots.is_empty()) {
-                                        if ui.button("前往文件索引设置").primary().clicked()
+                                        if ui.button(tr("前往文件索引设置")).primary().clicked()
                                         {
                                             intent = Some(Intent::FileSettings);
                                         }
                                     } else if files && self.results.warning.is_some() {
-                                        if ui.button("查看全部 · Ctrl F").outline().clicked() {
+                                        if ui.button(tr("查看全部 · Ctrl F")).outline().clicked()
+                                        {
                                             intent = Some(Intent::Files);
                                         }
                                     } else {
                                         ui.text(
                                             if self.location.is_some() && self.query.is_empty() {
-                                                "当前目录没有可显示的子项"
+                                                tr("当前目录没有可显示的子项")
                                             } else if home && self.category != Default::default() {
-                                                "这个分类暂无可用收藏，可切换分类或前往管理"
+                                                tr("这个分类暂无可用收藏，可切换分类或前往管理")
                                             } else if home {
-                                                "暂无收藏，搜索后按 Ctrl+D 添加"
+                                                tr("暂无收藏，搜索后按 Ctrl+D 添加")
                                             } else {
-                                                "没有找到匹配的结果"
+                                                tr("没有找到匹配的结果")
                                             },
                                         )
                                         .muted();
@@ -1130,15 +1136,15 @@ impl Launcher {
                                         && self.results.directory.is_none()
                                         && self.location.is_none()
                                     {
-                                        heading(ui, "快捷文件与目录结果");
+                                        heading(ui, tr("快捷文件与目录结果"));
                                     }
                                     if home {
                                         heading(
                                             ui,
                                             if p.home == Home::List {
-                                                "命令列表"
+                                                tr("命令列表")
                                             } else {
-                                                "智能推荐"
+                                                tr("智能推荐")
                                             },
                                         );
                                     }
@@ -1186,14 +1192,13 @@ impl Launcher {
                                                             .px(6)
                                                             .items_center()
                                                             .children(|ui| {
-                                                                ui.text(group.label)
+                                                                ui.text(tr(group.label))
                                                                     .text_size(12)
                                                                     .muted()
                                                                     .font_semibold();
                                                                 ui.spacer();
-                                                                ui.text(format!(
-                                                                    "{} 项",
-                                                                    group.count
+                                                                ui.text(language::group_count(
+                                                                    group.count,
                                                                 ))
                                                                 .text_size(12)
                                                                 .muted();
@@ -1425,29 +1430,29 @@ impl Launcher {
                         return;
                     }
                     let action = if matches!(self.results.directory, Some(Directory::Open(_))) {
-                        "打开目录"
+                        tr("打开目录")
                     } else if choosing {
-                        "启动配置"
+                        tr("启动配置")
                     } else if self.results.items.get(self.selected).is_some_and(|t| {
                         matches!(t.destination, Destination::Copy(_) | Destination::Clip)
                     }) {
-                        "复制"
+                        tr("复制")
                     } else if self
                         .results
                         .items
                         .get(self.selected)
                         .is_some_and(|t| t.destination == Destination::Window)
                     {
-                        "切换窗口"
+                        tr("切换窗口")
                     } else if self
                         .results
                         .items
                         .get(self.selected)
                         .is_some_and(|t| t.destination == Destination::Bookmark)
                     {
-                        "默认浏览器打开"
+                        tr("默认浏览器打开")
                     } else {
-                        "打开"
+                        tr("打开")
                     };
                     self.quick.render(ui, now);
                     if inline {

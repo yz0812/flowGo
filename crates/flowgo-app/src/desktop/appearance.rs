@@ -1,5 +1,6 @@
 use super::*;
 use flowgo_core::Accent;
+use flowgo_ui::language;
 use windows::VisualSettings;
 
 pub(super) struct AppearanceState {
@@ -55,6 +56,10 @@ impl AppearanceState {
 }
 
 impl Desktop {
+    pub(super) fn sync_language(&self) {
+        language::set_english(self.prefs.language.english(windows::english_ui()));
+    }
+
     fn effective_appearance(&self) -> (Appearance, Accent) {
         self.settings
             .appearance_preview()
@@ -62,6 +67,18 @@ impl Desktop {
     }
 
     pub(super) fn apply_appearance(&mut self, ui: &mut Ui<'_>) {
+        let locale = language::locale();
+        if ui.locale() != locale {
+            ui.set_locale(locale);
+        }
+        let window = ui.window();
+        if window == settings_window() {
+            ui.set_title(language::tr("flowGo 设置"));
+        } else if window == file_window() {
+            ui.set_title(language::tr("flowGo 文件搜索"));
+        } else if window == guide_window() {
+            ui.set_title(language::tr("flowGo · 首次引导"));
+        }
         let (mode, source) = self.effective_appearance();
         let state = &mut self.appearance;
         self.settings.windows_accent = state.system.accent;
@@ -74,10 +91,11 @@ impl Desktop {
         ui.set_appearance(state.mode(mode));
     }
 
-    pub(super) fn window(&self, title: &str, w: i32, h: i32) -> Options {
+    pub(super) fn window(&self, title: &'static str, w: i32, h: i32) -> Options {
         let (mode, source) = self.effective_appearance();
         let [light, dark] = self.appearance.colors(source);
-        Options::new(title)
+        Options::new(language::tr(title))
+            .locale(language::locale())
             .size(w, h)
             .themes(light, dark)
             .appearance(self.appearance.mode(mode))

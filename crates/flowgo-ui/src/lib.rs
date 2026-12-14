@@ -5,6 +5,7 @@ pub mod browse;
 mod contrast;
 pub use contrast::{accent_themes, themes};
 pub mod files;
+pub mod language;
 pub mod launcher;
 pub mod preview;
 pub mod settings;

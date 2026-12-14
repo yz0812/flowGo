@@ -10,11 +10,15 @@ impl Settings {
         event: &mut Option<SettingEvent>,
     ) {
         let t = ui.theme();
-        group(ui, "本地备份与导出", |ui| {
+        group(ui, tr("本地备份与导出"), |ui| {
             ui.row().w_fill().p(14).gap(12).children(|ui| {
                 for (included, label, content) in [
-                    (true, "包含在备份中", "基础配置、固定收藏、应用别名"),
-                    (false, "自动排除", "历史、启动参数、路径、日志、凭据和授权"),
+                    (true, tr("包含在备份中"), tr("基础配置、固定收藏、应用别名")),
+                    (
+                        false,
+                        tr("自动排除"),
+                        tr("历史、启动参数、路径、日志、凭据和授权"),
+                    ),
                 ] {
                     ui.column()
                         .w_fill()
@@ -41,11 +45,11 @@ impl Settings {
             divider(ui);
             row(
                 ui,
-                "导出轻量配置快照",
-                "另存为新的本地 JSON 文件，已存在的文件不会被覆盖。",
+                tr("导出轻量配置快照"),
+                tr("另存为新的本地 JSON 文件，已存在的文件不会被覆盖。"),
                 |ui| {
                     if ui
-                        .button("本地另存为")
+                        .button(tr("本地另存为"))
                         .icon(Icon::Save)
                         .primary()
                         .disabled(status.damaged)
@@ -55,20 +59,20 @@ impl Settings {
                             "export",
                             FileDialog::save_file()
                                 .file_name("flowGo-settings.json")
-                                .filter("JSON 配置", &["json"]),
+                                .filter(tr("JSON 配置"), &["json"]),
                         );
                     }
                 },
             );
         });
-        group(ui, "版本恢复与安全模式", |ui| {
+        group(ui, tr("版本恢复与安全模式"), |ui| {
             row(
                 ui,
-                "本机恢复点",
-                "保留当前隐私选项、目录权限、启动参数和历史。",
+                tr("本机恢复点"),
+                tr("保留当前隐私选项、目录权限、启动参数和历史。"),
                 |ui| {
                     if ui
-                        .button("查看恢复点")
+                        .button(tr("查看恢复点"))
                         .outline()
                         .disabled(status.read_only && !status.damaged)
                         .clicked()
@@ -81,12 +85,12 @@ impl Settings {
             let mut read_only = status.read_only;
             row(
                 ui,
-                "只读安全模式",
-                "暂停配置和使用记录写入，重启后自动解除手动锁定。",
+                tr("只读安全模式"),
+                tr("暂停配置和使用记录写入，重启后自动解除手动锁定。"),
                 |ui| {
                     if ui
                         .switch(&mut read_only, "")
-                        .aria_label("只读安全模式")
+                        .aria_label(tr("只读安全模式"))
                         .disabled(status.damaged)
                         .changed()
                     {

@@ -6,16 +6,16 @@ pub(super) fn filter_bar(ui: &mut Ui<'_>, active: &mut usize) {
         ui.select(
             active,
             &[
-                (0, "全部"),
-                (1, "应用"),
-                (2, "文件夹"),
-                (3, "文件"),
-                (4, "窗口"),
-                (5, "设置"),
+                (0, tr("全部")),
+                (1, tr("应用")),
+                (2, tr("文件夹")),
+                (3, tr("文件")),
+                (4, tr("窗口")),
+                (5, tr("设置")),
             ],
         )
         .w(96)
-        .aria_label("筛选结果");
+        .aria_label(tr("筛选结果"));
     } else {
         ui.row().gap(3).items_center().children(|ui| {
             for (i, (title, _)) in FILTERS.iter().enumerate() {
@@ -30,7 +30,7 @@ pub(super) fn filter_bar(ui: &mut Ui<'_>, active: &mut usize) {
                     .when(picked, |c| c.bg(t.secondary).border(1, t.border))
                     .when(!picked, |c| c.hover(|s| s.bg(t.muted)))
                     .children_with_response(|ui| {
-                        ui.text(title)
+                        ui.text(tr(title))
                             .font_semibold()
                             .text_size(12)
                             .text_color(if picked { t.accent } else { t.muted_foreground });
@@ -198,9 +198,9 @@ pub(super) fn bookmark_row(
                 if active {
                     if ui
                         .button(if ui.window_size().0 < 620. {
-                            "打开"
+                            tr("打开")
                         } else {
-                            "默认浏览器打开"
+                            tr("默认浏览器打开")
                         })
                         .primary()
                         .small()
@@ -210,7 +210,7 @@ pub(super) fn bookmark_row(
                         action = Some(Intent::Act(Action::Open, index));
                     }
                     if ui
-                        .button("复制地址")
+                        .button(tr("复制地址"))
                         .outline()
                         .small()
                         .disabled(blocked)
@@ -219,7 +219,7 @@ pub(super) fn bookmark_row(
                         action = Some(Intent::Act(Action::Copy, index));
                     }
                 } else {
-                    ui.text("书签").text_size(12).muted();
+                    ui.text(tr("书签")).text_size(12).muted();
                 }
             })
         });
@@ -260,7 +260,7 @@ pub(super) fn result_row(
                     && url.starts_with("https://github.com/search?")
                 {
                     ui.column().w_fill().gap(2).children(|ui| {
-                        ui.text("搜索 GitHub").text_size(14).font_semibold();
+                        ui.text(tr("搜索 GitHub")).text_size(14).font_semibold();
                         ui.text(url)
                             .mono()
                             .text_size(12)
@@ -268,7 +268,7 @@ pub(super) fn result_row(
                             .truncate()
                             .tooltip(url);
                     });
-                    ui.text("网页搜索").text_size(12).text_color(t.accent);
+                    ui.text(tr("网页搜索")).text_size(12).text_color(t.accent);
                     if active {
                         keycap(ui, "Enter");
                     }
@@ -288,8 +288,8 @@ pub(super) fn result_row(
                             .truncate()
                             .w_fill();
                     });
-                    ui.text("运行中").text_size(12).text_color(t.accent);
-                    ui.text("切换窗口").text_size(12).muted();
+                    ui.text(tr("运行中")).text_size(12).text_color(t.accent);
+                    ui.text(tr("切换窗口")).text_size(12).muted();
                     if active {
                         keycap(ui, "Enter");
                     }
@@ -319,11 +319,14 @@ pub(super) fn result_row(
                         .filter(|_| matches!(item.destination, Destination::Document(_)))
                         .and_then(|p| p.extension())
                         .and_then(|e| e.to_str())
-                        .map(|e| format!("{} 文件", e.to_uppercase()));
-                    ui.text(kind.as_deref().unwrap_or_else(|| item.destination.label()))
-                        .text_size(12)
-                        .muted()
-                        .truncate();
+                        .map(|e| language::extension(&e.to_uppercase()));
+                    ui.text(
+                        kind.as_deref()
+                            .unwrap_or_else(|| tr(item.destination.label())),
+                    )
+                    .text_size(12)
+                    .muted()
+                    .truncate();
                     return;
                 }
                 let path = item.destination.path().filter(|_| search);
@@ -341,7 +344,7 @@ pub(super) fn result_row(
                         if let Some(owner) = &item.profile_owner
                             && search
                         {
-                            let label = format!("所属应用 · {owner}");
+                            let label = language::owner(owner);
                             ui.text(&label)
                                 .text_size(12)
                                 .muted()
@@ -367,7 +370,7 @@ pub(super) fn result_row(
                         .px(8)
                         .py(4)
                         .children(|ui| {
-                            ui.text(format!("别名  {name}"))
+                            ui.text(language::alias(name))
                                 .text_size(12)
                                 .font_semibold()
                                 .text_color(t.accent)
@@ -376,17 +379,17 @@ pub(super) fn result_row(
                     return;
                 }
                 if search && best {
-                    ui.text("最佳匹配")
+                    ui.text(tr("最佳匹配"))
                         .text_size(12)
                         .font_semibold()
                         .text_color(t.accent);
                 } else {
                     ui.text(if item.profile_owner.is_some() {
-                        "启动配置"
+                        tr("启动配置")
                     } else if item.path_command && item.glyph == Glyph::Terminal {
-                        "命令"
+                        tr("命令")
                     } else {
-                        item.destination.label()
+                        tr(item.destination.label())
                     })
                     .text_size(12)
                     .muted();
@@ -460,15 +463,19 @@ pub(super) fn footer(
                                 .w_fill()
                                 .tooltip(msg);
                         } else {
-                            ui.text(if private { "隐私模式" } else { "flowGo" })
-                                .text_size(13)
-                                .font_bold();
+                            ui.text(if private {
+                                tr("隐私模式")
+                            } else {
+                                "flowGo"
+                            })
+                            .text_size(13)
+                            .font_bold();
                         }
                     });
                     if !enabled {
                         if mode == FooterMode::Files && action.is_none() {
                             ui.row().items_center().gap(4).children(|ui| {
-                                ui.text("清除输入").text_size(12).muted();
+                                ui.text(tr("清除输入")).text_size(12).muted();
                                 keycap(ui, "Esc");
                             });
                         }
@@ -476,7 +483,7 @@ pub(super) fn footer(
                     }
                     let Some(action) = action else {
                         ui.row().gap(6).items_center().children(|ui| {
-                            ui.text("选择目标").text_size(12).muted();
+                            ui.text(tr("选择目标")).text_size(12).muted();
                             keycap(ui, "↑");
                             keycap(ui, "↓");
                         });
@@ -492,17 +499,17 @@ pub(super) fn footer(
                         clicked || area.clicked()
                     };
                     let preview = matches!(mode, FooterMode::Standard | FooterMode::Files)
-                        && hint("预览", crate::preview::hotkey(p));
+                        && hint(tr("预览"), crate::preview::hotkey(p));
                     let open = hint(action, "Enter");
                     let more = if mode == FooterMode::Choose {
-                        hint("返回操作", "Esc")
+                        hint(tr("返回操作"), "Esc")
                     } else {
-                        mode == FooterMode::Files && hint("查看全部", "Ctrl F")
+                        mode == FooterMode::Files && hint(tr("查看全部"), "Ctrl F")
                     };
-                    let menu = hint("操作", "Ctrl K");
+                    let menu = hint(tr("操作"), "Ctrl K");
                     if mode == FooterMode::Countdown {
                         ui.row().items_center().gap(4).children(|ui| {
-                            ui.text("返回").text_size(12).muted();
+                            ui.text(tr("返回")).text_size(12).muted();
                             keycap(ui, "Esc");
                         });
                     }
@@ -653,7 +660,11 @@ pub(super) fn action_menu(
     }
     let mut output = None;
     let find = m.query.trim().to_lowercase();
-    actions.retain(|(_, title, _, _, keywords)| title.contains(&find) || keywords.contains(&find));
+    actions.retain(|(_, title, _, _, keywords)| {
+        title.contains(&find)
+            || keywords.contains(&find)
+            || language::translated(title).to_lowercase().contains(&find)
+    });
     let count = actions.len();
     let menu_height = if m.args.is_some() {
         142.0
@@ -661,8 +672,15 @@ pub(super) fn action_menu(
         48.0 + 36.0 * count.max(1) as f32
     };
     let y = (h - menu_height - 48.).max(0.);
-    ui.overlay(Place::At((w - 296.).max(0.), y))
-        .w(280)
+    // Reserve room for the full action name and Ctrl+Shift+Enter.
+    let width = (if language::english() {
+        344_f32
+    } else {
+        280_f32
+    })
+    .min(w);
+    ui.overlay(Place::At((w - width - 16.).max(0.), y))
+        .w(width)
         .max_h((h - 48.).max(80.))
         .rounded(12)
         .bg(t.surface)
@@ -672,12 +690,12 @@ pub(super) fn action_menu(
         .children(|ui| {
             if let Some(args) = &mut m.args {
                 ui.column().w_fill().gap(10).p(10).children(|ui| {
-                    ui.text("启动参数").font_semibold();
+                    ui.text(tr("启动参数")).font_semibold();
                     let r = ui
                         .text_input(args)
                         .w_fill()
                         .max_length(8192)
-                        .placeholder("输入参数，用空格分隔")
+                        .placeholder(tr("输入参数，用空格分隔"))
                         .response();
                     if m.focus {
                         ui.focus(&r);
@@ -686,15 +704,16 @@ pub(super) fn action_menu(
                     ui.row().w_fill().items_center().gap(8).children(|ui| {
                         let profile = p.launch_profiles.contains_key(&item.id);
                         if item.configurable
-                            && (ui.button("另存配置").small().clicked() || keys.save)
+                            && (ui.button(tr("另存配置")).small().clicked() || keys.save)
                         {
                             output = Some(Intent::ManageProfiles(index, Some(args.clone())));
                         }
                         let save = !profile
-                            && (ui.button("保存参数").small().clicked()
+                            && (ui.button(tr("保存参数")).small().clicked()
                                 || (!item.configurable && keys.save));
                         ui.spacer();
-                        if ui.button("启动").primary().small().clicked() || keys.enter || save {
+                        if ui.button(tr("启动")).primary().small().clicked() || keys.enter || save
+                        {
                             output = Some(Intent::Run(index, args.clone(), save));
                         }
                     });
@@ -714,7 +733,7 @@ pub(super) fn action_menu(
                     let r = ui
                         .text_input(&mut m.query)
                         .small()
-                        .placeholder("搜索操作")
+                        .placeholder(tr("搜索操作"))
                         .unframed()
                         .w_fill()
                         .response();
@@ -729,7 +748,7 @@ pub(super) fn action_menu(
                 });
             ui.row().w_fill().h(1).bg(t.muted).children(|_| {});
             if count == 0 {
-                ui.text("没有匹配的操作").muted();
+                ui.text(tr("没有匹配的操作")).muted();
                 return;
             }
             if keys.down {
@@ -765,7 +784,7 @@ pub(super) fn action_menu(
                                 } else {
                                     t.muted_foreground
                                 });
-                                ui.text(title).text_size(13).font_medium();
+                                ui.text(tr(title)).text_size(13).font_medium();
                                 ui.spacer();
                                 ui.text(key).text_size(11).mono().muted();
                             })

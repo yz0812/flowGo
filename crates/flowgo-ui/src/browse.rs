@@ -1,4 +1,5 @@
 //! Folder navigation is a view of an authorized index, never a filesystem walk.
+use crate::language::{self, tr};
 use cpui::{Key, Shortcut, Ui};
 use flowgo_core::index::{Category, DirectoryQuery, Folder, IndexSettings, Request, Root};
 
@@ -73,10 +74,10 @@ pub(crate) fn enter_key(ui: &mut Ui<'_>) -> bool {
 
 pub(crate) fn enter_button(ui: &mut Ui<'_>, name: &str, active: bool) -> bool {
     let button = ui
-        .button("进入")
+        .button(tr("进入"))
         .small()
-        .aria_label(format!("进入 {name}"))
-        .tooltip("进入文件夹 · Alt+→");
+        .aria_label(language::enter_folder(name))
+        .tooltip(tr("进入文件夹 · Alt+→"));
     if active {
         button.primary().clicked()
     } else {
@@ -91,7 +92,8 @@ pub(crate) fn path(
 ) -> Option<Navigation> {
     let t = ui.theme();
     let mut nav = None;
-    let mut parts = vec![root.map_or_else(|| "授权范围已失效".into(), |r| format!("@{}", r.alias))];
+    let mut parts =
+        vec![root.map_or_else(|| tr("授权范围已失效").into(), |r| format!("@{}", r.alias))];
     for part in folder.relative.components() {
         parts.push(part.as_os_str().to_string_lossy().into_owned());
     }
@@ -105,10 +107,10 @@ pub(crate) fn path(
         .items_center()
         .children(|ui| {
             if ui
-                .button("上一级")
+                .button(tr("上一级"))
                 .small()
                 .outline()
-                .tooltip("返回上一级 · Esc")
+                .tooltip(tr("返回上一级 · Esc"))
                 .clicked()
             {
                 nav = Some(Navigation::Up);
@@ -123,7 +125,7 @@ pub(crate) fn path(
             if let Some((offset, total)) = page {
                 if offset != 0 || total > PAGE {
                     if ui
-                        .button("上一页")
+                        .button(tr("上一页"))
                         .outline()
                         .small()
                         .disabled(offset == 0)
@@ -138,7 +140,7 @@ pub(crate) fn path(
                     ))
                     .text_size(12);
                     if ui
-                        .button("下一页")
+                        .button(tr("下一页"))
                         .outline()
                         .small()
                         .disabled(offset + PAGE >= total)
@@ -147,14 +149,12 @@ pub(crate) fn path(
                         nav = Some(Navigation::Page(offset + PAGE));
                     }
                 } else {
-                    ui.text(format!("当前目录直接子项 · {total} 项"))
-                        .muted()
-                        .text_size(12);
+                    ui.text(language::children(total)).muted().text_size(12);
                 }
             } else {
-                ui.text("仅当前层").text_size(12).text_color(t.accent);
+                ui.text(tr("仅当前层")).text_size(12).text_color(t.accent);
             }
-            if ui.button("返回搜索").small().outline().clicked() {
+            if ui.button(tr("返回搜索")).small().outline().clicked() {
                 nav = Some(Navigation::Exit);
             }
         });
@@ -196,12 +196,12 @@ pub(crate) fn label(saved: &Request, settings: &IndexSettings) -> String {
                 .roots
                 .iter()
                 .find(|r| &r.identity == id)
-                .map_or_else(|| "范围已失效".into(), |r| format!("@{}", r.alias)),
+                .map_or_else(|| tr("范围已失效").into(), |r| format!("@{}", r.alias)),
         );
     }
     if let Some(folder) = &saved.folder {
         parts.push(if folder.relative.as_os_str().is_empty() {
-            "根目录一级".into()
+            tr("根目录一级").into()
         } else {
             folder.relative.display().to_string()
         });
@@ -209,16 +209,16 @@ pub(crate) fn label(saved: &Request, settings: &IndexSettings) -> String {
     if saved.category != Category::All {
         parts.push(
             match saved.category {
-                Category::Files => "文件",
-                Category::Folders => "文件夹",
-                Category::Code => "源码",
-                Category::Document => "文档",
-                Category::Archive => "压缩包",
-                Category::Program => "程序",
-                Category::Image => "图片",
-                Category::Video => "视频",
-                Category::Audio => "音频",
-                Category::All => "全部",
+                Category::Files => tr("文件"),
+                Category::Folders => tr("文件夹"),
+                Category::Code => tr("源码"),
+                Category::Document => tr("文档"),
+                Category::Archive => tr("压缩包"),
+                Category::Program => tr("程序"),
+                Category::Image => tr("图片"),
+                Category::Video => tr("视频"),
+                Category::Audio => tr("音频"),
+                Category::All => tr("全部"),
             }
             .into(),
         );
@@ -236,10 +236,10 @@ pub(crate) fn label(saved: &Request, settings: &IndexSettings) -> String {
         parts.push(format!("≥ {}", crate::files::bytes(saved.min_bytes)));
     }
     if saved.modified_days > 0 {
-        parts.push(format!("近 {} 天", saved.modified_days));
+        parts.push(language::recent_days(saved.modified_days));
     }
     if parts.is_empty() {
-        return "全部文件".into();
+        return tr("全部文件").into();
     }
     parts.join(" · ")
 }

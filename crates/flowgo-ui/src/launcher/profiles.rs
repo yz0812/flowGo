@@ -1,5 +1,6 @@
 //! Second level of the action menu. Display only aliases and argument counts.
 use super::{Icon, Intent, Keys, Menu, Place, Preferences, Target, Ui, parts::keycap};
+use crate::language::{self, tr};
 
 pub(super) fn choose(
     ui: &mut Ui<'_>,
@@ -51,7 +52,7 @@ pub(super) fn choose(
         .p(5)
         .children(|ui| {
             ui.row().w_fill().h(34).items_center().px(4).children(|ui| {
-                if ui.button("‹  返回操作菜单").ghost().small().clicked() {
+                if ui.button(tr("‹  返回操作菜单")).ghost().small().clicked() {
                     menu.profiles = None;
                     menu.focus = true;
                 }
@@ -62,7 +63,7 @@ pub(super) fn choose(
                     .px(6)
                     .py(3)
                     .children(|ui| {
-                        ui.text("启动配置")
+                        ui.text(tr("启动配置"))
                             .text_size(12)
                             .font_semibold()
                             .text_color(t.accent);
@@ -77,7 +78,7 @@ pub(super) fn choose(
                         .h(50)
                         .items_center()
                         .children(|ui| {
-                            ui.text("还没有启动配置，可在下方新建。")
+                            ui.text(tr("还没有启动配置，可在下方新建。"))
                                 .muted()
                                 .text_size(12);
                         });
@@ -93,9 +94,9 @@ pub(super) fn choose(
                         let active = cursor == i;
                         let aliases = p.aliases_for(id).collect::<Vec<_>>().join("、");
                         let hint = if aliases.is_empty() {
-                            format!("{} 个参数", v.arguments.len())
+                            language::args(v.arguments.len())
                         } else {
-                            format!("别名 {aliases} · {} 个参数", v.arguments.len())
+                            language::profile_args(&aliases, v.arguments.len())
                         };
                         let (_, r) = ui
                             .row()
@@ -147,7 +148,7 @@ pub(super) fn choose(
                 .hover(|s| s.bg(t.muted))
                 .children_with_response(|ui| {
                     ui.icon(Icon::Edit).size(15);
-                    ui.text("管理启动配置").text_size(13).font_medium();
+                    ui.text(tr("管理启动配置")).text_size(13).font_medium();
                     ui.spacer();
                     keycap(ui, "Ctrl+M");
                 });

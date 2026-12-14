@@ -1,5 +1,6 @@
 //! Application sources and the explicit-save folder editor are independent of file search.
 use super::{FileDialog, Preferences, SettingEvent, Settings, Status, Ui, divider, settings_row};
+use crate::language::tr;
 use flowgo_core::{
     Discovery,
     applications::{FolderRule, SourceKind, SourceReport},
@@ -22,21 +23,24 @@ impl Sources {
     ) {
         let kinds = SourceKind::SWITCHES;
         let (title, hint) = if self.single.is_some() {
-            ("应用发现", "添加单个程序".to_owned())
+            (tr("应用发现"), tr("添加单个程序").to_owned())
         } else if self.edit.is_some() {
-            ("规则作用域", "仅应用发现".to_owned())
+            (tr("规则作用域"), tr("仅应用发现").to_owned())
         } else if self.tab == 3 {
             let issues = reports
                 .iter()
                 .filter(|r| r.limited || r.errors != 0)
                 .count();
-            ("来源状态", format!("{} 项 · 异常 {issues}", reports.len()))
+            (
+                tr("来源状态"),
+                format!("{} 项 · 异常 {issues}", reports.len()),
+            )
         } else {
             let active = kinds
                 .iter()
                 .filter(|&&k| prefs.source_switch(k).is_some_and(|v| *v))
                 .count();
-            ("已启用来源", format!("{active} / {}", kinds.len()))
+            (tr("已启用来源"), format!("{active} / {}", kinds.len()))
         };
         ui.row().items_center().w_fill().children(|ui| {
             ui.text(title).text_size(12).font_semibold();
@@ -150,13 +154,13 @@ fn row(ui: &mut Ui<'_>, title: &str, desc: &str, content: impl FnOnce(&mut Ui<'_
 
 fn age(refreshed: u64) -> String {
     if refreshed == 0 {
-        return "未刷新".into();
+        return tr("未刷新").into();
     }
     match now().saturating_sub(refreshed) {
-        0..60 => "刚刚".to_owned(),
-        s @ 60..3600 => format!("{} 分钟前", s / 60),
-        s @ 3600..86400 => format!("{} 小时前", s / 3600),
-        s => format!("{} 天前", s / 86400),
+        0..60 => tr("刚刚").to_owned(),
+        s @ 60..3600 => crate::language::minutes(s / 60),
+        s @ 3600..86400 => crate::language::hours(s / 3600),
+        s => crate::language::days(s / 86400),
     }
 }
 
@@ -166,10 +170,10 @@ fn report<'a>(
     scanning: bool,
 ) -> (&'static str, String) {
     if !on {
-        return ("已关闭", "保留设置，暂停采集".into());
+        return ("已关闭", tr("保留设置，暂停采集").into());
     }
     if scanning {
-        return ("扫描中", "正在刷新来源…".into());
+        return ("扫描中", tr("正在刷新来源…").into());
     }
     let (mut entries, mut errors, mut refreshed, mut limited) = (0, 0, 0, false);
     for item in reports {
@@ -179,15 +183,15 @@ fn report<'a>(
         limited |= item.limited;
     }
     if refreshed == 0 {
-        return ("不可用", "未找到可用的本机目录".into());
+        return ("不可用", tr("未找到可用的本机目录").into());
     }
     let age = age(refreshed);
-    let mut info = format!("{entries} 项 · 最近刷新 {age}");
+    let mut info = crate::language::refreshed(entries, &age);
     if limited {
-        info.push_str(" · 达到单目录扫描上限");
+        info.push_str(tr(" · 达到单目录扫描上限"));
     }
     if errors > 0 {
-        info.push_str(&format!(" · {errors} 处缺失或不可读"));
+        info.push_str(&crate::language::source_errors(errors));
     }
     let label = if limited || errors > 0 {
         "受限"
@@ -414,26 +418,26 @@ impl Settings {
         ui.column().fill().children(|ui| {
             ui.column().w_fill().px(22).py(13).gap(9).children(|ui| {
                 ui.row().w_fill().items_center().gap(8).children(|ui| {
-                    ui.text("应用来源与识别").text_size(19).font_bold();
+                    ui.text(tr("应用来源与识别")).text_size(19).font_bold();
                     ui.spacer();
-                    if self.saved { ui.text("已保存").text_size(12).text_color(t.accent); }
-                    if ui.button(if s.scanning {"刷新中…"} else {"刷新来源"}).disabled(s.scanning).outline().clicked() {
+                    if self.saved { ui.text(tr("已保存")).text_size(12).text_color(t.accent); }
+                    if ui.button(if s.scanning {tr("刷新中…")} else {tr("刷新来源")}).disabled(s.scanning).outline().clicked() {
                         event = Some(SettingEvent::Rescan);
                     }
-                    if ui.button("应用管理").primary().clicked() { self.page = 5; }
+                    if ui.button(tr("应用管理")).primary().clicked() { self.page = 5; }
                 });
                 ui.segmented(&mut self.sources.tab).children(|g| {
-                    g.item(0, "应用来源");
-                    g.item(1, "目录规则");
-                    g.item(2, "别名与参数");
-                    g.item(3, "来源状态");
+                    g.item(0, tr("应用来源"));
+                    g.item(1, tr("目录规则"));
+                    g.item(2, tr("别名与参数"));
+                    g.item(3, tr("来源状态"));
                 });
             });
             divider(ui);
             ui.key(("sources", self.sources.tab), |ui| {
                 ui.scroll().fill().children(|ui| {
                     ui.column().w_fill().px(22).py(14).gap(12).children(|ui| {
-                        if s.read_only { ui.text("只读模式，无法保存更改。").text_color(t.danger); }
+                        if s.read_only { ui.text(tr("只读模式，无法保存更改。")).text_color(t.danger); }
                         if let Some(problem) = &self.error { ui.text(problem).w_fill().text_color(t.danger); }
                         if self.sources.tab == 3 {
                             if let Some(action) = self.source_status(ui, s) {
@@ -441,7 +445,7 @@ impl Settings {
                             }
                             return;
                         }
-                        notice(ui, "应用发现只读取本机信息，不运行候选程序。关闭来源只移除该入口，不改变文件索引和 MCP 授权。");
+                        notice(ui, tr("应用发现只读取本机信息，不运行候选程序。关闭来源只移除该入口，不改变文件索引和 MCP 授权。"));
                         match self.sources.tab {
                             1 => self.folders(ui, s),
                             2 => self.aliases(ui, s),
@@ -457,35 +461,35 @@ impl Settings {
     fn overview(&mut self, ui: &mut Ui<'_>, s: &Status<'_>) {
         section(
             ui,
-            "智能识别模式与自定义目录",
-            "控制新发现候选的收录方式",
+            tr("智能识别模式与自定义目录"),
+            tr("控制新发现候选的收录方式"),
             |ui| {
                 let desc = match self.draft.discovery {
-                    Discovery::Basic => "使用已启用的来源和手动目录",
-                    Discovery::Smart => "高分收录，中分待审，低分仅作为普通文件",
-                    Discovery::Review => "所有新候选都需手动确认",
-                    Discovery::Custom => "按目录控制智能识别和文件过滤",
+                    Discovery::Basic => tr("使用已启用的来源和手动目录"),
+                    Discovery::Smart => tr("高分收录，中分待审，低分仅作为普通文件"),
+                    Discovery::Review => tr("所有新候选都需手动确认"),
+                    Discovery::Custom => tr("按目录控制智能识别和文件过滤"),
                 };
-                row(ui, "智能识别模式", desc, |ui| {
+                row(ui, tr("智能识别模式"), desc, |ui| {
                     ui.select(
                         &mut self.draft.discovery,
                         &[
-                            (Discovery::Basic, "基础模式"),
-                            (Discovery::Smart, "智能发现（推荐）"),
-                            (Discovery::Review, "手动确认"),
-                            (Discovery::Custom, "自定义模式"),
+                            (Discovery::Basic, tr("基础模式")),
+                            (Discovery::Smart, tr("智能发现（推荐）")),
+                            (Discovery::Review, tr("手动确认")),
+                            (Discovery::Custom, tr("自定义模式")),
                         ],
                     )
                     .w(178)
-                    .aria_label("智能识别模式");
+                    .aria_label(tr("智能识别模式"));
                 });
                 divider(ui);
                 row(
                     ui,
-                    "自定义目录列表",
-                    &format!("已配置 {} 条目录规则", self.draft.folders.len()),
+                    tr("自定义目录列表"),
+                    &crate::language::folder_rules(self.draft.folders.len()),
                     |ui| {
-                        if ui.button("管理目录规则").outline().clicked() {
+                        if ui.button(tr("管理目录规则")).outline().clicked() {
                             self.sources.tab = 1;
                         }
                     },
@@ -499,8 +503,8 @@ impl Settings {
             .count();
         section(
             ui,
-            &format!("本机应用来源（已启用 {enabled} / {}）", kinds.len()),
-            &format!("启动列表共 {} 项", s.count),
+            &crate::language::enabled_sources(enabled, kinds.len()),
+            &crate::language::launch_entries(s.count),
             |ui| {
                 for (i, kind) in kinds.into_iter().enumerate() {
                     if i != 0 {
@@ -521,18 +525,21 @@ impl Settings {
                         continue;
                     };
                     let (state, desc) = if indexed && basic {
-                        ("已暂停", "基础模式不读取索引，请先切换识别模式".into())
+                        ("已暂停", tr("基础模式不读取索引，请先切换识别模式").into())
                     } else if indexed && !*on {
                         (
                             "已关闭",
-                            "只从已授权的文件索引发现便携应用，不扩大索引范围".into(),
+                            tr("只从已授权的文件索引发现便携应用，不扩大索引范围").into(),
                         )
                     } else if indexed && waiting {
-                        ("等待授权", "请在文件索引中添加并启用本机目录".into())
+                        ("等待授权", tr("请在文件索引中添加并启用本机目录").into())
                     } else if indexed && (s.paused || s.read_only) {
-                        ("已暂停", "索引暂停或设置为只读，暂停发现便携应用".into())
+                        (
+                            "已暂停",
+                            tr("索引暂停或设置为只读，暂停发现便携应用").into(),
+                        )
                     } else if indexed && preparing {
-                        ("等待索引", "已授权，等待本机索引完成核验".into())
+                        ("等待索引", tr("已授权，等待本机索引完成核验").into())
                     } else {
                         report(
                             s.reports.iter().filter(|r| r.kind == kind),
@@ -560,8 +567,8 @@ impl Settings {
                         .children(|ui| {
                             ui.column().w_fill().gap(3).children(|ui| {
                                 ui.row().items_center().gap(10).children(|ui| {
-                                    ui.text(kind.label()).text_size(13).font_semibold();
-                                    ui.text(state).text_size(11).text_color(color);
+                                    ui.text(tr(kind.label())).text_size(13).font_semibold();
+                                    ui.text(tr(state)).text_size(11).text_color(color);
                                 });
                                 ui.text(&desc)
                                     .text_size(12)
@@ -572,7 +579,7 @@ impl Settings {
                             });
                             ui.switch(on, "")
                                 .disabled(s.read_only || (indexed && basic))
-                                .aria_label(kind.label());
+                                .aria_label(tr(kind.label()));
                         });
                 }
             },

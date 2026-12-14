@@ -1,5 +1,6 @@
 //! A preview lives only as long as its visible selection. The app owns I/O.
 use crate::files::{bytes, stamp};
+use crate::language::{self, tr};
 use cpui::{Bitmap, Key, Shortcut, Ui};
 use flowgo_core::{Destination, Preferences, Target, applications::Application, index::Root};
 use flowgo_files::{DirectoryPreview, Preview, query::Hit};
@@ -92,22 +93,25 @@ impl Pane {
         let current = self.source.as_ref().is_some_and(|s| s.path() == path);
         match self.body.as_ref().filter(|_| current) {
             None => {
-                ui.text("正在读取本地预览…").muted().text_size(13);
+                ui.text(tr("正在读取本地预览…")).muted().text_size(13);
             }
             Some(Body::Properties) => {
-                ui.text("仅显示属性 · 未提供内容预览")
+                ui.text(tr("仅显示属性 · 未提供内容预览"))
                     .muted()
                     .w_fill()
                     .text_size(12);
             }
             Some(Body::Error(message)) => {
-                ui.text(message).text_color(t.danger).w_fill().text_size(13);
-                if ui.button("刷新预览").outline().small().clicked() {
+                ui.text(tr(message))
+                    .text_color(t.danger)
+                    .w_fill()
+                    .text_size(13);
+                if ui.button(tr("刷新预览")).outline().small().clicked() {
                     self.clear();
                 }
             }
             Some(Body::Text(value, encoding)) => {
-                ui.text(format!("纯文本 · {encoding}"))
+                ui.text(language::plain_text(encoding))
                     .font_semibold()
                     .text_size(12)
                     .muted();
@@ -117,10 +121,14 @@ impl Pane {
                     .rounded(8)
                     .bg(t.muted)
                     .children(|ui| {
-                        ui.text(if value.is_empty() { "空文件" } else { value })
-                            .mono()
-                            .text_size(12)
-                            .w_fill();
+                        ui.text(if value.is_empty() {
+                            tr("空文件")
+                        } else {
+                            value
+                        })
+                        .mono()
+                        .text_size(12)
+                        .w_fill();
                     });
             }
             Some(Body::Image(bitmap, (w, h))) => {
@@ -138,29 +146,28 @@ impl Pane {
                     .children(|ui| {
                         ui.image(bitmap)
                             .size((x as f32 * factor).max(1.), height)
-                            .alt("本地图片缩略图");
+                            .alt(tr("本地图片缩略图"));
                     });
-                ui.text(format!("像素尺寸   {w} × {h}"))
+                ui.text(language::pixels(*w, *h))
                     .mono()
                     .text_size(12)
                     .muted();
             }
             Some(Body::Directory(items)) => {
-                ui.text(format!(
-                    "部分子项 · {} 个目录 · {} 个文件{}",
+                ui.text(language::preview_stats(
                     items.directories,
                     items.files,
                     if items.partial {
-                        " · 统计不完整"
+                        tr(" · 统计不完整")
                     } else {
                         ""
-                    }
+                    },
                 ))
                 .w_fill()
                 .font_semibold()
                 .text_size(12);
                 if items.children.is_empty() {
-                    ui.text("暂无可预览的一级子项").muted().text_size(12);
+                    ui.text(tr("暂无可预览的一级子项")).muted().text_size(12);
                 }
                 for child in &items.children {
                     ui.row()
@@ -177,13 +184,13 @@ impl Pane {
                                 .w_fill()
                                 .truncate()
                                 .tooltip(&child.name);
-                            ui.text(child.size.map_or_else(|| "文件夹".into(), bytes))
+                            ui.text(child.size.map_or_else(|| tr("文件夹").into(), bytes))
                                 .mono()
                                 .text_size(11)
                                 .muted();
                         });
                 }
-                ui.text(format!("一级文件合计   {}", bytes(items.bytes)))
+                ui.text(language::total_bytes(&bytes(items.bytes)))
                     .text_size(12)
                     .muted();
             }
@@ -200,10 +207,10 @@ impl Pane {
             .bg(muted)
             .children(|ui| {
                 if !hit.entry.directory {
-                    field(ui, "文件大小", &bytes(hit.entry.size));
+                    field(ui, tr("文件大小"), &bytes(hit.entry.size));
                 }
-                field(ui, "修改时间", &stamp(hit.entry.modified));
-                field(ui, "创建时间", &stamp(hit.entry.created));
+                field(ui, tr("修改时间"), &stamp(hit.entry.modified));
+                field(ui, tr("创建时间"), &stamp(hit.entry.created));
             });
     }
 
@@ -224,7 +231,7 @@ impl Pane {
             .items_center()
             .bg(t.muted)
             .children(|ui| {
-                ui.text("预览").font_bold().text_size(14);
+                ui.text(tr("预览")).font_bold().text_size(14);
                 if inline && let Some(item) = item {
                     ui.text(&item.title)
                         .text_size(13)
@@ -248,7 +255,7 @@ impl Pane {
                     .button("×")
                     .ghost()
                     .small()
-                    .aria_label("关闭预览")
+                    .aria_label(tr("关闭预览"))
                     .clicked()
                 {
                     self.toggle();
@@ -257,7 +264,7 @@ impl Pane {
         ui.scroll().fill().children(|ui| {
             ui.column().w_fill().p(14).gap(11).children(|ui| {
                 let Some(item) = item else {
-                    ui.text("请选择要预览的项目").text_size(13).muted();
+                    ui.text(tr("请选择要预览的项目")).text_size(13).muted();
                     return;
                 };
                 if matches!(
@@ -293,7 +300,7 @@ impl Pane {
                         Self::metadata(ui, hit);
                     }
                 } else {
-                    ui.text(format!("{} · 仅显示属性", item.destination.label()))
+                    ui.text(language::properties_only(tr(item.destination.label())))
                         .muted()
                         .text_size(13);
                 }
@@ -307,7 +314,7 @@ impl Pane {
                 .items_center()
                 .bg(t.muted)
                 .children(|ui| {
-                    ui.text("本地只读预览").text_size(12).muted();
+                    ui.text(tr("本地只读预览")).text_size(12).muted();
                     ui.spacer();
                     ui.text(hotkey(p)).mono().text_size(12);
                 });
@@ -354,19 +361,19 @@ fn application(ui: &mut Ui<'_>, item: &Target, p: &Preferences, apps: &[Applicat
         .rounded(9)
         .bg(muted)
         .children(|ui| {
-            ui.text("应用信息").text_size(12).font_semibold();
+            ui.text(tr("应用信息")).text_size(12).font_semibold();
             if let Some(app) = app {
                 if !app.metadata.version.is_empty() {
-                    field(ui, "版本", &app.metadata.version);
+                    field(ui, tr("版本"), &app.metadata.version);
                 }
                 if let Some(source) = app.sources.iter().find(|s| app.accepts_source(s, p)) {
-                    field(ui, "来源", source.kind.label());
+                    field(ui, tr("来源"), tr(source.kind.label()));
                 }
             }
             field(
                 ui,
-                "启动配置",
-                &format!("{} 个启动配置", p.profiles_for(id).count()),
+                tr("启动配置"),
+                &language::profiles(p.profiles_for(id).count()),
             );
         });
     let program = app
@@ -381,7 +388,7 @@ fn application(ui: &mut Ui<'_>, item: &Target, p: &Preferences, apps: &[Applicat
             .rounded(9)
             .bg(muted)
             .children(|ui| {
-                ui.text("本机应用路径").text_size(12).font_semibold();
+                ui.text(tr("本机应用路径")).text_size(12).font_semibold();
                 ui.text(path.display())
                     .mono()
                     .text_size(12)

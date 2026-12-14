@@ -1,4 +1,5 @@
 //! Selection and review shared by the two desktop windows.
+use crate::language::{self, tr};
 use cpui::{Key, Shortcut, Ui};
 use flowgo_actions::batch::{Operation, Phase, Plan, Status};
 use flowgo_core::Target;
@@ -75,12 +76,12 @@ impl Selection {
             .items_center()
             .bg(t.surface)
             .children(|ui| {
-                ui.text(format!("已选 {} 项", self.rows.len()))
+                ui.text(language::batch_selected(self.rows.len()))
                     .text_size(13)
                     .font_semibold()
                     .text_color(t.accent);
                 if self.menu {
-                    ui.text("共同操作").text_size(12).muted();
+                    ui.text(tr("共同操作")).text_size(12).muted();
                 }
                 for op in ACTIONS {
                     if !supports(op) {
@@ -91,7 +92,7 @@ impl Selection {
                         Operation::CopyPaths => ui.shortcut_pressed(Shortcut::command('c').shift()),
                         Operation::Favorite => ui.shortcut_pressed(Shortcut::command('d')),
                     };
-                    let button = ui.button(op.label()).small();
+                    let button = ui.button(tr(op.label())).small();
                     let click = if op == Operation::Open {
                         button.primary().clicked()
                     } else {
@@ -101,15 +102,15 @@ impl Selection {
                         event = Some(op);
                     }
                 }
-                if ui.button("取消选择").small().outline().clicked() {
+                if ui.button(tr("取消选择")).small().outline().clicked() {
                     self.clear();
                     ui.request_repaint();
                 }
                 ui.spacer();
                 ui.text(if self.menu {
-                    "Esc  返回"
+                    tr("Esc  返回")
                 } else {
-                    "Esc  退出多选"
+                    tr("Esc  退出多选")
                 })
                 .muted()
                 .text_size(12);
@@ -124,14 +125,16 @@ impl Selection {
         };
         let total = plan.items.len();
         let counts = plan.counts();
-        let label = plan.op.label();
+        let label = tr(plan.op.label());
         let title = match plan.phase {
-            Phase::Checking => format!("正在核对目标   {} / {total}", plan.cursor),
-            Phase::Review => format!("即将{label} {} 项", counts.ready),
-            Phase::Running => format!("正在{label}   {} / {total}", plan.cursor),
-            Phase::Done => format!(
-                "成功 {} 项 · 跳过 {} 项 · 失败 {} 项 · 未执行 {} 项",
-                counts.succeeded, counts.skipped, counts.failed, counts.cancelled
+            Phase::Checking => language::batch_check(plan.cursor, total),
+            Phase::Review => language::batch_review(label, counts.ready),
+            Phase::Running => language::batch_progress(label, plan.cursor, total),
+            Phase::Done => language::batch_done(
+                counts.succeeded,
+                counts.skipped,
+                counts.failed,
+                counts.cancelled,
             ),
         };
         let mut cancel = !gated && (escape || ui.take_key(Key::Escape));
@@ -159,34 +162,31 @@ impl Selection {
                                 .text_size(16)
                                 .w_fill()
                                 .truncate();
-                            ui.text(format!("共 {total} 项")).text_size(12).muted();
+                            ui.text(language::batch_total(total)).text_size(12).muted();
                         });
                         if plan.phase == Phase::Review {
-                            ui.text(format!(
-                                "目标已固定 · 不可执行 {} 项 · 确认后逐项重新核对",
-                                counts.skipped
-                            ))
-                            .muted()
-                            .text_size(12);
+                            ui.text(language::batch_skipped(counts.skipped))
+                                .muted()
+                                .text_size(12);
                         }
                         ui.list(total).fill().row_height(44).show(|ui, i| {
                             let row = &plan.items[i];
                             let detail = row.target.destination.path().map_or_else(
-                                || row.target.destination.label().to_owned(),
+                                || tr(row.target.destination.label()).to_owned(),
                                 |p| p.display().to_string(),
                             );
                             let (status, color) = match row.status {
-                                Status::Waiting => ("待核对", t.foreground),
-                                Status::Prepared => ("待提交", t.foreground),
-                                Status::Ready => ("可执行", t.accent),
+                                Status::Waiting => (tr("待核对"), t.foreground),
+                                Status::Prepared => (tr("待提交"), t.foreground),
+                                Status::Ready => (tr("可执行"), t.accent),
                                 Status::Success if plan.op == Operation::CopyPaths => {
-                                    ("已提交复制", t.accent)
+                                    (tr("已提交复制"), t.accent)
                                 }
-                                Status::Success => ("成功", t.accent),
+                                Status::Success => (tr("成功"), t.accent),
                                 Status::Failed(message) | Status::Skipped(message) => {
                                     (message, t.danger)
                                 }
-                                Status::Cancelled => ("未执行", t.foreground),
+                                Status::Cancelled => (tr("未执行"), t.foreground),
                             };
                             ui.row()
                                 .w_fill()
@@ -216,13 +216,16 @@ impl Selection {
                         ui.row().w_fill().items_center().gap(8).children(|ui| {
                             ui.spacer();
                             let back = match plan.phase {
-                                Phase::Done => "返回结果",
-                                Phase::Running => "停止后续操作",
-                                _ => "取消",
+                                Phase::Done => tr("返回结果"),
+                                Phase::Running => tr("停止后续操作"),
+                                _ => tr("取消"),
                             };
                             cancel |= ui.button(back).outline().clicked();
                             if plan.phase == Phase::Review {
-                                confirm = ui.button(format!("确认{label}")).primary().clicked();
+                                confirm = ui
+                                    .button(language::confirm_action(label))
+                                    .primary()
+                                    .clicked();
                             }
                         });
                     });
@@ -287,9 +290,9 @@ pub(crate) fn row(ui: &mut Ui<'_>, item: &Target, active: bool, marked: bool) ->
                 }
             });
             if active {
-                ui.text("当前焦点").text_size(12).text_color(t.accent);
+                ui.text(tr("当前焦点")).text_size(12).text_color(t.accent);
             }
-            ui.text(item.destination.label()).text_size(12).muted();
+            ui.text(tr(item.destination.label())).text_size(12).muted();
         })
         .1
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::language::tr;
 use crate::preview::Pane;
 
 pub(super) fn panel(
@@ -19,7 +20,7 @@ pub(super) fn panel(
             .items_center()
             .bg(t.muted)
             .children(|ui| {
-                ui.text("只读预览").font_semibold().text_size(13);
+                ui.text(tr("只读预览")).font_semibold().text_size(13);
                 ui.spacer();
                 ui.text(crate::preview::hotkey(p))
                     .mono()
@@ -45,13 +46,13 @@ pub(super) fn panel(
                 Pane::metadata(ui, hit);
             }
             ui.row().w_fill().gap(5).children(|ui| {
-                if ui.button("打开").small().primary().clicked() {
+                if ui.button(tr("打开")).small().primary().clicked() {
                     event = Some(Intent::Open(i));
                 }
-                if ui.button("定位").small().outline().clicked() {
+                if ui.button(tr("定位")).small().outline().clicked() {
                     event = Some(Intent::Locate(i));
                 }
-                if ui.button("复制路径").small().outline().clicked() {
+                if ui.button(tr("复制路径")).small().outline().clicked() {
                     event = Some(Intent::Copy(i));
                 }
             });
@@ -79,12 +80,12 @@ pub(super) fn panel(
         }
     } else {
         ui.column().fill().center().children(|ui| {
-            ui.text("暂无选中文件").muted().text_size(12);
+            ui.text(tr("暂无选中文件")).muted().text_size(12);
         });
     }
     if !inline {
         ui.row().w_fill().h(34).bg(t.muted).center().children(|ui| {
-            ui.text("仅在本机读取 · 不载入外部资源")
+            ui.text(tr("仅在本机读取 · 不载入外部资源"))
                 .text_color(t.accent)
                 .text_size(12);
         });

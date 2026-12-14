@@ -22,19 +22,19 @@ pub(super) struct Version {
 fn labels(profile: DisplayProfile) -> [&'static str; 3] {
     [
         match profile.appearance {
-            Appearance::System => "跟随系统",
-            Appearance::Light => "浅色",
-            Appearance::Dark => "深色",
+            Appearance::System => tr("跟随系统"),
+            Appearance::Light => tr("浅色"),
+            Appearance::Dark => tr("深色"),
         },
         match profile.home {
-            Home::Grid => "收藏宫格",
-            Home::List => "命令列表",
-            Home::Minimal => "极简空框",
+            Home::Grid => tr("收藏宫格"),
+            Home::List => tr("命令列表"),
+            Home::Minimal => tr("极简空框"),
         },
         if profile.hide_on_blur {
-            "开启"
+            tr("开启")
         } else {
-            "关闭"
+            tr("关闭")
         },
     ]
 }
@@ -43,14 +43,14 @@ pub(super) fn startup(ui: &mut Ui<'_>, portable: bool, on: &mut bool, desc: &str
     if portable {
         row(
             ui,
-            "Windows 开机自启动",
-            "便携版不会修改本机的开机启动设置。",
+            tr("Windows 开机自启动"),
+            tr("便携版不会修改本机的开机启动设置。"),
             |ui| {
-                ui.text("不可用").muted().text_size(13);
+                ui.text(tr("不可用")).muted().text_size(13);
             },
         );
     } else {
-        toggle(ui, "Windows 开机自启动", desc, on);
+        toggle(ui, tr("Windows 开机自启动"), desc, on);
     }
 }
 
@@ -107,31 +107,31 @@ impl Settings {
                 .gap(12)
                 .items_center()
                 .children(|ui| {
-                    if active && ui.button("返回").outline().clicked() {
+                    if active && ui.button(tr("返回")).outline().clicked() {
                         action = Some(DisplayAction::Cancel);
                     }
                     ui.column().w_fill().gap(3).children(|ui| {
                         ui.text(if active {
-                            "设置中心  ·  便携目录确认"
+                            tr("设置中心  ·  便携目录确认")
                         } else {
-                            "设置中心  ·  版本与便携"
+                            tr("设置中心  ·  版本与便携")
                         })
                         .muted()
                         .text_size(12);
                         ui.text(if active {
-                            "便携版 · 目录确认"
+                            tr("便携版 · 目录确认")
                         } else {
-                            "版本与便携"
+                            tr("版本与便携")
                         })
                         .text_size(20)
                         .font_bold();
                     });
                     ui.text(if locked {
-                        "只读安全模式"
+                        tr("只读安全模式")
                     } else if active {
-                        "已通过可写性检查"
+                        tr("已通过可写性检查")
                     } else {
-                        "默认不联网"
+                        tr("默认不联网")
                     })
                     .text_color(t.accent)
                     .text_size(12);
@@ -145,22 +145,22 @@ impl Settings {
                     .gap(if compact { 10 } else { 16 })
                     .children(|ui| {
                         if let Some((path, profile)) = &self.version.review {
-                            group(ui, "所选目录", |ui| {
+                            group(ui, tr("所选目录"), |ui| {
                                 row(
                                     ui,
                                     &path.to_string_lossy(),
                                     if profile.is_some() {
-                                        "已找到 display-profile.json，确认后才会应用。"
+                                        tr("已找到 display-profile.json，确认后才会应用。")
                                     } else {
-                                        "尚未保存显示设置。确认后创建 display-profile.json。"
+                                        tr("尚未保存显示设置。确认后创建 display-profile.json。")
                                     },
                                     |_| {},
                                 );
                             });
                             let local = labels(DisplayProfile::from(&self.draft));
-                            let remote = profile.map(labels).unwrap_or(["尚未保存"; 3]);
-                            group(ui, "本机设置与便携设置对比", |ui| {
-                                for (i, name) in ["外观", "首页布局", "失焦隐藏"].iter().enumerate()
+                            let remote = profile.map(labels).unwrap_or([tr("尚未保存"); 3]);
+                            group(ui, tr("本机设置与便携设置对比"), |ui| {
+                                for (i, name) in [tr("外观"), tr("首页布局"), tr("失焦隐藏")].iter().enumerate()
                                 {
                                     if i != 0 {
                                         divider(ui);
@@ -173,9 +173,9 @@ impl Settings {
                                         .px(16)
                                         .children(|ui| {
                                             ui.text(name).w(80).text_size(14).font_semibold();
-                                            for (title, value) in [
-                                                ("本机当前设置", local[i]),
-                                                ("所选目录", remote[i]),
+                                            for (title, value, highlight) in [
+                                                (tr("本机当前设置"), local[i], false),
+                                                (tr("所选目录"), remote[i], profile.is_some()),
                                             ] {
                                                 ui.column().w_fill().gap(4).children(|ui| {
                                                     ui.text(title).text_size(12).muted();
@@ -183,9 +183,7 @@ impl Settings {
                                                         .text_size(14)
                                                         .font_semibold()
                                                         .text_color(
-                                                            if title == "所选目录"
-                                                                && profile.is_some()
-                                                            {
+                                                            if highlight {
                                                                 t.accent
                                                             } else {
                                                                 t.foreground
@@ -196,31 +194,31 @@ impl Settings {
                                         });
                                 }
                             });
-                            ui.text("只传递以上三项。收藏、历史、路径和访问授权保留在本机。")
+                            ui.text(tr("只传递以上三项。收藏、历史、路径和访问授权保留在本机。"))
                                 .w_fill()
                                 .text_size(13)
                                 .muted();
                         } else {
-                            group(ui, "当前程序版本与离线更新", |ui| {
+                            group(ui, tr("当前程序版本与离线更新"), |ui| {
                                 row(
                                     ui,
                                     &format!(
                                         "flowGo  {}  ·  {}",
                                         env!("CARGO_PKG_VERSION"),
                                         if self.portable {
-                                            "便携版"
+                                            tr("便携版")
                                         } else {
-                                            "桌面版"
+                                            tr("桌面版")
                                         }
                                     ),
                                     if self.publisher_pinned {
-                                        "手动检查 Windows x64 稳定版。"
+                                        tr("手动检查 Windows x64 稳定版。")
                                     } else {
-                                        "本地预览未配置可信发布者，只能检查文件。"
+                                        tr("本地预览未配置可信发布者，只能检查文件。")
                                     },
                                     |ui| {
                                         if ui
-                                            .button("选择更新包")
+                                            .button(tr("选择更新包"))
                                             .primary()
                                             .disabled(locked)
                                             .clicked()
@@ -232,22 +230,22 @@ impl Settings {
                                 divider(ui);
                                 row(
                                     ui,
-                                    "本地校验",
-                                    "版本、发布者签名和安装文件摘要均通过校验后，方可更换版本。",
+                                    tr("本地校验"),
+                                    tr("版本、发布者签名和安装文件摘要均通过校验后，方可更换版本。"),
                                     |ui| {
-                                        ui.text("未启用自动更新").muted().text_size(12);
+                                        ui.text(tr("未启用自动更新")).muted().text_size(12);
                                     },
                                 );
                             });
-                            group(ui, "便携显示设置", |ui| {
+                            group(ui, tr("便携显示设置"), |ui| {
                                 row(
                                     ui,
-                                    "选择可写目录",
-                                    "先核对显示差异，确认后再保存或使用。",
+                                    tr("选择可写目录"),
+                                    tr("先核对显示差异，确认后再保存或使用。"),
                                     |ui| {
                                         if self.portable
                                             && ui
-                                                .button("使用程序目录")
+                                                .button(tr("使用程序目录"))
                                                 .outline()
                                                 .disabled(locked)
                                                 .clicked()
@@ -255,7 +253,7 @@ impl Settings {
                                             action = Some(DisplayAction::ProgramDirectory);
                                         }
                                         if ui
-                                            .button("选择目录")
+                                            .button(tr("选择目录"))
                                             .primary()
                                             .disabled(locked)
                                             .clicked()
@@ -270,8 +268,8 @@ impl Settings {
                                 divider(ui);
                                 ui.row().w_fill().gap(12).p(14).children(|ui| {
                                     for (title, text) in [
-                                        ("随目录携带", "外观、首页布局、失焦隐藏"),
-                                        ("只留在本机", "收藏、历史、路径、授权、凭据和缓存"),
+                                        (tr("随目录携带"), tr("外观、首页布局、失焦隐藏")),
+                                        (tr("只留在本机"), tr("收藏、历史、路径、授权、凭据和缓存")),
                                     ] {
                                         ui.column()
                                             .w_fill()
@@ -307,12 +305,12 @@ impl Settings {
                     .gap(8)
                     .children(|ui| {
                         ui.spacer();
-                        if ui.button("取消").outline().clicked() {
+                        if ui.button(tr("取消")).outline().clicked() {
                             action = Some(DisplayAction::Cancel);
                         }
                         if profile.is_some() {
                             if ui
-                                .button("用本机设置覆盖文件")
+                                .button(tr("用本机设置覆盖文件"))
                                 .outline()
                                 .disabled(locked)
                                 .clicked()
@@ -320,7 +318,7 @@ impl Settings {
                                 action = Some(DisplayAction::Save);
                             }
                             if ui
-                                .button("使用便携设置")
+                                .button(tr("使用便携设置"))
                                 .primary()
                                 .disabled(locked)
                                 .clicked()
@@ -328,7 +326,7 @@ impl Settings {
                                 action = Some(DisplayAction::Apply);
                             }
                         } else if ui
-                            .button("保存显示设置")
+                            .button(tr("保存显示设置"))
                             .primary()
                             .disabled(locked)
                             .clicked()

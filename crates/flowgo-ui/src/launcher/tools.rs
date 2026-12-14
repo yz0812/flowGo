@@ -54,7 +54,7 @@ impl Panel {
     fn schedule(&mut self, at: Instant) {
         self.cancel();
         if self.input.len() > MAX_INPUT {
-            self.notice = Some("输入超过 32 KiB，请缩短内容。".into());
+            self.notice = Some(tr("输入超过 32 KiB，请缩短内容。").into());
         } else if !self.input.is_empty() {
             self.pending = Some(at);
         }
@@ -82,7 +82,7 @@ impl Panel {
             let response = match rx.try_recv() {
                 Ok(value) => value,
                 Err(mpsc::TryRecvError::Empty) => return,
-                Err(mpsc::TryRecvError::Disconnected) => Err("转换未完成，请重试。".into()),
+                Err(mpsc::TryRecvError::Disconnected) => Err(tr("转换未完成，请重试。").into()),
             };
             let current = *id == self.generation;
             self.task = None;
@@ -110,13 +110,13 @@ impl Panel {
         {
             self.task = Some((self.generation, rx));
         } else {
-            self.notice = Some("无法启动本地转换，请重试。".into());
+            self.notice = Some(tr("无法启动本地转换，请重试。").into());
         }
     }
     fn continue_with_result(&mut self, now: Instant) {
         if let Some(out) = &self.output {
             if out.text.len() > MAX_INPUT {
-                self.notice = Some("结果超过下一次转换的输入上限。".into());
+                self.notice = Some(tr("结果超过下一次转换的输入上限。").into());
                 return;
             }
             self.input.clone_from(&out.text);
@@ -170,9 +170,9 @@ impl Launcher {
         if let Some(panel) = &mut self.tools {
             panel.notice = Some(
                 if success {
-                    "已保存二维码 PNG。"
+                    tr("已保存二维码 PNG。")
                 } else {
-                    "另存失败，请选择新的本机 PNG 文件名。"
+                    tr("另存失败，请选择新的本机 PNG 文件名。")
                 }
                 .into(),
             );
@@ -203,9 +203,9 @@ pub(super) fn suggestion(
         .children_with_response(|ui| {
             ui.column().w_fill().gap(5).children(|ui| {
                 ui.text(if website {
-                    "本地建议 · 网址"
+                    tr("本地建议 · 网址")
                 } else {
-                    "本地建议 · 离线转换"
+                    tr("本地建议 · 离线转换")
                 })
                 .text_color(t.accent)
                 .text_size(12)
@@ -223,9 +223,9 @@ pub(super) fn suggestion(
             });
             if ui
                 .button(if website {
-                    "打开网址"
+                    tr("打开网址")
                 } else {
-                    "复制结果"
+                    tr("复制结果")
                 })
                 .primary()
                 .small()
@@ -235,7 +235,7 @@ pub(super) fn suggestion(
                 event = Some(Intent::Act(Action::Open, index));
             }
             if ui
-                .button("在本地工具中打开")
+                .button(tr("在本地工具中打开"))
                 .small()
                 .outline()
                 .disabled(blocked)

@@ -2,6 +2,7 @@ use super::{
     AppState, Application, Destination, Manager, Preferences, SettingEvent, Status, TABS, Ui,
     divider, evidence,
 };
+use crate::language::tr;
 use crate::settings::Settings;
 use std::collections::BTreeMap;
 
@@ -79,7 +80,7 @@ impl Manager {
                 );
             }
         }
-        let mut choices = vec![(String::new(), String::from("全部来源"))];
+        let mut choices = vec![(String::new(), String::from(tr("全部来源")))];
         choices.extend(dirs);
         if !choices.iter().any(|(key, _)| *key == self.root) {
             self.root.clear();
@@ -88,26 +89,28 @@ impl Manager {
         ui.column().w_fill().px(18).py(12).gap(9).children(|ui| {
             ui.row().w_fill().items_center().gap(8).children(|ui| {
                 ui.text(if self.reviewing {
-                    "应用管理筛选与批量审核"
+                    tr("应用管理筛选与批量审核")
                 } else {
-                    "应用管理"
+                    tr("应用管理")
                 })
                 .text_size(18)
                 .font_bold();
                 ui.spacer();
                 if s.read_only {
-                    ui.text("只读安全模式").text_color(t.danger).text_size(12);
+                    ui.text(tr("只读安全模式"))
+                        .text_color(t.danger)
+                        .text_size(12);
                 } else if saved {
-                    ui.text("已保存").text_color(t.accent).text_size(12);
+                    ui.text(tr("已保存")).text_color(t.accent).text_size(12);
                 }
-                if !self.reviewing && ui.button("展示规则").outline().clicked() {
+                if !self.reviewing && ui.button(tr("展示规则")).outline().clicked() {
                     self.filters = Some(super::filters::RulesPage::new(p, Some(0)));
                 }
                 let button = ui
                     .button(if self.reviewing {
-                        "退出批量审核"
+                        tr("退出批量审核")
                     } else {
-                        "批量审核"
+                        tr("批量审核")
                     })
                     .disabled(s.read_only || (counts[1] == 0 && !self.reviewing));
                 let clicked = if self.reviewing {
@@ -122,9 +125,9 @@ impl Manager {
                 }
                 if ui
                     .button(if s.scanning {
-                        "正在刷新…"
+                        tr("正在刷新…")
                     } else {
-                        "手动刷新"
+                        tr("手动刷新")
                     })
                     .disabled(s.scanning)
                     .outline()
@@ -135,11 +138,12 @@ impl Manager {
             });
             let previous = self.tab;
             ui.row().w_fill().gap(5).items_center().children(|ui| {
-                if ui.window_size().0 < 950. || counts[4] >= 1000 {
-                    let filters = FILTERS.map(|(i, label)| (i, format!("{label}  {}", counts[i])));
+                if ui.window_size().0 < 950. || counts[4] >= 1000 || crate::language::english() {
+                    let filters =
+                        FILTERS.map(|(i, label)| (i, format!("{}  {}", tr(label), counts[i])));
                     ui.select(&mut self.tab, &filters)
                         .w(160)
-                        .aria_label("应用筛选");
+                        .aria_label(tr("应用筛选"));
                 } else {
                     for (i, label) in FILTERS {
                         let active = self.tab == i;
@@ -152,7 +156,7 @@ impl Manager {
                             .bg(if active { t.secondary } else { t.surface })
                             .items_center()
                             .children_with_response(|ui| {
-                                ui.text(format!("{label} {}", counts[i]))
+                                ui.text(format!("{} {}", tr(label), counts[i]))
                                     .font_semibold()
                                     .text_size(12)
                                     .text_color(if active { t.accent } else { t.foreground });
@@ -170,12 +174,12 @@ impl Manager {
             ui.row().w_fill().items_center().gap(9).children(|ui| {
                 ui.text_input(&mut self.filter)
                     .w_fill()
-                    .placeholder("筛选名称、分类、别名、路径或版本号…")
+                    .placeholder(tr("筛选名称、分类、别名、路径或版本号…"))
                     .icon(super::Icon::Search)
                     .clearable();
                 ui.select(&mut self.root, &choices)
                     .w(156)
-                    .aria_label("筛选来源目录");
+                    .aria_label(tr("筛选来源目录"));
             });
         });
         divider(ui);
@@ -218,15 +222,23 @@ impl Manager {
                 .w_fill()
                 .line_clamp(2);
                 let empty = self.checked.is_empty();
-                let approve = ui.button("批量收录").primary().disabled(empty).clicked();
-                let hide = ui.button("批量隐藏").outline().disabled(empty).clicked();
+                let approve = ui
+                    .button(tr("批量收录"))
+                    .primary()
+                    .disabled(empty)
+                    .clicked();
+                let hide = ui
+                    .button(tr("批量隐藏"))
+                    .outline()
+                    .disabled(empty)
+                    .clicked();
                 if approve || hide {
                     event = Some(SettingEvent::ReviewBatch {
                         entries: self.checked.clone(),
                         approve,
                     });
                 }
-                if ui.button("取消").outline().clicked() {
+                if ui.button(tr("取消")).outline().clicked() {
                     self.checked.clear();
                     self.reviewing = false;
                 }
@@ -263,9 +275,9 @@ impl Manager {
                     .text_size(13)
                     .tooltip(display_name.as_ref());
                 ui.text(if allowed {
-                    "可批量"
+                    tr("可批量")
                 } else {
-                    "需单独核对"
+                    tr("需单独核对")
                 })
                 .text_size(11)
                 .text_color(if allowed { t.accent } else { t.danger });
@@ -279,7 +291,7 @@ impl Manager {
                 .tooltip(reason);
             let path = match &app.target.destination {
                 Destination::Packaged(value) => value.as_str(),
-                _ => app.program.to_str().unwrap_or("未提供"),
+                _ => app.program.to_str().unwrap_or(tr("未提供")),
             };
             ui.text(path)
                 .w_fill()

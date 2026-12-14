@@ -1,6 +1,6 @@
 //! Keep the complete input for routing, but expose only the editable suffix
 //! to the text field once the user has entered a parameter provider.
-use super::{Icon, Launcher, Preferences, Ui, tool_button};
+use super::{Icon, Launcher, Preferences, Ui, tool_button, tr};
 use flowgo_core::parameters::ParameterInput;
 
 pub(super) struct Header {
@@ -21,9 +21,9 @@ impl Header {
             .bg(t.secondary)
             .children(|ui| {
                 let text = if self.github {
-                    "空格进入参数模式，清空后按退格退出"
+                    tr("空格进入参数模式，清空后按退格退出")
                 } else {
-                    "临时参数仅用于本次启动，按回车运行，清空后按退格退出"
+                    tr("临时参数仅用于本次启动，按回车运行，清空后按退格退出")
                 };
                 ui.text(text)
                     .w_fill()
@@ -32,7 +32,7 @@ impl Header {
                     .truncate()
                     .tooltip(text);
                 if self.github {
-                    ui.text("gh + 空格")
+                    ui.text(tr("gh + 空格"))
                         .mono()
                         .text_size(12)
                         .text_color(t.accent);
@@ -60,7 +60,7 @@ impl Header {
                     .font_semibold()
                     .text_size(13)
                     .tooltip(&self.title);
-                close = tool_button(ui, Icon::Close, "退出参数模式", false);
+                close = tool_button(ui, Icon::Close, tr("退出参数模式"), false);
             });
         close
     }
@@ -81,7 +81,7 @@ impl Launcher {
             title: if github {
                 "GitHub".into()
             } else {
-                format!("{} · 参数", input.alias)
+                crate::language::parameters(input.alias)
             },
             github,
         })
@@ -108,10 +108,10 @@ impl Launcher {
         let mut suffix = (offset != 0).then(|| self.query.split_off(offset));
         let value = suffix.as_mut().unwrap_or(&mut self.query);
         let label = match scope {
-            Some(header) if header.github => "搜索 GitHub",
-            Some(_) => "输入临时参数",
-            None if self.location.is_some() => "仅在当前目录筛选名称",
-            None => "搜索应用、文件或命令",
+            Some(header) if header.github => tr("搜索 GitHub"),
+            Some(_) => tr("输入临时参数"),
+            None if self.location.is_some() => tr("仅在当前目录筛选名称"),
+            None => tr("搜索应用、文件或命令"),
         };
         let mut theme = ui.theme();
         theme.font_size = 18.;

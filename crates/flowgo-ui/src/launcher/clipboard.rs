@@ -51,9 +51,9 @@ impl Launcher {
                 v.hint,
             )
         } else if text.starts_with("https://") || text.starts_with("http://") {
-            (Tool::Qr, 0, "生成二维码".into())
+            (Tool::Qr, 0, tr("生成二维码").into())
         } else {
-            (Tool::Text, 0, "文本转换".into())
+            (Tool::Text, 0, tr("文本转换").into())
         };
         let title = text.split_whitespace().collect::<Vec<_>>().join(" ");
         let caption = format!("{hint} · {}", title.chars().take(64).collect::<String>());
@@ -92,13 +92,13 @@ pub(super) fn card(ui: &mut Ui<'_>, s: &Suggestion, blocked: bool) -> Option<Int
         .children(|ui| {
             ui.icon(Icon::Copy).size(20).text_color(t.accent);
             ui.column().w_fill().gap(3).children(|ui| {
-                ui.text("当前剪贴板 · 本地建议")
+                ui.text(tr("当前剪贴板 · 本地建议"))
                     .text_size(12)
                     .text_color(t.accent);
                 ui.text(&s.caption).text_size(14).w_fill().truncate();
             });
             if ui
-                .button("在本地工具中打开")
+                .button(tr("在本地工具中打开"))
                 .outline()
                 .small()
                 .disabled(blocked)
@@ -117,21 +117,21 @@ pub(super) fn header(
 ) -> Option<Intent> {
     let t = ui.theme();
     let mut event = None;
-    ui.text(results.source.unwrap_or("剪贴板历史"))
+    ui.text(results.source.unwrap_or(tr("剪贴板历史")))
         .w_fill()
         .truncate()
         .text_color(t.accent)
         .text_size(12);
-    ui.text(format!("{} 条", results.items.len()))
+    ui.text(language::clipboard_count(results.items.len()))
         .text_size(12)
         .muted();
     ui.row().items_center().gap(6).px(6).children(|ui| {
         if p.clipboard.history && !p.private {
             if ui
                 .button(if p.clipboard.paused {
-                    "继续监听"
+                    tr("继续监听")
                 } else {
-                    "暂停监听"
+                    tr("暂停监听")
                 })
                 .outline()
                 .small()
@@ -141,7 +141,7 @@ pub(super) fn header(
                 event = Some(Intent::Clip(ClipAction::Pause));
             }
             if ui
-                .button("清空")
+                .button(tr("清空"))
                 .outline()
                 .small()
                 .disabled(blocked)
@@ -151,7 +151,7 @@ pub(super) fn header(
             }
         }
         if ui
-            .button("剪贴板设置")
+            .button(tr("剪贴板设置"))
             .outline()
             .small()
             .disabled(blocked)
@@ -210,7 +210,7 @@ pub(super) fn row(
             });
             if active {
                 if ui
-                    .button("复制")
+                    .button(tr("复制"))
                     .primary()
                     .small()
                     .disabled(blocked)
@@ -220,10 +220,10 @@ pub(super) fn row(
                 }
                 if item.glyph != Glyph::Palette
                     && ui
-                        .button("纯文本")
+                        .button(tr("纯文本"))
                         .outline()
                         .small()
-                        .tooltip("回填至唤醒前的标准编辑框 · Ctrl+Shift+V")
+                        .tooltip(tr("回填至唤醒前的标准编辑框 · Ctrl+Shift+V"))
                         .disabled(blocked)
                         .clicked()
                 {
@@ -231,9 +231,9 @@ pub(super) fn row(
                 }
                 if ui
                     .button(if item.keywords.ends_with("已收藏") {
-                        "取消收藏"
+                        tr("取消收藏")
                     } else {
-                        "收藏"
+                        tr("收藏")
                     })
                     .outline()
                     .small()
@@ -243,7 +243,7 @@ pub(super) fn row(
                     event = Some(Intent::Act(Action::Favorite, index));
                 }
                 if ui
-                    .button("删除")
+                    .button(tr("删除"))
                     .outline()
                     .small()
                     .disabled(blocked)

@@ -53,7 +53,7 @@ impl Guide {
                         brand(ui, "flowGo", 30);
                         ui.spacer();
                         if self.step == 2 {
-                            ui.text("步骤 3 / 5").text_size(12).muted();
+                            ui.text(tr("步骤 3 / 5")).text_size(12).muted();
                         }
                         for i in 0..5 {
                             ui.row()
@@ -73,11 +73,11 @@ impl Guide {
                         .items_center()
                         .children(|ui| {
                             ui.column().w_fill().when(self.step != 2, |c| c.items_center()).gap(4).children(|ui| {
-                                ui.text(STEPS[self.step].0)
+                                ui.text(tr(STEPS[self.step].0))
                                     .text_size(if self.step == 2 {19} else {24})
                                     .font_bold()
                                     .line_height(if self.step == 2 {24} else {32});
-                                ui.text(STEPS[self.step].1)
+                                ui.text(tr(STEPS[self.step].1))
                                     .text_size(14)
                                     .muted()
                                     .line_height(20);
@@ -134,12 +134,12 @@ impl Guide {
                                     if self.changing {
                                         ui.select(&mut self.draft.shortcut, &HOTKEYS)
                                             .w(210)
-                                            .aria_label("更改快捷键");
-                                    } else if ui.button("更改快捷键").outline().clicked() {
+                                            .aria_label(tr("更改快捷键"));
+                                    } else if ui.button(tr("更改快捷键")).outline().clicked() {
                                         self.changing = true;
                                     }
                                     if !hotkey_ok {
-                                        ui.text("唤醒键已被占用。请更改快捷键，或从托盘打开。")
+                                        ui.text(tr("唤醒键已被占用。请更改快捷键，或从托盘打开。"))
                                             .text_color(t.danger);
                                     }
                                 }
@@ -156,16 +156,16 @@ impl Guide {
                                         for (mode, title, subtitle) in [
                                             (
                                                 Discovery::Basic,
-                                                "基础模式",
-                                                "基础来源和指定目录，跳过时使用",
+                                                tr("基础模式"),
+                                                tr("基础来源和指定目录，跳过时使用"),
                                             ),
                                             (
                                                 Discovery::Smart,
-                                                "智能发现（推荐）",
-                                                "高分自动加入，中分待审",
+                                                tr("智能发现（推荐）"),
+                                                tr("高分自动加入，中分待审"),
                                             ),
-                                            (Discovery::Review, "手动确认", "新发现的应用逐项确认"),
-                                            (Discovery::Custom, "自定义", "按目录规则控制发现范围"),
+                                            (Discovery::Review, tr("手动确认"), tr("新发现的应用逐项确认")),
+                                            (Discovery::Custom, tr("自定义"), tr("按目录规则控制发现范围")),
                                         ] {
                                             let active = self.draft.discovery == mode;
                                             ui.column()
@@ -196,21 +196,21 @@ impl Guide {
                                         self.draft.folders.push(path.clone());
                                     }
                                     ui.row().w_fill().items_center().gap(8).px(12).h(44).bg(t.surface).border(1,t.border).rounded(10).children(|ui| {
-                                        ui.text("当前目录").text_size(13).font_semibold();
+                                        ui.text(tr("当前目录")).text_size(13).font_semibold();
                                         let path = self
                                             .draft
                                             .folders
                                             .last()
                                             .map(|p| p.display().to_string())
-                                            .unwrap_or_else(|| "未添加目录".into());
+                                            .unwrap_or_else(|| tr("未添加目录").into());
                                         ui.text(path).text_size(13).w_fill().truncate();
                                         if !self.draft.folders.is_empty()
-                                            && ui.button("移除").ghost().clicked()
+                                            && ui.button(tr("移除")).ghost().clicked()
                                             && let Some(path) = self.draft.folders.pop()
                                         {
                                             self.draft.folder_rules.remove(&path);
                                         }
-                                        if ui.button("选择目录").outline().clicked() {
+                                        if ui.button(tr("选择目录")).outline().clicked() {
                                             ui.show_file_dialog(
                                                 "folder",
                                                 FileDialog::open_folder(),
@@ -218,15 +218,15 @@ impl Guide {
                                         }
                                     });
                                     ui.column().w_fill().rounded(10).border(1,t.border).bg(t.surface).children(|ui| {
-                                        settings_row(ui, "从已授权索引发现便携应用",
+                                        settings_row(ui, tr("从已授权索引发现便携应用"),
                                             if self.draft.discovery == Discovery::Basic {
-                                                "基础模式仅使用本机来源和指定目录"
+                                                tr("基础模式仅使用本机来源和指定目录")
                                             } else {
-                                                "索引未启用时等待授权，不扩大范围或开启 MCP。开启后可能增加本机处理耗时。"
+                                                tr("索引未启用时等待授权，不扩大范围或开启 MCP。开启后可能增加本机处理耗时。")
                                             }, 58, |ui| {
                                                 ui.switch(&mut self.draft.indexed_apps, "")
                                                     .disabled(self.draft.discovery == Discovery::Basic)
-                                                    .aria_label("从已授权索引发现便携应用");
+                                                    .aria_label(tr("从已授权索引发现便携应用"));
                                             });
                                     });
                                 }
@@ -239,19 +239,19 @@ impl Guide {
                                         .children(|ui| {
                                             row(
                                                 ui,
-                                                "本地数据",
-                                                "不会自动上传使用记录或开启外部服务",
+                                                tr("本地数据"),
+                                                tr("不会自动上传使用记录或开启外部服务"),
                                                 |ui| {
-                                                    ui.text("仅本地").text_color(t.accent);
+                                                    ui.text(tr("仅本地")).text_color(t.accent);
                                                 },
                                             );
                                             divider(ui);
-                                            version::startup(ui,self.portable,&mut self.draft.autostart,"登录后静默驻留后台");
+                                            version::startup(ui,self.portable,&mut self.draft.autostart,tr("登录后静默驻留后台"));
                                             divider(ui);
                                             toggle(
                                                 ui,
-                                                "本地错误日志",
-                                                "仅记录脱敏错误码和故障阶段",
+                                                tr("本地错误日志"),
+                                                tr("仅记录脱敏错误码和故障阶段"),
                                                 &mut self.draft.errors,
                                             );
                                         });
@@ -265,11 +265,11 @@ impl Guide {
                                         .children(|ui| {
                                             for (i, (title, key)) in [
                                                 (
-                                                    "随时呼出或隐藏启动器",
+                                                    tr("随时呼出或隐藏启动器"),
                                                     self.draft.shortcut.label(),
                                                 ),
-                                                ("打开当前选中项的操作菜单", "Ctrl + K"),
-                                                ("关闭菜单或清空搜索", "Esc"),
+                                                (tr("打开当前选中项的操作菜单"), "Ctrl + K"),
+                                                (tr("关闭菜单或清空搜索"), "Esc"),
                                             ]
                                             .iter()
                                             .enumerate()
@@ -303,9 +303,9 @@ impl Guide {
                     .children(|ui| {
                         if ui
                             .button(if self.draft.onboarded {
-                                "取消"
+                                tr("取消")
                             } else {
-                                "跳过"
+                                tr("跳过")
                             })
                             .ghost()
                             .clicked()
@@ -315,20 +315,21 @@ impl Guide {
                             } else {
                                 save = Some(Preferences {
                                     onboarded: true,
+                                    language: self.draft.language,
                                     source_options: Default::default(),
                                     ..Default::default()
                                 });
                             }
                         }
                         ui.spacer();
-                        if self.step > 0 && ui.button("上一步").outline().clicked() {
+                        if self.step > 0 && ui.button(tr("上一步")).outline().clicked() {
                             self.step -= 1;
                         }
                         if ui
                             .button(if self.step < 4 {
-                                "下一步"
+                                tr("下一步")
                             } else {
-                                "开始使用"
+                                tr("开始使用")
                             })
                             .primary()
                             .clicked()

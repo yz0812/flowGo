@@ -54,22 +54,22 @@ impl Panel {
                     .bg(t.surface)
                     .children(|ui| {
                         if ui
-                            .button("‹  返回")
+                            .button(tr("‹  返回"))
                             .small()
                             .outline()
-                            .aria_label("返回主搜索")
+                            .aria_label(tr("返回主搜索"))
                             .clicked()
                         {
                             self.back = true;
                         }
-                        ui.text("本地工具").font_bold().text_size(16);
-                        ui.text("离线处理")
+                        ui.text(tr("本地工具")).font_bold().text_size(16);
+                        ui.text(tr("离线处理"))
                             .font_semibold()
                             .text_color(t.accent)
                             .text_size(12);
                         ui.spacer();
                         keycap(ui, "Esc");
-                        ui.text("返回主搜索").text_size(12).muted();
+                        ui.text(tr("返回主搜索")).text_size(12).muted();
                     });
                 ui.row().w_fill().h(1).bg(t.border).children(|_| {});
                 ui.row().fill().children(|ui| {
@@ -86,7 +86,7 @@ impl Panel {
                                 .when(active, |b| b.bg(t.secondary))
                                 .when(!active, |b| b.hover(|s| s.bg(t.muted)))
                                 .children_with_response(|ui| {
-                                    ui.button(tool.name()).small().ghost().clicked()
+                                    ui.button(tr(tool.name())).small().ghost().clicked()
                                 });
                             if !blocked && (pressed || response.clicked()) {
                                 self.select(tool, now);
@@ -101,14 +101,14 @@ impl Panel {
                         .bg(t.surface)
                         .children(|ui| {
                             ui.row().w_fill().items_center().gap(12).children(|ui| {
-                                ui.text(format!("输入 · {}", self.tool.name()))
+                                ui.text(language::tool_input(tr(self.tool.name())))
                                     .font_semibold()
                                     .text_size(14);
                                 ui.spacer();
-                                ui.text(format!("{} / 32768 字节", self.input.len()))
+                                ui.text(language::tool_bytes(self.input.len()))
                                     .text_size(12)
                                     .muted();
-                                if ui.button("清空").small().ghost().clicked() {
+                                if ui.button(tr("清空")).small().ghost().clicked() {
                                     self.input.clear();
                                     self.cancel();
                                     self.focus = true;
@@ -120,9 +120,9 @@ impl Panel {
                                 .h(84)
                                 .w_fill()
                                 .mono()
-                                .placeholder(self.tool.hint())
+                                .placeholder(tr(self.tool.hint()))
                                 .max_length(MAX_INPUT + 1)
-                                .aria_label("本地工具输入")
+                                .aria_label(tr("本地工具输入"))
                                 .response();
                             if self.focus {
                                 ui.focus(&r);
@@ -135,7 +135,7 @@ impl Panel {
                                 for (op, name) in self.tool.operations().iter().enumerate() {
                                     let picked = op == self.op;
                                     if ui
-                                        .button(*name)
+                                        .button(tr(name))
                                         .small()
                                         .when(picked, |b| b.primary())
                                         .when(!picked, |b| b.outline())
@@ -146,19 +146,20 @@ impl Panel {
                                     }
                                 }
                                 ui.spacer();
-                                if self.busy() && ui.button("取消").small().outline().clicked() {
+                                if self.busy() && ui.button(tr("取消")).small().outline().clicked()
+                                {
                                     self.cancel();
-                                    self.notice = Some("已取消，输入已保留。".into());
+                                    self.notice = Some(tr("已取消，输入已保留。").into());
                                 }
                             });
                             self.tick(now);
                             ui.row().w_fill().items_center().gap(6).children(|ui| {
-                                ui.text("输出 · 只读").text_size(13).font_semibold();
+                                ui.text(tr("输出 · 只读")).text_size(13).font_semibold();
                                 ui.spacer();
                                 let ready = self.output.is_some();
                                 if self.tool == Tool::Qr {
                                     if ui
-                                        .button("另存 PNG")
+                                        .button(tr("另存 PNG"))
                                         .outline()
                                         .small()
                                         .disabled(!ready || blocked)
@@ -169,11 +170,11 @@ impl Panel {
                                             "qr-export",
                                             FileDialog::save_file()
                                                 .file_name("flowGo-qr.png")
-                                                .filter("PNG 图片", &["png"]),
+                                                .filter(tr("PNG 图片"), &["png"]),
                                         );
                                     }
                                 } else if ui
-                                    .button("继续处理")
+                                    .button(tr("继续处理"))
                                     .outline()
                                     .small()
                                     .disabled(!ready)
@@ -183,9 +184,9 @@ impl Panel {
                                 }
                                 if (ui
                                     .button(if self.tool == Tool::Qr {
-                                        "复制原文"
+                                        tr("复制原文")
                                     } else {
-                                        "复制结果"
+                                        tr("复制结果")
                                     })
                                     .small()
                                     .primary()
@@ -195,14 +196,16 @@ impl Panel {
                                     && let Some(value) = self.output.as_ref()
                                 {
                                     ui.copy_text(&value.text);
-                                    self.notice = Some("已提交复制".into());
+                                    self.notice = Some(tr("已提交复制").into());
                                 }
                             });
                             self.render_output(ui);
                             let hint = if self.busy() {
-                                "正在转换…"
+                                tr("正在转换…")
                             } else {
-                                self.notice.as_deref().unwrap_or_else(|| self.tool.hint())
+                                self.notice
+                                    .as_deref()
+                                    .unwrap_or_else(|| tr(self.tool.hint()))
                             };
                             ui.text(hint)
                                 .text_size(12)
@@ -232,16 +235,16 @@ impl Panel {
                     .children(|ui| {
                         keycap(ui, "Ctrl+Enter");
                         ui.text(if self.tool == Tool::Qr {
-                            "复制原文"
+                            tr("复制原文")
                         } else {
-                            "复制结果"
+                            tr("复制结果")
                         })
                         .text_size(12)
                         .muted();
                         keycap(ui, "Tab");
-                        ui.text("切换操作").text_size(12).muted();
+                        ui.text(tr("切换操作")).text_size(12).muted();
                         ui.spacer();
-                        ui.text("纯本地计算 · 无网络请求")
+                        ui.text(tr("纯本地计算 · 无网络请求"))
                             .text_size(12)
                             .text_color(t.accent);
                     });
@@ -268,7 +271,7 @@ impl Panel {
                 if let Some((side, image)) = &self.image {
                     ui.image(image)
                         .size(*side as i32, *side as i32)
-                        .alt("本地二维码");
+                        .alt(tr("本地二维码"));
                 }
                 if let Some(out) = &mut self.output {
                     if let Some(Visual::Swatch([r, g, b])) = &out.visual {
@@ -286,7 +289,7 @@ impl Panel {
                         .h_fill()
                         .w_fill()
                         .read_only()
-                        .aria_label("本地工具输出");
+                        .aria_label(tr("本地工具输出"));
                 } else {
                     ui.column()
                         .fill()
@@ -295,9 +298,9 @@ impl Panel {
                         .center()
                         .children(|ui| {
                             ui.text(if self.busy() {
-                                "正在处理…"
+                                tr("正在处理…")
                             } else {
-                                "转换结果将在这里显示"
+                                tr("转换结果将在这里显示")
                             })
                             .muted()
                             .text_size(13);

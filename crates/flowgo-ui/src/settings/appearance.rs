@@ -56,6 +56,7 @@ impl Editor {
         let narrow = ui.available_width() < 620.;
         ui.row().w_fill().p(10).gap(6).children(|ui| {
             for (source, name) in COLORS {
+                let name = tr(name);
                 let on = !self.invalid && self.source == source;
                 let dot = if active(t) {
                     t.foreground
@@ -86,7 +87,7 @@ impl Editor {
                                 }
                             });
                         let label = if narrow && source == Accent::Windows {
-                            "系统色"
+                            tr("系统色")
                         } else {
                             name
                         };
@@ -94,7 +95,7 @@ impl Editor {
                             .small()
                             .ghost()
                             .aria_label(if on {
-                                format!("{name}，已选中")
+                                language::selected(name)
                             } else {
                                 name.to_owned()
                             })
@@ -113,7 +114,7 @@ impl Editor {
             .gap(10)
             .items_center()
             .children(|ui| {
-                ui.text("自定义 HEX").text_size(13).font_semibold();
+                ui.text(tr("自定义 HEX")).text_size(13).font_semibold();
                 let input = if self.invalid {
                     cpui::Theme {
                         border: t.danger,
@@ -129,7 +130,7 @@ impl Editor {
                     ui.text_input(&mut self.hex)
                         .w(112)
                         .placeholder("#RRGGBB")
-                        .aria_label("自定义主题色")
+                        .aria_label(tr("自定义主题色"))
                         .changed()
                 }) {
                     self.edit_hex();
@@ -142,24 +143,24 @@ impl Editor {
                         .rounded(4)
                         .bg(t.accent)
                         .children(|_| {});
-                    ui.text(format!("实际 #{r:02X}{g:02X}{b:02X}"))
+                    ui.text(language::actual_color(r, g, b))
                         .text_size(12)
                         .muted();
                 }
                 ui.spacer();
-                if ui.button("仅重置颜色").outline().small().clicked() {
+                if ui.button(tr("仅重置颜色")).outline().small().clicked() {
                     self.choose(Accent::Green, windows);
                 }
             });
         if self.invalid {
             ui.row().px(12).pb(8).children(|ui| {
-                ui.text("请输入 # 和六位十六进制数字，例如 #3857C8。")
+                ui.text(tr("请输入 # 和六位十六进制数字，例如 #3857C8。"))
                     .text_size(12)
                     .text_color(t.danger);
             });
         } else if self.source == Accent::Windows && windows.is_none() {
             ui.row().px(12).pb(8).children(|ui| {
-                ui.text("暂时无法读取 Windows 强调色，当前使用默认绿。")
+                ui.text(tr("暂时无法读取 Windows 强调色，当前使用默认绿。"))
                     .text_size(12)
                     .muted();
             });
@@ -218,7 +219,7 @@ fn preview(ui: &mut Ui<'_>) {
                     .bg(t.accent)
                     .center()
                     .children(|ui| {
-                        ui.text("打开")
+                        ui.text(tr("打开"))
                             .text_size(13)
                             .font_semibold()
                             .text_color(t.accent_foreground);
@@ -232,7 +233,7 @@ fn preview(ui: &mut Ui<'_>) {
             .rounded(7)
             .border(1, t.danger)
             .children(|ui| {
-                ui.text("错误示例　无法访问目标路径，请检查本机权限。")
+                ui.text(tr("错误示例　无法访问目标路径，请检查本机权限。"))
                     .text_color(t.danger)
                     .text_size(12);
             });
@@ -279,24 +280,24 @@ impl Settings {
         let mut event = None;
         ui.column().fill().children(|ui| {
             ui.column().w_fill().px(24).py(12).gap(4).children(|ui| {
-                ui.text("设置中心 · 外观").text_size(12).muted();
-                ui.text("外观").text_size(20).font_bold();
+                ui.text(tr("设置中心 · 外观")).text_size(12).muted();
+                ui.text(tr("外观")).text_size(20).font_bold();
             });
             divider(ui);
             ui.key("appearance", |ui| {
                 ui.scroll().fill().children(|ui| {
                     ui.column().w_fill().px(24).py(16).gap(14).children(|ui| {
                         if active(t) {
-                            ui.text("Windows 高对比度已开启，关闭后恢复以下选择。")
+                            ui.text(tr("Windows 高对比度已开启，关闭后恢复以下选择。"))
                                 .text_size(13)
                                 .w_fill();
                         }
-                        group(ui, "显示模式", |ui| {
+                        group(ui, tr("显示模式"), |ui| {
                             ui.row().w_fill().p(10).gap(8).children(|ui| {
                                 for (mode, name) in [
-                                    (Appearance::System, "跟随系统"),
-                                    (Appearance::Light, "浅色"),
-                                    (Appearance::Dark, "深色"),
+                                    (Appearance::System, tr("跟随系统")),
+                                    (Appearance::Light, tr("浅色")),
+                                    (Appearance::Dark, tr("深色")),
                                 ] {
                                     let on = edit.mode == mode;
                                     let (_, response) = ui
@@ -327,8 +328,8 @@ impl Settings {
                         if before.0 != edit.mode {
                             edit.failed = None;
                         }
-                        group(ui, "主题色", |ui| edit.colors(ui, windows));
-                        group(ui, "示例预览", preview);
+                        group(ui, tr("主题色"), |ui| edit.colors(ui, windows));
+                        group(ui, tr("示例预览"), preview);
                     });
                 })
             });
@@ -345,23 +346,23 @@ impl Settings {
                 .items_center()
                 .children(|ui| {
                     if read_only {
-                        ui.text("只读模式，仅可预览").text_size(12).muted();
+                        ui.text(tr("只读模式，仅可预览")).text_size(12).muted();
                     } else if let Some(err) = &edit.failed {
-                        ui.text(format!("已恢复原外观。{err}"))
+                        ui.text(language::restored(err))
                             .text_size(12)
                             .text_color(t.danger)
                             .w_fill()
                             .truncate()
                             .tooltip(err);
                     } else if self.saved {
-                        ui.text("已保存").text_size(12).text_color(t.accent);
+                        ui.text(tr("已保存")).text_size(12).text_color(t.accent);
                     } else {
-                        ui.text("多窗口同步预览，离开此页将取消更改。")
+                        ui.text(tr("多窗口同步预览，离开此页将取消更改。"))
                             .text_size(12)
                             .muted();
                     }
                     ui.spacer();
-                    cancel = ui.button("取消").outline().clicked();
+                    cancel = ui.button(tr("取消")).outline().clicked();
                     let save = edit.save(
                         read_only
                             || (edit.mode, edit.source)
@@ -369,9 +370,9 @@ impl Settings {
                     );
                     if ui
                         .button(if edit.failed.is_some() {
-                            "重试保存"
+                            tr("重试保存")
                         } else {
-                            "保存"
+                            tr("保存")
                         })
                         .primary()
                         .disabled(save.is_none())

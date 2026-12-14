@@ -36,7 +36,7 @@ pub(super) fn source_label(source: &Source, p: &Preferences) -> String {
     if source.kind == SourceKind::Legacy {
         return super::root_name(&source.root);
     }
-    source.kind.label().to_string()
+    crate::language::tr(source.kind.label()).to_string()
 }
 
 pub(super) fn explanation(app: &Application) -> &'static str {

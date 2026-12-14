@@ -3,6 +3,14 @@ use flowgo_core::favorites::Filter;
 
 struct Drag(String);
 
+fn group_name(filter: &Filter) -> &str {
+    match filter {
+        Filter::All => tr("全部"),
+        Filter::Unsorted => tr("未分类"),
+        Filter::Group(name) => name,
+    }
+}
+
 pub(super) fn dragging(ui: &Ui<'_>) -> bool {
     ui.drag_payload::<Drag>().is_some()
 }
@@ -53,7 +61,10 @@ pub(super) fn header(
         .gap(6)
         .items_center()
         .children(|ui| {
-            ui.text("固定收藏").text_size(13).font_semibold().muted();
+            ui.text(tr("固定收藏"))
+                .text_size(13)
+                .font_semibold()
+                .muted();
             let compact = ui.window_size().0 < 690.
                 || pages > 1
                 || p.collection.groups.len() > 3
@@ -69,14 +80,14 @@ pub(super) fn header(
                     .collection
                     .filters()
                     .map(|v| {
-                        let title = v.title().to_owned();
+                        let title = group_name(&v).to_owned();
                         (v, title)
                     })
                     .collect::<Vec<_>>();
                 if ui
                     .select(&mut current, &options)
                     .w(135)
-                    .aria_label("首页收藏分类")
+                    .aria_label(tr("首页收藏分类"))
                     .disabled(blocked)
                     .changed()
                 {
@@ -87,11 +98,7 @@ pub(super) fn header(
                     .chain(p.collection.groups.iter().cloned().map(Filter::Group))
                     .chain([Filter::Unsorted]);
                 for f in scopes {
-                    let title = if f == Filter::All {
-                        "全部"
-                    } else {
-                        f.title()
-                    };
+                    let title = group_name(&f);
                     let (_, r) = ui
                         .row()
                         .h(26)
@@ -123,13 +130,13 @@ pub(super) fn header(
                     .muted()
                     .text_size(12);
                 let prev = ui
-                    .button("上一页")
+                    .button(tr("上一页"))
                     .small()
                     .outline()
                     .disabled(blocked || view.page == 0)
                     .clicked();
                 let next = ui
-                    .button("下一页")
+                    .button(tr("下一页"))
                     .small()
                     .outline()
                     .disabled(blocked || view.page + 1 >= pages)
@@ -145,8 +152,8 @@ pub(super) fn header(
                 }
             } else if tiles > 1 && ui.window_size().0 >= 670. {
                 for (name, to) in [
-                    ("前移", view.selected.checked_sub(1)),
-                    ("后移", Some(view.selected + 1)),
+                    (tr("前移"), view.selected.checked_sub(1)),
+                    (tr("后移"), Some(view.selected + 1)),
                 ] {
                     let dest = to.filter(|i| *i < tiles && view.selected < tiles);
                     if ui
@@ -165,10 +172,10 @@ pub(super) fn header(
                 }
             }
             if ui
-                .button("管理")
+                .button(tr("管理"))
                 .small()
                 .outline()
-                .tooltip("管理收藏和分类，支持拖动排序")
+                .tooltip(tr("管理收藏和分类，支持拖动排序"))
                 .disabled(blocked)
                 .clicked()
             {

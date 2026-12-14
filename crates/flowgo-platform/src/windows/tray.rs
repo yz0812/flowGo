@@ -43,6 +43,7 @@ pub enum DesktopEvent {
 }
 
 struct Handler {
+    labels: fn(bool) -> [&'static str; 5],
     request_key: String,
     wake: Box<dyn Fn(DesktopEvent)>,
     restore: u32,
@@ -83,27 +84,16 @@ fn post(event: DesktopEvent) {
     });
 }
 fn menu(hwnd: HWND) {
-    let paused = HANDLER.with_borrow(|s| s.as_ref().is_some_and(|h| h.paused));
+    let Some(labels) = HANDLER.with_borrow(|s| s.as_ref().map(|h| (h.labels)(h.paused))) else {
+        return;
+    };
     // SAFETY: HWND belongs to this thread. TrackPopupMenu finishes before the owned menu is freed.
     let result = unsafe {
         let menu = CreatePopupMenu();
         if menu.is_null() {
             return;
         }
-        for (id, title) in [
-            (1, "打开搜索"),
-            (5, "文件搜索"),
-            (2, "设置"),
-            (
-                3,
-                if paused {
-                    "恢复快捷键"
-                } else {
-                    "暂停快捷键"
-                },
-            ),
-            (4, "彻底退出"),
-        ] {
+        for (id, title) in [1, 5, 2, 3, 4].into_iter().zip(labels) {
             let label: Vec<u16> = title.encode_utf16().chain([0]).collect();
             AppendMenuW(menu, MF_STRING, id, label.as_ptr());
         }
@@ -208,6 +198,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
 impl Tray {
     pub fn create(
         request_key: String,
+        labels: fn(bool) -> [&'static str; 5],
         wake: impl Fn(DesktopEvent) + Send + 'static,
     ) -> io::Result<Self> {
         let (tx, rx) = mpsc::sync_channel(1);
@@ -248,6 +239,7 @@ impl Tray {
                     }
                     let restore = RegisterWindowMessageW(w!("TaskbarCreated"));
                     HANDLER.replace(Some(Handler {
+                        labels,
                         request_key,
                         wake: Box::new(wake),
                         restore,
@@ -388,9 +380,13 @@ mod tests {
     fn tray_roundtrip_and_shutdown() {
         let key = "b".repeat(32);
         let (tx, rx) = mpsc::channel();
-        let tray = Tray::create(key.clone(), move |e| {
-            let _ = tx.send(e);
-        })
+        let tray = Tray::create(
+            key.clone(),
+            |_| ["test"; 5],
+            move |e| {
+                let _ = tx.send(e);
+            },
+        )
         .unwrap();
         let id = tray.endpoint;
         let event = DesktopEvent::Show("记事本".into());

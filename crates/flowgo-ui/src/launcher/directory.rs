@@ -1,5 +1,6 @@
 //! Scoped launcher results share keyboard navigation with the ordinary list.
 use super::{Color, Destination, Icon, Response, Results, Target, Ui};
+use crate::language::{self, tr};
 use flowgo_core::index::Root;
 
 #[derive(Clone)]
@@ -40,11 +41,11 @@ impl Directory {
             Self::Unavailable(_) => return,
             Self::Open(root) => (
                 format!("@{}", root.alias),
-                "回车打开目录，输入空格和关键词可在此目录内搜索。".to_owned(),
+                tr("回车打开目录，输入空格和关键词可在此目录内搜索。").to_owned(),
             ),
             Self::Search(root) => (
-                "限定范围".into(),
-                format!("仅搜索 @{}  ·  {}", root.alias, root.path.display()),
+                tr("限定范围").into(),
+                language::folder_scope(&root.alias, &root.path.display().to_string()),
             ),
         };
         ui.row()
@@ -75,11 +76,11 @@ impl Directory {
             .unwrap_or("")
             .to_ascii_uppercase();
         let (abbr, kind, color) = match ext.as_str() {
-            _ if folder => ("DIR", "文件夹".into(), 0xa4530c),
-            "DOCX" | "DOC" => ("DOC", "Word 文档".into(), 0x28579a),
-            "PDF" => ("PDF", "PDF 文档".into(), 0xb62718),
-            "" => ("", "文件".into(), 0x36675a),
-            _ => (ext.as_str(), format!("{ext} 文件"), 0x36675a),
+            _ if folder => ("DIR", tr("文件夹").into(), 0xa4530c),
+            "DOCX" | "DOC" => ("DOC", tr("Word 文档").into(), 0x28579a),
+            "PDF" => ("PDF", tr("PDF 文档").into(), 0xb62718),
+            "" => ("", tr("文件").into(), 0x36675a),
+            _ => (ext.as_str(), language::extension(&ext), 0x36675a),
         };
         ui.row()
             .h(52)
@@ -194,11 +195,11 @@ pub(super) fn problem(ui: &mut Ui<'_>, message: &str) -> bool {
                         .w_fill()
                         .truncate()
                         .tooltip(message);
-                    ui.text("请在文件索引设置中核对目录别名。")
+                    ui.text(tr("请在文件索引设置中核对目录别名。"))
                         .text_size(12)
                         .w_fill();
                 });
-                settings = ui.button("文件索引设置").primary().clicked();
+                settings = ui.button(tr("文件索引设置")).primary().clicked();
             });
     });
     settings

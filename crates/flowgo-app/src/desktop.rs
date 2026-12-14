@@ -290,6 +290,7 @@ impl Desktop {
         if let Some(start) = protection {
             app.startup_mode(start);
         }
+        app.sync_language();
         app
     }
     pub fn options(&self) -> Options {
@@ -540,7 +541,9 @@ impl Desktop {
         self.inbox = Some(rx);
         let key = Operation::begin().id();
         let events = port.clone();
-        match Tray::create(key.clone(), move |e| events.send(Message::Event(e))) {
+        match Tray::create(key.clone(), flowgo_ui::language::tray_labels, move |e| {
+            events.send(Message::Event(e))
+        }) {
             Ok(tray) => {
                 let info = format!("{} {key}", tray.endpoint);
                 if atomic_write(&self.root.join("desktop.endpoint"), info.as_bytes()).is_err() {
@@ -675,6 +678,7 @@ impl Desktop {
         }
         match event {
             DesktopEvent::VisualSettings | DesktopEvent::WorkArea => {
+                self.sync_language();
                 self.appearance.refresh();
                 if event == DesktopEvent::WorkArea && self.active {
                     self.position = true;
@@ -809,7 +813,7 @@ impl Desktop {
                 Stage::Commit,
                 Code::SaveFailed,
                 &e,
-                "保存失败，已保留原配置",
+                flowgo_ui::language::tr("保存失败，已保留原配置"),
             ));
         }
         if let Some(h) = new_key {
@@ -886,7 +890,12 @@ impl Desktop {
         if next.private {
             self.runtime.reset();
         }
+        let language_changed = self.prefs.language != next.language;
         self.prefs = next;
+        if language_changed {
+            self.sync_language();
+            self.guide.draft.language = self.prefs.language;
+        }
         if !self.launcher.category.available(&self.prefs.collection) {
             self.launcher.set_category(Default::default());
         }
@@ -1879,6 +1888,7 @@ impl Desktop {
                     self.apply_appearance(ui);
                 }
                 Err(e) => {
+                    // Keep the General draft for Retry. Windows follow only committed preferences.
                     if matches!(self.settings.page, 2 | 3 | 5 | 9) {
                         self.settings.draft = self.prefs.clone();
                     }
