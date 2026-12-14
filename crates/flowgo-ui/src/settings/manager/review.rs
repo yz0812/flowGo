@@ -2,7 +2,7 @@ use super::{
     AppState, Application, Destination, Manager, Preferences, SettingEvent, Status, TABS, Ui,
     divider, evidence,
 };
-use crate::language::tr;
+use crate::language::{self, tr};
 use crate::settings::Settings;
 use std::collections::BTreeMap;
 
@@ -213,14 +213,11 @@ impl Manager {
             .gap(8)
             .bg(t.secondary)
             .children(|ui| {
-                ui.text(format!(
-                    "已勾选 {} 项 · 仅普通权限且身份未变化的候选可批量审核，不会启动程序",
-                    self.checked.len()
-                ))
-                .text_size(12)
-                .text_color(t.accent)
-                .w_fill()
-                .line_clamp(2);
+                ui.text(language::batch_review_hint(self.checked.len()))
+                    .text_size(12)
+                    .text_color(t.accent)
+                    .w_fill()
+                    .line_clamp(2);
                 let empty = self.checked.is_empty();
                 let approve = ui
                     .button(tr("批量收录"))

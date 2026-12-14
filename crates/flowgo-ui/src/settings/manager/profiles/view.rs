@@ -1,4 +1,5 @@
 use super::{Application, Draft, Manager, Preferences, Profiles, arguments, display_arguments};
+use crate::language::{self, tr};
 use crate::settings::{LaunchTab, SettingEvent, Status, divider, manager::badge, sources::section};
 use cpui::{FileDialog, Ui};
 use flowgo_core::launch::template;
@@ -20,11 +21,11 @@ impl Profiles {
         let owner = self.draft.profile.application.clone();
         let mut entries = p.profiles_for(&owner).collect::<Vec<_>>();
         entries.sort_by_key(|(id, v)| (!p.favorite(id), &v.name));
-        let title = format!("独立启动配置（{} 项）", entries.len());
+        let title = language::profile_list(entries.len());
         section(
             ui,
             &title,
-            "可为同一程序配置多组参数与触发别名",
+            tr("可为同一程序配置多组参数与触发别名"),
             |ui| {
                 if entries.is_empty() {
                     ui.row()
@@ -33,7 +34,7 @@ impl Profiles {
                         .h(44)
                         .items_center()
                         .children(|ui| {
-                            ui.text("填写下方表单以创建首个配置。")
+                            ui.text(tr("填写下方表单以创建首个配置。"))
                                 .text_size(12)
                                 .muted();
                         });
@@ -46,28 +47,28 @@ impl Profiles {
                         ui.list(entries.len()).fill().row_height(54).show(|ui, i| {
                             let (id, v) = entries[i];
                             let editing = Some(id) == self.draft.id.as_deref();
-                            let aliases = p.aliases_for(id).collect::<Vec<_>>().join("、");
+                            let aliases = p.aliases_for(id).collect::<Vec<_>>().join(tr("、"));
                             let shared = v
                                 .environment
                                 .group
                                 .as_ref()
                                 .and_then(|id| p.environment_groups.get(id));
                             let label = shared.map_or_else(
-                                || format!("{} 个参数", v.arguments.len()),
-                                |g| format!("引用组 {}", g.name),
+                                || language::args(v.arguments.len()),
+                                |g| language::group_reference(&g.name),
                             );
                             let detail = format!(
                                 "{} · {} · {}",
                                 label,
                                 if aliases.is_empty() {
-                                    "无别名".into()
+                                    tr("无别名").into()
                                 } else {
-                                    format!("别名 {aliases}")
+                                    language::profile_aliases(&aliases)
                                 },
                                 if v.independent {
-                                    "启动列表单独显示"
+                                    tr("启动列表单独显示")
                                 } else {
-                                    "可从操作菜单启动"
+                                    tr("可从操作菜单启动")
                                 }
                             );
                             ui.column().w_fill().children(|ui| {
@@ -88,19 +89,19 @@ impl Profiles {
                                                         .truncate()
                                                         .tooltip(&v.name);
                                                     if editing {
-                                                        tag(ui, "正在编辑");
+                                                        tag(ui, tr("正在编辑"));
                                                     }
                                                     if ui.window_size().0 >= 900. {
                                                         tag(
                                                             ui,
                                                             if v.independent {
-                                                                "单独显示"
+                                                                tr("单独显示")
                                                             } else {
-                                                                "不单独显示"
+                                                                tr("不单独显示")
                                                             },
                                                         );
                                                         if p.favorite(id) {
-                                                            tag(ui, "已收藏");
+                                                            tag(ui, tr("已收藏"));
                                                         }
                                                     }
                                                 },
@@ -112,14 +113,22 @@ impl Profiles {
                                                 .truncate()
                                                 .tooltip(&detail);
                                         });
-                                        if ui.button("编辑").outline().clicked() {
+                                        if ui.button(tr("编辑")).outline().clicked() {
                                             self.replace(Draft::edit(id, v, p, false));
                                         }
-                                        if ui.button("复制").outline().disabled(locked).clicked()
+                                        if ui
+                                            .button(tr("复制"))
+                                            .outline()
+                                            .disabled(locked)
+                                            .clicked()
                                         {
                                             self.replace(Draft::edit(id, v, p, true));
                                         }
-                                        if ui.button("删除").outline().disabled(locked).clicked()
+                                        if ui
+                                            .button(tr("删除"))
+                                            .outline()
+                                            .disabled(locked)
+                                            .clicked()
                                         {
                                             self.delete = Some(id.into());
                                             self.error = None;
@@ -158,14 +167,18 @@ impl Profiles {
                 if let Some(app) = app {
                     header(ui, app, p);
                 } else {
-                    ui.text("应用已变化，请重新选择。")
+                    ui.text(tr("应用已变化，请重新选择。"))
                         .w_fill()
                         .text_color(t.danger);
                 }
-                if ui.button("返回应用管理").outline().clicked() {
+                if ui.button(tr("返回应用管理")).outline().clicked() {
                     event = Some(SettingEvent::CancelLaunch);
                 }
-                if ui.button("新建配置").primary().disabled(locked).clicked()
+                if ui
+                    .button(tr("新建配置"))
+                    .primary()
+                    .disabled(locked)
+                    .clicked()
                     && let Some(app) = app
                 {
                     self.replace(Draft::new(app, p));
@@ -199,8 +212,8 @@ impl Profiles {
                                         .as_ref()
                                         .and_then(|id| p.launch_profiles.get(id))
                                         .map_or_else(
-                                            || "新建启动配置".into(),
-                                            |v| format!("编辑启动配置 · {}", v.name),
+                                            || tr("新建启动配置").into(),
+                                            |v| language::edit_profile(&v.name),
                                         );
                                     ui.text(&title)
                                         .text_size(13)
@@ -209,9 +222,9 @@ impl Profiles {
                                         .truncate()
                                         .tooltip(&title);
                                     ui.segmented(&mut self.tab).children(|g| {
-                                        g.item(LaunchTab::Basic, "基本与参数");
-                                        g.item(LaunchTab::Environment, "进程环境");
-                                        g.item(LaunchTab::Policy, "窗口与权限");
+                                        g.item(LaunchTab::Basic, tr("基本与参数"));
+                                        g.item(LaunchTab::Environment, tr("进程环境"));
+                                        g.item(LaunchTab::Policy, tr("窗口与权限"));
                                     });
                                 });
                             divider(ui);
@@ -242,18 +255,18 @@ impl Profiles {
                     .as_ref()
                     .and_then(|id| p.launch_profiles.get(id))
                 {
-                    let warning = format!("删除“{}”及其别名、收藏与历史？", v.name);
+                    let warning = language::delete_profile(&v.name);
                     ui.text(self.error.as_ref().unwrap_or(&warning))
                         .w_fill()
                         .text_size(12)
                         .text_color(t.danger)
                         .line_clamp(2);
-                    if ui.button("取消删除").outline().clicked() {
+                    if ui.button(tr("取消删除")).outline().clicked() {
                         self.delete = None;
                         self.error = None;
                     }
                     if ui
-                        .button("确认删除")
+                        .button(tr("确认删除"))
                         .danger()
                         .disabled(s.read_only)
                         .clicked()
@@ -263,11 +276,11 @@ impl Profiles {
                     return;
                 }
                 let note = if s.read_only {
-                    "只读模式，无法保存或测试。"
+                    tr("只读模式，无法保存或测试。")
                 } else if locked {
-                    "当前应用不可用，请重新核对来源。"
+                    tr("当前应用不可用，请重新核对来源。")
                 } else {
-                    "测试只运行本次草稿，不自动保存。"
+                    tr("测试只运行本次草稿，不自动保存。")
                 };
                 let msg = self
                     .error
@@ -284,13 +297,18 @@ impl Profiles {
                         t.accent
                     })
                     .tooltip(msg);
-                if ui.button("测试启动").outline().disabled(locked).clicked() {
+                if ui
+                    .button(tr("测试启动"))
+                    .outline()
+                    .disabled(locked)
+                    .clicked()
+                {
                     event = Some(SettingEvent::TestLaunch);
                 }
-                if ui.button("取消").outline().clicked() {
+                if ui.button(tr("取消")).outline().clicked() {
                     event = Some(SettingEvent::CancelLaunch);
                 }
-                if ui.button("保存").primary().disabled(locked).clicked() {
+                if ui.button(tr("保存")).primary().disabled(locked).clicked() {
                     event = Some(SettingEvent::SaveLaunch);
                 }
             });
@@ -312,7 +330,7 @@ fn header(ui: &mut Ui<'_>, app: &Application, p: &Preferences) {
     let name = app.display(p);
     badge(ui, &name, 36);
     ui.column().w_fill().gap(3).children(|ui| {
-        let title = format!("启动配置 · {name}");
+        let title = language::profile_title(&name);
         ui.text(&title)
             .font_bold()
             .text_size(17)
@@ -321,7 +339,7 @@ fn header(ui: &mut Ui<'_>, app: &Application, p: &Preferences) {
             .tooltip(&title);
         let mut label = app.program.display().to_string();
         if !app.metadata.version.is_empty() {
-            label.push_str(&format!(" · 版本 {}", app.metadata.version));
+            label.push_str(&language::profile_version(&app.metadata.version));
         }
         ui.text(&label)
             .mono()
@@ -366,40 +384,40 @@ impl Draft {
         let gap = if self.profile.dynamic { 6 } else { 10 };
         ui.column().w_fill().px(14).py(gap + 2).gap(gap).children(|ui| {
             ui.row().w_fill().gap(12).children(|ui| {
-                input(ui, "显示名称", &mut self.profile.name, "例如 项目甲工作区");
+                input(ui, tr("显示名称"), &mut self.profile.name, tr("例如 项目甲工作区"));
                 input(
                     ui,
-                    "触发别名",
+                    tr("触发别名"),
                     &mut self.aliases,
-                    "可选，多个别名用逗号分隔",
+                    tr("可选，多个别名用逗号分隔"),
                 );
             });
             ui.row().w_fill().gap(16).items_center().children(|ui| {
-                ui.checkbox(&mut self.profile.independent, "在启动列表单独显示");
-                ui.checkbox(&mut self.favorite, "加入收藏");
+                ui.checkbox(&mut self.profile.independent, tr("在启动列表单独显示"));
+                ui.checkbox(&mut self.favorite, tr("加入收藏"));
             });
             ui.column().w_fill().gap(4).children(|ui| {
                 ui.row().w_fill().items_center().children(|ui| {
-                    ui.text("启动参数").text_size(12).muted().w_fill();
-                    ui.checkbox(&mut self.profile.dynamic, "启用动态参数");
+                    ui.text(tr("启动参数")).text_size(12).muted().w_fill();
+                    ui.checkbox(&mut self.profile.dynamic, tr("启用动态参数"));
                 });
                 ui.text_input(&mut self.args)
-                    .aria_label("启动参数")
-                    .placeholder("可选，使用双引号保留空格")
+                    .aria_label(tr("启动参数"))
+                    .placeholder(tr("可选，使用双引号保留空格"))
                     .w_fill();
             });
             preview(ui, self);
             if self.profile.dynamic && (self.args.contains("{clipboard}") || self.args.contains("{env:")) {
-                warning(ui,"运行时会把值传给目标程序。请勿传入密码、令牌或其他敏感内容。隐私模式不读取剪贴板。");
+                warning(ui,tr("运行时会把值传给目标程序。请勿传入密码、令牌或其他敏感内容。隐私模式不读取剪贴板。"));
             }
             ui.column().w_fill().gap(4).children(|ui| {
-                ui.text("工作目录（可选）").text_size(12).muted();
+                ui.text(tr("工作目录（可选）")).text_size(12).muted();
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                     ui.text_input(&mut self.cwd)
                         .w_fill()
-                        .aria_label("工作目录")
-                        .placeholder("选择本机目录");
-                    if ui.button("浏览").outline().clicked() {
+                        .aria_label(tr("工作目录"))
+                        .placeholder(tr("选择本机目录"));
+                    if ui.button(tr("浏览")).outline().clicked() {
                         ui.show_file_dialog("launch-working-dir", FileDialog::open_folder());
                     }
                 });
@@ -411,50 +429,52 @@ impl Draft {
         use flowgo_core::launch::{WindowMode, WindowState};
         let policy = &mut self.profile.policy;
         let help = match policy.mode {
-            WindowMode::Smart => "有参数、工作目录或环境设置时优先新开，配置归属不明时先选择窗口。",
-            WindowMode::New => "每次都请求新建窗口。部分应用可能会复用已有窗口。",
-            WindowMode::Recent => "优先切换到最近使用的匹配窗口。没有窗口时请求新建。",
-            WindowMode::Choose => "先显示窗口列表，可按标题或已知项目路径筛选。",
-            WindowMode::Only => "只切换已有窗口。没有窗口时停止，不启动新进程。",
+            WindowMode::Smart => {
+                tr("有参数、工作目录或环境设置时优先新开，配置归属不明时先选择窗口。")
+            }
+            WindowMode::New => tr("每次都请求新建窗口。部分应用可能会复用已有窗口。"),
+            WindowMode::Recent => tr("优先切换到最近使用的匹配窗口。没有窗口时请求新建。"),
+            WindowMode::Choose => tr("先显示窗口列表，可按标题或已知项目路径筛选。"),
+            WindowMode::Only => tr("只切换已有窗口。没有窗口时停止，不启动新进程。"),
         };
-        settings_row(ui, "已有窗口", help, 71, |ui| {
+        settings_row(ui, tr("已有窗口"), help, 71, |ui| {
             ui.select(
                 &mut policy.mode,
                 &[
-                    (WindowMode::Smart, "智能（推荐）"),
-                    (WindowMode::New, "始终尝试新建"),
-                    (WindowMode::Recent, "优先激活最近窗口"),
-                    (WindowMode::Choose, "显示窗口选择器"),
-                    (WindowMode::Only, "仅激活"),
+                    (WindowMode::Smart, tr("智能（推荐）")),
+                    (WindowMode::New, tr("始终尝试新建")),
+                    (WindowMode::Recent, tr("优先激活最近窗口")),
+                    (WindowMode::Choose, tr("显示窗口选择器")),
+                    (WindowMode::Only, tr("仅激活")),
                 ],
             )
             .w(210)
-            .aria_label("已有窗口");
+            .aria_label(tr("已有窗口"));
         });
         divider(ui);
         settings_row(
             ui,
-            "新窗口状态",
-            "仅请求更改新窗口状态，实际表现由应用决定。",
+            tr("新窗口状态"),
+            tr("仅请求更改新窗口状态，实际表现由应用决定。"),
             71,
             |ui| {
                 ui.segmented(&mut policy.state).children(|g| {
-                    g.item(WindowState::Default, "应用默认");
-                    g.item(WindowState::Minimized, "最小化");
-                    g.item(WindowState::Maximized, "最大化");
+                    g.item(WindowState::Default, tr("应用默认"));
+                    g.item(WindowState::Minimized, tr("最小化"));
+                    g.item(WindowState::Maximized, tr("最大化"));
                 });
             },
         );
         divider(ui);
         settings_row(
             ui,
-            "启动权限",
-            "开启后将以管理员身份启动该配置对应的程序。",
+            tr("启动权限"),
+            tr("开启后将以管理员身份启动该配置对应的程序。"),
             65,
             |ui| {
-                ui.text("以管理员身份启动").text_size(13).font_medium();
+                ui.text(tr("以管理员身份启动")).text_size(13).font_medium();
                 ui.switch(&mut policy.administrator, "")
-                    .aria_label("以管理员身份启动");
+                    .aria_label(tr("以管理员身份启动"));
             },
         );
         ui.column().px(16).w_fill().children(|ui| {
@@ -463,7 +483,10 @@ impl Draft {
                 policy
                     .validate(&self.profile.environment)
                     .err()
-                    .unwrap_or("需经 Windows 确认，取消即停止。管理员启动不能覆盖进程环境。"),
+                    .map(tr)
+                    .unwrap_or(tr(
+                        "需经 Windows 确认，取消即停止。管理员启动不能覆盖进程环境。",
+                    )),
             );
             ui.row().h(16).children(|_| {});
         });
@@ -476,14 +499,18 @@ fn variables(ui: &mut Ui<'_>, draft: &mut Draft) {
     }
     divider(ui);
     ui.row().w_fill().items_center().gap(8).children(|ui| {
-        ui.text("插入变量").text_size(12).muted();
-        ui.select(&mut draft.variable, template::VARIABLES)
+        ui.text(tr("插入变量")).text_size(12).muted();
+        let choices = template::VARIABLES
+            .iter()
+            .map(|&(key, label)| (key, tr(label)))
+            .collect::<Vec<_>>();
+        ui.select(&mut draft.variable, &choices)
             .w_fill()
-            .aria_label("插入变量");
+            .aria_label(tr("插入变量"));
         if ui
-            .button("插入")
+            .button(tr("插入"))
             .outline()
-            .tooltip("追加为一个独立参数")
+            .tooltip(tr("追加为一个独立参数"))
             .clicked()
         {
             draft.insert_variable();
@@ -502,32 +529,32 @@ fn preview(ui: &mut Ui<'_>, draft: &mut Draft) {
         .gap(5)
         .children(|ui| {
             let Ok(values) = arguments(&draft.args) else {
-                ui.text("参数无法解析，请检查长度和双引号。")
+                ui.text(tr("参数无法解析，请检查长度和双引号。"))
                     .text_size(12)
                     .text_color(t.danger);
                 return;
             };
             if draft.profile.dynamic {
                 ui.row().w_fill().gap(6).items_center().children(|ui| {
-                    ui.text(format!("结构化参数预览（共 {} 项）", values.len()))
+                    ui.text(language::dynamic_preview(values.len()))
                         .text_size(12)
                         .muted()
                         .w_fill();
-                    ui.text("运行时按项替换一次，缺少值时停止。")
+                    ui.text(tr("运行时按项替换一次，缺少值时停止。"))
                         .text_size(12)
                         .muted();
                 });
                 if let Err(hint) = template::validate(&values) {
-                    ui.text(hint).text_size(12).text_color(t.danger).w_fill();
+                    ui.text(tr(hint))
+                        .text_size(12)
+                        .text_color(t.danger)
+                        .w_fill();
                 }
             } else {
-                ui.text(format!(
-                    "结构化参数预览（保留空格与引号路径，共 {} 项）",
-                    values.len()
-                ))
-                .text_size(12)
-                .muted()
-                .w_fill();
+                ui.text(language::argument_preview(values.len()))
+                    .text_size(12)
+                    .muted()
+                    .w_fill();
             }
             if values.is_empty() {
                 variables(ui, draft);

@@ -78,14 +78,16 @@ impl Settings {
                 .gap(10)
                 .items_center()
                 .children(|ui| {
-                    if ui.button("返回").outline().clicked() {
+                    if ui.button(tr("返回")).outline().clicked() {
                         back = true;
                     }
                     ui.column().w_fill().gap(2).children(|ui| {
-                        ui.text("隐私与诊断 · 本机运行状态").text_size(12).muted();
-                        ui.text("本机开发者诊断").font_bold().text_size(18);
+                        ui.text(tr("隐私与诊断 · 本机运行状态"))
+                            .text_size(12)
+                            .muted();
+                        ui.text(tr("本机开发者诊断")).font_bold().text_size(18);
                     });
-                    if ui.button("打开本机日志").primary().clicked() {
+                    if ui.button(tr("打开本机日志")).primary().clicked() {
                         logs = true;
                     }
                 });
@@ -121,12 +123,12 @@ fn size(value: Option<u64>) -> String {
         Some(v) if v < 1024 => format!("{v} B"),
         Some(v) if v < 1024 * 1024 => format!("{:.1} KiB", v as f64 / 1024.),
         Some(v) => format!("{:.1} MiB", v as f64 / (1024. * 1024.)),
-        None => "未取得".into(),
+        None => tr("未取得").into(),
     }
 }
 fn elapsed(time: Option<Duration>) -> String {
     match time {
-        None => "暂无数据".into(),
+        None => tr("暂无数据").into(),
         Some(v) if v.as_millis() < 10 => format!("{:.2} ms", v.as_secs_f64() * 1000.),
         Some(v) => format!("{} ms", v.as_millis()),
     }
@@ -162,67 +164,67 @@ impl Overview {
         let memory = size(data.memory.map(|v| v.0 as u64));
         let cpu = data
             .cpu
-            .map_or_else(|| "采样中".into(), |v| format!("{v:.1}%"));
+            .map_or_else(|| tr("采样中").into(), |v| format!("{v:.1}%"));
         let pid = std::process::id();
         let cores = if ui.window_size().0 < 950. { 2 } else { 4 };
         ui.grid_cols(cores).w_fill().gap(8).children(|ui| {
             card(
                 ui,
-                "工作集 / CPU",
+                tr("工作集 / CPU"),
                 &format!("{memory} · {cpu}"),
-                &format!("PID {pid} · 私有 {}", size(data.memory.map(|v| v.1 as u64))),
+                &language::process_memory(pid, &size(data.memory.map(|v| v.1 as u64))),
             );
             card(
                 ui,
-                "最近唤醒",
+                tr("最近唤醒"),
                 &elapsed(data.wake),
                 if private {
-                    "隐私模式暂停计时"
+                    tr("隐私模式暂停计时")
                 } else {
-                    "请求至主窗绘制开始"
+                    tr("请求至主窗绘制开始")
                 },
             );
             let query = data
                 .query
-                .map_or_else(|| "首批本地匹配".into(), |v| format!("本地首批 {} 项", v.1));
+                .map_or_else(|| tr("首批本地匹配").into(), |v| language::first_batch(v.1));
             card(
                 ui,
-                "最近本地搜索",
+                tr("最近本地搜索"),
                 &elapsed(data.query.map(|v| v.0)),
                 if private {
-                    "隐私模式暂停计时"
+                    tr("隐私模式暂停计时")
                 } else {
                     &query
                 },
             );
             card(
                 ui,
-                "本机缓存",
+                tr("本机缓存"),
                 &size(
                     data.app_cache
                         .zip(data.index_cache)
                         .map(|(a, b)| a.saturating_add(b)),
                 ),
-                "应用及索引",
+                tr("应用及索引"),
             );
         });
     }
     fn sources(&mut self, ui: &mut Ui<'_>, s: &Status<'_>) {
-        group(ui, "索引进度与来源耗时", |ui| {
-            let msg = format!("{} 个可用目标 · {} 个来源", s.count, s.reports.len());
-            settings_row(ui, "应用与启动配置", &msg, 54, |ui| {
+        group(ui, tr("索引进度与来源耗时"), |ui| {
+            let msg = language::diagnostic_targets(s.count, s.reports.len());
+            settings_row(ui, tr("应用与启动配置"), &msg, 54, |ui| {
                 ui.text(if s.scanning || s.indexed_busy {
-                    "刷新中"
+                    tr("刷新中")
                 } else {
-                    "就绪"
+                    tr("就绪")
                 })
                 .text_size(12)
                 .muted();
                 if ui
                     .button(if self.expanded {
-                        "收起来源"
+                        tr("收起来源")
                     } else {
-                        "来源详情"
+                        tr("来源详情")
                     })
                     .outline()
                     .small()
@@ -235,18 +237,21 @@ impl Overview {
                 for r in s.reports {
                     divider(ui);
                     let source = if r.root.as_os_str().is_empty() {
-                        r.kind.label().to_string()
+                        tr(r.kind.label()).to_string()
                     } else {
-                        format!("{} · {}", r.kind.label(), r.root.display())
+                        format!("{} · {}", tr(r.kind.label()), r.root.display())
                     };
                     settings_row(
                         ui,
                         &source,
-                        &format!(
-                            "{} 项 · {} 个异常{}",
+                        &language::source_health(
                             r.entries,
                             r.errors,
-                            if r.limited { " · 已达上限" } else { "" }
+                            if r.limited {
+                                tr(" · 已达上限")
+                            } else {
+                                ""
+                            },
                         ),
                         48,
                         |ui| {
@@ -254,20 +259,17 @@ impl Overview {
                         },
                     );
                 }
-                ui.text("多个来源共用的目录耗时会分别计入，不能相加。")
+                ui.text(tr("多个来源共用的目录耗时会分别计入，不能相加。"))
                     .muted()
                     .text_size(12);
             }
             divider(ui);
-            let msg = format!(
-                "{} 项 · {} 个授权目录 · 修订 {}",
-                s.files.count(),
-                s.files.coverage.len(),
-                s.files.revision
-            );
+            let msg =
+                language::index_revision(s.files.count(), s.files.coverage.len(), s.files.revision);
+
             settings_row(
                 ui,
-                "文件名索引",
+                tr("文件名索引"),
                 s.index_error.unwrap_or(&msg),
                 54,
                 |ui| {
@@ -278,13 +280,13 @@ impl Overview {
                         .filter(|c| c.phase == flowgo_files::Phase::Ready)
                         .count();
                     ui.text(if s.files.cache_failed {
-                        "缓存写入异常".into()
+                        tr("缓存写入异常").into()
                     } else if s.paused {
-                        "已暂停".into()
+                        tr("已暂停").into()
                     } else if s.files.coverage.is_empty() {
-                        "未索引".into()
+                        tr("未索引").into()
                     } else {
-                        format!("{ready}/{} 就绪", s.files.coverage.len())
+                        language::index_ready(ready, s.files.coverage.len())
                     })
                     .text_size(12)
                     .muted();
@@ -295,10 +297,10 @@ impl Overview {
                 settings_row(
                     ui,
                     &format!("@{} · {}", c.root.alias, c.root.path.display()),
-                    &format!("已检查 {} 项 · 快照 {} 项", c.visited, c.entries.len()),
+                    &language::index_visited(c.visited, c.entries.len()),
                     50,
                     |ui| {
-                        ui.text(c.phase.label()).text_size(12);
+                        ui.text(tr(c.phase.label())).text_size(12);
                     },
                 );
             }
@@ -311,52 +313,52 @@ impl Overview {
         p: &Preferences,
         event: &mut Option<SettingEvent>,
     ) {
-        group(ui, "模块与快捷键", |ui| {
-            let status = |on| if on { "开" } else { "关" };
-            let summary = format!(
-                "本地工具 {} · 智能建议 {} · 剪贴板历史 {} · 书签 {} · 窗口搜索 {}",
+        group(ui, tr("模块与快捷键"), |ui| {
+            let status = |on| if on { tr("开") } else { tr("关") };
+            let summary = language::module_status(
                 status(p.modules.tools),
                 status(p.modules.suggestions),
                 status(p.clipboard.history),
                 status(p.bookmarks.enabled),
-                status(p.search.windows)
+                status(p.search.windows),
             );
-            settings_row(ui, "功能开关", &summary, 56, |ui| {
+
+            settings_row(ui, tr("功能开关"), &summary, 56, |ui| {
                 ui.text(if s.server.is_some() {
-                    "MCP 运行中"
+                    tr("MCP 运行中")
                 } else {
-                    "MCP 未启动"
+                    tr("MCP 未启动")
                 })
                 .text_size(12)
                 .muted();
             });
             divider(ui);
-            let title = format!("快捷键 · {}", p.shortcut.label());
+            let title = language::hotkey_title(p.shortcut.label());
             let state = if s.hotkey_ok {
-                "已注册"
+                tr("已注册")
             } else {
-                "未注册，请检查冲突"
+                tr("未注册，请检查冲突")
             };
             settings_row(ui, &title, state, 52, |ui| {
                 ui.text(if s.clipboard.listening {
-                    "剪贴板监听中"
+                    tr("剪贴板监听中")
                 } else {
-                    "剪贴板未监听"
+                    tr("剪贴板未监听")
                 })
                 .text_size(12)
                 .muted();
             });
             divider(ui);
             let sampling = if s.detail.is_zero() {
-                "默认关闭，开启后最多记录 15 分钟".into()
+                tr("默认关闭，开启后最多记录 15 分钟").into()
             } else {
-                format!("还剩 {} 秒，进入隐私模式立即停止", s.detail.as_secs())
+                language::logging_left(s.detail.as_secs())
             };
             let mut detail = s.level.is_some();
-            settings_row(ui, "临时详细日志", &sampling, 52, |ui| {
+            settings_row(ui, tr("临时详细日志"), &sampling, 52, |ui| {
                 if ui
                     .switch(&mut detail, "")
-                    .aria_label("临时详细日志")
+                    .aria_label(tr("临时详细日志"))
                     .disabled(p.private || s.read_only)
                     .changed()
                 {

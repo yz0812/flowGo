@@ -2,6 +2,7 @@ use super::{
     AppState, Application, Health, Manager, Preferences, SettingEvent, Status, TABS, Ui, badge,
     divider,
 };
+use crate::language::{self, tr};
 use crate::settings::{Settings, sources::section};
 use flowgo_core::applications::{Source, SourceKind};
 
@@ -13,7 +14,11 @@ impl Settings {
 }
 
 fn field(ui: &mut Ui<'_>, label: &str, value: &str) {
-    let value = if value.is_empty() { "未提供" } else { value };
+    let value = if value.is_empty() {
+        tr("未提供")
+    } else {
+        value
+    };
     ui.row().w_fill().gap(10).children(|ui| {
         ui.text(label).w(120).text_size(12).muted();
         ui.text(value)
@@ -41,18 +46,18 @@ pub(super) fn source_label(source: &Source, p: &Preferences) -> String {
 
 pub(super) fn explanation(app: &Application) -> &'static str {
     if app.health != Health::Available {
-        return "此入口当前不可启动，请返回应用管理检查或修复";
+        return tr("此入口当前不可启动，请返回应用管理检查或修复");
     }
     if app.changed {
-        return "目标身份发生变化，需要重新核对";
+        return tr("目标身份发生变化，需要重新核对");
     }
     if app.elevated {
-        return "该快捷方式请求管理员权限，请先核对启动参数";
+        return tr("该快捷方式请求管理员权限，请先核对启动参数");
     }
     if app.metadata.reason.is_empty() {
-        return "未提供识别依据";
+        return tr("未提供识别依据");
     }
-    app.metadata.reason
+    tr(app.metadata.reason)
 }
 
 fn source_choices(
@@ -68,16 +73,16 @@ fn source_choices(
     let missing = app.primary_unavailable(p);
     let package = matches!(app.target.destination, super::Destination::Packaged(_));
     let copy = if package {
-        "复制标识"
+        tr("复制标识")
     } else {
-        "复制路径"
+        tr("复制路径")
     };
     let hint = if missing {
-        "主要来源不可用，已暂停此项。请恢复自动选择或改选其他等价入口。"
+        tr("主要来源不可用，已暂停此项。请恢复自动选择或改选其他等价入口。")
     } else if package {
-        "打包应用按系统应用标识启动。"
+        tr("打包应用按系统应用标识启动。")
     } else {
-        "只能选择身份与启动配置相同的已启用入口。切换时会核对来源，不会启动任何程序。"
+        tr("只能选择身份与启动配置相同的已启用入口。切换时会核对来源，不会启动任何程序。")
     };
     ui.row()
         .w_fill()
@@ -95,7 +100,7 @@ fn source_choices(
                 .line_clamp(3);
             if choice.is_some()
                 && ui
-                    .button("恢复自动选择")
+                    .button(tr("恢复自动选择"))
                     .outline()
                     .disabled(read_only)
                     .clicked()
@@ -108,11 +113,11 @@ fn source_choices(
         });
     section(
         ui,
-        &format!("全部发现来源与主要入口（{} 处）", app.sources.len()),
+        &language::all_sources(app.sources.len()),
         if choice.is_some() {
-            "已指定主要来源"
+            tr("已指定主要来源")
         } else {
-            "自动选择"
+            tr("自动选择")
         },
         |ui| {
             for (i, src) in app.sources.iter().enumerate() {
@@ -127,17 +132,17 @@ fn source_choices(
                     && app.health == Health::Available;
                 let eligible = app.accepts_source(src, p);
                 let label = if current {
-                    "当前主要"
+                    tr("当前主要")
                 } else if auto {
-                    "当前入口"
+                    tr("当前入口")
                 } else if eligible {
-                    "可选入口"
+                    tr("可选入口")
                 } else if matches!(src.kind, SourceKind::Indexed | SourceKind::Running) {
-                    "临时来源"
+                    tr("临时来源")
                 } else if app.health != Health::Available {
-                    "不可用"
+                    tr("不可用")
                 } else {
-                    "不可切换"
+                    tr("不可切换")
                 };
                 ui.key((src.kind.label(), &src.root, &src.path), |ui| {
                     ui.row()
@@ -168,7 +173,7 @@ fn source_choices(
                                     && matches!(src.entry(), Some(super::Destination::Link(_)))
                                     && p.arguments.contains_key(id)
                                 {
-                                    ui.text("快捷方式与独立参数不兼容")
+                                    ui.text(tr("快捷方式与独立参数不兼容"))
                                         .text_size(12)
                                         .text_color(t.danger);
                                 }
@@ -177,11 +182,11 @@ fn source_choices(
                                 ui.copy_text(path.as_ref());
                             }
                             if current {
-                                ui.text("当前主要").text_size(12).text_color(t.accent);
+                                ui.text(tr("当前主要")).text_size(12).text_color(t.accent);
                             } else if eligible
                                 && (app.sources.len() > 1 || choice.is_some())
                                 && ui
-                                    .button("设为主要来源")
+                                    .button(tr("设为主要来源"))
                                     .primary()
                                     .disabled(read_only)
                                     .clicked()
@@ -210,11 +215,11 @@ impl Manager {
         let Some(app) = s.applications.iter().find(|app| app.target.id == id) else {
             ui.column().fill().center().gap(14).children(|ui| {
                 ui.text(if s.scanning {
-                    "正在刷新应用来源…"
+                    tr("正在刷新应用来源…")
                 } else {
-                    "此应用已不在当前来源中。"
+                    tr("此应用已不在当前来源中。")
                 });
-                if ui.button("返回应用管理").outline().clicked() {
+                if ui.button(tr("返回应用管理")).outline().clicked() {
                     self.evidence = None;
                 }
             });
@@ -223,17 +228,17 @@ impl Manager {
         let (state, matched) = app.decision(p, flowgo_core::now());
         let hidden = p.hidden_apps.contains(&id);
         let rule_label =
-            matched.map(|i| format!("命中规则 · {}", p.display_rules.entries()[i].rule().name));
+            matched.map(|i| language::matched_rule(&p.display_rules.entries()[i].rule().name));
         let approved = p.approved_apps.contains(&id);
         let status = TABS
             .iter()
             .find(|(v, _)| *v == state)
-            .map_or("", |(_, name)| *name);
+            .map_or("", |(_, name)| tr(name));
         let package = matches!(app.target.destination, super::Destination::Packaged(_));
         let copy_label = if package {
-            "复制标识"
+            tr("复制标识")
         } else {
-            "复制路径"
+            tr("复制路径")
         };
         let program = if let super::Destination::Packaged(value) = &app.target.destination {
             std::borrow::Cow::Borrowed(value.as_str())
@@ -279,7 +284,7 @@ impl Manager {
                         .truncate()
                         .tooltip(program.as_ref());
                 });
-                if ui.button("返回应用管理").outline().clicked() {
+                if ui.button(tr("返回应用管理")).outline().clicked() {
                     self.tab = TABS.iter().position(|(v, _)| *v == state).unwrap_or(0);
                     self.select(app, p);
                     self.evidence = None;
@@ -294,13 +299,13 @@ impl Manager {
                     }
                     section(
                         ui,
-                        "识别与白名单操作",
+                        tr("识别与白名单操作"),
                         rule_label.as_deref().unwrap_or(if hidden {
-                            "手动隐藏"
+                            tr("手动隐藏")
                         } else if approved {
-                            "已加入白名单"
+                            tr("已加入白名单")
                         } else {
-                            "自动识别"
+                            tr("自动识别")
                         }),
                         |ui| {
                             ui.row()
@@ -317,9 +322,9 @@ impl Manager {
                                             .w_fill()
                                             .line_clamp(3);
                                         ui.text(if approved {
-                                            "仍须通过启动前的目标核对"
+                                            tr("仍须通过启动前的目标核对")
                                         } else {
-                                            "识别依据仅用于收录，未验证软件安全性"
+                                            tr("识别依据仅用于收录，未验证软件安全性")
                                         })
                                         .text_size(12)
                                         .muted()
@@ -328,9 +333,9 @@ impl Manager {
                                     });
                                     if ui
                                         .button(if approved {
-                                            "恢复自动识别"
+                                            tr("恢复自动识别")
                                         } else {
-                                            "加入白名单"
+                                            tr("加入白名单")
                                         })
                                         .primary()
                                         .disabled(
@@ -349,13 +354,17 @@ impl Manager {
                                     if state == AppState::Hidden
                                         && let Some(i) = matched
                                     {
-                                        if ui.button("查看规则").outline().clicked() {
+                                        if ui.button(tr("查看规则")).outline().clicked() {
                                             self.filters =
                                                 Some(super::filters::RulesPage::new(p, Some(i)));
                                             self.evidence = None;
                                         }
                                     } else if ui
-                                        .button(if hidden { "取消隐藏" } else { "隐藏" })
+                                        .button(if hidden {
+                                            tr("取消隐藏")
+                                        } else {
+                                            tr("隐藏")
+                                        })
                                         .outline()
                                         .disabled(s.read_only)
                                         .clicked()
@@ -379,35 +388,35 @@ impl Manager {
                     );
                     section(
                         ui,
-                        "版本与元数据",
-                        "仅显示本机文件提供的信息",
+                        tr("版本与元数据"),
+                        tr("仅显示本机文件提供的信息"),
                         |ui| {
                             ui.column().w_fill().px(14).py(10).gap(8).children(|ui| {
-                                field(ui, "原始名称", &app.target.title);
+                                field(ui, tr("原始名称"), &app.target.title);
                                 field(
                                     ui,
                                     if package {
-                                        "系统应用标识"
+                                        tr("系统应用标识")
                                     } else {
-                                        "实际目标"
+                                        tr("实际目标")
                                     },
                                     &program,
                                 );
-                                field(ui, "当前状态", status);
-                                field(ui, "产品名称", &app.metadata.product);
-                                field(ui, "版本号", &app.metadata.version);
-                                field(ui, "发布者（公司名）", &app.metadata.company);
-                                field(ui, "数字签名", "未验证");
+                                field(ui, tr("当前状态"), status);
+                                field(ui, tr("产品名称"), &app.metadata.product);
+                                field(ui, tr("版本号"), &app.metadata.version);
+                                field(ui, tr("发布者（公司名）"), &app.metadata.company);
+                                field(ui, tr("数字签名"), tr("未验证"));
                                 field(
                                     ui,
-                                    "当前启动参数",
+                                    tr("当前启动参数"),
                                     if args.is_empty() && app.health == Health::Available {
-                                        "无"
+                                        tr("无")
                                     } else {
                                         args
                                     },
                                 );
-                                field(ui, "工作目录", &app.working_dir.to_string_lossy());
+                                field(ui, tr("工作目录"), &app.working_dir.to_string_lossy());
                             });
                         },
                     );

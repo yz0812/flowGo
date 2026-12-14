@@ -1424,7 +1424,7 @@ impl Desktop {
     }
     fn measure_app(&mut self, id: &str) {
         let Some(app) = self.applications.iter().find(|a| a.target.id == id) else {
-            self.settings.error = Some("程序已移除，请刷新来源。".into());
+            self.settings.error = Some(flowgo_ui::language::tr("程序已移除，请刷新来源。").into());
             return;
         };
         let Some(ticket) = self.settings.begin_measurement(app) else {
@@ -1436,8 +1436,10 @@ impl Desktop {
         }
         self.settings.error = None;
         let Some(port) = self.port.clone() else {
-            self.settings
-                .finish_measurement(&ticket, Err("后台任务不可用。".into()));
+            self.settings.finish_measurement(
+                &ticket,
+                Err(flowgo_ui::language::tr("后台任务不可用。").into()),
+            );
             return;
         };
         let app = app.clone();
@@ -1456,7 +1458,7 @@ impl Desktop {
                 Stage::Start,
                 Code::SourceUnavailable,
                 &error,
-                "无法启动目录统计",
+                flowgo_ui::language::tr("无法启动目录统计"),
             );
             self.settings.finish_measurement(&ticket, Err(message));
         }
@@ -1469,14 +1471,19 @@ impl Desktop {
                 .iter()
                 .find(|a| a.target.id == id)
                 .filter(|a| a.accepts_source(source, &next))
-                .ok_or("入口已失效或启动参数不兼容，请核对来源。")?;
+                .ok_or(flowgo_ui::language::tr(
+                    "入口已失效或启动参数不兼容，请核对来源。",
+                ))?;
             let mut target = app.target.clone();
-            target.destination = source.entry().ok_or("此入口不能设为主要来源。")?;
-            flowgo_providers::verify(&target)
-                .map_err(|_| "文件身份或快捷方式已改变，未更改主要来源。")?;
+            target.destination = source
+                .entry()
+                .ok_or(flowgo_ui::language::tr("此入口不能设为主要来源。"))?;
+            flowgo_providers::verify(&target).map_err(|_| {
+                flowgo_ui::language::tr("文件身份或快捷方式已改变，未更改主要来源。")
+            })?;
             let key = source
                 .preference_key()
-                .ok_or("临时来源不能设为主要来源。")?;
+                .ok_or(flowgo_ui::language::tr("临时来源不能设为主要来源。"))?;
             next.primary_sources.insert(id.into(), key);
         } else {
             next.primary_sources.remove(id);
@@ -1511,24 +1518,27 @@ impl Desktop {
             .applications
             .iter()
             .find(|a| a.target.id == old && a.state(&self.prefs) == AppState::Broken)
-            .ok_or("应用状态已改变，请刷新后重试")?;
+            .ok_or(flowgo_ui::language::tr("应用状态已改变，请刷新后重试"))?;
         let candidate = if let Some(path) = &manual {
-            flowgo_providers::inspect_program(path).map_err(|_| "无法核实该文件")?
+            flowgo_providers::inspect_program(path)
+                .map_err(|_| flowgo_ui::language::tr("无法核实该文件"))?
         } else {
             self.applications
                 .iter()
                 .find(|a| a.target.id == id)
                 .cloned()
-                .ok_or("该候选已失效")?
+                .ok_or(flowgo_ui::language::tr("该候选已失效"))?
         };
         if candidate.target.id != id || flowgo_providers::verify(&candidate.target).is_err() {
-            return Err("目标已经改变，请重新定位。".into());
+            return Err(flowgo_ui::language::tr("目标已经改变，请重新定位。").into());
         }
         let mut next = self.prefs.clone();
         if let Some(conflict) = next.rebind_conflict(old, id) {
-            return Err(format!("{conflict}，请先处理冲突。原绑定未改变。"));
+            return Err(flowgo_ui::language::binding_conflict(
+                flowgo_ui::language::tr(conflict),
+            ));
         }
-        let params = arguments(text).map_err(|_| "请检查启动参数")?;
+        let params = arguments(text).map_err(|_| flowgo_ui::language::tr("请检查启动参数"))?;
         if params.is_empty() {
             next.arguments.remove(old);
         } else {
@@ -1536,12 +1546,17 @@ impl Desktop {
                 candidate.target.destination,
                 flowgo_core::Destination::Program(_)
             ) {
-                return Err("快捷方式已包含自己的参数，请清除旧参数。".into());
+                return Err(
+                    flowgo_ui::language::tr("快捷方式已包含自己的参数，请清除旧参数。").into(),
+                );
             }
             next.arguments.insert(old.into(), params);
         }
         if !next.rebind(prior, &candidate) {
-            return Err("文件身份不一致，或新目标已有独立启动参数。原绑定未改变。".into());
+            return Err(flowgo_ui::language::tr(
+                "文件身份不一致，或新目标已有独立启动参数。原绑定未改变。",
+            )
+            .into());
         }
         if let Some(path) = manual {
             next.manual_apps.insert(id.into(), path);
@@ -1559,7 +1574,7 @@ impl Desktop {
         approve: bool,
     ) -> Result<(), String> {
         if entries.is_empty() || self.read_only {
-            return Err("未选择可审核的候选。".into());
+            return Err(flowgo_ui::language::tr("未选择可审核的候选。").into());
         }
         let eligible: std::collections::HashMap<_, _> = self
             .applications
@@ -1570,13 +1585,16 @@ impl Desktop {
         let mut next = self.prefs.clone();
         for (id, destination) in entries {
             let Some(app) = eligible.get(id) else {
-                return Err("候选状态已变化，请重新选择。".into());
+                return Err(flowgo_ui::language::tr("候选状态已变化，请重新选择。").into());
             };
             if &app.target.destination != destination
                 || self.check_app_source(&app.target).is_err()
                 || flowgo_providers::verify(&app.target).is_err()
             {
-                return Err("候选入口已变化，未保存本次审核。请刷新后重新核对。".into());
+                return Err(flowgo_ui::language::tr(
+                    "候选入口已变化，未保存本次审核。请刷新后重新核对。",
+                )
+                .into());
             }
             if approve {
                 next.approved_apps.insert(id.clone());
@@ -1714,8 +1732,9 @@ impl Desktop {
             }
             Some(SettingEvent::LocateApp(path)) => {
                 self.settings.located(
-                    flowgo_providers::inspect_program(&path)
-                        .map_err(|_| "请选择可访问的本机程序文件。".into()),
+                    flowgo_providers::inspect_program(&path).map_err(|_| {
+                        flowgo_ui::language::tr("请选择可访问的本机程序文件。").into()
+                    }),
                 );
             }
             Some(SettingEvent::Rebind {
@@ -1744,7 +1763,7 @@ impl Desktop {
                                 Stage::Execute,
                                 Code::LaunchFailed,
                                 &e,
-                                "无法打开 Windows 已安装应用设置",
+                                flowgo_ui::language::tr("无法打开 Windows 已安装应用设置"),
                             )
                         });
             }
@@ -1779,7 +1798,8 @@ impl Desktop {
                     self.settings.error = self.commit(next).err();
                     self.settings.saved = self.settings.error.is_none();
                 } else {
-                    self.settings.error = Some("应用已改变，请刷新后重新核对。".into());
+                    self.settings.error =
+                        Some(flowgo_ui::language::tr("应用已改变，请刷新后重新核对。").into());
                     self.rescan();
                 }
             }
@@ -2066,7 +2086,7 @@ impl App for Desktop {
                             Stage::Scan,
                             Code::SourceUnavailable,
                             &e,
-                            "程序或目录已变化，无法完成统计",
+                            flowgo_ui::language::tr("程序或目录已变化，无法完成统计"),
                         )
                     });
                     self.settings.finish_measurement(&ticket, totals);

@@ -1,6 +1,6 @@
 use super::bindings::{Bindings, Origin};
 use super::{Icon, SettingEvent, Status, divider};
-use crate::language::tr;
+use crate::language::{self, tr};
 use cpui::Ui;
 use flowgo_core::{
     Destination, Preferences,
@@ -64,7 +64,7 @@ fn sources(app: &Application, p: &Preferences) -> String {
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>()
-        .join("、")
+        .join(tr("、"))
 }
 fn aliases(app: &Application, prefs: &Preferences) -> String {
     prefs
@@ -140,7 +140,7 @@ fn bind_aliases(p: &mut Preferences, id: &str, alias: &str) -> Result<(), String
             .get(value)
             .is_some_and(|ids| !ids.iter().any(|s| s == id))
         {
-            return Err(format!("别名 {value} 已占用，请换一个别名。"));
+            return Err(language::alias_taken(value));
         }
     }
     p.aliases.retain(|a, ids| {
@@ -315,11 +315,12 @@ impl Manager {
                                         sub.push_str(&format!(" · {}", app.metadata.version));
                                     }
                                     if conflict(p, &app.target.id).is_some() {
-                                        sub.push_str(" · 别名冲突");
+                                        sub.push_str(tr(" · 别名冲突"));
                                     }
                                     let aliases = aliases(app, p);
                                     if !aliases.is_empty() {
-                                        sub.push_str(&format!(" · 别名 {aliases}"));
+                                        sub.push_str(" · ");
+                                        sub.push_str(&language::profile_aliases(&aliases));
                                     }
                                     ui.text(&sub)
                                         .text_size(12)
@@ -429,7 +430,7 @@ impl Manager {
         divider(ui);
         if let Some(i) = matched {
             let rule = &p.display_rules.entries()[i].rule().name;
-            let text = format!("命中展示规则 · {rule}");
+            let text = language::display_match(rule);
             ui.text(&text)
                 .text_size(12)
                 .text_color(t.accent)
@@ -448,12 +449,12 @@ impl Manager {
                 .bg(t.muted)
                 .items_center()
                 .children(|ui| {
-                    ui.text(format!("别名 {name} 同时匹配多个应用"))
+                    ui.text(language::alias_conflict(&name))
                         .text_color(t.danger)
                         .text_size(12)
                         .w_fill();
                     if ui
-                        .button(format!("改用 {alternate}"))
+                        .button(language::use_alias(&alternate))
                         .outline()
                         .disabled(s.read_only)
                         .clicked()
@@ -667,7 +668,7 @@ impl Manager {
                 field(
                     ui,
                     tr("已合并来源"),
-                    &format!("{} 个入口", app.sources.len()),
+                    &language::entry_count(app.sources.len()),
                 );
             }
         });

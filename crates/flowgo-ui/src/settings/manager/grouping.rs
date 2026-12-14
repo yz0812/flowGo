@@ -1,6 +1,7 @@
 use super::{
     Application, Manager, Preferences, SettingEvent, Status, Ui, aliases, divider, sources,
 };
+use crate::language::{self, tr};
 use crate::settings::Settings;
 use std::collections::{BTreeSet, HashMap};
 
@@ -30,12 +31,12 @@ impl Member {
         app: Option<&Application>,
         p: &Preferences,
         read_only: bool,
-        automatic: Option<&str>,
+        automatic: Option<&'static str>,
     ) -> bool {
         let mut changed = false;
         let t = ui.theme();
         let current = *preferred == self.id && self.selected;
-        let label = app.map_or("当前来源不可用", |a| a.target.title.as_str());
+        let label = app.map_or(tr("当前来源不可用"), |a| a.target.title.as_str());
         ui.row()
             .w_fill()
             .min_h(87)
@@ -61,19 +62,19 @@ impl Member {
                         ui.text_input(&mut self.display)
                             .placeholder(label)
                             .max_length(64)
-                            .aria_label("版本显示名称")
+                            .aria_label(tr("版本显示名称"))
                             .disabled(app.is_none() || read_only)
                             .w_fill();
                         let state = if current {
-                            automatic.unwrap_or("首选版本")
+                            automatic.map(tr).unwrap_or(tr("首选版本"))
                         } else if self.selected {
                             if automatic.is_some() {
-                                "自动折叠"
+                                tr("自动折叠")
                             } else {
-                                "备选版本"
+                                tr("备选版本")
                             }
                         } else {
-                            "独立显示"
+                            tr("独立显示")
                         };
                         ui.text(state).text_size(12).text_color(if current {
                             t.accent
@@ -98,7 +99,7 @@ impl Member {
                     });
                     if let Some(a) = app {
                         let version = if a.metadata.version.is_empty() {
-                            "未提供"
+                            tr("未提供")
                         } else {
                             &a.metadata.version
                         };
@@ -107,12 +108,12 @@ impl Member {
                             || a.arguments.clone(),
                             |args| flowgo_actions::display_arguments(args),
                         );
-                        let text = format!(
-                            "版本 {} · 别名 {} · 参数 {}",
+                        let text = language::version_details(
                             version,
-                            if names.is_empty() { "无" } else { &names },
-                            if args.is_empty() { "无" } else { &args }
+                            if names.is_empty() { tr("无") } else { &names },
+                            if args.is_empty() { tr("无") } else { &args },
                         );
+
                         ui.text(&text)
                             .text_size(12)
                             .muted()
@@ -121,7 +122,7 @@ impl Member {
                             .tooltip(&text);
                         let path = match &a.target.destination {
                             super::Destination::Packaged(id) => id.as_str(),
-                            _ => a.program.to_str().unwrap_or("未提供"),
+                            _ => a.program.to_str().unwrap_or(tr("未提供")),
                         };
                         ui.text(path)
                             .text_size(12)
@@ -130,16 +131,16 @@ impl Member {
                             .truncate()
                             .tooltip(path);
                     } else {
-                        ui.text("来源不可用，仍可拆分").text_size(12).muted();
+                        ui.text(tr("来源不可用，仍可拆分")).text_size(12).muted();
                     }
                 });
                 if ui
                     .button(if current && automatic.is_some() {
-                        "固定为首选"
+                        tr("固定为首选")
                     } else if current {
-                        "当前首选"
+                        tr("当前首选")
                     } else {
-                        "设为首选"
+                        tr("设为首选")
                     })
                     .outline()
                     .disabled(
@@ -272,7 +273,7 @@ impl Grouping {
         let lookup: HashMap<_, _> = apps.iter().map(|a| (&a.target.id, a)).collect();
         let anchor = lookup
             .get(&self.anchor)
-            .ok_or("应用已移除，请返回重新选择。")?;
+            .ok_or(tr("应用已移除，请返回重新选择。"))?;
         if let Some((old, _)) = previous {
             next.version_groups.remove(old);
         }
@@ -290,7 +291,7 @@ impl Grouping {
                     && candidate.target.id != self.anchor
                     && !anchor.same_product(candidate)
                 {
-                    return Err("候选产品信息已变化，请重新打开版本分组。".into());
+                    return Err(tr("候选产品信息已变化，请重新打开版本分组。").into());
                 }
                 if row.initial == row.display {
                     continue;
@@ -302,7 +303,7 @@ impl Grouping {
                     next.app_names.insert(row.id.clone(), name.into());
                 }
             } else if !existing || row.initial != row.display {
-                return Err("所选版本已不可用，请重新选择。".into());
+                return Err(tr("所选版本已不可用，请重新选择。").into());
             }
         }
         if self.manual {
@@ -320,12 +321,12 @@ impl Grouping {
                         .get(&self.preferred)
                         .is_none_or(|app| app.health != super::Health::Available))
             {
-                return Err("请在勾选的版本中设置首选项。".into());
+                return Err(tr("请在勾选的版本中设置首选项。").into());
             }
             next.version_groups.insert(self.preferred.clone(), members);
         }
         if !next.valid_app_display() {
-            return Err("请检查显示名称或其他分组中的重复成员。".into());
+            return Err(tr("请检查显示名称或其他分组中的重复成员。").into());
         }
         Ok(next)
     }
@@ -352,7 +353,7 @@ impl Settings {
         self.manager
             .grouping
             .as_ref()
-            .ok_or("请重新选择应用。")?
+            .ok_or(tr("请重新选择应用。"))?
             .apply(apps, &self.draft)
     }
 
@@ -386,21 +387,21 @@ impl Manager {
             .gap(8)
             .children(|ui| {
                 ui.column().w_fill().gap(3).children(|ui| {
-                    let title = format!(
-                        "自动版本聚合与手动拆分 · {}",
-                        anchor.map_or_else(|| "应用已移除".into(), |a| a.display(p))
+                    let title = language::version_title(
+                        &anchor.map_or_else(|| tr("应用已移除").into(), |a| a.display(p)),
                     );
+
                     ui.text(&title)
                         .text_size(18)
                         .font_bold()
                         .w_fill()
                         .truncate()
                         .tooltip(&title);
-                    ui.text("每个版本独立保留收藏、启动参数、别名和历史。")
+                    ui.text(tr("每个版本独立保留收藏、启动参数、别名和历史。"))
                         .text_size(12)
                         .muted();
                 });
-                if ui.button("返回应用管理").outline().clicked() {
+                if ui.button(tr("返回应用管理")).outline().clicked() {
                     back = true;
                 }
             });
@@ -408,13 +409,13 @@ impl Manager {
         ui.key("versions", |ui| {
             ui.scroll().fill().children(|ui| {
                 ui.column().w_fill().px(22).py(14).gap(12).children(|ui| {
-                    super::super::sources::section(ui,"全局版本聚合开关","只影响启动列表展示",|ui| {
+                    super::super::sources::section(ui,tr("全局版本聚合开关"),tr("只影响启动列表展示"),|ui| {
                         ui.row().w_fill().px(14).py(10).gap(12).items_center().children(|ui| {
                             ui.column().w_fill().gap(4).children(|ui| {
-                                ui.text("自动聚合同渠道稳定版").text_size(13).font_semibold();
-                                ui.text("同产品、公司和文件名，安装路径仅版本目录不同。手动首选优先，其次是最近使用和最新稳定版。手动拆分会保留。").w_fill().text_size(12).muted().line_clamp(3);
+                                ui.text(tr("自动聚合同渠道稳定版")).text_size(13).font_semibold();
+                                ui.text(tr("同产品、公司和文件名，安装路径仅版本目录不同。手动首选优先，其次是最近使用和最新稳定版。手动拆分会保留。")).w_fill().text_size(12).muted().line_clamp(3);
                             });
-                            if ui.switch(&mut group.auto_versions,"").aria_label("自动聚合同渠道稳定版").disabled(s.read_only).changed() && !group.manual {
+                            if ui.switch(&mut group.auto_versions,"").aria_label(tr("自动聚合同渠道稳定版")).disabled(s.read_only).changed() && !group.manual {
                                 group.preview(s.applications,p,false);
                             }
                         });
@@ -422,15 +423,15 @@ impl Manager {
                     ui.column().w_fill().rounded(10).border(1,t.border).bg(t.surface).children(|ui| {
                         ui.row().w_fill().h(48).px(14).items_center().gap(8).bg(t.muted).rounded(10).children(|ui| {
                             ui.column().w_fill().gap(3).children(|ui| {
-                                ui.text(format!("版本聚合与拆分列表（{} 项）",group.rows.len())).font_semibold().text_size(13);
-                                let desc=anchor.map_or_else(||"原应用已移除".to_owned(),|a| {
-                                    if a.metadata.product.trim().is_empty()||a.metadata.company.trim().is_empty() {"缺少产品名或公司信息，无法推荐新版本".into()}
-                                    else {format!("{} · {} · 请核对版本和路径",a.metadata.product,a.metadata.company)}
+ui.text(language::version_list(group.rows.len())).font_semibold().text_size(13);
+                                let desc=anchor.map_or_else(||tr("原应用已移除").to_owned(),|a| {
+                                    if a.metadata.product.trim().is_empty()||a.metadata.company.trim().is_empty() {tr("缺少产品名或公司信息，无法推荐新版本").into()}
+else {language::version_hint(&a.metadata.product,&a.metadata.company)}
                                 });
                                 ui.text(&desc).text_size(12).muted().w_fill().truncate().tooltip(&desc);
                             });
-                            if ui.button("恢复自动").outline().disabled(s.read_only||!group.auto_versions).clicked() {group.preview(s.applications,p,true);}
-                            if ui.button("全部拆分").outline().disabled(s.read_only).clicked() { group.split(); }
+                            if ui.button(tr("恢复自动")).outline().disabled(s.read_only||!group.auto_versions).clicked() {group.preview(s.applications,p,true);}
+                            if ui.button(tr("全部拆分")).outline().disabled(s.read_only).clicked() { group.split(); }
                         });
                         let mut changed=false;
                         for row in &mut group.rows {
@@ -441,9 +442,9 @@ impl Manager {
                         if changed {group.change_selection();}
                     });
                     let hint = if group.rows.len() == 1 {
-                        "未发现可组合的其他版本。仍可单独修改显示名称，留空可恢复原名。"
+                        tr("未发现可组合的其他版本。仍可单独修改显示名称，留空可恢复原名。")
                     } else {
-                        "便携版需手动勾选。输入版本号或独立别名仍可找到对应程序。所有变更仅在保存后生效。"
+                        tr("便携版需手动勾选。输入版本号或独立别名仍可找到对应程序。所有变更仅在保存后生效。")
                     };
                     ui.column().w_fill().p(12).bg(t.secondary).rounded(10).children(|ui| {
                         ui.text(hint).text_size(12).w_fill().text_color(t.accent).line_clamp(2);
@@ -462,16 +463,17 @@ impl Manager {
             .gap(8)
             .children(|ui| {
                 let msg = if !valid {
-                    "请设置首选版本".into()
+                    tr("请设置首选版本").into()
                 } else if group.automatic.is_some() {
-                    format!("已自动聚合 {count} 项 · 保存后生效")
+                    language::auto_versions(count)
                 } else if count < 2 {
-                    "各项独立展示".into()
+                    tr("各项独立展示").into()
                 } else {
-                    format!(
-                        "已勾选 {count} 项组合展示 · 当前首选 {}",
-                        apps.get(&group.preferred)
-                            .map_or_else(|| "来源不可用".into(), |a| a.display(p))
+                    language::selected_versions(
+                        count,
+                        &apps
+                            .get(&group.preferred)
+                            .map_or_else(|| tr("来源不可用").into(), |a| a.display(p)),
                     )
                 };
                 ui.text(msg)
@@ -479,11 +481,11 @@ impl Manager {
                     .w_fill()
                     .truncate()
                     .text_color(if valid { t.muted_foreground } else { t.danger });
-                if ui.button("取消").outline().clicked() {
+                if ui.button(tr("取消")).outline().clicked() {
                     back = true;
                 }
                 if ui
-                    .button("保存")
+                    .button(tr("保存"))
                     .primary()
                     .disabled(s.read_only || !valid || anchor.is_none())
                     .clicked()

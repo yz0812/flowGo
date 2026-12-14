@@ -99,6 +99,22 @@ foreach($alias in @('envx','envy')){
 Invoke-FlowLaunch @('--settings')
 $settings=Find-FlowWindow 'flowGo 设置'
 Invoke-FlowButton $settings '常规'
+Invoke-FlowButton $settings 'English'
+Invoke-FlowButton $settings 'App Manager'
+Invoke-FlowButton $settings 'Launch profiles'
+Invoke-FlowButton $settings 'Environment'
+Invoke-FlowButton $settings 'Manage groups'
+Assert-FlowPreview $settings 'flowGo Settings' '共享开发' $true
+$before=Get-Content -LiteralPath $settingsFile -Raw
+Invoke-FlowButton $settings 'New group'
+Set-FlowValue $settings 'Group name' '共享开发'
+Invoke-FlowButton $settings 'Save group'
+Assert-FlowPreview $settings 'flowGo Settings' 'Group name already in use' $true
+Invoke-FlowButton $settings 'Back to profile'
+if((Get-Content -LiteralPath $settingsFile -Raw) -cne $before){throw 'duplicate group changed saved profiles in English'}
+Invoke-FlowButton $settings 'Cancel'
+Invoke-FlowButton $settings 'General'
+Invoke-FlowButton $settings '简体中文'
 Invoke-FlowButton $settings '彻底退出 flowGo'
 if(!$app.WaitForExit(3500) -or $app.ExitCode -ne 0){throw 'shutdown failure'}
-Write-Output 'environment groups, preserved launch draft, overrides, PATH, protected arguments, reuse, rename and deletion passed'
+Write-Output 'environment groups, preserved launch draft, overrides, PATH, protected arguments, reuse, rename, deletion and English duplicate validation passed'

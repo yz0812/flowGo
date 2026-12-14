@@ -1,4 +1,5 @@
 use super::{Application, DisplayRule, DisplayRules, Preferences, Ui, date};
+use crate::language::{self, tr};
 use chrono::{Local, NaiveDateTime, TimeZone};
 use flowgo_core::applications::{CompiledRule, Condition, SourceKind, Visibility};
 
@@ -126,7 +127,7 @@ fn parts(c: &Condition) -> (Kind, String) {
         Condition::Wildcard(pattern) => (Kind::Glob, pattern.clone()),
         Condition::Regex(expr) => (Kind::Regex, expr.clone()),
         Condition::Publisher(name) => (Kind::Publisher, name.clone()),
-        Condition::Source(kind) => (Kind::Source, kind.label().into()),
+        Condition::Source(kind) => (Kind::Source, tr(kind.label()).into()),
     }
 }
 
@@ -150,7 +151,7 @@ pub(super) fn labels(
     {
         text = app_label(a, p);
     }
-    (TYPES.iter().find(|t| t.0 == kind).unwrap().1, text)
+    (tr(TYPES.iter().find(|t| t.0 == kind).unwrap().1), text)
 }
 
 pub(super) struct Preview {
@@ -161,7 +162,7 @@ pub(super) struct Preview {
 }
 
 fn expiry(text: &str) -> Result<u64, &'static str> {
-    let error = "请输入有效的本地时间，格式为 YYYY-MM-DD HH:MM";
+    let error = tr("请输入有效的本地时间，格式为 YYYY-MM-DD HH:MM");
     let dt = NaiveDateTime::parse_from_str(text.trim(), "%Y-%m-%d %H:%M").map_err(|_| error)?;
     if dt.format("%Y-%m-%d %H:%M").to_string() != text.trim() {
         return Err(error);
@@ -201,7 +202,7 @@ impl Editor {
     ) -> Result<Preview, &'static str> {
         let value = self.value.trim();
         let condition = match self.kind {
-            Kind::App if value.is_empty() => return Err("请选择应用"),
+            Kind::App if value.is_empty() => return Err(tr("请选择应用")),
             Kind::App => Condition::Application(value.into()),
             Kind::Source => Condition::Source(self.source),
             Kind::Directory => Condition::Directory(value.into()),
@@ -220,10 +221,11 @@ impl Editor {
             action: self.action,
             expires,
             enabled: self.enabled,
-        })?;
+        })
+        .map_err(tr)?;
         let index = self.index.unwrap_or(p.display_rules.entries().len());
         let mut next = p.clone();
-        next.display_rules = p.display_rules.with_rule(self.index, rule)?;
+        next.display_rules = p.display_rules.with_rule(self.index, rule).map_err(tr)?;
         let candidate = &next.display_rules.entries()[index];
         let mut matches = 0;
         let mut effective = 0;
@@ -238,27 +240,27 @@ impl Editor {
             }
         }
         let summary = if examples.is_empty() {
-            "当前没有匹配项".into()
+            tr("当前没有匹配项").into()
         } else {
             examples.join(" · ")
         };
         let reason = if expires.is_some_and(|end| end <= stamp) {
-            "规则已到期，可修改到期时间或勾选永久有效。".to_owned()
+            tr("规则已到期，可修改到期时间或勾选永久有效。").to_owned()
         } else if !self.enabled {
-            "规则已停用，启用后才会影响启动列表。".to_owned()
+            tr("规则已停用，启用后才会影响启动列表。").to_owned()
         } else {
             let verb = if self.action == Visibility::Hide {
-                "隐藏"
+                tr("隐藏")
             } else {
-                "显示"
+                tr("显示")
             };
             let kind = TYPES.iter().find(|t| t.0 == self.kind).unwrap().1;
-            format!("{kind}匹配后可{verb} {effective} 项，其余受更高优先级的决定或入口检查限制。")
+            language::rule_effect(tr(kind), verb, effective)
         };
         Ok(Preview {
             expires_at: expires.filter(|&end| end > stamp),
             rules: next.display_rules,
-            hits: format!("匹配预览（{matches} 项）  {summary}"),
+            hits: language::rule_preview(matches, &summary),
             reason,
         })
     }
@@ -266,32 +268,32 @@ impl Editor {
     fn target(&mut self, ui: &mut Ui<'_>, apps: &[Application], p: &Preferences) {
         match self.kind {
             Kind::App => {
-                let mut choices = vec![(String::new(), "请选择应用".to_owned())];
+                let mut choices = vec![(String::new(), tr("请选择应用").to_owned())];
                 choices.extend(apps.iter().map(|a| (a.target.id.clone(), app_label(a, p))));
                 if !choices.iter().any(|(id, _)| id == &self.value) {
-                    choices.push((self.value.clone(), "原应用不在本机列表中".into()));
+                    choices.push((self.value.clone(), tr("原应用不在本机列表中").into()));
                 }
                 ui.select(&mut self.value, &choices)
                     .w_fill()
-                    .aria_label("匹配应用");
+                    .aria_label(tr("匹配应用"));
             }
             Kind::Source => {
                 let choices: Vec<_> = SourceKind::SWITCHES
                     .into_iter()
                     .filter(|k| !matches!(k, SourceKind::ControlPanel | SourceKind::System))
                     .chain([SourceKind::Folder, SourceKind::Manual, SourceKind::Legacy])
-                    .map(|k| (k, k.label()))
+                    .map(|k| (k, tr(k.label())))
                     .collect();
                 ui.select(&mut self.source, &choices)
                     .w_fill()
-                    .aria_label("匹配来源");
+                    .aria_label(tr("匹配来源"));
             }
             _ => {
                 let hint = match self.kind {
-                    Kind::Directory => r"D:\Tools\项目甲（含子目录）",
+                    Kind::Directory => tr("D:\\Tools\\项目甲（含子目录）"),
                     Kind::Glob => "*_tmp.exe",
                     Kind::Regex => r"^tool_[0-9]+\.exe$",
-                    _ => "文件中的公司名称，未经签名验证",
+                    _ => tr("文件中的公司名称，未经签名验证"),
                 };
                 ui.text_input(&mut self.value)
                     .w_fill()
@@ -301,25 +303,25 @@ impl Editor {
                         256
                     })
                     .placeholder(hint)
-                    .aria_label("匹配表达式");
+                    .aria_label(tr("匹配表达式"));
             }
         }
     }
 
     pub fn fields(&mut self, ui: &mut Ui<'_>, apps: &[Application], p: &Preferences) {
         ui.row().w_fill().gap(14).children(|ui| {
-            field(ui, "规则名称", |ui| {
+            field(ui, tr("规则名称"), |ui| {
                 ui.text_input(&mut self.name)
                     .w_fill()
                     .max_length(48)
-                    .placeholder("例如 隐藏构建临时工具")
-                    .aria_label("规则名称");
+                    .placeholder(tr("例如 隐藏构建临时工具"))
+                    .aria_label(tr("规则名称"));
             });
-            field(ui, "规则类型", |ui| {
+            field(ui, tr("规则类型"), |ui| {
                 if ui
-                    .select(&mut self.kind, &TYPES)
+                    .select(&mut self.kind, &TYPES.map(|(key, label)| (key, tr(label))))
                     .w_fill()
-                    .aria_label("规则类型")
+                    .aria_label(tr("规则类型"))
                     .changed()
                 {
                     self.value.clear();
@@ -327,30 +329,30 @@ impl Editor {
             });
         });
         ui.row().w_fill().gap(14).children(|ui| {
-            field(ui, "匹配表达式 / 目标", |ui| {
+            field(ui, tr("匹配表达式 / 目标"), |ui| {
                 ui.key(self.kind as usize, |ui| self.target(ui, apps, p));
             });
-            field(ui, "规则操作", |ui| {
+            field(ui, tr("规则操作"), |ui| {
                 ui.select(
                     &mut self.action,
                     &[
-                        (Visibility::Hide, "隐藏（从启动列表移除）"),
-                        (Visibility::Show, "显示（仍需通过入口检查）"),
+                        (Visibility::Hide, tr("隐藏（从启动列表移除）")),
+                        (Visibility::Show, tr("显示（仍需通过入口检查）")),
                     ],
                 )
                 .w_fill()
-                .aria_label("规则操作");
+                .aria_label(tr("规则操作"));
             });
         });
-        field(ui, "到期时间（本机时间）", |ui| {
+        field(ui, tr("到期时间（本机时间）"), |ui| {
             ui.row().w_fill().gap(10).items_center().children(|ui| {
                 ui.text_input(&mut self.expires)
                     .w_fill()
                     .max_length(16)
                     .placeholder("YYYY-MM-DD HH:MM")
-                    .aria_label("到期时间")
+                    .aria_label(tr("到期时间"))
                     .disabled(self.permanent);
-                ui.checkbox(&mut self.permanent, "永久有效");
+                ui.checkbox(&mut self.permanent, tr("永久有效"));
             });
         });
     }

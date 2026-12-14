@@ -66,6 +66,25 @@ Invoke-FlowButton $settings '只读安全模式'
 Assert-FlowPreview $settings 'flowGo 设置' '已暂停' $true
 Invoke-FlowButton $settings '返回'
 Invoke-FlowButton $settings '常规'
+Invoke-FlowButton $settings 'English'
+$en='flowGo Settings'
+Invoke-FlowButton $settings 'Privacy & Diagnostics'
+Invoke-FlowButton $settings 'Diagnostics'
+Assert-FlowPreview $settings $en 'Developer diagnostics' $true
+Assert-FlowPreview $settings $en "PID $($app.Id)" $true
+Assert-FlowPreview $settings $en 'Paused' $true
+Invoke-FlowButton $settings 'Source details'
+Assert-FlowPreview $settings $en 'Times cannot be added together' $true
+Invoke-FlowButton $settings 'Collapse'
+$hash=(Get-FileHash -LiteralPath $cache).Hash
+Invoke-FlowButton $settings 'Clear caches'
+Assert-FlowPreview $settings $en 'Clear local caches?' $true
+Invoke-FlowButton $settings 'Cancel'
+Assert-FlowPreview $settings $en 'Clear local caches?' $false
+if((Get-FileHash -LiteralPath $cache).Hash -ne $hash -or (Get-FileHash -LiteralPath $sample).Hash -ne $checksum -or (Get-FileHash -LiteralPath $logFile).Hash -ne $archive){throw 'English cancel changed cache, source or log'}
+Invoke-FlowButton $settings 'Back'
+Invoke-FlowButton $settings 'General'
+Invoke-FlowButton $settings '简体中文'
 Invoke-FlowButton $settings '彻底退出 flowGo'
 if(!$app.WaitForExit(3500) -or $app.ExitCode -ne 0){throw 'maintenance shutdown failure'}
-Write-Output 'local runtime stats, timing, authorized volume rebuild and cancel, pause, cache purge and cancel, resume, preserved source and log, safety, shutdown passed'
+Write-Output 'local runtime stats, timing, authorized volume rebuild and cancel, pause, cache purge and cancel, resume, preserved source and log, safety, English diagnostics and cancellation, shutdown passed'

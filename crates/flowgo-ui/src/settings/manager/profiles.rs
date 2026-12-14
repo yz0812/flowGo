@@ -1,4 +1,5 @@
 //! Edits are isolated from the autosaved preferences until a single explicit commit.
+use crate::language::{self, tr};
 mod environment;
 mod view;
 
@@ -73,7 +74,13 @@ impl Draft {
         let mut profile = v.clone();
         if copy {
             profile.environment.credentials.clear();
-            profile.name = format!("{} 副本", profile.name.chars().take(61).collect::<String>());
+            profile.name = language::copy_profile(
+                &profile
+                    .name
+                    .chars()
+                    .take(if language::english() { 59 } else { 61 })
+                    .collect::<String>(),
+            );
         }
         Self {
             id: (!copy).then(|| id.into()),
@@ -110,12 +117,12 @@ impl Draft {
     fn value(&self) -> Result<LaunchProfile, String> {
         let mut v = self.profile.clone();
         v.name = v.name.trim().to_owned();
-        v.arguments = arguments(&self.args).map_err(|_| "请检查启动参数的长度和双引号。")?;
+        v.arguments = arguments(&self.args).map_err(|_| tr("请检查启动参数的长度和双引号。"))?;
         let dir = self.cwd.trim();
         v.working_dir = (!dir.is_empty()).then(|| dir.into());
         v.environment.prepend = paths(&self.prepend);
         v.environment.append = paths(&self.append);
-        v.validate()?;
+        v.validate().map_err(tr)?;
         Ok(v)
     }
     fn apply(&self, p: &Preferences) -> Result<(Preferences, String), String> {
@@ -123,18 +130,18 @@ impl Draft {
     }
     fn apply_as(&self, p: &Preferences, id: String) -> Result<(Preferences, String), String> {
         let v = self.value()?;
-        v.effective(p)?;
+        v.effective(p).map_err(tr)?;
         if let Some(id) = &self.id
             && !p.launch_profiles.get(id).is_some_and(|old| {
                 old.application == v.application && old.program_id == v.program_id
             })
         {
-            return Err("原配置已变化，请重新选择。".into());
+            return Err(tr("原配置已变化，请重新选择。").into());
         }
         if p.profiles_for(&v.application)
             .any(|(key, x)| key != id && x.name.to_lowercase() == v.name.to_lowercase())
         {
-            return Err("同一应用已有此配置名称，请换一个名称。".into());
+            return Err(tr("同一应用已有此配置名称，请换一个名称。").into());
         }
         let mut next = p.clone();
         bind_aliases(&mut next, &id, &self.aliases)?;
@@ -192,12 +199,12 @@ impl Profiles {
     }
     pub(in crate::settings) fn section(&self) -> &'static str {
         if self.group_editor.is_some() {
-            return "管理环境组";
+            return tr("管理环境组");
         }
         match self.tab {
-            LaunchTab::Basic => "启动配置",
-            LaunchTab::Environment => "进程环境",
-            LaunchTab::Policy => "窗口与权限",
+            LaunchTab::Basic => tr("启动配置"),
+            LaunchTab::Environment => tr("进程环境"),
+            LaunchTab::Policy => tr("窗口与权限"),
         }
     }
 }
@@ -239,7 +246,7 @@ impl Settings {
         self.manager
             .profiles
             .as_ref()
-            .ok_or_else(|| "请先选择应用。".into())
+            .ok_or_else(|| tr("请先选择应用。").into())
     }
     pub fn launch_draft(&self) -> Result<LaunchProfile, String> {
         self.launch_page()?.draft.value()
@@ -250,7 +257,7 @@ impl Settings {
             && let Some(id) = page.profile_id()
         {
             if draft.id.as_ref().is_some_and(|old| old != id) {
-                return Err("启动配置已变化，请重新选择。".into());
+                return Err(tr("启动配置已变化，请重新选择。").into());
             }
             draft.apply_as(&page.merge(p)?, id.into())
         } else {
@@ -266,14 +273,14 @@ impl Settings {
             return false;
         };
         let id = draft.id.clone().unwrap_or_else(new_id);
-        let label = Some((v.name, format!("启动配置 · {} 个参数", v.arguments.len())));
+        let label = Some((v.name, language::profile_arguments(v.arguments.len())));
         self.manager.bindings =
             Bindings::conflicts(&self.draft, &draft.aliases, &id, Origin::Profile, label);
         self.manager.bindings.is_some()
     }
     pub fn delete_candidate(&self, p: &Preferences) -> Result<(Preferences, String), String> {
         let page = self.launch_page()?;
-        let id = page.delete.as_ref().ok_or("请确认要删除的配置。")?;
+        let id = page.delete.as_ref().ok_or(tr("请确认要删除的配置。"))?;
         let mut next = p.clone();
         if !p
             .launch_profiles
@@ -281,7 +288,7 @@ impl Settings {
             .is_some_and(|v| v.application == page.draft.profile.application)
             || !next.remove_profile(id)
         {
-            return Err("配置已变化，请重新选择。".into());
+            return Err(tr("配置已变化，请重新选择。").into());
         }
         Ok((next, id.clone()))
     }
@@ -300,12 +307,12 @@ impl Settings {
         page.note = None;
         match result {
             Err(e) => page.error = Some(e),
-            Ok(None) => page.note = Some("已请求测试启动，草稿未保存。".into()),
+            Ok(None) => page.note = Some(tr("已请求测试启动，草稿未保存。").into()),
             Ok(Some(id)) => {
                 page.delete = None;
                 if let Some(v) = self.draft.launch_profiles.get(&id) {
                     page.draft = Draft::edit(&id, v, &self.draft, false);
-                    page.note = Some("启动配置已保存。".into());
+                    page.note = Some(tr("启动配置已保存。").into());
                 } else {
                     if page.draft.id.as_ref() == Some(&id) {
                         let Some(app) = apps.iter().find(|a| page.draft.profile.matches(a)) else {
@@ -314,7 +321,7 @@ impl Settings {
                         };
                         *page = Profiles::new(app, &self.draft, None);
                     }
-                    page.note = Some("已删除配置及其别名、收藏和历史。".into());
+                    page.note = Some(tr("已删除配置及其别名、收藏和历史。").into());
                 }
             }
         }

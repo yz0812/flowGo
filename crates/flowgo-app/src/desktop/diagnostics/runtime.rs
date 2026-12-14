@@ -1,5 +1,6 @@
 //! In-memory timing and on-demand measurements for the local overview.
 use super::*;
+use flowgo_ui::language::{self, tr};
 use flowgo_ui::settings::RuntimeSnapshot;
 use std::{os::windows::fs::MetadataExt, path::Path, time::Duration};
 
@@ -92,13 +93,13 @@ impl Desktop {
 
     pub(in crate::desktop) fn rebuild_volume(&mut self, drive: u8) -> Result<String, String> {
         if self.read_only || self.index_paused || !self.prefs.files.enabled {
-            return Err("索引未运行或当前为只读模式。".into());
+            return Err(tr("索引未运行或当前为只读模式。").into());
         }
         let mut scope = self.prefs.files.clone();
         scope.history &= !self.prefs.private;
         self.index
             .as_ref()
-            .ok_or("未连接文件索引。")?
+            .ok_or(tr("未连接文件索引。"))?
             .rebuild_volume(&scope, drive)
             .map_err(|e| {
                 self.failure(
@@ -106,16 +107,16 @@ impl Desktop {
                     Stage::Scan,
                     Code::IndexFallback,
                     &e,
-                    "当前授权或索引状态已变更",
+                    tr("当前授权或索引状态已变更"),
                 )
             })?;
-        Ok(format!("已请求重建 {} 盘的授权目录。", char::from(drive)))
+        Ok(language::volume_requested(char::from(drive)))
     }
     pub(in crate::desktop) fn purge_caches(&mut self) -> Result<String, String> {
         if self.read_only || self.scanning || self.rescanning.is_some() {
-            return Err("只读或刷新来源期间无法清理。".into());
+            return Err(tr("只读或刷新来源期间无法清理。").into());
         }
-        windows::directory_identity(&self.root).map_err(|_| "本机数据目录不可用。")?;
+        windows::directory_identity(&self.root).map_err(|_| tr("本机数据目录不可用。"))?;
         self.app_cache
             .clear_derived(&self.root, &self.applications, &self.prefs)
             .map_err(|e| {
@@ -124,7 +125,7 @@ impl Desktop {
                     Stage::Commit,
                     Code::SaveFailed,
                     &e,
-                    "无法清理应用缓存",
+                    tr("无法清理应用缓存"),
                 )
             })?;
         self.reset_previews();
@@ -134,7 +135,7 @@ impl Desktop {
             scope.history &= !self.prefs.private;
             self.index
                 .as_ref()
-                .ok_or("已刷新应用缓存，文件索引尚未连接。")?
+                .ok_or(tr("已刷新应用缓存，文件索引尚未连接。"))?
                 .clear_cache(scope, self.index_paused)
                 .map_err(|e| {
                     self.failure(
@@ -142,12 +143,12 @@ impl Desktop {
                         Stage::Commit,
                         Code::SaveFailed,
                         &e,
-                        "已刷新应用缓存，索引清理请求失败",
+                        tr("已刷新应用缓存，索引清理请求失败"),
                     )
                 })?;
         }
         self.runtime.stop_sampling();
-        Ok("已清理应用临时数据，启用的索引会在后台更新。".into())
+        Ok(tr("已清理应用临时数据，启用的索引会在后台更新。").into())
     }
 }
 

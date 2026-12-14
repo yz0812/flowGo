@@ -1,4 +1,5 @@
 //! Group edits commit independently. The launch draft stays in memory until its own save.
+use crate::language::tr;
 mod form;
 mod view;
 
@@ -32,28 +33,28 @@ impl Editor {
     }
     fn candidate(&self, p: &Preferences, delete: bool) -> Result<(Preferences, String), String> {
         let saved = if delete {
-            Some(self.delete.as_ref().ok_or("请先确认删除环境组。")?)
+            Some(self.delete.as_ref().ok_or(tr("请先确认删除环境组。"))?)
         } else {
             if self.delete.is_some() {
-                return Err("请先取消删除。".into());
+                return Err(tr("请先取消删除。").into());
             }
             self.original.as_ref()
         };
         if let Some((id, old)) = saved
             && p.environment_groups.get(id) != Some(old)
         {
-            return Err("环境组已变化，请重新选择。".into());
+            return Err(tr("环境组已变化，请重新选择。").into());
         }
         let mut next = p.clone();
         let id = saved.map_or_else(EnvironmentGroup::new_id, |(id, _)| id.clone());
         if delete {
-            next.delete_group(&id)?;
+            next.delete_group(&id).map_err(tr)?;
         } else {
             let mut group = self.draft.clone();
             group.name = group.name.trim().to_owned();
             group.environment.prepend = paths(&self.prepend);
             group.environment.append = paths(&self.append);
-            next.save_group(id.clone(), group)?;
+            next.save_group(id.clone(), group).map_err(tr)?;
         }
         Ok((next, id))
     }
@@ -96,7 +97,7 @@ impl Settings {
         self.launch_page()?
             .group_editor
             .as_ref()
-            .ok_or("请先打开环境组。")?
+            .ok_or(tr("请先打开环境组。"))?
             .candidate(p, delete)
     }
 
@@ -130,7 +131,7 @@ impl Settings {
                 *group = Some(id);
             }
             page.group_editor = None;
-            page.note = Some("环境组已保存，当前启动配置仍是草稿。".into());
+            page.note = Some(tr("环境组已保存，当前启动配置仍是草稿。").into());
         }
     }
 }

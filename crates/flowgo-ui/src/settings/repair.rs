@@ -2,6 +2,7 @@ use super::{
     FileDialog, Key, SettingEvent, Settings, Status, Ui, divider,
     manager::{badge, card, field},
 };
+use crate::language::{self, tr};
 use flowgo_actions::{arguments, display_arguments};
 use flowgo_core::{
     Destination, Preferences,
@@ -112,7 +113,8 @@ impl Repair {
             selected.is_some_and(|a| old.same_program(a) && !p.hidden_apps.contains(&a.target.id));
         let conflict = selected
             .filter(|_| verified)
-            .and_then(|a| p.rebind_conflict(&self.id, &a.target.id));
+            .and_then(|a| p.rebind_conflict(&self.id, &a.target.id))
+            .map(tr);
         let t = ui.theme();
         let mut event = None;
         ui.column().fill().bg(t.background).children(|ui| {
@@ -125,19 +127,19 @@ impl Repair {
                 .children(|ui| {
                     badge(ui, old.display(p).as_ref(), 38);
                     ui.column().w_fill().gap(4).children(|ui| {
-                        ui.text(format!("失效修复与版本绑定 · {}", old.display(p)))
+                        ui.text(language::repair_title(&old.display(p)))
                             .font_bold()
                             .text_size(17)
                             .w_fill()
                             .truncate();
-                        ui.text("应用管理 · 核对文件身份、名称、版本分组与启动参数")
+                        ui.text(tr("应用管理 · 核对文件身份、名称、版本分组与启动参数"))
                             .text_size(12)
                             .muted();
                     });
-                    if ui.button("手动重新定位…").outline().clicked() {
+                    if ui.button(tr("手动重新定位…")).outline().clicked() {
                         ui.show_file_dialog(
                             "repair-app",
-                            FileDialog::open_file().filter("应用程序", &["exe"]),
+                            FileDialog::open_file().filter(tr("应用程序"), &["exe"]),
                         );
                     }
                 });
@@ -146,16 +148,15 @@ impl Repair {
                 ui.column().w_fill().px(24).py(12).gap(10).children(|ui| {
                     let warning;
                     let msg = if let Some(reason) = conflict {
-                        warning = format!(
-                            "{reason}，无法直接覆盖。请选择其他目标，或先在应用管理中处理冲突。"
-                        );
+                        warning = language::repair_conflict(reason);
+
                         &warning
                     } else if verified {
-                        "已核实同一文件的卷标识、文件编号和创建时间，请核对启动参数。"
+                        tr("已核实同一文件的卷标识、文件编号和创建时间，请核对启动参数。")
                     } else if selected.is_some() {
-                        "无法核实为同一程序，禁止重绑。请选择原程序移动后的位置。"
+                        tr("无法核实为同一程序，禁止重绑。请选择原程序移动后的位置。")
                     } else {
-                        "请选择候选项或手动定位原程序。仅确认单个文件，不会扫描相邻目录。"
+                        tr("请选择候选项或手动定位原程序。仅确认单个文件，不会扫描相邻目录。")
                     };
                     ui.row()
                         .w_fill()
@@ -189,9 +190,11 @@ impl Repair {
                                     },
                                 );
                         });
-                    card(ui, &format!("发现 {} 个候选目标", rows.len()), |ui| {
+                    card(ui, &language::repair_candidates(rows.len()), |ui| {
                         if rows.is_empty() {
-                            ui.text("当前目录范围内没有匹配项。").text_size(12).muted();
+                            ui.text(tr("当前目录范围内没有匹配项。"))
+                                .text_size(12)
+                                .muted();
                         } else {
                             ui.column()
                                 .w_fill()
@@ -239,11 +242,11 @@ impl Repair {
                                                 })
                                                 .children_with_response(|ui| {
                                                     ui.column().w_fill().gap(3).children(|ui| {
-                                                        let label = format!(
-                                                            "候选 {} · {}",
+                                                        let label = language::repair_candidate(
                                                             i + 1,
-                                                            app.program.display()
+                                                            &app.program.display().to_string(),
                                                         );
+
                                                         ui.text(&label)
                                                             .text_size(13)
                                                             .font_semibold()
@@ -256,9 +259,11 @@ impl Repair {
                                                         );
                                                         let same = old.same_program(app);
                                                         let hint = if same {
-                                                            issue.unwrap_or("同一文件 · 标识一致")
+                                                            issue.map(tr).unwrap_or(tr(
+                                                                "同一文件 · 标识一致",
+                                                            ))
                                                         } else {
-                                                            "身份不能核实"
+                                                            tr("身份不能核实")
                                                         };
                                                         ui.text(hint).text_size(12).text_color(
                                                             if same && issue.is_none() {
@@ -270,9 +275,9 @@ impl Repair {
                                                     });
                                                     if ui
                                                         .button(if active {
-                                                            "当前选中"
+                                                            tr("当前选中")
                                                         } else {
-                                                            "选择"
+                                                            tr("选择")
                                                         })
                                                         .outline()
                                                         .clicked()
@@ -290,56 +295,72 @@ impl Repair {
                         }
                     });
 
-                    card(ui, "原目标与候选对比", |ui| {
-                        field(ui, "原目标", &old.program.to_string_lossy());
+                    card(ui, tr("原目标与候选对比"), |ui| {
+                        field(ui, tr("原目标"), &old.program.to_string_lossy());
                         if let Some(app) = selected {
-                            field(ui, "新候选", &app.program.to_string_lossy());
+                            field(ui, tr("新候选"), &app.program.to_string_lossy());
                             if let Some(path) = app.target.destination.path() {
-                                field(ui, "来源入口", &path.to_string_lossy());
+                                field(ui, tr("来源入口"), &path.to_string_lossy());
                             }
-                            field(ui, "同一文件", if verified { "已核实" } else { "未核实" });
+                            field(
+                                ui,
+                                tr("同一文件"),
+                                if verified {
+                                    tr("已核实")
+                                } else {
+                                    tr("未核实")
+                                },
+                            );
                             if matches!(app.target.destination, Destination::Link(_)) {
-                                field(ui, "快捷参数", &app.arguments);
-                                field(ui, "工作目录", &app.working_dir.to_string_lossy());
+                                field(ui, tr("快捷参数"), &app.arguments);
+                                field(ui, tr("工作目录"), &app.working_dir.to_string_lossy());
                             }
                             if app.elevated {
-                                field(ui, "启动权限", "此快捷方式请求管理员权限");
+                                field(ui, tr("启动权限"), tr("此快捷方式请求管理员权限"));
                             }
                         }
                         if let Some(name) = p.app_names.get(&self.id) {
-                            field(ui, "自定义名称", name);
+                            field(ui, tr("自定义名称"), name);
                         }
                         if let Some((preferred, members)) = p.version_group(&self.id) {
                             let role = if preferred == self.id {
-                                "首选版本"
+                                tr("首选版本")
                             } else {
-                                "备选版本"
+                                tr("备选版本")
                             };
                             field(
                                 ui,
-                                "版本分组",
-                                &format!("{} 个版本 · {role}", members.len()),
+                                tr("版本分组"),
+                                &language::repair_versions(members.len(), role),
                             );
                         }
-                        field(ui, "历史归属", "启动次数和最近使用时间仍保留在原身份下。");
+                        field(
+                            ui,
+                            tr("历史归属"),
+                            tr("启动次数和最近使用时间仍保留在原身份下。"),
+                        );
                         if let Some(reason) = conflict {
-                            field(ui, "绑定冲突", reason);
+                            field(ui, tr("绑定冲突"), reason);
                         }
                         let names = p.aliases_for(&self.id).collect::<Vec<_>>().join("、");
-                        field(ui, "原别名", if names.is_empty() { "无" } else { &names });
+                        field(
+                            ui,
+                            tr("原别名"),
+                            if names.is_empty() { tr("无") } else { &names },
+                        );
                         let original = p
                             .arguments
                             .get(&self.id)
-                            .map_or_else(|| "无".to_owned(), |v| display_arguments(v));
-                        field(ui, "原参数", &original);
+                            .map_or_else(|| tr("无").to_owned(), |v| display_arguments(v));
+                        field(ui, tr("原参数"), &original);
                         divider(ui);
                         ui.row().w_fill().gap(10).items_center().children(|ui| {
-                            ui.text("审核启动参数").text_size(13).font_semibold();
+                            ui.text(tr("审核启动参数")).text_size(13).font_semibold();
                             ui.text_input(&mut self.args)
                                 .w_fill()
-                                .aria_label("审核启动参数")
-                                .placeholder("留空则不传入额外参数");
-                            if ui.button("清除旧参数").outline().clicked() {
+                                .aria_label(tr("审核启动参数"))
+                                .placeholder(tr("留空则不传入额外参数"));
+                            if ui.button(tr("清除旧参数")).outline().clicked() {
                                 self.args.clear();
                             }
                         });
@@ -360,20 +381,20 @@ impl Repair {
                                 && !self.args.trim().is_empty()
                         });
                     let note = if conflict.is_some() {
-                        "请先处理候选绑定冲突，原配置未改变"
+                        tr("请先处理候选绑定冲突，原配置未改变")
                     } else if !valid {
-                        "请核对引号，快捷方式须清除额外参数"
+                        tr("请核对引号，快捷方式须清除额外参数")
                     } else if verified {
-                        "保留别名、收藏、名称和版本角色，不会启动程序"
+                        tr("保留别名、收藏、名称和版本角色，不会启动程序")
                     } else {
-                        "未核实身份前无法绑定"
+                        tr("未核实身份前无法绑定")
                     };
                     ui.text(note).text_size(12).w_fill().muted();
-                    if ui.button("取消").outline().clicked() {
+                    if ui.button(tr("取消")).outline().clicked() {
                         event = Some(SettingEvent::CancelRepair);
                     }
                     if ui
-                        .button("确认绑定")
+                        .button(tr("确认绑定"))
                         .primary()
                         .disabled(!valid || !verified || conflict.is_some() || status.read_only)
                         .clicked()

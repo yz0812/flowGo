@@ -96,9 +96,125 @@ pub(super) fn language_screens() -> Result<(), Box<dyn std::error::Error>> {
                 let mut view = diagnostics::fixture(name == "report");
                 sample.capture(&format!("en-{name}-{}", size.0), size, &mut view)?;
             }
+            for page in [
+                "overview",
+                "rules",
+                "review",
+                "evidence",
+                "versions",
+                "usage",
+                "repair",
+                "launch",
+                "dynamic",
+                "environment",
+                "policy",
+            ] {
+                let mut view = app_page(&p, page);
+                sample.capture(&format!("en-{page}-{}", size.0), size, &mut view)?;
+            }
         }
     }
     Ok(())
+}
+
+fn app_page(p: &Preferences, page: &str) -> PreferencesScreen {
+    let mut view = fixture_for(p);
+    let settings = &mut view.settings;
+    settings.page = 5;
+    let first = &mut view.applications[0];
+    match page {
+        "rules" => {
+            use flowgo_core::applications::{Condition, DisplayRule, Visibility};
+            settings.draft.display_rules = vec![DisplayRule {
+                name: "隐藏临时工具".into(),
+                enabled: true,
+                condition: Condition::Wildcard("*_tmp.exe".into()),
+                action: Visibility::Hide,
+                expires: None,
+            }]
+            .try_into()
+            .unwrap();
+            settings.open_display_rules(Some(0));
+        }
+        "overview" => {
+            settings.open_overview();
+            settings.update_runtime(flowgo_ui::settings::RuntimeSnapshot {
+                memory: Some((71303168, 38510592)),
+                cpu: Some(0.8),
+                wake: Some(std::time::Duration::from_millis(14)),
+                query: Some((std::time::Duration::from_millis(9), 18)),
+                app_cache: Some(11_400_008),
+                index_cache: Some(7_000_009),
+            });
+        }
+        "review" => {
+            settings.draft.discovery = flowgo_core::Discovery::Review;
+            settings.start_batch_review();
+        }
+        "repair" => {
+            let mut moved = view.applications[4].clone();
+            settings.start_repair(&moved.target.id);
+            moved.health = Health::Available;
+            moved.program = PathBuf::from(r"D:\Tools\项目甲\CalcPro\calcpro.exe");
+            moved.target.id = "app:moved".into();
+            moved.target.destination = D::Program(moved.program.clone());
+            settings.located(Ok(moved));
+        }
+        "usage" => {
+            settings
+                .draft
+                .record_success(&first.target.id, flowgo_core::now());
+            settings.open_app_usage(first);
+            let ticket = settings.begin_measurement(first).unwrap();
+            settings.finish_measurement(
+                &ticket,
+                Ok(flowgo_core::applications::DirectoryUsage {
+                    directories: 18,
+                    files: 412,
+                    bytes: 193567130,
+                    skipped: 2,
+                    errors: 0,
+                }),
+            );
+        }
+        "versions" => {
+            for (app, version) in view.applications.iter_mut().zip(["2.4.1", "2.3.0"]) {
+                app.metadata.company = "Sample".into();
+                app.metadata.version = version.into();
+                app.arguments.clear();
+                app.program = PathBuf::from(r"C:\Program Files\SynthTerm")
+                    .join(version)
+                    .join("sterm.exe");
+                app.target.destination = D::Program(app.program.clone());
+                app.sources[0].kind = flowgo_core::applications::SourceKind::ProgramFiles;
+                app.sources[0].path = app.program.clone();
+            }
+            settings.open_versions(&view.applications[0], &view.applications);
+        }
+        "launch" | "dynamic" | "environment" | "policy" => {
+            first.target.destination = D::Program(first.program.clone());
+            first.arguments.clear();
+            let id = profile_fixture(&mut settings.draft, first);
+            let tab = match page {
+                "environment" => {
+                    group_fixture(&mut settings.draft, &id);
+                    LaunchTab::Environment
+                }
+                "policy" => LaunchTab::Policy,
+                "dynamic" => {
+                    let profile = settings.draft.launch_profiles.get_mut(&id).unwrap();
+                    profile.dynamic = true;
+                    profile.arguments = vec!["--query={query}".into(), "{app_dir}".into()];
+                    LaunchTab::Basic
+                }
+                _ => LaunchTab::Basic,
+            };
+            settings.open_launch_profiles(first, Some(&id), None, tab);
+        }
+        "evidence" => settings.open_app_evidence(&first.target.id),
+        _ => unreachable!(),
+    }
+    view
 }
 
 impl Sample {

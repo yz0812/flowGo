@@ -54,6 +54,28 @@ foreach($file in @($settingsFile,"$root/flowGo/config/settings.previous")){
 Invoke-FlowLaunch @('--settings')
 $settings=Find-FlowWindow 'flowGo 设置'
 Invoke-FlowButton $settings '常规'
+Invoke-FlowButton $settings 'English'
+$en='flowGo Settings'
+Invoke-FlowButton $settings 'App Manager'
+Invoke-FlowButton $settings 'Launch profiles'
+Assert-FlowPreview $settings $en '动态参数样例' $true
+$before=Get-Content -LiteralPath $settingsFile -Raw
+Set-FlowValue $settings 'Arguments' '{missing}'
+Invoke-FlowButton $settings 'Save'
+Assert-FlowPreview $settings $en 'Unknown variable' $true
+Assert-FlowDraftIdle
+Invoke-FlowButton $settings 'Cancel'
+$p=Read-FlowPreferences
+if($p.aliases.dynx[0] -cne $id -or $p.launch_profiles[$id].arguments[0] -cne '--text={query}'){throw 'language change or cancelled draft changed the template'}
+Invoke-FlowLaunch @('--query','dynx')
+$launcher=Find-FlowWindow 'flowGo'
+Invoke-FlowEnter $launcher
+$probe=Read-FlowProbe
+if($probe[6] -ne '3' -or $probe[7] -cne '--text=dynx|--tag=alpha beta {query}|微信.exe'){throw 'English UI changed saved argument expansion'}
+Invoke-FlowLaunch @('--settings')
+$settings=Find-FlowWindow $en
+Invoke-FlowButton $settings 'General'
+Invoke-FlowButton $settings '简体中文'
 Invoke-FlowButton $settings '彻底退出 flowGo'
 if(!$app.WaitForExit(3500) -or $app.ExitCode -ne 0){throw 'shutdown failure'}
-Write-Output 'dynamic arguments, literal fallback, missing value, draft, single-pass expansion, saved launch, temporary override and history passed'
+Write-Output 'dynamic arguments, literal fallback, missing value, draft, single-pass expansion, saved launch, temporary override, history and English validation passed'

@@ -1,4 +1,5 @@
 //! Ordered display rules are edited independently of the live preferences.
+use crate::language::{self, tr};
 mod editor;
 
 use super::{Application, Manager, Preferences, SettingEvent, Status, Ui, divider, usage::date};
@@ -138,7 +139,7 @@ impl Settings {
             .filters
             .as_ref()
             .and_then(|page| page.pending.as_ref())
-            .ok_or("请重新检查规则")?;
+            .ok_or(tr("请重新检查规则"))?;
         let mut next = self.draft.clone();
         next.display_rules = change.rules.clone();
         Ok(next)
@@ -217,10 +218,10 @@ impl RulesPage {
                 list.clear();
                 editor = None;
             }
-            _ => return Err("规则已变化，请重新选择"),
+            _ => return Err(tr("规则已变化，请重新选择")),
         }
         Ok(Change {
-            rules: list.try_into()?,
+            rules: list.try_into().map_err(tr)?,
             editor,
         })
     }
@@ -240,117 +241,138 @@ impl RulesPage {
                 .map(|r| s.applications.iter().filter(|a| r.matches(a)).count())
                 .collect();
         }
-        let title = format!("自定义规则列表（{} 条）", entries.len());
-        section(ui, &title, "从上到下，首条生效匹配优先", |ui| {
-            if entries.is_empty() {
-                ui.row().w_fill().p(14).children(|ui| {
-                    ui.text("还没有自定义规则，当前按手动设置和自动识别展示。")
-                        .text_size(12)
-                        .muted()
-                        .w_fill();
-                });
-                return;
-            }
-            ui.column()
-                .w_fill()
-                .h((entries.len().min(3) * 54) as i32)
-                .children(|ui| {
-                    ui.list(entries.len()).fill().row_height(54).show(|ui, i| {
-                        let r = entries[i].rule();
-                        let editing = self.editor.as_ref().and_then(|e| e.index) == Some(i);
-                        let t = ui.theme();
-                        let (kind, value) = editor::labels(&r.condition, s.applications, p);
-                        let expiry = r.expires.map(date).unwrap_or_else(|| "永久".into());
-                        let detail =
-                            format!("{} · 匹配 {} 项 · 到期 {}", value, self.counts[i], expiry);
-                        let state = if r.expires.is_some_and(|e| e <= stamp) {
-                            "已到期"
-                        } else if !r.enabled {
-                            "已停用"
-                        } else if editing {
-                            "正在编辑"
-                        } else {
-                            ""
-                        };
-                        ui.column().w_fill().children(|ui| {
-                            ui.row()
-                                .w_fill()
-                                .h(53)
-                                .px(12)
-                                .gap(7)
-                                .items_center()
-                                .when(editing, |c| c.bg(t.secondary))
-                                .children(|ui| {
-                                    let mut enabled = r.enabled;
-                                    if ui
-                                        .switch(&mut enabled, "")
-                                        .aria_label(format!("启用规则 {}", r.name))
-                                        .disabled(s.read_only)
-                                        .changed()
-                                    {
-                                        operation = Some(Operation::Toggle(i));
-                                    }
-                                    ui.column().w_fill().gap(4).children(|ui| {
-                                        ui.row().w_fill().gap(6).items_center().children(|ui| {
-                                            ui.text(&r.name)
-                                                .font_semibold()
-                                                .text_size(13)
+        let title = language::rule_list(entries.len());
+        section(
+            ui,
+            &title,
+            tr("从上到下，首条生效匹配优先"),
+            |ui| {
+                if entries.is_empty() {
+                    ui.row().w_fill().p(14).children(|ui| {
+                        ui.text(tr("还没有自定义规则，当前按手动设置和自动识别展示。"))
+                            .text_size(12)
+                            .muted()
+                            .w_fill();
+                    });
+                    return;
+                }
+                ui.column()
+                    .w_fill()
+                    .h((entries.len().min(3) * 54) as i32)
+                    .children(|ui| {
+                        ui.list(entries.len()).fill().row_height(54).show(|ui, i| {
+                            let r = entries[i].rule();
+                            let editing = self.editor.as_ref().and_then(|e| e.index) == Some(i);
+                            let t = ui.theme();
+                            let (kind, value) = editor::labels(&r.condition, s.applications, p);
+                            let expiry = r.expires.map(date).unwrap_or_else(|| tr("永久").into());
+                            let detail = language::rule_detail(&value, self.counts[i], &expiry);
+                            let state = if r.expires.is_some_and(|e| e <= stamp) {
+                                tr("已到期")
+                            } else if !r.enabled {
+                                tr("已停用")
+                            } else if editing {
+                                tr("正在编辑")
+                            } else {
+                                ""
+                            };
+                            ui.column().w_fill().children(|ui| {
+                                ui.row()
+                                    .w_fill()
+                                    .h(53)
+                                    .px(12)
+                                    .gap(7)
+                                    .items_center()
+                                    .when(editing, |c| c.bg(t.secondary))
+                                    .children(|ui| {
+                                        let mut enabled = r.enabled;
+                                        if ui
+                                            .switch(&mut enabled, "")
+                                            .aria_label(language::enable_rule(&r.name))
+                                            .disabled(s.read_only)
+                                            .changed()
+                                        {
+                                            operation = Some(Operation::Toggle(i));
+                                        }
+                                        ui.column().w_fill().gap(4).children(|ui| {
+                                            ui.row().w_fill().gap(6).items_center().children(
+                                                |ui| {
+                                                    ui.text(&r.name)
+                                                        .font_semibold()
+                                                        .text_size(13)
+                                                        .w_fill()
+                                                        .truncate()
+                                                        .tooltip(&r.name);
+                                                    let hide = r.action == Visibility::Hide;
+                                                    ui.text(if hide {
+                                                        tr("隐藏")
+                                                    } else {
+                                                        tr("显示")
+                                                    })
+                                                    .text_size(12)
+                                                    .text_color(if hide {
+                                                        t.muted_foreground
+                                                    } else {
+                                                        t.accent
+                                                    });
+                                                    if ui.window_size().0 >= 900. {
+                                                        ui.text(kind).text_size(12).muted();
+                                                    }
+                                                    if !state.is_empty() {
+                                                        ui.text(state)
+                                                            .text_size(12)
+                                                            .text_color(t.accent);
+                                                    }
+                                                },
+                                            );
+                                            ui.text(&detail)
+                                                .text_size(12)
+                                                .muted()
                                                 .w_fill()
                                                 .truncate()
-                                                .tooltip(&r.name);
-                                            let hide = r.action == Visibility::Hide;
-                                            ui.text(if hide { "隐藏" } else { "显示" })
-                                                .text_size(12)
-                                                .text_color(if hide {
-                                                    t.muted_foreground
-                                                } else {
-                                                    t.accent
-                                                });
-                                            if ui.window_size().0 >= 900. {
-                                                ui.text(kind).text_size(12).muted();
-                                            }
-                                            if !state.is_empty() {
-                                                ui.text(state).text_size(12).text_color(t.accent);
-                                            }
+                                                .tooltip(&detail);
                                         });
-                                        ui.text(&detail)
-                                            .text_size(12)
-                                            .muted()
-                                            .w_fill()
-                                            .truncate()
-                                            .tooltip(&detail);
+                                        if ui
+                                            .button(tr("上移"))
+                                            .outline()
+                                            .disabled(s.read_only || i == 0)
+                                            .clicked()
+                                        {
+                                            operation =
+                                                Some(Operation::Swap(i, i.saturating_sub(1)));
+                                        }
+                                        if ui
+                                            .button(tr("下移"))
+                                            .outline()
+                                            .disabled(s.read_only || i + 1 == entries.len())
+                                            .clicked()
+                                        {
+                                            operation = Some(Operation::Swap(i, i + 1));
+                                        }
+                                        if ui
+                                            .button(tr("编辑"))
+                                            .outline()
+                                            .disabled(s.read_only)
+                                            .clicked()
+                                        {
+                                            self.edit(Some(Editor::load(i, r)));
+                                        }
+                                        let delete = Operation::Delete(i);
+                                        if ui
+                                            .button(tr("删除"))
+                                            .outline()
+                                            .disabled(s.read_only)
+                                            .clicked()
+                                        {
+                                            self.confirm = Some(delete);
+                                        }
                                     });
-                                    if ui
-                                        .button("上移")
-                                        .outline()
-                                        .disabled(s.read_only || i == 0)
-                                        .clicked()
-                                    {
-                                        operation = Some(Operation::Swap(i, i.saturating_sub(1)));
-                                    }
-                                    if ui
-                                        .button("下移")
-                                        .outline()
-                                        .disabled(s.read_only || i + 1 == entries.len())
-                                        .clicked()
-                                    {
-                                        operation = Some(Operation::Swap(i, i + 1));
-                                    }
-                                    if ui.button("编辑").outline().disabled(s.read_only).clicked()
-                                    {
-                                        self.edit(Some(Editor::load(i, r)));
-                                    }
-                                    let delete = Operation::Delete(i);
-                                    if ui.button("删除").outline().disabled(s.read_only).clicked()
-                                    {
-                                        self.confirm = Some(delete);
-                                    }
-                                });
-                            divider(ui);
+                                divider(ui);
+                            });
                         });
                     });
-                });
-        });
+            },
+        );
         operation
     }
 
@@ -358,19 +380,19 @@ impl RulesPage {
         let op = self.confirm?;
         let (text, action) = match op {
             Operation::Reset => (
-                "清空全部展示规则？手动隐藏和白名单会保留。".to_owned(),
-                "确认重置",
+                tr("清空全部展示规则？手动隐藏和白名单会保留。").to_owned(),
+                tr("确认重置"),
             ),
             Operation::Delete(i) => (
-                format!("删除规则「{}」？", rules.entries().get(i)?.rule().name),
-                "确认删除",
+                language::delete_rule(&rules.entries().get(i)?.rule().name),
+                tr("确认删除"),
             ),
             _ => return None,
         };
         let mut result = None;
         ui.row().w_fill().gap(8).items_center().children(|ui| {
             ui.text(&text).w_fill().truncate().tooltip(&text);
-            if ui.button("取消操作").outline().clicked() {
+            if ui.button(tr("取消操作")).outline().clicked() {
                 self.confirm = None;
             }
             if ui.button(action).danger().clicked() {
@@ -388,11 +410,11 @@ impl RulesPage {
         let mut save = false;
         let t = ui.theme();
         let title = if editor.index.is_some() {
-            format!("规则编辑器 · {}", editor.name)
+            language::edit_rule(&editor.name)
         } else {
-            "新建展示规则".into()
+            tr("新建展示规则").into()
         };
-        section(ui, &title, "仅预览本机已发现的应用", |ui| {
+        section(ui, &title, tr("仅预览本机已发现的应用"), |ui| {
             ui.column().w_fill().px(14).py(10).gap(7).children(|ui| {
                 let before = editor.clone();
                 ui.key(("filter", editor.index), |ui| {
@@ -432,7 +454,7 @@ impl RulesPage {
                         Err(message) => {
                             let blank = editor.index.is_none() && editor.name.is_empty();
                             let hint = if blank {
-                                "填写名称与条件后可预览匹配结果。"
+                                tr("填写名称与条件后可预览匹配结果。")
                             } else {
                                 *message
                             };
@@ -452,16 +474,16 @@ impl RulesPage {
                 .gap(8)
                 .items_center()
                 .children(|ui| {
-                    ui.text("保存后更新启动列表，不修改文件或访问权限。")
+                    ui.text(tr("保存后更新启动列表，不修改文件或访问权限。"))
                         .text_size(12)
                         .muted()
                         .w_fill()
                         .line_clamp(2);
-                    if ui.button("取消").outline().clicked() {
+                    if ui.button(tr("取消")).outline().clicked() {
                         cancel = true;
                     }
                     if ui
-                        .button("保存")
+                        .button(tr("保存"))
                         .primary()
                         .disabled(s.read_only || !matches!(self.preview, Some(Ok(_))))
                         .clicked()
@@ -498,25 +520,25 @@ impl RulesPage {
             .items_center()
             .children(|ui| {
                 ui.column().w_fill().gap(3).children(|ui| {
-                    ui.text("应用展示规则").text_size(18).font_bold();
+                    ui.text(tr("应用展示规则")).text_size(18).font_bold();
                     ui.text(if s.read_only {
-                        "只读安全模式"
+                        tr("只读安全模式")
                     } else if saved {
-                        "应用管理 · 已保存"
+                        tr("应用管理 · 已保存")
                     } else {
-                        "应用管理 · 按顺序匹配"
+                        tr("应用管理 · 按顺序匹配")
                     })
                     .text_size(12)
                     .muted()
                     .w_fill()
                     .truncate();
                 });
-                if ui.button("返回应用管理").outline().clicked() {
+                if ui.button(tr("返回应用管理")).outline().clicked() {
                     back = true;
                 }
                 if !entries.is_empty()
                     && ui
-                        .button("重置规则")
+                        .button(tr("重置规则"))
                         .outline()
                         .disabled(s.read_only)
                         .clicked()
@@ -524,7 +546,7 @@ impl RulesPage {
                     self.confirm = Some(Operation::Reset);
                 }
                 if ui
-                    .button("新建规则")
+                    .button(tr("新建规则"))
                     .primary()
                     .disabled(s.read_only || entries.len() >= DisplayRules::LIMIT)
                     .clicked()
@@ -537,7 +559,7 @@ impl RulesPage {
         ui.key("app-rules", |ui| {
             ui.scroll().fill().children(|ui| {
                 ui.column().w_fill().px(22).py(12).gap(10).children(|ui| {
-                    notice(ui, "手动隐藏 > 白名单 > 自定义规则 > 自动识别。展示规则不改变访问权限，也不会跳过启动检查。");
+                    notice(ui, tr("手动隐藏 > 白名单 > 自定义规则 > 自动识别。展示规则不改变访问权限，也不会跳过启动检查。"));
                     let op = self.list(ui,s,p,stamp);
                     let confirmed = if !s.read_only { self.confirmation(ui,&p.display_rules) } else { None };
                     if let Some(action) = op.or(confirmed) {
