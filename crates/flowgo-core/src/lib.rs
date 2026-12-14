@@ -8,6 +8,7 @@ pub mod favorites;
 pub mod index;
 pub mod launch;
 pub mod parameters;
+pub mod portable;
 pub mod quick;
 pub mod recovery;
 pub mod search;

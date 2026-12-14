@@ -143,3 +143,37 @@ fn global_review_approves_exactly_one_request_and_cancels_on_revoke() {
         assert!(r.pending().is_none());
     }
 }
+
+#[test]
+fn portable_clients_cannot_see_installed_or_sibling_profile_files() {
+    let mut f = Fixture::new();
+    let parent = &f.config.roots[0].path;
+    let common = parent.join("flowGo");
+    let current = common.join("portable/current");
+    let other = common.join("portable/other");
+    for dir in [&current, &other, &common] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("private-test.txt"), "hidden").unwrap();
+    }
+    // Inject even the private rows. Policy must filter before counting.
+    f.view.coverage[0].entries = std::sync::Arc::new(flowgo_files::scan(parent).unwrap());
+    for profile in [&common, &current, &other] {
+        let registry = Registry::new(profile.to_owned());
+        registry.publish(&f.config, &f.view);
+        let (id, _) = registry.create(f.grant()).unwrap();
+        let call = registry.begin(id, "1", "count", false, 5000).unwrap();
+        assert!(call.root(&parent.join("src")).is_ok());
+        for path in [&common, &current, &other] {
+            assert!(call.root(&path.join("private-test.txt")).is_err());
+        }
+        let result = registry
+            .call(
+                id,
+                "2",
+                "count",
+                &json!({"folder":parent,"pattern":"private-test"}),
+            )
+            .unwrap();
+        assert_eq!(result.data["count"], 0);
+    }
+}

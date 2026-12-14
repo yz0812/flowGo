@@ -181,3 +181,42 @@ fn cannot_publish_a_cancelled_walk_or_an_invalid_relative_path() {
         assert!(!relative(Path::new(path)));
     }
 }
+
+#[test]
+fn portable_and_installed_instances_exclude_all_private_state() -> io::Result<()> {
+    let base = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+    let common = base.join("flowGo");
+    let current = common.join("portable/current");
+    let other = common.join("portable/other");
+    for dir in [&current, &other, &common] {
+        fs::create_dir_all(dir)?;
+        fs::write(dir.join("private.txt"), "hidden")?;
+    }
+    fs::write(base.join("visible.txt"), "public")?;
+    for private in [&current, &common] {
+        let mut scope = IndexSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        for hidden in [&current, &other, &common] {
+            assert!(authorize(hidden, "unsafe", &scope, private).is_err());
+        }
+        scope
+            .roots
+            .push(authorize(&base, "public", &scope, private)?);
+        let controller = Controller::start(private.to_owned(), || {})?;
+        controller.configure(scope, false)?;
+        let view = wait(&controller, |v| {
+            v.coverage.first().is_some_and(Coverage::visible)
+        });
+        assert_eq!(view.count(), 1);
+        assert!(
+            view.coverage[0]
+                .entries
+                .contains_key(Path::new("visible.txt"))
+        );
+        drop(controller);
+    }
+    assert!(base.is_absolute() && base.parent() == Some(std::env::temp_dir().as_path()));
+    fs::remove_dir_all(base)
+}

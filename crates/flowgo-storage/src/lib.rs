@@ -3,6 +3,7 @@
 pub mod applications;
 pub mod clipboard;
 pub mod deployment;
+pub mod portable;
 pub mod recovery;
 use flowgo_core::Preferences;
 use serde::{Deserialize, Serialize};

@@ -76,7 +76,7 @@ fn data_root() -> io::Result<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .ok_or(io::ErrorKind::NotFound)?;
-    Ok(base.join("flowGo"))
+    flowgo_storage::portable::private_root(&base, &env::current_exe()?)
 }
 
 struct Protection {

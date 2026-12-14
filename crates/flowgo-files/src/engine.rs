@@ -35,7 +35,7 @@ pub fn authorize(
     settings: &IndexSettings,
     private: &Path,
 ) -> io::Result<Root> {
-    if covered(path, private) || path.parent().is_none() {
+    if covered(path, flowgo_core::portable::data_boundary(private)) || path.parent().is_none() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let root = Root {
@@ -409,6 +409,7 @@ fn current(root: &Root) -> bool {
 }
 fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &FileView)) {
     let path = private.join(CACHE);
+    let private = flowgo_core::portable::data_boundary(&private);
     let mut scope = None;
     let mut view = FileView::default();
     while let Ok(request) = rx.recv() {
@@ -481,7 +482,7 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
             .roots
             .iter()
             .map(|r| {
-                if !covered(&r.path, &private) && current(r) {
+                if !covered(&r.path, private) && current(r) {
                     ChangeSignal::watch(&r.path).ok()
                 } else {
                     None
@@ -506,7 +507,7 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                     builder.cancel();
                 }
                 let row = &mut view.coverage[i];
-                if covered(&root.path, &private) || !current(root) {
+                if covered(&root.path, private) || !current(root) {
                     signals[i] = None;
                     row.phase = Phase::Offline;
                     row.watching = false;
@@ -526,7 +527,7 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                 let result = walk(
                     &root.path,
                     config.history,
-                    |p| covered(p, &private) || config.excludes(p),
+                    |p| covered(p, private) || config.excludes(p),
                     |n| {
                         if n >= view.coverage[i].visited + 2048 {
                             view.coverage[i].visited = n;

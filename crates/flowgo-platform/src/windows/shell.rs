@@ -17,7 +17,7 @@ use windows_sys::{
         System::{
             Registry::{HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW},
             Threading::GetCurrentThreadId,
-            WindowsProgramming::DRIVE_FIXED,
+            WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABLE},
         },
         UI::{Shell::ShellExecuteW, WindowsAndMessaging::*},
     },
@@ -127,6 +127,10 @@ pub fn history_number(path: &Path) -> Option<std::num::NonZeroU64> {
 
 /// Accept only normal drive-letter paths on local fixed volumes.
 pub fn fixed_path(path: &Path) -> bool {
+    local_path(path, false)
+}
+
+fn local_path(path: &Path, accept_removable: bool) -> bool {
     use std::path::{Component, Prefix};
     let mut parts = path.components();
     let Some(Component::Prefix(prefix)) = parts.next() else {
@@ -164,7 +168,8 @@ pub fn fixed_path(path: &Path) -> bool {
     }
     let volume = [drive as u16, b':' as u16, b'\\' as u16, 0];
     // SAFETY: volume is a nul-terminated drive root, with no user supplied name.
-    unsafe { GetDriveTypeW(volume.as_ptr()) == DRIVE_FIXED }
+    let kind = unsafe { GetDriveTypeW(volume.as_ptr()) };
+    kind == DRIVE_FIXED || (accept_removable && kind == DRIVE_REMOVABLE)
 }
 
 pub fn directory_identity(path: &Path) -> io::Result<String> {
@@ -263,7 +268,6 @@ impl ScopedFile {
         self.data.metadata()
     }
     pub fn open(root: &Path, expected: &str, path: &Path) -> io::Result<Self> {
-        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
         let deny = || io::Error::from(io::ErrorKind::PermissionDenied);
         let relative = path.strip_prefix(root).map_err(|_| deny())?;
         if relative.as_os_str().is_empty()
@@ -273,49 +277,107 @@ impl ScopedFile {
         {
             return Err(deny());
         }
-        let mut parents = Vec::new();
-        let mut components = path
-            .parent()
-            .ok_or_else(deny)?
-            .ancestors()
-            .filter(|p| p.parent().is_some())
-            .collect::<Vec<_>>();
-        components.reverse();
-        let mut checked = false;
-        for parent in components {
-            let dir = File::options()
-                .access_mode(FILE_READ_ATTRIBUTES)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-                .open(parent)?;
-            let id = identity_from_info(file_info(&dir)?, true)?;
-            if parent == root {
-                if id != expected || final_name(&dir)? != root {
-                    return Err(deny());
-                }
-                checked = true;
-            }
-            parents.push(dir);
-        }
-        if !checked {
-            return Err(deny());
-        }
-        let data = File::options()
-            .read(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .share_mode(FILE_SHARE_READ)
-            .open(path)?;
-        let info = file_info(&data)?;
-        if info.dwFileAttributes & (0x400 | 0x10) != 0
-            || info.nNumberOfLinks != 1
-            || final_name(&data)? != path
-        {
-            return Err(deny());
-        }
+        let parents = pin_parents(root, expected, path)?;
+        let data = checked_data(path)?;
         Ok(Self {
             _parents: parents,
             data,
         })
+    }
+}
+
+fn pin_parents(root: &Path, expected: &str, path: &Path) -> io::Result<Vec<File>> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+    let deny = || io::Error::from(io::ErrorKind::PermissionDenied);
+    let mut parents = Vec::new();
+    let mut components = path
+        .parent()
+        .ok_or_else(deny)?
+        .ancestors()
+        .filter(|p| p.parent().is_some())
+        .collect::<Vec<_>>();
+    components.reverse();
+    let mut checked = false;
+    for parent in components {
+        let dir = File::options()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(parent)?;
+        let id = identity_from_info(file_info(&dir)?, true)?;
+        if parent == root {
+            if id != expected || final_name(&dir)? != root {
+                return Err(deny());
+            }
+            checked = true;
+        }
+        parents.push(dir);
+    }
+    if !checked {
+        return Err(deny());
+    }
+    Ok(parents)
+}
+
+fn checked_data(path: &Path) -> io::Result<File> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    let deny = || io::Error::from(io::ErrorKind::PermissionDenied);
+    let data = File::options()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)?;
+    let info = file_info(&data)?;
+    if info.dwFileAttributes & (0x400 | 0x10) != 0
+        || info.nNumberOfLinks != 1
+        || final_name(&data)? != path
+    {
+        return Err(deny());
+    }
+    Ok(data)
+}
+
+/// Pin a user-selected directory while reading or replacing the single display
+/// profile. Removable volumes are accepted here, never for ordinary scopes.
+pub struct DisplayDirectory {
+    path: std::path::PathBuf,
+    id: String,
+    _parents: Vec<File>,
+}
+
+impl DisplayDirectory {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        if path.parent().is_none() || !local_path(path, true) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let id = identity(path, true)?;
+        let parents = pin_parents(path, &id, &path.join("display-profile.json"))?;
+        Ok(Self {
+            path: path.into(),
+            id,
+            _parents: parents,
+        })
+    }
+    pub fn identity(&self) -> &str {
+        &self.id
+    }
+    pub fn profile(&self) -> std::path::PathBuf {
+        self.path.join("display-profile.json")
+    }
+    pub fn read_profile(&self) -> io::Result<Vec<u8>> {
+        const CAP: u64 = 4096;
+        use std::io::Read;
+        let file = checked_data(&self.profile())?;
+        let size = file.metadata()?.len();
+        if size > CAP {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        let mut out = Vec::with_capacity(size as usize);
+        file.take(CAP + 1).read_to_end(&mut out)?;
+        if out.len() as u64 != size {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(out)
     }
 }
 

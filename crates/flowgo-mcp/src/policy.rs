@@ -200,7 +200,7 @@ pub struct Registry(Arc<Mutex<State>>);
 impl Registry {
     pub fn new(private: PathBuf) -> Self {
         Self(Arc::new(Mutex::new(State {
-            private,
+            private: flowgo_core::portable::data_boundary(&private).to_owned(),
             ..Default::default()
         })))
     }
