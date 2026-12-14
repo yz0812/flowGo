@@ -1,0 +1,123 @@
+# PowerShell 7. Run from the workspace root with a populated Cargo cache.
+# Assemble review material locally. Never choose a project license or publish.
+$ErrorActionPreference='Stop'
+$target='x86_64-pc-windows-msvc'
+$root=(Resolve-Path "$PSScriptRoot/..").Path
+if((Get-Location).Path -ne $root){throw 'run this script at the workspace root'}
+$metadata=cargo metadata --locked --offline --format-version 1 --filter-platform $target | ConvertFrom-Json -AsHashtable
+if($LASTEXITCODE -ne 0 -or !$metadata.packages){throw 'Cargo metadata unavailable'}
+$tree=cargo tree --locked --offline -p flowgo-app --target $target --edges normal,build --prefix none --no-dedupe --format '{p}'
+if($LASTEXITCODE -ne 0 -or !$tree){throw 'Cargo graph unavailable'}
+
+# The tree also contains proc-macro and workspace path suffixes. Metadata
+# supplies registry identity, so reject ambiguous name and version pairs.
+$packages=@{}
+foreach($item in $metadata.packages){
+    $key="$($item.name) v$($item.version)"
+    if($packages.ContainsKey($key)){throw "ambiguous package $key"}
+    $packages[$key]=$item
+}
+$dependencies=@($tree | ForEach-Object {($_ -split ' \(')[0]} | Sort-Object -Unique)
+$accesskit=@{
+    'accesskit v0.25.2'='f3026222559c7f5f46d8f25cb7404de68eb149f0'
+    'accesskit_consumer v0.39.3'='6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8'
+    'accesskit_windows v0.35.3'='6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8'
+    'accesskit_winit v0.34.3'='6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8'
+}
+$upstream=@{
+    'LICENSE-MIT'='31aa79387f27e730e33d871925e152e35e428031'
+    'LICENSE-APACHE'='1b5ec8b78e237b5c3b3d812a7c0a6589d0f7161d'
+    'LICENSE.chromium'='a32e00ce6be3620adca152e53734f7de8fda38cf'
+}
+$extra=Join-Path $root 'packaging/third-party/accesskit'
+foreach($name in $upstream.Keys){
+    $blob=git hash-object --no-filters -- (Join-Path $extra $name)
+    if($LASTEXITCODE -ne 0 -or $blob -cne $upstream[$name]){throw "AccessKit notice mismatch $name"}
+}
+$folder=Join-Path $root ('target/notices-'+[guid]::NewGuid().ToString('N'))
+$files=Join-Path $folder 'texts'
+New-Item -ItemType Directory -Path $files | Out-Null
+$hashes=@{}
+$lines=@(
+    '# flowGo 第三方组件和声明'
+    ''
+    "目标为 $target。范围包括 flowgo-app 的普通依赖、构建依赖和过程宏。"
+    '声明按 Cargo 包元数据保留。链接指向原始随包文件或表中指定的上游提交。'
+    '同一份原文只存一次，以 SHA-256 命名。此清单供逐项核对。'
+    ''
+    '| 包与版本 | Cargo 许可声明 | 原文 |'
+    '|---|---|---|'
+)
+$rows=@()
+foreach($key in $dependencies){
+    $package=$packages[$key]
+    if(!$package){throw "unresolved dependency $key"}
+    if($metadata.workspace_members -contains $package.id){continue}
+    if($package.source -ne 'registry+https://github.com/rust-lang/crates.io-index'){
+        throw "unreviewed source for $key"
+    }
+    if(!$package.license -or $package.license_file){throw "check license metadata for $key"}
+    $base=Split-Path -Parent $package.manifest_path
+    $source="https://crates.io/crates/$($package.name)/$($package.version)"
+    $matchesFiles=@(Get-ChildItem -LiteralPath $base -File -Recurse | Where-Object {
+        $_.Name -match '^(?:(?:UN)?LICEN[CS]E|COPYING|NOTICE|COPYRIGHT|THIRD[_-]PARTY|AUTHORS)'
+    } | Sort-Object FullName)
+    if(!$matchesFiles.Count -and $accesskit.ContainsKey($key)){
+        $revision=(Get-Content -LiteralPath (Join-Path $base '.cargo_vcs_info.json') -Raw | ConvertFrom-Json).git.sha1
+        if($revision -cne $accesskit[$key] -or $package.repository -ne 'https://github.com/AccessKit/accesskit'){
+            throw "AccessKit source changed for $key"
+        }
+        $source="https://github.com/AccessKit/accesskit/tree/$revision"
+        $base=$extra
+        $matchesFiles=@(Get-ChildItem -LiteralPath $base -File -Filter 'LICENSE*' | Sort-Object Name)
+    }
+    if(!$matchesFiles.Count){throw "missing notices for $key"}
+    $dataSource=$null
+    if($package.name -eq 'pinyin'){
+        $dataBlob=git hash-object --no-filters -- (Join-Path $base 'pinyin-data/pinyin.txt')
+        if($LASTEXITCODE -ne 0 -or $dataBlob -cne 'bb57ebf0b82d48b36467fe9998978fba9e81f097'){
+            throw 'check pinyin-data revision and notices'
+        }
+        $license=Get-Item -LiteralPath "$root/packaging/third-party/pinyin-data/LICENSE"
+        $licenseBlob=git hash-object --no-filters -- $license.FullName
+        if($LASTEXITCODE -ne 0 -or $licenseBlob -cne '8a7780fcc44ad1b545754138b1b3493993eaaccb'){
+            throw 'pinyin-data license mismatch'
+        }
+        $dataSource='https://github.com/mozillazg/pinyin-data/tree/v0.15.0'
+        $matchesFiles+=$license
+    }
+    $notices=@()
+    $links=@()
+    foreach($file in $matchesFiles){
+        if(!($file.Length -gt 0) -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+            throw "invalid notice for $key"
+        }
+        $relative=if($dataSource -and $file.FullName -eq $license.FullName){
+            'pinyin-data/LICENSE'
+        }else{
+            $file.FullName.Substring($base.Length+1).Replace('\','/')
+        }
+        $digest=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $output=Join-Path $files "$digest.txt"
+        if(!$hashes.ContainsKey($digest)){
+            Copy-Item -LiteralPath $file.FullName -Destination $output
+            if((Get-FileHash -LiteralPath $output).Hash -ne $digest){throw 'notice copy mismatch'}
+            $hashes[$digest]=$true
+        }
+        $notices+=[ordered]@{file=$relative; sha256=$digest}
+        $links+="[$relative](texts/$digest.txt)"
+    }
+    $row=[ordered]@{name=$package.name;version=$package.version;license=$package.license;source=$source;notices=$notices}
+    if($dataSource){
+        $row.data=$dataSource
+        $links+="[数据来源]($dataSource)"
+    }
+    $rows+=$row
+    $lines+="| [$key]($source) | $($package.license) | $($links -join ' · ') |"
+}
+if(!$rows.Count){throw 'empty third-party report'}
+$report=[ordered]@{format=1;target=$target;package='flowgo-app';edges='normal,build';packages=$rows}
+$report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath "$folder/manifest.json" -Encoding utf8NoBOM
+$lines | Set-Content -LiteralPath "$folder/THIRD-PARTY.md" -Encoding utf8NoBOM
+Write-Host "collected $($rows.Count) packages and $($hashes.Count) distinct texts"
+Write-Output $folder
