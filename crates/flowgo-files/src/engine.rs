@@ -23,6 +23,7 @@ use std::{
 };
 
 mod maintenance;
+mod prepare;
 const CACHE: &str = "file-index-v1.cache";
 const CACHE_LIMIT: u64 = 128 * 1024 * 1024;
 const HISTORY_LIMIT: usize = 4096;
@@ -120,6 +121,8 @@ pub struct FileView {
     pub gap: bool,
     pub cache_failed: bool,
     sequence: u64,
+    #[serde(skip)]
+    pub(crate) names: crate::query::fast::Names,
 }
 impl FileView {
     pub fn count(&self) -> usize {
@@ -480,6 +483,7 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                 }
             })
             .collect();
+        let mut builder = prepare::Builder::default();
         let mut dirty = vec![true; signals.len()];
         let mut last_check = Instant::now();
         let mut last_sweep = Instant::now();
@@ -493,12 +497,16 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                 if !std::mem::take(&mut dirty[i]) {
                     continue;
                 }
+                if !changed {
+                    builder.cancel();
+                }
                 let row = &mut view.coverage[i];
                 if covered(&root.path, &private) || !current(root) {
                     signals[i] = None;
                     row.phase = Phase::Offline;
                     row.watching = false;
                     row.verified = false;
+                    view.names = Default::default();
                     view.gap = true;
                     changed = true;
                     continue;
@@ -525,6 +533,7 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                 if !ticket.current() {
                     break;
                 }
+                view.names = Default::default();
                 if let Ok(entries) = result
                     && current(root)
                 {
@@ -556,6 +565,7 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                     view.cache_failed = save_cache(&path, &config, &view, &ticket).is_err();
                 }
                 publish(&ticket, &view);
+                builder.replace(&view, &ticket);
             }
             while !dirty.iter().any(|v| *v) && ticket.current() {
                 thread::sleep(Duration::from_millis(180));

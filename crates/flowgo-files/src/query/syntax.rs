@@ -4,12 +4,15 @@ use pinyin::ToPinyin;
 use regex::{Regex, RegexBuilder};
 use std::{path::Path, time::SystemTime};
 
+#[derive(Clone)]
 pub(super) enum Expr {
     All(Vec<Expr>),
     Any(Vec<Expr>),
     Not(Box<Expr>),
     Name(Regex),
-    Path(Regex),
+    // A literal with no separator can be matched against the parent and
+    // file name independently. A wildcard may span their boundary.
+    Path(Regex, bool),
     FolderPath(String),
     Kind(Category),
     Extension(Vec<String>),
@@ -21,7 +24,7 @@ pub(super) enum Expr {
 impl Expr {
     pub(super) fn needs_path(&self) -> bool {
         match self {
-            Self::Path(_) | Self::FolderPath(_) => true,
+            Self::Path(..) | Self::FolderPath(_) => true,
             Self::Not(e) => e.needs_path(),
             Self::All(v) | Self::Any(v) => v.iter().any(Expr::needs_path),
             _ => false,
@@ -33,7 +36,7 @@ impl Expr {
             Self::Any(parts) => parts.iter().any(|e| e.test(name, path, entry)),
             Self::Not(expr) => !expr.test(name, path, entry),
             Self::Name(re) => re.is_match(name),
-            Self::Path(re) => re.is_match(&path.to_string_lossy()),
+            Self::Path(re, _) => re.is_match(&path.to_string_lossy()),
             Self::FolderPath(dir) => path
                 .to_string_lossy()
                 .replace('/', r"\")
@@ -49,17 +52,7 @@ impl Expr {
             }
             Self::Roman(term, initials) => {
                 let mut roman = String::new();
-                for c in name.chars() {
-                    if let Some(py) = c.to_pinyin() {
-                        if *initials {
-                            roman.push(py.plain().as_bytes()[0] as char);
-                        } else {
-                            roman.push_str(py.plain());
-                        }
-                    } else {
-                        roman.extend(c.to_lowercase());
-                    }
-                }
+                romanize(name, *initials, &mut roman);
                 roman.contains(term)
             }
             Self::Size(a, b) => !entry.directory && (*a..=*b).contains(&entry.size),
@@ -74,6 +67,20 @@ impl Expr {
         }
     }
 }
+pub(super) fn romanize(name: &str, initials: bool, output: &mut String) {
+    for c in name.chars() {
+        if let Some(py) = c.to_pinyin() {
+            if initials {
+                output.push(py.plain().as_bytes()[0] as char);
+            } else {
+                output.push_str(py.plain());
+            }
+        } else {
+            output.extend(c.to_lowercase());
+        }
+    }
+}
+
 fn tokens(input: &str) -> Result<Vec<String>, Error> {
     if input.len() > 4096 || input.chars().any(char::is_control) {
         return Err(Error::Limit);
@@ -328,6 +335,7 @@ fn pattern(term: &str, mode: &str) -> Result<Expr, &'static str> {
         return Ok(Expr::FolderPath(root));
     }
     let wild = !regex && text.contains(['*', '?']);
+    let component = !wild && !text.contains(['\\', '/']);
     let mut expr = if regex {
         text
     } else {
@@ -348,5 +356,9 @@ fn pattern(term: &str, mode: &str) -> Result<Expr, &'static str> {
         .nest_limit(32)
         .build()
         .map_err(|_| "模式错误或正则表达式过于复杂")?;
-    Ok(if path { Expr::Path(re) } else { Expr::Name(re) })
+    Ok(if path {
+        Expr::Path(re, component)
+    } else {
+        Expr::Name(re)
+    })
 }

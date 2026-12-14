@@ -8,6 +8,7 @@ use std::{
     time::{Instant, SystemTime},
 };
 
+pub(crate) mod fast;
 mod suggest;
 mod syntax;
 
@@ -120,6 +121,9 @@ impl FileView {
         clock: SystemTime,
         ticket: &Ticket,
     ) -> Result<Page, Error> {
+        if let Some(page) = fast::search(self, request, clock, ticket) {
+            return Ok(page);
+        }
         self.search_filtered(request, clock, ticket, |_, _, _| Ok(true))
     }
 

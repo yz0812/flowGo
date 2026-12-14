@@ -297,7 +297,11 @@ impl Registry {
             s.index = next;
         }
         s.view = if s.index.enabled {
-            view.clone()
+            let mut authorized = view.for_policy();
+            authorized
+                .coverage
+                .retain(|c| s.index.roots.contains(&c.root));
+            authorized
         } else {
             FileView::default()
         };
