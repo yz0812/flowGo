@@ -105,6 +105,28 @@ fn publisher() -> Option<[u8; 384]> {
     flowgo_storage::update::PUBLISHER.copied()
 }
 
+#[cfg(not(feature = "installer-fixture"))]
+fn clear_startup(program: &Path) -> io::Result<()> {
+    flowgo_platform::windows::remove_installed_startup(program)
+}
+
+// Fixture builds have no path to the real startup registration.
+#[cfg(feature = "installer-fixture")]
+fn clear_startup(program: &Path) -> io::Result<()> {
+    let local = folders()?.local;
+    if program != local.join("Programs/flowGo/flowgo.exe") {
+        return Err(invalid());
+    }
+    let sample = "TestStartup";
+    let expected = format!("\"{}\" --background", program.display());
+    match checked_bytes(&local, sample) {
+        Ok(bytes) if bytes == expected.as_bytes() => std::fs::remove_file(local.join(sample)),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 fn run() -> io::Result<u8> {
     require_unelevated()?;
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -218,7 +240,12 @@ fn run() -> io::Result<u8> {
             let live = current
                 .filter(|r| r.version == version)
                 .ok_or_else(invalid)?;
-            deployment.uninstall(&live, cleanup, flowgo_files::clear_offline_cache)?;
+            deployment.uninstall(
+                &live,
+                cleanup,
+                flowgo_files::clear_offline_cache,
+                clear_startup,
+            )?;
             if !folders
                 .menu
                 .is_some_and(|menu| deployment.remove_shortcut(&menu).is_ok())

@@ -786,19 +786,22 @@ impl Desktop {
         if startup && self.settings.portable {
             return Err("便携版不修改 Windows 开机启动设置。".into());
         }
-        if startup {
-            windows::set_startup(next.autostart).map_err(|e| {
+        let changed_startup = startup
+            && windows::set_startup(next.autostart).map_err(|e| {
                 self.failure(
                     Module::Settings,
                     Stage::Commit,
                     Code::SaveFailed,
                     &e,
-                    "无法修改开机启动",
+                    if e.kind() == io::ErrorKind::AlreadyExists {
+                        "开机启动项 flowGo 已存在，已保留原命令"
+                    } else {
+                        "无法修改开机启动"
+                    },
                 )
             })?;
-        }
         if let Err(e) = self.store.save(&next) {
-            if startup && windows::set_startup(self.prefs.autostart).is_err() {
+            if changed_startup && windows::set_startup(self.prefs.autostart).is_err() {
                 return Err("保存失败，开机启动回退失败，请核对系统设置".into());
             }
             return Err(self.failure(

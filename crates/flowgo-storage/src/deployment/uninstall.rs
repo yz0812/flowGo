@@ -86,6 +86,7 @@ impl Deployment {
         expected: &Release,
         cleanup: Cleanup,
         clear_cache: impl FnOnce(&Path, &Preferences) -> io::Result<()>,
+        clear_startup: impl FnOnce(&Path) -> io::Result<()>,
     ) -> io::Result<()> {
         self.reconcile()?;
         self.finish_removal()?;
@@ -102,20 +103,33 @@ impl Deployment {
         if exists(&target)? {
             return Err(invalid());
         }
-        match cleanup {
-            Cleanup::Keep => (),
-            Cleanup::Cache => clear_cache(root, &self.store.load()?)?,
-            Cleanup::Data => {
-                // Future settings may have additional private stores we cannot enumerate.
-                if let Err(e) = self.store.load()
-                    && e.kind() != io::ErrorKind::InvalidData
-                {
-                    return Err(e);
-                }
-                for path in data_files(root)? {
-                    remove(&path)?;
-                }
+        let prefs = match self.store.load() {
+            Ok(p) => Some(p),
+            // Keep an unreadable document intact. Its contents cannot establish
+            // ownership of a login item. Newer formats may add unknown files.
+            Err(_) if cleanup == Cleanup::Keep => None,
+            Err(e) if cleanup == Cleanup::Data && e.kind() == io::ErrorKind::InvalidData => None,
+            Err(e) => return Err(e),
+        };
+        let files = match cleanup {
+            Cleanup::Keep => vec![],
+            Cleanup::Cache => {
+                clear_cache(root, prefs.as_ref().ok_or_else(invalid)?)?;
+                vec![]
             }
+            Cleanup::Data => data_files(root)?,
+        };
+        // Do this only after validating the selection, before removing any
+        // program or configuration. Crash recovery must never repeat it.
+        if let Some(mut prefs) = prefs.filter(|p| p.autostart) {
+            clear_startup(&self.live.join("flowgo.exe"))?;
+            if cleanup != Cleanup::Data {
+                prefs.autostart = false;
+                self.store.save(&prefs)?;
+            }
+        }
+        for path in files {
+            remove(&path)?;
         }
         if self.current()?.as_ref() != Some(expected)
             || directory_identity(&self.live)? != removal.directory

@@ -95,25 +95,39 @@ $after=(Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json).preferences
 $checkpoint=(Get-Content -LiteralPath "$data/config/settings.previous" -Raw | ConvertFrom-Json).preferences
 if($after.home -ne $oldHome -or !$after.private -or $checkpoint.home -ne 'List'){throw 'failed settings rollback'}
 Invoke-IsolatedMaintenance Uninstall 18 '/ROLLBACK'
-$keep=(Get-FileHash -LiteralPath $settings).Hash
+$startup=Join-Path $local 'TestStartup'
+$command='"'+(Join-Path $live 'flowgo.exe')+'" --background'
+function Set-FixtureStartup([string]$value) {
+    $state=Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json -AsHashtable
+    $state.preferences.autostart=$true
+    $state | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $settings -Encoding utf8NoBOM
+    Set-Content -LiteralPath $startup -Value $value -NoNewline -Encoding utf8NoBOM
+}
+Set-FixtureStartup $command
 Invoke-IsolatedMaintenance Uninstall
-if((Test-Path $live) -or (Test-Path $menu) -or (Test-Path $archive) -or (Get-FileHash $settings).Hash -ne $keep){
+$kept=(Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json).preferences
+if((Test-Path $live) -or (Test-Path $menu) -or (Test-Path $archive) -or (Test-Path $startup) -or
+   $kept.autostart -or !$kept.private -or $kept.home -ne $oldHome){
     throw 'default removal did not preserve settings or left a program behind'
 }
 Invoke-IsolatedMaintenance setup-a
 Assert-InstalledProgram $version
+$keep=(Get-FileHash -LiteralPath $settings).Hash
+$edited=$command+' --changed'
+Set-Content -LiteralPath $startup -Value $edited -NoNewline -Encoding utf8NoBOM
 $cache=Join-Path $data 'file-index-v1.cache'
 $cacheData=@{version=1;scope=$after.files;view=@{revision=0;coverage=@();changes=@();gap=$false;cache_failed=$false;sequence=0}}
 $cacheData | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $cache -Encoding utf8NoBOM
 Invoke-IsolatedMaintenance Uninstall 0 '/TESTCACHE'
-if((Test-Path $live) -or (Test-Path $cache) -or (Get-FileHash $settings).Hash -ne $keep){throw 'cache selection mismatch'}
+if((Test-Path $live) -or (Test-Path $cache) -or (Get-Content $startup -Raw) -cne $edited -or (Get-FileHash $settings).Hash -ne $keep){throw 'cache selection mismatch'}
 Invoke-IsolatedMaintenance setup-a
 Assert-InstalledProgram $version
 Set-Content -LiteralPath "$data/config/user.txt" -Value 'unrelated' -NoNewline
 Set-Content -LiteralPath $menu -Value 'changed' -NoNewline
+Set-FixtureStartup $edited
 Invoke-IsolatedMaintenance Uninstall 0 '/TESTDATA'
 if((Test-Path $live) -or (Test-Path $settings) -or (Test-Path "$data/config/settings.previous") -or
-    (Get-Content "$data/config/user.txt" -Raw) -cne 'unrelated' -or (Get-Content $menu -Raw) -cne 'changed'){
+    (Get-Content $startup -Raw) -cne $edited -or (Get-Content "$data/config/user.txt" -Raw) -cne 'unrelated' -or (Get-Content $menu -Raw) -cne 'changed'){
     throw 'personal data cleanup removed unrelated content or retained managed data'
 }
 Write-Output "passed isolated lifecycle in $folder"

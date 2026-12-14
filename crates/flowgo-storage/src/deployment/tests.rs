@@ -175,14 +175,23 @@ fn uninstall_options_are_explicit_and_never_follow_indexed_paths() -> io::Result
             fs::write(data.join(name), b"sample")?;
         }
         fs::write(&cache, b"cache")?;
-        assert!(deploy.uninstall(&a, cleanup, |_, _| panic!()).is_err());
+        assert!(
+            deploy
+                .uninstall(&a, cleanup, |_, _| panic!(), |_| panic!())
+                .is_err()
+        );
         let mut cleared = false;
-        deploy.uninstall(&b, cleanup, |root, p| {
-            cleared = true;
-            assert_eq!(p, &prefs);
-            assert_eq!(root, data);
-            fs::remove_file(&cache)
-        })?;
+        deploy.uninstall(
+            &b,
+            cleanup,
+            |root, p| {
+                cleared = true;
+                assert_eq!(p, &prefs);
+                assert_eq!(root, data);
+                fs::remove_file(&cache)
+            },
+            |_| panic!(),
+        )?;
         assert_eq!(cleared, cleanup == Cleanup::Cache);
         assert_eq!(cache.exists(), cleanup == Cleanup::Keep);
         assert_eq!(deploy.current()?, None);
@@ -201,6 +210,47 @@ fn uninstall_options_are_explicit_and_never_follow_indexed_paths() -> io::Result
 }
 
 #[test]
+fn startup_needs_saved_consent_and_is_never_reenabled_by_reinstall() -> io::Result<()> {
+    for cleanup in [Cleanup::Keep, Cleanup::Cache, Cleanup::Data] {
+        let f = Fixture::new()?;
+        let mut deploy = f.open()?;
+        let a = f.update(&mut deploy, 1)?;
+        let prefs = Preferences {
+            autostart: true,
+            private: true,
+            ..Default::default()
+        };
+        deploy.store.save(&prefs)?;
+        let blocked = deploy.uninstall(
+            &a,
+            cleanup,
+            |_, _| Ok(()),
+            |_| Err(io::ErrorKind::PermissionDenied.into()),
+        );
+        assert!(matches!(blocked, Err(e) if e.kind() == io::ErrorKind::PermissionDenied));
+        assert_eq!(deploy.current()?.as_ref(), Some(&a));
+        assert_eq!(deploy.store.load()?, prefs);
+        let mut called = false;
+        deploy.uninstall(
+            &a,
+            cleanup,
+            |_, _| Ok(()),
+            |program| {
+                assert_eq!(program, f.0.join("Programs/flowGo/flowgo.exe"));
+                called = true;
+                Ok(())
+            },
+        )?;
+        assert!(called);
+        f.update(&mut deploy, 1)?;
+        let kept = deploy.store.load()?;
+        assert!(!kept.autostart);
+        assert_eq!(kept.private, cleanup != Cleanup::Data);
+    }
+    Ok(())
+}
+
+#[test]
 fn unsafe_data_selection_and_cache_failures_leave_program_available() -> io::Result<()> {
     let f = Fixture::new()?;
     let mut deploy = f.open()?;
@@ -211,14 +261,14 @@ fn unsafe_data_selection_and_cache_failures_leave_program_available() -> io::Res
     fs::hard_link(&deploy.store.path, f.0.join("linked"))?;
     assert!(
         deploy
-            .uninstall(&a, Cleanup::Data, |_, _| panic!())
+            .uninstall(&a, Cleanup::Data, |_, _| panic!(), |_| panic!())
             .is_err()
     );
     assert_eq!(read(&data.join("applications-v1.cache"))?, b"before");
     fs::remove_file(f.0.join("linked"))?;
     assert!(
         deploy
-            .uninstall(&a, Cleanup::Cache, |_, _| Err(invalid()))
+            .uninstall(&a, Cleanup::Cache, |_, _| Err(invalid()), |_| panic!())
             .is_err()
     );
     assert_eq!(deploy.current()?.as_ref(), Some(&a));
@@ -226,10 +276,10 @@ fn unsafe_data_selection_and_cache_failures_leave_program_available() -> io::Res
     fs::write(&deploy.store.path, br#"{"version":99}"#)?;
     assert!(
         deploy
-            .uninstall(&a, Cleanup::Data, |_, _| panic!())
+            .uninstall(&a, Cleanup::Data, |_, _| panic!(), |_| panic!())
             .is_err()
     );
-    deploy.uninstall(&a, Cleanup::Keep, |_, _| panic!())?;
+    deploy.uninstall(&a, Cleanup::Keep, |_, _| panic!(), |_| panic!())?;
     assert_eq!(read(&deploy.store.path)?, br#"{"version":99}"#);
     Ok(())
 }

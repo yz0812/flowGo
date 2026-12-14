@@ -9,13 +9,12 @@ use std::{
 };
 use windows_sys::{
     Win32::{
-        Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HWND},
+        Foundation::HWND,
         Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
             FILE_READ_ATTRIBUTES, GetDriveTypeW, GetFileInformationByHandle,
         },
         System::{
-            Registry::{HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW},
             Threading::GetCurrentThreadId,
             WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABLE},
         },
@@ -49,34 +48,6 @@ pub fn shell_open(value: &OsStr) -> io::Result<()> {
         Err(io::Error::from_raw_os_error(result as i32))
     } else {
         Ok(())
-    }
-}
-
-pub fn set_startup(on: bool) -> io::Result<()> {
-    let path = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
-    let name = w!("flowGo");
-    let mut command = vec![b'"' as u16];
-    command.extend(std::env::current_exe()?.as_os_str().encode_wide());
-    command.extend("\" --background\0".encode_utf16());
-    // SAFETY: fixed current-user key/value, REG_SZ size in bytes including terminator.
-    let code = unsafe {
-        if on {
-            RegSetKeyValueW(
-                HKEY_CURRENT_USER,
-                path,
-                name,
-                REG_SZ,
-                command.as_ptr().cast(),
-                (command.len() * 2) as u32,
-            )
-        } else {
-            RegDeleteKeyValueW(HKEY_CURRENT_USER, path, name)
-        }
-    };
-    if code == ERROR_SUCCESS || (!on && code == ERROR_FILE_NOT_FOUND) {
-        Ok(())
-    } else {
-        Err(io::Error::from_raw_os_error(code as i32))
     }
 }
 
