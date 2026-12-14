@@ -51,6 +51,8 @@ impl Policy {
 }
 
 pub struct Log {
+    // Startup cannot trust the privacy policy in an unreadable document.
+    startup: Mutex<Option<flowgo_core::diagnostics::report::Entry>>,
     state: Arc<State>,
     policy: Arc<Mutex<Policy>>,
     tx: SyncSender<Message>,
@@ -154,6 +156,7 @@ impl Log {
             state.failed.store(true, Relaxed);
         }
         Self {
+            startup: Mutex::default(),
             state,
             policy: Arc::new(Mutex::new(Policy {
                 errors: true,
@@ -211,7 +214,11 @@ impl Log {
     }
     pub fn clear(&self) -> bool {
         self.state.epoch.fetch_add(1, Relaxed);
-        self.tx.try_send(Message::Clear).is_ok()
+        if self.tx.try_send(Message::Clear).is_err() {
+            return false;
+        }
+        self.startup.lock().unwrap().take();
+        true
     }
 }
 impl Drop for Log {

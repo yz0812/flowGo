@@ -137,3 +137,38 @@ fn writer_orders_clear_and_queries_and_rejects_invalid_filters() -> io::Result<(
     drop(log);
     fs::remove_dir_all(disk.dir.parent().unwrap())
 }
+
+#[test]
+fn unreadable_settings_have_a_filterable_volatile_failure_only() -> io::Result<()> {
+    let disk = fixture();
+    let log = Log::open(disk.dir.clone());
+    let operation = log.settings_load_failure(Some(5));
+    log.configure(false, true);
+    log.writer().record(event());
+    let generation = Generation::default();
+    let read = |module| {
+        log.report(
+            Filter {
+                module,
+                operation: operation.clone(),
+                ..Default::default()
+            },
+            generation.begin(),
+        )?
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+    };
+    let report = read(Some(Module::Settings))?;
+    assert_eq!(report.entries.len(), 1);
+    let row = &report.entries[0];
+    assert_eq!(row.stage, Stage::Start);
+    assert_eq!(row.event, Some(Code::LoadFailed));
+    assert_eq!(row.os_error, Some(5));
+    assert_eq!(report.bytes, serde_json::to_vec(row)?.len() + 1);
+    assert!(read(Some(Module::Desktop))?.entries.is_empty());
+    assert!(disk.files()?.is_empty());
+    assert!(log.clear());
+    assert!(read(None)?.entries.is_empty());
+    drop(log);
+    fs::remove_dir_all(disk.dir.parent().unwrap())
+}

@@ -11,17 +11,25 @@ use std::io::{BufWriter, Read};
 pub type Answer = mpsc::Receiver<io::Result<Report>>;
 pub(super) struct Request {
     filter: Filter,
+    startup: Option<Entry>,
     ticket: Ticket,
     reply: SyncSender<io::Result<Report>>,
 }
 
 impl Log {
+    /// Hold a single typed failure for this process only, without writing to disk.
+    pub fn settings_load_failure(&self, os_error: Option<i32>) -> String {
+        let event = Event::failure(Module::Settings, Stage::Start, Code::LoadFailed, os_error);
+        *self.startup.lock().unwrap() = Some(Entry::new(event, now()));
+        event.operation.id()
+    }
     pub fn report(&self, filter: Filter, ticket: Ticket) -> io::Result<Answer> {
         if !filter.valid() || !ticket.current() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let (reply, rx) = mpsc::sync_channel(1);
         let request = Request {
+            startup: self.startup.lock().unwrap().clone(),
             filter,
             ticket,
             reply,
@@ -38,7 +46,19 @@ impl Request {
         if !self.ticket.current() {
             return;
         }
-        let draft = Report::empty(self.filter, now());
+        let mut draft = Report::empty(self.filter, now());
+        if let Some(row) = self.startup.filter(|row| draft.includes(row)) {
+            match serde_json::to_vec(&row) {
+                Ok(bytes) => {
+                    draft.bytes = bytes.len() + 1;
+                    draft.entries.push(row);
+                }
+                Err(e) => {
+                    let _ = self.reply.try_send(Err(e.into()));
+                    return;
+                }
+            }
+        }
         let buffers = match snapshot(disk, &draft, &self.ticket) {
             Ok(raw) => raw,
             Err(error) => {
