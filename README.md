@@ -22,6 +22,12 @@ cargo build --release --locked --bin flowgo
 | 文件搜索 | 在启动器按 `Ctrl+F` 或执行 `flowgo.exe --files` |
 | 后台运行 | `flowgo.exe --background`，首次引导和异常提示仍可能显示 |
 
+## 外观与主题色
+
+在「设置 → 外观」分别选择显示模式和主题色。显示模式可跟随系统，也可固定为浅色或深色。主题色可选默认绿、靛蓝、紫罗兰、琥珀、Windows 强调色，或输入六位色值，例如 `#3857C8`。输入框旁显示为保证文字可读性调整后的实际颜色。高对比度开启时优先使用 Windows 配色。
+
+启动器、设置和文件窗口会同步预览。点「保存」后写入本机配置，点「取消」、切换设置页或关闭设置窗口会恢复已保存的外观。「仅重置颜色」会保留明暗模式。保存失败时各窗口恢复原外观，留在当前页可重试。主题色不随便携版显示设置文件迁移。
+
 ## 本地安装包
 
 当前为开发预览，尚未通过 1.0 放行。参见 [Windows x64 放行表、性能样本与待验项目](packaging/windows/READINESS.md)。
@@ -133,12 +139,14 @@ cargo fmt --all -- --check
 cargo test --locked --workspace --all-targets
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo run --locked -p flowgo-ui --example screens
+cargo run --locked -p flowgo-ui --example screens -- --appearance
 ```
 
 在交互式 Windows 桌面上使用 PowerShell 7.4 及以上版本，构建发布版后可依次运行以下脚本。脚本在 `target` 下创建独立测试配置和样本，借助 UI Automation 操作测试窗口。MCP 场景使用短期回环端口。省略 `-Release` 可测试已构建的调试版。
 
 ```powershell
 ./scripts/test-desktop.ps1 -Release
+./scripts/test-desktop.ps1 -Release -Appearance
 ./scripts/test-desktop.ps1 -Release -Apps
 ./scripts/test-desktop.ps1 -Release -Review
 ./scripts/test-desktop.ps1 -Release -Rules
@@ -157,6 +165,8 @@ cargo run --locked -p flowgo-ui --example screens
 ./scripts/test-desktop.ps1 -Release -Files
 ./scripts/test-desktop.ps1 -Release -Mcp
 ```
+
+`--appearance` 在 `target/screens` 生成引导、首页、结果、菜单、文件窗口、11 个设置主页和外观窄窗的截图，覆盖明暗模式、绿蓝两色和三档缩放。`-Appearance` 在未开启系统高对比度的桌面上比对窗口颜色，并在临时配置上验证取消、关闭、写入失败、重试和重启。
 
 `-QuickAlias` 使用隔离的合成程序验证授权、冲突、延迟、预填和自动化输入、手动启动和撤权。倒计时和立即执行的正向用例在离屏测试中使用可控输入和时钟，桌面脚本不会向全局发送按键。
 

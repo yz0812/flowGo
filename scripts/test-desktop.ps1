@@ -1,7 +1,8 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([string]$InstalledFixture,[string]$TravelFixture,[switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles,[switch]$DynamicArguments,[switch]$EnvironmentGroups,[switch]$ParameterAlias,[switch]$QuickAlias,[switch]$WindowPicker,[switch]$ExpectFocusDenied,[switch]$Mixed,[switch]$Tools,[switch]$Bookmarks,[switch]$Clips,[switch]$Favorites,[switch]$Diagnostics,[switch]$Maintenance,[switch]$Recovery,[ValidateSet("Resident","Startup","Display","Wake","Cycles","Input")][string]$Measure)
+param([string]$InstalledFixture,[string]$TravelFixture,[switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles,[switch]$DynamicArguments,[switch]$EnvironmentGroups,[switch]$ParameterAlias,[switch]$QuickAlias,[switch]$WindowPicker,[switch]$ExpectFocusDenied,[switch]$Mixed,[switch]$Tools,[switch]$Bookmarks,[switch]$Clips,[switch]$Favorites,[switch]$Diagnostics,[switch]$Maintenance,[switch]$Recovery,[switch]$Appearance,[ValidateSet("Resident","Startup","Display","Wake","Cycles","Input")][string]$Measure)
+if($Appearance -and @($PSBoundParameters.Keys | Where-Object {$_ -notin 'Release','Appearance'}).Count){throw 'Run appearance as an isolated scenario'}
 if($Maintenance){$Diagnostics=$true}
 if($Mixed){$WindowPicker=$true}
 if($ExpectFocusDenied -and !$WindowPicker){throw 'Use -ExpectFocusDenied only with -WindowPicker on a non-foreground desktop'}
@@ -138,6 +139,11 @@ if($InstalledFixture -or $TravelFixture){
     $envTest.ProgramFiles=$root
     $envTest['ProgramFiles(x86)']=$root
     $envTest.PATH=$root
+}
+if($Appearance){
+    $settingsFile="$root/flowGo/config/settings.json"
+    New-Item -ItemType Directory -Path "$root/flowGo/config" | Out-Null
+    '{"version":1,"preferences":{"onboarded":true,"appearance":"Light","hide_on_blur":false}}' | Set-Content -LiteralPath $settingsFile -Encoding utf8NoBOM
 }
 if($Recovery){
     $settingsFile="$root/flowGo/config/settings.json"
@@ -338,7 +344,7 @@ function Invoke-FlowButton([IntPtr]$window,[string]$label,[int]$skip=0) {
                 Start-Sleep -Milliseconds 450
                 return
             }
-            if(($SingleSource -or $LaunchProfiles -or $QuickAlias) -and $child.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$invoke)){
+            if(($SingleSource -or $LaunchProfiles -or $QuickAlias -or $Appearance) -and $child.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$invoke)){
                 $invoke.Select()
                 Start-Sleep -Milliseconds 450
                 return
@@ -440,6 +446,10 @@ if($Mcp){
 $initial=if($Files){'--files'}else{'--show'}
 $app=Start-Process -FilePath $exe -ArgumentList $initial -PassThru -WindowStyle Hidden -Environment $envTest -RedirectStandardError "$root/start.err"
 try{
+    if($Appearance){
+        . "$PSScriptRoot/test-appearance.ps1"
+        return
+    }
     if($Recovery){
         . "$PSScriptRoot/test-recovery.ps1"
         return
