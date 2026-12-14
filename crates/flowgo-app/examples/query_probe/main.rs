@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 mod apps;
 mod files;
+mod render;
 
 use flowgo_platform::windows::process_memory;
 use std::{env, time::Instant};
@@ -70,11 +71,12 @@ fn main() {
     );
     match args.as_slice() {
         [mode] if mode == "apps" => apps::run(),
+        [mode] if mode == "render" => render::run(),
         [mode, n, rest @ ..] if mode == "files" && (rest.is_empty() || rest == ["sample"]) => {
             let count = n.parse().expect("number of paths");
             assert!(matches!(count, 10_000 | 100_000 | 1_000_000 | 10_000_000));
             files::run(count, !rest.is_empty());
         }
-        _ => panic!("expected apps or files <10000|100000|1000000|10000000> [sample]"),
+        _ => panic!("expected apps, render or files <10000|100000|1000000|10000000> [sample]"),
     }
 }

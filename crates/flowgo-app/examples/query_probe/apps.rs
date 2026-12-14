@@ -3,7 +3,7 @@ use flowgo_core::{Destination, Glyph, Preferences, Target};
 use flowgo_search::Catalog;
 const COUNT: usize = 10_000;
 
-fn catalog() -> Catalog {
+pub(super) fn catalog() -> Catalog {
     Catalog::new((0..COUNT).map(|i| {
         let token = (i * 9973 + SEED) % COUNT;
         let family = match i % 4 {

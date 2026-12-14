@@ -154,6 +154,8 @@ cargo run --locked -p flowgo-ui --example screens
 
 使用 `cargo run --locked --release -p flowgo-app --example query_probe -- files 1000000` 测试合成路径检索。将数量改为 `10000000` 可测千万条，此时需要数 GB 可用内存。换用 `-- apps` 测试一万条合成应用。文件测试计入有序前八项和总数，单列快照生成、文件名预处理、各类首次查询和三轮热查询。它不扫描磁盘，也不包含窗口绘制。
 
+使用 `cargo run --locked --release -p flowgo-app --example query_probe -- render` 测试一万条合成应用的输入与滚动。它将输入写入 CPUI，经过启动器和查询引擎绘制到离屏画布。输出的帧处理速率只表示 CPU 绘制吞吐量，不包含系统输入派发和屏幕显示。
+
 使用 `cargo run --locked --release -p flowgo-files --example events` 测量目录通知到查询可见的延迟。追加 `-- history` 会同时检查变更类型与重启后的历史记录。测试在示例程序所在目录建立独立的临时目录，准备一千个样本文件，再执行新建、改名、移动和删除。每次操作从修改前计时，直到索引已就绪且查询得到预期的唯一文件或空结果。每轮预热 20 次，四类操作各测 50 次，共三轮，另列重建和重启时间。
 
 使用 `./scripts/test-desktop.ps1 -Release -Measure Display` 在隔离配置下测量八条内置结果的显示内存，保存实际窗口尺寸。也可以指定以下模式。交互测试会反复显示测试窗口，建议在空闲桌面逐项运行。
