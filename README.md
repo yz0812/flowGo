@@ -140,6 +140,7 @@ cargo test --locked --workspace --all-targets
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo run --locked -p flowgo-ui --example screens
 cargo run --locked -p flowgo-ui --example screens -- --appearance
+cargo run --locked -p flowgo-ui --example screens -- --appearance-details
 ```
 
 在交互式 Windows 桌面上使用 PowerShell 7.4 及以上版本，构建发布版后可依次运行以下脚本。脚本在 `target` 下创建独立测试配置和样本，借助 UI Automation 操作测试窗口。MCP 场景使用短期回环端口。省略 `-Release` 可测试已构建的调试版。
@@ -166,7 +167,7 @@ cargo run --locked -p flowgo-ui --example screens -- --appearance
 ./scripts/test-desktop.ps1 -Release -Mcp
 ```
 
-`--appearance` 在 `target/screens` 生成引导、首页、结果、菜单、文件窗口、11 个设置主页和外观窄窗的截图，覆盖明暗模式、绿蓝两色和三档缩放。`-Appearance` 在未开启系统高对比度的桌面上比对窗口颜色，并在临时配置上验证取消、关闭、写入失败、重试和重启。
+`--appearance` 在 `target/screens` 生成引导、首页、结果、菜单、文件窗口、11 个设置主页和外观窄窗的截图，覆盖明暗模式、绿蓝两色和三档缩放。`--appearance-details` 用同样的组合补测引导后四步和 21 个二级页面与确认状态。`-Appearance` 在未开启系统高对比度的桌面上比对窗口颜色，并在临时配置上验证取消、关闭、写入失败、重试和重启。
 
 `-QuickAlias` 使用隔离的合成程序验证授权、冲突、延迟、预填和自动化输入、手动启动和撤权。倒计时和立即执行的正向用例在离屏测试中使用可控输入和时钟，桌面脚本不会向全局发送按键。
 

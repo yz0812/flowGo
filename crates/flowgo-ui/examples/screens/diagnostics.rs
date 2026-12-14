@@ -32,7 +32,7 @@ fn snapshot() -> Report {
     report
 }
 
-fn fixture(preview: bool) -> PreferencesScreen {
+pub(super) fn fixture(preview: bool) -> PreferencesScreen {
     let p = Preferences::default();
     let mut settings = Settings::for_prefs(&p);
     settings.open_logs();

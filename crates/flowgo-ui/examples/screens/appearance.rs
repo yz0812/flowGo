@@ -46,7 +46,90 @@ impl Sample {
     }
 }
 
-pub(super) fn render() -> Result<(), Box<dyn std::error::Error>> {
+impl Sample {
+    fn details(&self, p: &Preferences) -> Result<(), Box<dyn std::error::Error>> {
+        use flowgo_ui::settings::McpPage;
+        for step in 1..5 {
+            let mut view = fixture_for(p);
+            view.wizard = true;
+            view.guide.step = step;
+            self.capture(&format!("guide{}", step + 1), (720., 494.), &mut view)?;
+        }
+        for page in [
+            "favorites",
+            "sources-status",
+            "single",
+            "evidence",
+            "usage",
+            "rules",
+            "versions",
+            "launch",
+            "environment",
+            "policy",
+            "bookmarks",
+            "clipboard",
+            "clipboard-clear",
+            "mcp-auth",
+            "mcp-diagnostics",
+            "overview",
+            "logs",
+            "report",
+            "recovery",
+            "update",
+            "portable",
+        ] {
+            let mut view = fixture_for(p);
+            let settings = &mut view.settings;
+            let first = &view.applications[0];
+            match page {
+                "favorites" => settings.open_favorites(None),
+                "sources-status" => settings.open_source_status(),
+                "single" => settings.open_single_app(),
+                "evidence" => settings.open_app_evidence(&first.target.id),
+                "usage" => settings.open_app_usage(first),
+                "rules" => settings.open_display_rules(None),
+                "versions" => settings.open_versions(first, &view.applications),
+                "launch" | "environment" | "policy" => {
+                    let id = profile_fixture(&mut settings.draft, first);
+                    let tab = match page {
+                        "environment" => LaunchTab::Environment,
+                        "policy" => LaunchTab::Policy,
+                        _ => LaunchTab::Basic,
+                    };
+                    settings.open_launch_profiles(first, Some(&id), None, tab);
+                }
+                "bookmarks" => settings.open_bookmarks(),
+                "clipboard" | "clipboard-clear" => {
+                    settings.draft.clipboard.history = true;
+                    settings.open_clipboard(page == "clipboard-clear");
+                }
+                "mcp-auth" => settings.open_mcp(McpPage::Authorization),
+                "mcp-diagnostics" => settings.open_mcp(McpPage::Diagnostics),
+                "overview" => settings.open_overview(),
+                "logs" | "report" => view = diagnostics::fixture(page == "report"),
+                "recovery" => view = recovery::fixture(flowgo_core::recovery::Mode::Corrupt),
+                "update" => settings
+                    .check_update(r"D:\Demo\setup.exe".into(), Some(Err("更新包未通过验证。"))),
+                "portable" => {
+                    settings.portable = true;
+                    settings.review_display(
+                        r"D:\Demo".into(),
+                        Some(flowgo_core::portable::DisplayProfile {
+                            appearance: Appearance::Dark,
+                            home: flowgo_core::Home::List,
+                            hide_on_blur: false,
+                        }),
+                    );
+                }
+                _ => unreachable!(),
+            }
+            self.capture(&format!("detail-{page}"), (1000., 720.), &mut view)?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn render(details: bool) -> Result<(), Box<dyn std::error::Error>> {
     for (appearance, mode) in [(Appearance::Light, "light"), (Appearance::Dark, "dark")] {
         for (accent, color) in [(Accent::Indigo, "indigo"), (Accent::Green, "green")] {
             let p = Preferences {
@@ -62,6 +145,10 @@ pub(super) fn render() -> Result<(), Box<dyn std::error::Error>> {
                     label: format!("{mode}-{color}"),
                     scale,
                 };
+                if details {
+                    sample.details(&p)?;
+                    continue;
+                }
                 let mut guide = fixture_for(&p);
                 guide.wizard = true;
                 sample.capture("guide", (720., 494.), &mut guide)?;
@@ -90,6 +177,44 @@ pub(super) fn render() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn changing_system_colors_and_scale_preserves_live_file_selection() {
+    use flowgo_platform::windows::VisualSettings;
+    let mut view = contrast::files();
+    let mut ctx = Context::new(palette(false));
+    ctx.set_appearance(cpui::Appearance::System);
+    let query = view.browser.request.input.clone();
+    let selected = view.browser.selected;
+    let mut previous = None;
+    for (scale, dark, rgb) in [
+        (1., false, 0x3857c8),
+        (1.5, true, 0x3857c8),
+        (2., true, 0x0078d4),
+        (1., false, 0x7b42bc),
+    ] {
+        let themes = flowgo_ui::accent_themes(
+            VisualSettings {
+                accent: Some(rgb),
+                reduce_motion: true,
+                contrast: None,
+            },
+            Accent::Windows,
+        );
+        ctx.set_system_dark(dark);
+        ctx.set_themes(themes[0], themes[1]);
+        let mut surface = Offscreen::new(1120., 720., scale).unwrap();
+        for _ in 0..4 {
+            ctx.frame(&mut surface, &mut view);
+        }
+        let expected = themes[usize::from(dark)].accent;
+        assert_eq!(ctx.theme().accent, expected);
+        assert_ne!(previous, Some(expected));
+        previous = Some(expected);
+        assert_eq!(view.browser.request.input, query);
+        assert_eq!(view.browser.selected, selected);
+    }
 }
 
 #[test]

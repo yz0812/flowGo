@@ -528,8 +528,10 @@ mod version;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all("target/screens")?;
-    if std::env::args().any(|arg| arg == "--appearance") {
-        return appearance::render();
+    if let Some(arg) =
+        std::env::args().find(|arg| matches!(arg.as_str(), "--appearance" | "--appearance-details"))
+    {
+        return appearance::render(arg == "--appearance-details");
     }
     if std::env::args().any(|arg| arg == "--version-page") {
         for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
