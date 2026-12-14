@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles,[switch]$DynamicArguments,[switch]$EnvironmentGroups,[switch]$ParameterAlias,[switch]$QuickAlias,[switch]$WindowPicker,[switch]$ExpectFocusDenied,[switch]$Mixed,[switch]$Tools,[switch]$Bookmarks,[switch]$Clips,[switch]$Favorites,[switch]$Diagnostics,[switch]$Maintenance,[switch]$Recovery,[ValidateSet("Resident","Startup","Display","Wake","Cycles","Input")][string]$Measure)
+param([string]$InstalledFixture,[switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles,[switch]$DynamicArguments,[switch]$EnvironmentGroups,[switch]$ParameterAlias,[switch]$QuickAlias,[switch]$WindowPicker,[switch]$ExpectFocusDenied,[switch]$Mixed,[switch]$Tools,[switch]$Bookmarks,[switch]$Clips,[switch]$Favorites,[switch]$Diagnostics,[switch]$Maintenance,[switch]$Recovery,[ValidateSet("Resident","Startup","Display","Wake","Cycles","Input")][string]$Measure)
 if($Maintenance){$Diagnostics=$true}
 if($Mixed){$WindowPicker=$true}
 if($ExpectFocusDenied -and !$WindowPicker){throw 'Use -ExpectFocusDenied only with -WindowPicker on a non-foreground desktop'}
@@ -92,7 +92,18 @@ public static class FlowSmoke {
 [void][FlowSmoke]::SetThreadDpiAwarenessContext(-4)
 $profileDir=if($Release){'release'}else{'debug'}
 $exe=(Resolve-Path "target/$profileDir/flowgo.exe").Path
-if($Clips){
+if($InstalledFixture){
+    if(!$Release -or $PSBoundParameters.Count -ne 2){throw 'use InstalledFixture with Release only'}
+    $sandbox=(Resolve-Path -LiteralPath $InstalledFixture).Path
+    $id=Get-Content -LiteralPath "$sandbox/fixture.id" -Raw
+    if($id -cnotmatch '^[a-f0-9]{32}$' -or $sandbox -cne (Join-Path (Resolve-Path target).Path "deploy-$id")){
+        throw 'not an isolated installer build'
+    }
+    $root=Join-Path $sandbox 'Local'
+    $installed=Join-Path $root 'Programs/flowGo/flowgo.exe'
+    if((Get-FileHash $installed).Hash -ne (Get-FileHash $exe).Hash){throw 'installed executable mismatch'}
+    $exe=$installed
+}elseif($Clips){
     $root=cargo run -q --locked -p flowgo-storage --example clipboard_fixture
     if($LASTEXITCODE -ne 0 -or !$root){throw 'clipboard fixture creation failed'}
 }elseif($Bookmarks){
@@ -112,6 +123,11 @@ $fixture=if($LaunchProfiles){'scripts/profile-fixture.rs'}else{'scripts/fixture.
 rustc --crate-name flowgo_fixture $fixture -o "$root/Desktop/微信.exe"
 if($LASTEXITCODE -ne 0){throw 'fixture build failed'}
 $envTest=@{LOCALAPPDATA=$root;APPDATA=$root;ProgramData=$root;PUBLIC=$root;USERPROFILE=$root;CPUI_TRACE='1';FLOWGO_FIXTURE=$root}
+if($InstalledFixture){
+    $envTest.ProgramFiles=$root
+    $envTest['ProgramFiles(x86)']=$root
+    $envTest.PATH=$root
+}
 if($Recovery){
     $settingsFile="$root/flowGo/config/settings.json"
     $previous="$root/flowGo/config/settings.previous"
@@ -926,6 +942,21 @@ try{
     }
     $guide=Find-FlowWindow 'flowGo · 首次引导'
     Save-FlowWindow $guide 'guide'
+    if($InstalledFixture){
+        $busy=Start-Process -FilePath "$sandbox/setup-b.exe" -ArgumentList '/S' -WorkingDirectory $sandbox -PassThru -WindowStyle Hidden
+        if(!$busy.WaitForExit(30000) -or $busy.ExitCode -ne 10){throw 'running desktop did not block the update'}
+        Invoke-FlowButton $guide '跳过'
+        Invoke-FlowLaunch @('--settings')
+        $settings=Find-FlowWindow 'flowGo 设置'
+        Invoke-FlowButton $settings '彻底退出 flowGo'
+        if(!$app.WaitForExit(5000) -or $app.ExitCode -ne 0 -or (Test-Path "$root/flowGo/desktop.endpoint")){throw 'shutdown incomplete'}
+        $saved=(Get-Content "$root/flowGo/config/settings.json" -Raw|ConvertFrom-Json).preferences
+        if(!$saved.onboarded -or $saved.autostart -or $saved.files.enabled -or $saved.clipboard.history -or $saved.history.Count){
+            throw 'unexpected installed defaults'
+        }
+        Write-Output 'installed first launch, busy upgrade rejection, private defaults and shutdown passed'
+        return
+    }
     Invoke-FlowButton $guide '跳过'
     if([FlowSmoke]::IsWindowVisible($guide)){Save-FlowWindow $guide 'after'}
     $launcher=Find-FlowWindow 'flowGo'

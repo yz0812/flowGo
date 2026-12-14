@@ -2,8 +2,8 @@
 use windows::Win32::{
     System::Com::CoTaskMemFree,
     UI::Shell::{
-        FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, KF_FLAG_DONT_VERIFY,
-        SHGetKnownFolderPath,
+        FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData,
+        FOLDERID_Programs, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
     },
 };
 
@@ -11,6 +11,8 @@ pub enum KnownFolder {
     Desktop,
     Documents,
     Downloads,
+    LocalAppData,
+    Programs,
 }
 
 pub fn known_folder(folder: KnownFolder) -> Option<String> {
@@ -19,6 +21,8 @@ pub fn known_folder(folder: KnownFolder) -> Option<String> {
         KnownFolder::Desktop => FOLDERID_Desktop,
         KnownFolder::Documents => FOLDERID_Documents,
         KnownFolder::Downloads => FOLDERID_Downloads,
+        KnownFolder::LocalAppData => FOLDERID_LocalAppData,
+        KnownFolder::Programs => FOLDERID_Programs,
     };
     // SAFETY: the successful call returns a COM-allocated, NUL-terminated path.
     // Copy the path and release its allocation even when conversion fails.

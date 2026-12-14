@@ -20,6 +20,50 @@ fn exists(path: &Path) -> io::Result<bool> {
         Err(e) => Err(e),
     }
 }
+
+// A shortcut is optional and not part of the program directory transaction.
+// Neither install nor uninstall overwrites an existing or user-edited link.
+impl Deployment {
+    pub fn add_shortcut(&self, folder: &Path, source: &Path) -> io::Result<()> {
+        let expected = self.live.join("flowgo.exe");
+        if self.current()?.is_none() {
+            return Err(invalid());
+        }
+        let bytes = read(source)?;
+        let link = flowgo_platform::windows::read_link(source)?;
+        if link.program != expected
+            || link.elevated
+            || !link.arguments.is_empty()
+            || read(source)? != bytes
+        {
+            return Err(invalid());
+        }
+        directory_identity(folder)?;
+        let path = folder.join("flowGo.lnk");
+        write_new(&path, &bytes)?;
+        atomic_write(&self.state.join("menu.sha256"), digest(&bytes).as_bytes())
+    }
+
+    pub fn remove_shortcut(&self, folder: &Path) -> io::Result<()> {
+        let marker = self.state.join("menu.sha256");
+        if !exists(&marker)? {
+            return Ok(());
+        }
+        directory_identity(folder)?;
+        let path = folder.join("flowGo.lnk");
+        if exists(&path)? && digest(&read(&path)?).as_bytes() == read(&marker)? {
+            let link = flowgo_platform::windows::read_link(&path)?;
+            if link.program != self.live.join("flowgo.exe")
+                || link.elevated
+                || !link.arguments.is_empty()
+            {
+                return Err(invalid());
+            }
+            remove(&path)?;
+        }
+        remove(&marker)
+    }
+}
 fn ensure(dir: &Path) -> io::Result<()> {
     if !exists(dir)? {
         fs::create_dir(dir)?;

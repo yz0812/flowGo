@@ -1,8 +1,12 @@
 [package]
 name = "flowgo-app"
+default-run = "flowgo"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[features]
+installer-fixture = []
 
 [dependencies]
 chrono = "0.4"
