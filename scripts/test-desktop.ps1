@@ -198,6 +198,7 @@ if($Apps){
         $seed.preferences.files=$scope
     }
     if($Diagnostics){
+        $seed.preferences.language='SimplifiedChinese'
         $seed.preferences.errors=$false
         $stamp=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         $day=[Math]::Floor($stamp/86400)
@@ -346,7 +347,7 @@ function Invoke-FlowButton([IntPtr]$window,[string]$label,[int]$skip=0) {
                 Start-Sleep -Milliseconds 450
                 return
             }
-            if(($SingleSource -or $LaunchProfiles -or $QuickAlias -or $Appearance -or $Language) -and $child.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$invoke)){
+            if(($SingleSource -or $LaunchProfiles -or $QuickAlias -or $Appearance -or $Language -or $Diagnostics) -and $child.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$invoke)){
                 $invoke.Select()
                 Start-Sleep -Milliseconds 450
                 return

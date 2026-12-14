@@ -84,6 +84,19 @@ pub(super) fn language_screens() -> Result<(), Box<dyn std::error::Error>> {
             view: Default::default(),
         };
         sample.capture("en-disabled", (820., 490.), &mut disabled)?;
+        for size in [(1000., 720.), (780., 500.)] {
+            for (mode, name, preview) in recovery::cases() {
+                let mut view = recovery::fixture(mode);
+                if let Some(choice) = preview {
+                    assert!(view.settings.preview_recovery(choice));
+                }
+                sample.capture(&format!("en-recovery-{name}-{}", size.0), size, &mut view)?;
+            }
+            for name in ["logs", "report"] {
+                let mut view = diagnostics::fixture(name == "report");
+                sample.capture(&format!("en-{name}-{}", size.0), size, &mut view)?;
+            }
+        }
     }
     Ok(())
 }

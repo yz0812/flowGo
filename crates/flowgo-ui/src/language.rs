@@ -52,6 +52,106 @@ macro_rules! catalog {
     }
 }
 catalog! {
+    "恢复变更确认" => "Review changes",
+    "新版配置受保护" => "Newer settings protected",
+    "配置已恢复" => "Settings restored",
+    "手动安全模式" => "Manual safe mode",
+    "启动安全模式与本机恢复点" => "Safe mode & restore points",
+    "隐私与诊断 · 数据恢复" => "Privacy & Diagnostics · Recovery",
+    "确认恢复" => "Confirm restore",
+    "新建基础配置" => "New settings",
+    "退出" => "Quit",
+    "继续只读" => "Stay read-only",
+    "极简首页" => "Minimal",
+    "仅恢复语言、外观、首页、窗口行为、热键、收藏和别名。请先预览，确认后会保留当前配置的恢复点。" => "Restore language, appearance, home, window behavior, hotkey, favorites and aliases. Review first. Your current settings will be saved as a restore point.",
+    "检测到配置损坏。已暂停扩展来源、历史记录与配置写入，可选择本机恢复点或继续只读。" => "Settings are damaged. Extra sources, history and settings writes are paused. Choose a restore point or stay read-only.",
+    "此配置来自更高版本，当前程序无法读取。已禁止降级和覆盖，请使用兼容的新版本打开。" => "A newer version created these settings. Downgrades and overwrites are blocked. Open them in a compatible version.",
+    "本次启动跳过已保存的设置和授权。退出后正常启动即可重新使用原配置。" => "Saved settings and permissions are skipped this session. Quit and start normally to use them again.",
+    "已保留损坏原件并写入基础配置。当前会话仍为只读，请彻底退出 flowGo 并重新启动。" => "The damaged original was kept and basic settings were saved. This session stays read-only. Quit flowGo and restart.",
+    "无法安全读取配置，已保留原文件。请检查数据目录权限、文件大小及占用状态后重试。" => "Settings could not be read safely. The original was kept. Check folder permissions, file size and file locks, then retry.",
+    "最近 5 个可用恢复点" => "Last five restore points",
+    "没有可用的恢复点" => "No restore points available",
+    "保存新的配置版本时会保留更改前的基础设置。" => "Saving changes keeps a copy of the previous basic settings.",
+    "本地恢复点不含文件索引、历史、目录授权、启动参数或凭据。" => "Restore points exclude indexes, history, folder permissions, arguments and credentials.",
+    "当前会话" => "Current session",
+    "基础应用搜索与启动" => "Basic app search and launch",
+    "可用" => "Available",
+    "本地诊断日志" => "Local logs",
+    "可查看" => "View only",
+    "配置保存、历史和索引更新" => "Settings writes, history and index updates",
+    "剪贴板、书签与 MCP 服务" => "Clipboard, bookmarks and MCP",
+    "已停用" => "Disabled",
+    "基础配置" => "Basic settings",
+    "外观和首页" => "Appearance & home",
+    "界面语言" => "Interface language",
+    "唤醒热键" => "Global hotkey",
+    "收藏和分类" => "Favorites & groups",
+    "别名" => "Aliases",
+    "原文件将单独保留在本机 quarantine 目录，可能包含原有私密设置。重启后使用隐私模式，不恢复历史、目录与账号授权、启动参数或开机启动。" => "The original file may contain private settings. It will stay in the local quarantine folder. Restarting enables private mode. History, folder and account permissions, arguments and startup settings are excluded.",
+    "保留当前隐私设置、授权、历史、启动配置与开机启动选项。仅替换上述基础设置，热键冲突或保存失败时保留原配置。" => "Current privacy settings, permissions, history, launch profiles and startup options stay in place. A hotkey conflict or save failure leaves your settings unchanged.",
+    "文件已改变或恢复目录不可访问，未进行写入。" => "The file changed or the restore folder is unavailable. Nothing was written.",
+    "请重新打开恢复点。" => "Reopen restore points.",
+    "没有可用的恢复预览。" => "No restore preview available.",
+    "配置或恢复点已变化，请返回并重新预览。" => "Settings or restore points changed. Go back and preview again.",
+    "已应用恢复点，原有设置已保留。" => "Restore point applied. Previous settings kept.",
+    "无法安全替换配置，请检查可用空间、文件状态并重新预览。" => "Cannot safely replace settings. Check free space and file access, then preview again.",
+    "当前会话不允许恢复此配置。" => "These settings cannot be restored in this session.",
+    "快捷键被占用，已保留原键" => "Hotkey in use. Previous hotkey kept",
+    "当前处于只读安全模式，未更改配置。" => "Read-only safe mode. Settings unchanged.",
+    "暂无记录" => "No records",
+    "简体中文" => "Simplified Chinese",
+    "全部模块" => "All modules",
+    "只读 MCP" => "MCP",
+    "搜索" => "Search",
+    "全部级别" => "All levels",
+    "15 分钟" => "15 min",
+    "1 小时" => "1 hour",
+    "24 小时" => "24 hours",
+    "7 天" => "7 days",
+    "日志时间范围" => "Log period",
+    "日志模块" => "Log module",
+    "日志级别" => "Log level",
+    "操作 ID 或前缀" => "Operation ID or prefix",
+    "日志操作 ID" => "Log operation ID",
+    "最多 7 天 · 20 MiB" => "Up to 7 days · 20 MiB",
+    "时间 UTC" => "Time UTC",
+    "模块" => "Module",
+    "级别" => "Level",
+    "阶段" => "Stage",
+    "错误码" => "Code",
+    "操作 ID" => "Operation ID",
+    "操作 ID 只能包含十六进制字符。" => "Use only hexadecimal digits for the operation ID.",
+    "正在读取本机日志…" => "Reading local logs…",
+    "此时间范围内没有匹配记录。" => "No matching records in this period.",
+    "请刷新以应用筛选条件。" => "Refresh to apply filters.",
+    "清空全部本机诊断日志？" => "Clear all local diagnostic logs?",
+    "确认清空日志" => "Clear all logs",
+    "脱敏预览" => "Preview",
+    "筛选条件已更改，请刷新。" => "Filters changed. Refresh to apply.",
+    "已保存本地脱敏报告。" => "Sanitized report saved locally.",
+    "已请求清空，请刷新核对。" => "Clear requested. Refresh to check.",
+    "清空请求未送达，请重试。" => "Clear request failed. Try again.",
+    "隐私模式 · 暂停写入" => "Private mode · Paused",
+    "写入异常" => "Write error",
+    "临时详细记录" => "Verbose logging",
+    "写入正常 · 仅错误" => "Errors only",
+    "日志写入已关闭" => "Logging off",
+    "隐私与诊断 · 本机日志" => "Privacy & Diagnostics · Local logs",
+    "脱敏报告预览" => "Sanitized report preview",
+    "本机日志筛选" => "Filter local logs",
+    "仅限本机 · 不自动上传" => "Local only · No upload",
+    "仅含时间、版本、模块、级别、阶段、操作 ID、耗时、结果和错误码。" => "Only time, version, module, level, stage, operation ID, duration, result and error codes are included.",
+    "正在写入本机…" => "Saving locally…",
+    "不含搜索词、路径、剪贴板或凭据" => "No queries, paths, clipboard data or credentials",
+    "保存到本机" => "Save locally",
+    "脱敏报告 JSONL" => "Sanitized JSONL report",
+    "日志队列繁忙，请稍后刷新。" => "Log queue busy. Refresh later.",
+    "上一份报告仍在保存，请稍后重试。" => "A report is still saving. Try again later.",
+    "无法启动报告写入任务。" => "Could not start saving the report.",
+    "无法读取本机日志，请检查目录和日志大小。" => "Cannot read local logs. Check the folder and log size.",
+    "日志查询已中止，请刷新。" => "Log query stopped. Refresh to retry.",
+    "请选择本机日志目录以外的新 JSONL 文件" => "Choose a new JSONL file outside the local log folder",
+    "报告写入中断。" => "Saving the report was interrupted.",
     "其他" => "Other",
     "刚才选择的目标已失效，请重新选择。" => "Target unavailable. Select again.",
     "所选目标已变化，请重新选择。" => "Target changed. Select again.",
@@ -294,7 +394,7 @@ catalog! {
     "暂停配置和使用记录写入，重启后自动解除手动锁定。" => "Pause settings and history writes. A manual lock ends on restart.",
     "收藏宫格" => "Grid",
     "开启" => "On",
-    "关闭" => "Off",
+    "关闭" => "Close",
     "设置中心  ·  便携目录确认" => "Settings · Confirm portable folder",
     "设置中心  ·  版本与便携" => "Settings · Version & Portable",
     "便携版 · 目录确认" => "Portable folder",
@@ -907,6 +1007,22 @@ message!(batch_done(ok:usize,skip:usize,fail:usize,cancel:usize) "成功 {ok} �
 message!(batch_total(total:usize) "共 {total} 项", "{total} total");
 message!(batch_skipped(n:usize) "目标已固定 · 不可执行 {n} 项 · 确认后逐项重新核对", "Targets locked · {n} unavailable · Rechecked after confirmation");
 message!(confirm_action(label:&str) "确认{label}", "Confirm · {label}");
+
+pub fn settings_load_failure(operation: &str) -> String {
+    load_error(operation)
+}
+
+message!(restore_list(home:&str,favorites:usize,aliases:usize) "{home} · 收藏 {favorites} 项 · 别名 {aliases} 组", "{home} · Favorites {favorites} · Aliases {aliases}");
+message!(restore_date(date:&str) "本机快照 · {date}", "Local snapshot · {date}");
+message!(restore_favorites(favorites:usize,groups:usize) "{favorites} 项收藏 · {groups} 个分类", "Favorites {favorites} · Groups {groups}");
+message!(restore_aliases(n:usize) "{n} 组 · 关闭极速执行和空格传参", "Groups {n} · Quick launch and space arguments off");
+message!(load_error(id:&str) "配置读取失败 · LoadFailed · {id}（仅本次可查）", "Settings read failed · LoadFailed · {id} (this session only)");
+message!(log_os_error(code:&str,os:i32) "{code} · 系统错误 {os}", "{code} · System error {os}");
+message!(log_dropped(n:u64) "已丢弃 {n} 条", "{n} dropped");
+message!(log_skipped(n:usize) "已跳过 {n} 条格式异常的记录", "Malformed records skipped {n}");
+message!(log_page(page:usize,pages:usize,n:usize) "{page}/{pages} · {n} 条", "{page}/{pages} · Records {n}");
+message!(log_period(start:&str,end:&str) "UTC  {start} 至 {end}", "UTC  {start} to {end}");
+message!(log_report(n:usize,bytes:usize) "共 {n} 条 · {bytes} 字节 · JSONL", "Records {n} · {bytes} bytes · JSONL");
 
 message!(group_count(n:usize) "{n} 项","{n} items");
 message!(owner(name:&str) "所属应用 · {name}","App · {name}");

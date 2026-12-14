@@ -1,6 +1,7 @@
 use super::*;
 use flowgo_core::recovery::Mode;
 use flowgo_storage::recovery::Recovery;
+use flowgo_ui::language::tr;
 use flowgo_ui::settings::RecoveryChoice;
 
 #[derive(Default)]
@@ -14,7 +15,11 @@ pub(super) struct Repair {
 impl Desktop {
     pub(super) fn startup_mode(&mut self, start: crate::Protection) {
         self.repair.mode = start.mode;
-        self.repair.warning = start.warning;
+        self.repair.warning = start
+            .load_operation
+            .as_deref()
+            .map(flowgo_ui::language::settings_load_failure);
+        self.settings.error = self.repair.warning.clone();
         self.open_recovery();
     }
     pub(super) fn sync_index_lock(&mut self, locked: bool) {
@@ -51,7 +56,7 @@ impl Desktop {
                             Mode::Unavailable
                         },
                         vec![],
-                        Some("文件已改变或恢复目录不可访问，未进行写入。".into()),
+                        Some(tr("文件已改变或恢复目录不可访问，未进行写入。").into()),
                     );
                 }
             }
@@ -62,19 +67,23 @@ impl Desktop {
     }
     pub(super) fn apply_recovery(&mut self, choice: RecoveryChoice) -> Result<(), String> {
         if self.settings.recovery_choice() != Some(choice) {
-            return Err("请重新打开恢复点。".into());
+            return Err(tr("请重新打开恢复点。").into());
         }
-        let review = self.repair.review.as_ref().ok_or("没有可用的恢复预览。")?;
+        let review = self
+            .repair
+            .review
+            .as_ref()
+            .ok_or(tr("没有可用的恢复预览。"))?;
         match (self.repair.mode, choice) {
             (Mode::Normal, RecoveryChoice::Point(i)) if !self.read_only => {
                 let prefs = self
                     .store
                     .restore_point(review, i, &self.prefs)
-                    .map_err(|_| "配置或恢复点已变化，请返回并重新预览。")?;
+                    .map_err(|_| tr("配置或恢复点已变化，请返回并重新预览。"))?;
                 self.commit(prefs)?;
                 self.settings.close_recovery();
                 self.settings.error = None;
-                self.settings.feedback = Some("已应用恢复点，原有设置已保留。".into());
+                self.settings.feedback = Some(tr("已应用恢复点，原有设置已保留。").into());
             }
             (Mode::Corrupt, choice) if self.damaged && self.read_only => {
                 let selected = match choice {
@@ -83,13 +92,13 @@ impl Desktop {
                 };
                 self.store
                     .repair(review, selected)
-                    .map_err(|_| "无法安全替换配置，请检查可用空间、文件状态并重新预览。")?;
+                    .map_err(|_| tr("无法安全替换配置，请检查可用空间、文件状态并重新预览。"))?;
                 self.repair.mode = Mode::Recovered;
                 self.repair.warning = None;
                 self.settings.error = None;
                 self.settings.show_recovery(Mode::Recovered, vec![], None);
             }
-            _ => return Err("当前会话不允许恢复此配置。".into()),
+            _ => return Err(tr("当前会话不允许恢复此配置。").into()),
         }
         self.repair.review = None;
         Ok(())

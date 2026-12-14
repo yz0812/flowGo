@@ -1,4 +1,5 @@
 use super::*;
+use flowgo_core::Language;
 use flowgo_core::recovery::{Mode, Summary};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,14 +82,14 @@ impl Settings {
         let mut event = None;
         let mut logs = false;
         let title = if v.review.is_some() {
-            "恢复变更确认"
+            tr("恢复变更确认")
         } else {
             match v.mode {
-                Mode::Normal => "本机恢复点",
-                Mode::Newer => "新版配置受保护",
-                Mode::Recovered => "配置已恢复",
-                Mode::Manual => "手动安全模式",
-                _ => "启动安全模式与本机恢复点",
+                Mode::Normal => tr("本机恢复点"),
+                Mode::Newer => tr("新版配置受保护"),
+                Mode::Recovered => tr("配置已恢复"),
+                Mode::Manual => tr("手动安全模式"),
+                _ => tr("启动安全模式与本机恢复点"),
             }
         };
         ui.column().fill().children(|ui| {
@@ -99,37 +100,43 @@ impl Settings {
                 .gap(10)
                 .items_center()
                 .children(|ui| {
-                    if ui.button("返回").outline().clicked() {
+                    if ui.button(tr("返回")).outline().clicked() {
                         back = true;
                     }
                     ui.column().w_fill().gap(2).children(|ui| {
-                        ui.text("隐私与诊断 · 数据恢复").text_size(12).muted();
+                        ui.text(tr("隐私与诊断 · 数据恢复")).text_size(12).muted();
                         ui.text(title).font_bold().text_size(18).w_fill().truncate();
                     });
                     if s.read_only {
-                        ui.text("只读安全模式")
+                        ui.text(tr("只读安全模式"))
                             .font_semibold()
                             .text_size(12)
                             .text_color(t.accent);
                     }
                 });
             divider(ui);
+            let compact = v.review.is_some() && ui.window_size().1 < 605.;
             ui.scroll().fill().children(|ui| {
-                ui.column().w_fill().gap(14).p(18).children(|ui| {
-                    if let Some(message) = &v.message {
-                        ui.text(message)
-                            .text_color(t.danger)
-                            .text_size(13)
-                            .w_fill()
-                            .line_clamp(4)
-                            .tooltip(message);
-                    }
-                    if let Some(choice) = v.review {
-                        v.preview(ui, choice);
-                    } else {
-                        preview = v.list(ui);
-                    }
-                });
+                ui.column()
+                    .w_fill()
+                    .gap(if compact { 8 } else { 14 })
+                    .px(18)
+                    .py(if compact { 8 } else { 18 })
+                    .children(|ui| {
+                        if let Some(message) = &v.message {
+                            ui.text(message)
+                                .text_color(t.danger)
+                                .text_size(13)
+                                .w_fill()
+                                .line_clamp(4)
+                                .tooltip(message);
+                        }
+                        if let Some(choice) = v.review {
+                            v.preview(ui, choice, compact);
+                        } else {
+                            preview = v.list(ui);
+                        }
+                    });
             });
             divider(ui);
             ui.row()
@@ -141,7 +148,7 @@ impl Settings {
                 .children(|ui| {
                     if let Some(choice) = v.review {
                         ui.spacer();
-                        if ui.button("取消").outline().clicked() {
+                        if ui.button(tr("取消")).outline().clicked() {
                             back = true;
                         }
                         let allow = v.can_preview(choice)
@@ -150,27 +157,32 @@ impl Settings {
                                 Mode::Corrupt => s.read_only && s.damaged,
                                 _ => false,
                             };
-                        if ui.button("确认恢复").primary().disabled(!allow).clicked() {
+                        if ui
+                            .button(tr("确认恢复"))
+                            .primary()
+                            .disabled(!allow)
+                            .clicked()
+                        {
                             event = Some(SettingEvent::Restore(choice));
                         }
                         return;
                     }
-                    if v.mode == Mode::Corrupt && ui.button("新建基础配置").outline().clicked()
+                    if v.mode == Mode::Corrupt && ui.button(tr("新建基础配置")).outline().clicked()
                     {
                         preview = Some(Choice::Basic);
                     }
-                    if ui.button("打开本机日志").outline().clicked() {
+                    if ui.button(tr("打开本机日志")).outline().clicked() {
                         logs = true;
                     }
                     ui.spacer();
-                    if s.read_only && ui.button("退出").outline().clicked() {
+                    if s.read_only && ui.button(tr("退出")).outline().clicked() {
                         event = Some(SettingEvent::Quit);
                     }
                     if ui
                         .button(if s.read_only {
-                            "继续只读"
+                            tr("继续只读")
                         } else {
-                            "关闭"
+                            tr("关闭")
                         })
                         .primary()
                         .clicked()
@@ -192,9 +204,9 @@ impl Settings {
 }
 fn home_name(home: Home) -> &'static str {
     match home {
-        Home::Grid => "收藏宫格",
-        Home::List => "命令列表",
-        Home::Minimal => "极简首页",
+        Home::Grid => tr("收藏宫格"),
+        Home::List => tr("命令列表"),
+        Home::Minimal => tr("极简首页"),
     }
 }
 
@@ -210,19 +222,23 @@ impl Points {
         let mut selected = None;
         let t = ui.theme();
         let detail = match self.mode {
-            Mode::Normal => "仅恢复布局、热键、收藏和别名。预览后再确认，当前配置会保留为恢复点。",
-            Mode::Corrupt => {
-                "检测到配置损坏。已暂停扩展来源、历史记录与配置写入，可选择本机恢复点或继续只读。"
+            Mode::Normal => tr(
+                "仅恢复语言、外观、首页、窗口行为、热键、收藏和别名。请先预览，确认后会保留当前配置的恢复点。",
+            ),
+            Mode::Corrupt => tr(
+                "检测到配置损坏。已暂停扩展来源、历史记录与配置写入，可选择本机恢复点或继续只读。",
+            ),
+            Mode::Newer => tr(
+                "此配置来自更高版本，当前程序无法读取。已禁止降级和覆盖，请使用兼容的新版本打开。",
+            ),
+            Mode::Manual => {
+                tr("本次启动跳过已保存的设置和授权。退出后正常启动即可重新使用原配置。")
             }
-            Mode::Newer => {
-                "此配置来自更高版本，当前程序无法读取。已禁止降级和覆盖，请使用兼容的新版本打开。"
-            }
-            Mode::Manual => "本次启动跳过已保存的设置和授权。退出后正常启动即可重新使用原配置。",
             Mode::Recovered => {
-                "已保留损坏原件并写入基础配置。当前会话仍为只读，请彻底退出 flowGo 并重新启动。"
+                tr("已保留损坏原件并写入基础配置。当前会话仍为只读，请彻底退出 flowGo 并重新启动。")
             }
             Mode::Unavailable => {
-                "无法安全读取配置，已保留原文件。请检查数据目录权限、文件大小及占用状态后重试。"
+                tr("无法安全读取配置，已保留原文件。请检查数据目录权限、文件大小及占用状态后重试。")
             }
         };
         ui.column()
@@ -235,12 +251,12 @@ impl Points {
                 ui.text(detail).text_size(14).w_fill().line_clamp(4);
             });
         if matches!(self.mode, Mode::Normal | Mode::Corrupt) {
-            group(ui, "最近 5 个可用恢复点", |ui| {
+            group(ui, tr("最近 5 个可用恢复点"), |ui| {
                 if self.rows.is_empty() {
                     settings_row(
                         ui,
-                        "没有可用的恢复点",
-                        "保存新的配置版本时会保留更改前的基础设置。",
+                        tr("没有可用的恢复点"),
+                        tr("保存新的配置版本时会保留更改前的基础设置。"),
                         68,
                         |_| {},
                     );
@@ -250,31 +266,29 @@ impl Points {
                         divider(ui);
                     }
                     let name = crate::settings::manager::display_date(item.saved);
-                    let detail = format!(
-                        "{} · 收藏 {} 项 · 别名 {} 组",
-                        home_name(item.home),
-                        item.favorites,
-                        item.aliases
-                    );
+                    let detail =
+                        language::restore_list(home_name(item.home), item.favorites, item.aliases);
                     settings_row(ui, &name, &detail, 60, |ui| {
-                        if ui.button("预览").outline().small().clicked() {
+                        if ui.button(tr("预览")).outline().small().clicked() {
                             selected = Some(Choice::Point(i));
                         }
                     });
                 }
             });
-            ui.text("本地恢复点不含文件索引、历史、目录授权、启动参数或凭据。")
-                .text_size(12)
-                .muted()
-                .w_fill()
-                .line_clamp(2);
+            ui.text(tr(
+                "本地恢复点不含文件索引、历史、目录授权、启动参数或凭据。",
+            ))
+            .text_size(12)
+            .muted()
+            .w_fill()
+            .line_clamp(2);
         } else {
-            group(ui, "当前会话", |ui| {
+            group(ui, tr("当前会话"), |ui| {
                 for (i, (label, state)) in [
-                    ("基础应用搜索与启动", "可用"),
-                    ("本地诊断日志", "可查看"),
-                    ("配置保存、历史和索引更新", "已停止"),
-                    ("剪贴板、书签与 MCP 服务", "已停用"),
+                    (tr("基础应用搜索与启动"), tr("可用")),
+                    (tr("本地诊断日志"), tr("可查看")),
+                    (tr("配置保存、历史和索引更新"), tr("已停止")),
+                    (tr("剪贴板、书签与 MCP 服务"), tr("已停用")),
                 ]
                 .into_iter()
                 .enumerate()
@@ -290,40 +304,40 @@ impl Points {
         }
         selected
     }
-    fn preview(&self, ui: &mut Ui<'_>, choice: Choice) {
+    fn preview(&self, ui: &mut Ui<'_>, choice: Choice, compact: bool) {
         let basic = Summary::new(&Preferences::safe_start(), 0);
         let point = match choice {
             Choice::Point(i) => &self.rows[i],
             Choice::Basic => &basic,
         };
         let title = if choice == Choice::Basic {
-            "基础配置".to_string()
+            tr("基础配置").to_string()
         } else {
-            format!(
-                "本机快照 · {}",
-                crate::settings::manager::display_date(point.saved)
-            )
+            language::restore_date(&crate::settings::manager::display_date(point.saved))
+        };
+        let selected_language = match point.language {
+            Language::System => tr("跟随系统"),
+            Language::SimplifiedChinese => tr("简体中文"),
+            Language::English => "English",
         };
         let appearance = match point.appearance {
-            Appearance::Light => "浅色",
-            Appearance::Dark => "深色",
-            Appearance::System => "跟随系统",
+            Appearance::Light => tr("浅色"),
+            Appearance::Dark => tr("深色"),
+            Appearance::System => tr("跟随系统"),
         };
         group(ui, &title, |ui| {
             for (i, (label, desc)) in [
                 (
-                    "外观和首页",
+                    tr("外观和首页"),
                     format!("{appearance} · {}", home_name(point.home)),
                 ),
-                ("唤醒热键", point.shortcut.label().to_owned()),
+                (tr("界面语言"), selected_language.to_owned()),
+                (tr("唤醒热键"), point.shortcut.label().to_owned()),
                 (
-                    "收藏和分类",
-                    format!("{} 项收藏 · {} 个分类", point.favorites, point.categories),
+                    tr("收藏和分类"),
+                    language::restore_favorites(point.favorites, point.categories),
                 ),
-                (
-                    "别名",
-                    format!("{} 组 · 关闭极速执行和空格传参", point.aliases),
-                ),
+                (tr("别名"), language::restore_aliases(point.aliases)),
             ]
             .into_iter()
             .enumerate()
@@ -331,15 +345,19 @@ impl Points {
                 if i > 0 {
                     divider(ui);
                 }
-                settings_row(ui, label, "", 48, |ui| {
+                settings_row(ui, label, "", if compact { 35 } else { 48 }, |ui| {
                     ui.text(desc).text_size(13).muted();
                 });
             }
         });
         let note = if self.mode == Mode::Corrupt {
-            "原文件将单独保留在本机 quarantine 目录，可能包含原有私密设置。重启后使用隐私模式，不恢复历史、目录与账号授权、启动参数或开机启动。"
+            tr(
+                "原文件将单独保留在本机 quarantine 目录，可能包含原有私密设置。重启后使用隐私模式，不恢复历史、目录与账号授权、启动参数或开机启动。",
+            )
         } else {
-            "保留当前隐私设置、授权、历史、启动配置与开机启动选项。仅替换上述基础设置，热键冲突或保存失败时保留原配置。"
+            tr(
+                "保留当前隐私设置、授权、历史、启动配置与开机启动选项。仅替换上述基础设置，热键冲突或保存失败时保留原配置。",
+            )
         };
         ui.text(note).w_fill().line_clamp(5).text_size(13);
     }

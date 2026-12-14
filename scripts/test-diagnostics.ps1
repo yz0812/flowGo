@@ -27,6 +27,28 @@ if(@(Get-ChildItem -LiteralPath $root -Recurse -File -Filter '*.jsonl').Count -n
 Invoke-FlowButton $settings '清空'
 Invoke-FlowButton $settings '取消'
 if(!(Test-Path -LiteralPath $logFile)){throw 'cleared before consent'}
+Invoke-FlowButton $settings '返回'
+Invoke-FlowButton $settings '常规'
+Invoke-FlowButton $settings 'English'
+Invoke-FlowButton $settings 'Privacy & Diagnostics'
+Invoke-FlowButton $settings 'Open logs'
+Assert-FlowPreview $settings 'flowGo Settings' 'Records 12' $true
+Assert-FlowPreview $settings 'flowGo Settings' 'Malformed records skipped 1' $true
+Set-FlowValue $settings 'Log operation ID' $op.Substring(0,12)
+Invoke-FlowButton $settings 'Refresh'
+Assert-FlowPreview $settings 'flowGo Settings' '1/1 · Records 1' $true
+Invoke-FlowButton $settings 'Preview'
+Assert-FlowPreview $settings 'flowGo Settings' 'Sanitized report preview' $true
+Assert-FlowPreview $settings 'flowGo Settings' 'HotkeyConflict' $true
+Assert-FlowPreview $settings 'flowGo Settings' 'PrivateSampleMarker' $false
+Save-FlowWindow $settings 'log-preview-en'
+Invoke-FlowButton $settings 'Cancel'
+if(@(Get-ChildItem -LiteralPath $root -Recurse -File -Filter '*.jsonl').Count -ne 1){throw 'English preview wrote a report'}
+Invoke-FlowButton $settings 'Back'
+Invoke-FlowButton $settings 'General'
+Invoke-FlowButton $settings '简体中文'
+Invoke-FlowButton $settings '隐私与诊断'
+Invoke-FlowButton $settings '打开本机日志'
 Invoke-FlowButton $settings '清空'
 Invoke-FlowButton $settings '确认清空日志'
 Invoke-FlowButton $settings '刷新'

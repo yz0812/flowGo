@@ -1,4 +1,5 @@
 use super::{FileDialog, SettingEvent, Settings, Status, Ui, divider};
+use crate::language::{self, tr};
 use flowgo_core::diagnostics::{
     Level, Module,
     report::{Entry, Filter, Period, Report},
@@ -45,7 +46,7 @@ impl Settings {
             view.loading = false;
             match result {
                 Ok(report) if report.filter == view.filter => view.report = Some(Arc::new(report)),
-                Ok(_) => view.note = Some("筛选条件已更改，请刷新。".into()),
+                Ok(_) => view.note = Some(tr("筛选条件已更改，请刷新。").into()),
                 Err(e) => view.note = Some(e),
             }
         }
@@ -70,7 +71,7 @@ impl Settings {
             view.note = Some(
                 result
                     .err()
-                    .unwrap_or_else(|| "已保存本地脱敏报告。".into()),
+                    .unwrap_or_else(|| tr("已保存本地脱敏报告。").into()),
             );
         }
     }
@@ -79,9 +80,9 @@ impl Settings {
             view.reset();
             view.note = Some(
                 if queued {
-                    "已请求清空，请刷新核对。"
+                    tr("已请求清空，请刷新核对。")
                 } else {
-                    "清空请求未送达，请重试。"
+                    tr("清空请求未送达，请重试。")
                 }
                 .into(),
             );
@@ -106,15 +107,15 @@ impl Settings {
     }
     pub(super) fn logs_page(&mut self, ui: &mut Ui<'_>, s: &Status<'_>) -> Option<SettingEvent> {
         let writing = if self.draft.private {
-            "隐私模式 · 暂停写入"
+            tr("隐私模式 · 暂停写入")
         } else if s.log_failed {
-            "写入异常"
+            tr("写入异常")
         } else if s.level.is_some() {
-            "临时详细记录"
+            tr("临时详细记录")
         } else if self.draft.errors {
-            "写入正常 · 仅错误"
+            tr("写入正常 · 仅错误")
         } else {
-            "日志写入已关闭"
+            tr("日志写入已关闭")
         };
         let view = self.log_view.as_mut()?;
         let mut event = None;
@@ -129,7 +130,7 @@ impl Settings {
                 .gap(10)
                 .children(|ui| {
                     if ui
-                        .button("返回")
+                        .button(tr("返回"))
                         .outline()
                         .disabled(view.dialog || view.saving)
                         .clicked()
@@ -137,16 +138,16 @@ impl Settings {
                         back = true;
                     }
                     ui.column().w_fill().gap(2).children(|ui| {
-                        ui.text("隐私与诊断 · 本机日志").muted().text_size(12);
+                        ui.text(tr("隐私与诊断 · 本机日志")).muted().text_size(12);
                         ui.text(if view.preview {
-                            "脱敏报告预览"
+                            tr("脱敏报告预览")
                         } else {
-                            "本机日志筛选"
+                            tr("本机日志筛选")
                         })
                         .font_bold()
                         .text_size(18);
                     });
-                    ui.text("仅限本机 · 不自动上传")
+                    ui.text(tr("仅限本机 · 不自动上传"))
                         .text_color(t.accent)
                         .text_size(12);
                 });
@@ -212,25 +213,22 @@ impl Logs {
         }
         let theme = ui.theme();
         let narrow = ui.window_size().0 < 925.;
-        ui.text(format!(
-            "UTC  {} 至 {}",
-            utc(report.start, "%Y-%m-%d %H:%M:%S"),
-            utc(report.end, "%Y-%m-%d %H:%M:%S")
+        ui.text(language::log_period(
+            &utc(report.start, "%Y-%m-%d %H:%M:%S"),
+            &utc(report.end, "%Y-%m-%d %H:%M:%S"),
         ))
         .mono()
         .text_size(13);
-        ui.text(format!(
-            "共 {} 条 · {} 字节 · JSONL",
-            report.entries.len(),
-            report.bytes
+        ui.text(language::log_report(report.entries.len(), report.bytes))
+            .font_semibold()
+            .text_size(14);
+        ui.text(tr(
+            "仅含时间、版本、模块、级别、阶段、操作 ID、耗时、结果和错误码。",
         ))
-        .font_semibold()
-        .text_size(14);
-        ui.text("仅含时间、版本、模块、级别、阶段、操作 ID、耗时、结果和错误码。")
-            .text_size(12)
-            .w_fill()
-            .line_clamp(2)
-            .muted();
+        .text_size(12)
+        .w_fill()
+        .line_clamp(2)
+        .muted();
         ui.column()
             .fill()
             .p(10)
@@ -256,16 +254,16 @@ impl Logs {
             });
         ui.row().w_fill().items_center().gap(8).children(|ui| {
             ui.text(if self.saving {
-                "正在写入本机…"
+                tr("正在写入本机…")
             } else {
-                "不含搜索词、路径、剪贴板或凭据"
+                tr("不含搜索词、路径、剪贴板或凭据")
             })
             .muted()
             .text_size(12)
             .w_fill()
             .truncate();
             if ui
-                .button("取消")
+                .button(tr("取消"))
                 .outline()
                 .disabled(self.dialog || self.saving)
                 .clicked()
@@ -273,7 +271,7 @@ impl Logs {
                 *back = true;
             }
             if ui
-                .button("保存到本机")
+                .button(tr("保存到本机"))
                 .primary()
                 .disabled(self.dialog || self.saving || !self.ready())
                 .clicked()
@@ -284,7 +282,7 @@ impl Logs {
                     "diagnostic-report",
                     FileDialog::save_file()
                         .file_name("flowGo-report.jsonl")
-                        .filter("脱敏报告 JSONL", &["jsonl"]),
+                        .filter(tr("脱敏报告 JSONL"), &["jsonl"]),
                 );
             }
         });

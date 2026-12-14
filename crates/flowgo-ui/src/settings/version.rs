@@ -34,7 +34,7 @@ fn labels(profile: DisplayProfile) -> [&'static str; 3] {
         if profile.hide_on_blur {
             tr("开启")
         } else {
-            tr("关闭")
+            tr("已关闭")
         },
     ]
 }

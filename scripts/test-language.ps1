@@ -61,7 +61,26 @@ Stop-LanguageDesktop 'Quit flowGo'
 $app=Start-Process -FilePath $exe -ArgumentList '--settings' -PassThru -WindowStyle Hidden -Environment $envTest -RedirectStandardError "$root/restart.err"
 $settings=Find-FlowWindow $en
 Assert-FlowPreview $settings $en 'General' $true
-Invoke-FlowButton $settings 'Follow system'
+# Make the first restore point explicitly Chinese, independent of Windows language.
+Invoke-FlowButton $settings '简体中文'
+Invoke-FlowButton $settings 'English'
+Invoke-FlowButton $settings 'Privacy & Diagnostics'
+Invoke-FlowButton $settings 'Open logs'
+Assert-FlowPreview $settings $en 'Filter local logs' $true
+Invoke-FlowButton $settings 'Back'
+$beforeRestore=(Get-FileHash -LiteralPath $settingsFile).Hash
+Invoke-FlowButton $settings 'Restore points'
+Invoke-FlowButton $settings 'Preview'
+Assert-FlowPreview $settings $en 'Simplified Chinese' $true
+Save-FlowWindow $settings 'restore-en'
+Invoke-FlowButton $settings 'Cancel'
+if((Get-FileHash -LiteralPath $settingsFile).Hash -ne $beforeRestore){throw 'restore preview changed the file'}
+Invoke-FlowButton $settings 'Preview'
+Invoke-FlowButton $settings 'Confirm restore'
+Assert-FlowPreview $settings $zh '已应用恢复点' $true
+if((Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json).preferences.language -ne 'SimplifiedChinese'){throw 'language not restored'}
+Invoke-FlowButton $settings '常规'
+Invoke-FlowButton $settings '跟随系统'
 if((Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json).preferences.language -ne 'System'){throw 'language not reset'}
 Stop-LanguageDesktop $(if($systemEnglish){'Quit flowGo'}else{'彻底退出 flowGo'})
-Write-Output 'Language save failure, switching, guide, launcher, file window, pinyin and restart passed'
+Write-Output 'Language save failure, switching, guide, launcher, file window, pinyin, restart, logs and restore passed'

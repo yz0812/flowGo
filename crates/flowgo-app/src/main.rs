@@ -81,7 +81,7 @@ fn data_root() -> io::Result<PathBuf> {
 
 struct Protection {
     mode: Mode,
-    warning: Option<String>,
+    load_operation: Option<String>,
 }
 
 fn load_preferences(store: &Store, log: &Log, safe: bool) -> (Preferences, Option<Protection>) {
@@ -90,7 +90,7 @@ fn load_preferences(store: &Store, log: &Log, safe: bool) -> (Preferences, Optio
             Preferences::safe_start(),
             Some(Protection {
                 mode: Mode::Manual,
-                warning: None,
+                load_operation: None,
             }),
         );
     }
@@ -107,9 +107,7 @@ fn load_preferences(store: &Store, log: &Log, safe: bool) -> (Preferences, Optio
                 Preferences::safe_start(),
                 Some(Protection {
                     mode,
-                    warning: Some(format!(
-                        "配置读取失败 · LoadFailed · {operation}（仅本次可查）"
-                    )),
+                    load_operation: Some(operation),
                 }),
             )
         }

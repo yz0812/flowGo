@@ -1,4 +1,5 @@
 use super::*;
+use flowgo_ui::language::tr;
 mod runtime;
 use flowgo_app::logging::report;
 use flowgo_core::diagnostics::report::Filter;
@@ -27,7 +28,7 @@ impl Desktop {
             Ok(rx) => self.reports_io.reading = Some(rx),
             Err(_) => self
                 .settings
-                .receive_logs(Err("日志队列繁忙，请稍后刷新。".into())),
+                .receive_logs(Err(tr("日志队列繁忙，请稍后刷新。").into())),
         }
     }
     pub(super) fn save_report(&mut self, path: PathBuf) {
@@ -36,7 +37,7 @@ impl Desktop {
         };
         if self.reports_io.saving.is_some() {
             self.settings
-                .finish_saving_report(Err("上一份报告仍在保存，请稍后重试。".into()));
+                .finish_saving_report(Err(tr("上一份报告仍在保存，请稍后重试。").into()));
             return;
         }
         let dir = self.root.join("logs");
@@ -50,7 +51,7 @@ impl Desktop {
             self.reports_io.saving = Some(rx);
         } else {
             self.settings
-                .finish_saving_report(Err("无法启动报告写入任务。".into()));
+                .finish_saving_report(Err(tr("无法启动报告写入任务。").into()));
         }
     }
     pub(super) fn poll_reports(&mut self, ui: &mut Ui<'_>) {
@@ -60,9 +61,9 @@ impl Desktop {
         if let Some(rx) = &self.reports_io.reading {
             let result = match rx.try_recv() {
                 Ok(result) => {
-                    Some(result.map_err(|_| "无法读取本机日志，请检查目录和日志大小。".into()))
+                    Some(result.map_err(|_| tr("无法读取本机日志，请检查目录和日志大小。").into()))
                 }
-                Err(TryRecvError::Disconnected) => Some(Err("日志查询已中止，请刷新。".into())),
+                Err(TryRecvError::Disconnected) => Some(Err(tr("日志查询已中止，请刷新。").into())),
                 Err(TryRecvError::Empty) => None,
             };
             if let Some(answer) = result {
@@ -79,10 +80,10 @@ impl Desktop {
                         Stage::Commit,
                         Code::SaveFailed,
                         &e,
-                        "请选择本机日志目录以外的新 JSONL 文件",
+                        tr("请选择本机日志目录以外的新 JSONL 文件"),
                     )
                 })),
-                Err(TryRecvError::Disconnected) => Some(Err("报告写入中断。".into())),
+                Err(TryRecvError::Disconnected) => Some(Err(tr("报告写入中断。").into())),
                 Err(TryRecvError::Empty) => None,
             };
             if let Some(answer) = result {

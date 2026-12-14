@@ -41,10 +41,10 @@ fn row(ui: &mut Ui<'_>, item: &Entry, narrow: bool) {
     let time = utc(item.utc_s, "%m-%d %H:%M:%S");
     let code = item
         .event
-        .map_or_else(|| "成功".into(), |v| format!("{v:?}"));
+        .map_or_else(|| tr("成功").into(), |v| format!("{v:?}"));
     let duration = format!("{:?} · {} ms", item.stage, item.elapsed_ms);
     let details = if let Some(os) = item.os_error {
-        format!("{code} · 系统错误 {os}")
+        language::log_os_error(&code, os)
     } else {
         code.clone()
     };
@@ -60,7 +60,7 @@ fn row(ui: &mut Ui<'_>, item: &Entry, narrow: bool) {
                 .w(108)
                 .text_size(12)
                 .tooltip(utc(item.utc_s, "%Y-%m-%d %H:%M:%S UTC"));
-            ui.text(module(item.module)).w(57).text_size(12);
+            ui.text(tr(module(item.module))).w(57).text_size(12);
             ui.text(level(item.level))
                 .w(48)
                 .text_size(12)
@@ -93,15 +93,24 @@ impl Logs {
         let before = self.filter.clone();
         let mut request = false;
         let fields = |ui: &mut Ui<'_>, filter: &mut Filter| {
-            ui.select(&mut filter.period, &TIMES)
-                .w(98)
-                .aria_label("日志时间范围");
-            ui.select(&mut filter.module, &MODULES)
-                .w(112)
-                .aria_label("日志模块");
-            ui.select(&mut filter.level, &LEVELS)
-                .w(120)
-                .aria_label("日志级别");
+            ui.select(
+                &mut filter.period,
+                &TIMES.map(|(key, name)| (key, tr(name))),
+            )
+            .w(if language::english() { 112 } else { 98 })
+            .aria_label(tr("日志时间范围"));
+            ui.select(
+                &mut filter.module,
+                &MODULES.map(|(key, name)| (key, tr(name))),
+            )
+            .w(if language::english() { 148 } else { 112 })
+            .aria_label(tr("日志模块"));
+            ui.select(
+                &mut filter.level,
+                &LEVELS.map(|(key, name)| (key, tr(name))),
+            )
+            .w(120)
+            .aria_label(tr("日志级别"));
         };
         if narrow {
             ui.row().w_fill().gap(8).items_center().children(|ui| {
@@ -116,10 +125,10 @@ impl Logs {
                 .max_length(32)
                 .w_fill()
                 .clearable()
-                .placeholder("操作 ID 或前缀")
-                .aria_label("日志操作 ID");
+                .placeholder(tr("操作 ID 或前缀"))
+                .aria_label(tr("日志操作 ID"));
             if ui
-                .button("刷新")
+                .button(tr("刷新"))
                 .outline()
                 .disabled(self.loading || !self.filter.valid())
                 .clicked()
@@ -150,11 +159,11 @@ impl Logs {
                 .font_semibold()
                 .text_size(13)
                 .text_color(if s.log_failed { t.danger } else { t.accent });
-            ui.text(format!("已丢弃 {} 条", s.dropped))
+            ui.text(language::log_dropped(s.dropped))
                 .muted()
                 .text_size(12);
             ui.spacer();
-            ui.text("最多 7 天 · 20 MiB").muted().text_size(12);
+            ui.text(tr("最多 7 天 · 20 MiB")).muted().text_size(12);
         });
         let mut event = self.filters(ui, narrow);
         let per_page = if ui.window_size().1 < 605. { 4 } else { 8 };
@@ -174,15 +183,16 @@ impl Logs {
                     .gap(6)
                     .items_center()
                     .children(|ui| {
-                        for (title, width) in [("时间 UTC", 108), ("模块", 57), ("级别", 48)]
+                        for (title, width) in
+                            [(tr("时间 UTC"), 108), (tr("模块"), 57), (tr("级别"), 48)]
                         {
                             ui.text(title).text_size(12).muted().w(width);
                         }
                         if !narrow {
-                            ui.text("阶段").text_size(12).muted().w(80);
+                            ui.text(tr("阶段")).text_size(12).muted().w(80);
                         }
-                        ui.text("错误码").text_size(12).muted().w_fill();
-                        ui.text("操作 ID").w(84).text_size(12).muted();
+                        ui.text(tr("错误码")).text_size(12).muted().w_fill();
+                        ui.text(tr("操作 ID")).w(84).text_size(12).muted();
                     });
                 divider(ui);
                 if let Some(report) = self.report.as_ref().filter(|r| !r.entries.is_empty()) {
@@ -197,13 +207,13 @@ impl Logs {
                     });
                 } else {
                     let msg = if !self.filter.valid() {
-                        "操作 ID 只能包含十六进制字符。"
+                        tr("操作 ID 只能包含十六进制字符。")
                     } else if self.loading {
-                        "正在读取本机日志…"
+                        tr("正在读取本机日志…")
                     } else if self.report.is_some() {
-                        "此时间范围内没有匹配记录。"
+                        tr("此时间范围内没有匹配记录。")
                     } else {
-                        "请刷新以应用筛选条件。"
+                        tr("请刷新以应用筛选条件。")
                     };
                     ui.column().center().fill().children(|ui| {
                         ui.text(msg).text_size(13).muted();
@@ -213,20 +223,20 @@ impl Logs {
         if let Some(report) = &self.report
             && report.skipped > 0
         {
-            ui.text(format!("已跳过 {} 条格式异常的记录", report.skipped))
+            ui.text(language::log_skipped(report.skipped))
                 .text_size(12)
                 .muted();
         }
         if self.confirm {
             ui.row().w_fill().gap(6).items_center().children(|ui| {
-                ui.text("清空全部本机诊断日志？")
+                ui.text(tr("清空全部本机诊断日志？"))
                     .font_semibold()
                     .text_size(13)
                     .w_fill();
-                if ui.button("取消").outline().clicked() {
+                if ui.button(tr("取消")).outline().clicked() {
                     self.confirm = false;
                 }
-                if ui.button("确认清空日志").danger().clicked() {
+                if ui.button(tr("确认清空日志")).danger().clicked() {
                     self.reset();
                     event = Some(SettingEvent::ClearLogs);
                 }
@@ -234,7 +244,7 @@ impl Logs {
         } else {
             ui.row().w_fill().items_center().gap(6).children(|ui| {
                 if ui
-                    .button("上一页")
+                    .button(tr("上一页"))
                     .small()
                     .outline()
                     .disabled(self.page == 0)
@@ -242,11 +252,11 @@ impl Logs {
                 {
                     self.page = self.page.saturating_sub(1);
                 }
-                ui.text(format!("{}/{} · {} 条", self.page + 1, pages, count))
+                ui.text(language::log_page(self.page + 1, pages, count))
                     .text_size(12)
                     .muted();
                 if ui
-                    .button("下一页")
+                    .button(tr("下一页"))
                     .small()
                     .outline()
                     .disabled(self.page + 1 >= pages)
@@ -255,11 +265,11 @@ impl Logs {
                     self.page += 1;
                 }
                 ui.spacer();
-                if ui.button("打开目录").small().outline().clicked() {
+                if ui.button(tr("打开目录")).small().outline().clicked() {
                     event = Some(SettingEvent::OpenLogs);
                 }
                 if ui
-                    .button("清空")
+                    .button(tr("清空"))
                     .small()
                     .outline()
                     .disabled(self.loading)
@@ -268,7 +278,7 @@ impl Logs {
                     self.confirm = true;
                 }
                 if ui
-                    .button("脱敏预览")
+                    .button(tr("脱敏预览"))
                     .small()
                     .primary()
                     .disabled(!self.ready())

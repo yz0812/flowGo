@@ -103,7 +103,7 @@ impl Settings {
 
 pub(in crate::settings) fn date(stamp: u64) -> String {
     if !(1..=253_402_214_400).contains(&stamp) {
-        return "暂无记录".into();
+        return crate::language::tr("暂无记录").into();
     }
     chrono::DateTime::<chrono::Local>::from(UNIX_EPOCH + Duration::from_secs(stamp))
         .format("%Y-%m-%d %H:%M")

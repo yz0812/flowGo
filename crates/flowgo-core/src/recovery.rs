@@ -1,5 +1,5 @@
 //! Recovery views contain counts and basic display choices only.
-use crate::{Appearance, Home, Preferences, Shortcut};
+use crate::{Appearance, Home, Language, Preferences, Shortcut};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -17,6 +17,7 @@ pub struct Summary {
     pub saved: u64,
     pub home: Home,
     pub appearance: Appearance,
+    pub language: Language,
     pub shortcut: Shortcut,
     pub favorites: usize,
     pub categories: usize,
@@ -28,6 +29,7 @@ impl Summary {
             saved,
             home: p.home,
             appearance: p.appearance,
+            language: p.language,
             shortcut: p.shortcut,
             favorites: p.favorites.len(),
             categories: p.collection.groups.len(),

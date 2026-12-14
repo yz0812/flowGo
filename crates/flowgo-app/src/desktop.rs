@@ -217,7 +217,6 @@ impl Desktop {
     ) -> Self {
         let mut settings = Settings::for_prefs(&prefs);
         let read_only = protection.is_some();
-        settings.error = protection.as_ref().and_then(|start| start.warning.clone());
         settings.publisher_pinned = flowgo_storage::update::PUBLISHER.is_some();
         settings.portable = flowgo_core::portable::data_boundary(&root) != root;
         let mut guide = Guide::new(&prefs);
@@ -284,13 +283,13 @@ impl Desktop {
             was_focused: false,
             pin_applied: false,
         };
+        app.sync_language();
         app.rebuild();
         app.mcp.set_diagnostics(app.log.writer());
         app.publish_mcp();
         if let Some(start) = protection {
             app.startup_mode(start);
         }
-        app.sync_language();
         app
     }
     pub fn options(&self) -> Options {
@@ -760,7 +759,7 @@ impl Desktop {
     fn commit_settings(&mut self, mut next: Preferences, binding: bool) -> Result<(), String> {
         self.prepare_grants(&mut next, binding)?;
         if self.read_only {
-            return Err("当前处于只读安全模式，未更改配置。".into());
+            return Err(flowgo_ui::language::tr("当前处于只读安全模式，未更改配置。").into());
         }
         let new_key = if next.shortcut != self.prefs.shortcut {
             Some(
@@ -770,7 +769,7 @@ impl Desktop {
                         Stage::Register,
                         Code::HotkeyConflict,
                         &e,
-                        "快捷键被占用，已保留原键",
+                        flowgo_ui::language::tr("快捷键被占用，已保留原键"),
                     )
                 })?,
             )

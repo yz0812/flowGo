@@ -15,9 +15,8 @@ pub(super) fn fixture(mode: Mode) -> PreferencesScreen {
             rows.push(item);
         }
     }
-    let message = matches!(mode, Mode::Corrupt | Mode::Newer | Mode::Unavailable).then(|| {
-        "配置读取失败 · LoadFailed · 12f11b9d00104127942fb20861b77621（仅本次可查）".into()
-    });
+    let message = matches!(mode, Mode::Corrupt | Mode::Newer | Mode::Unavailable)
+        .then(|| flowgo_ui::language::settings_load_failure("12f11b9d00104127942fb20861b77621"));
     settings.show_recovery(mode, rows, message);
     PreferencesScreen {
         guide: Guide::new(&p),
@@ -29,18 +28,23 @@ pub(super) fn fixture(mode: Mode) -> PreferencesScreen {
     }
 }
 
+pub(super) fn cases() -> [(Mode, &'static str, Option<Choice>); 9] {
+    [
+        (Mode::Normal, "normal", None),
+        (Mode::Normal, "normal-review", Some(Choice::Point(0))),
+        (Mode::Corrupt, "points", None),
+        (Mode::Corrupt, "review", Some(Choice::Point(0))),
+        (Mode::Corrupt, "basic", Some(Choice::Basic)),
+        (Mode::Manual, "manual", None),
+        (Mode::Unavailable, "unavailable", None),
+        (Mode::Recovered, "repaired", None),
+        (Mode::Newer, "newer", None),
+    ]
+}
+
 pub(super) fn render(dark: bool, scale: f32) -> Result<(), Box<dyn std::error::Error>> {
     for (width, height) in [(1000., 720.), (780., 500.)] {
-        for (mode, name, preview) in [
-            (Mode::Normal, "normal", None),
-            (Mode::Corrupt, "points", None),
-            (Mode::Corrupt, "review", Some(Choice::Point(0))),
-            (Mode::Corrupt, "basic", Some(Choice::Basic)),
-            (Mode::Manual, "manual", None),
-            (Mode::Unavailable, "unavailable", None),
-            (Mode::Recovered, "repaired", None),
-            (Mode::Newer, "newer", None),
-        ] {
+        for (mode, name, preview) in cases() {
             let mut view = fixture(mode);
             if let Some(choice) = preview {
                 assert!(view.settings.preview_recovery(choice));
