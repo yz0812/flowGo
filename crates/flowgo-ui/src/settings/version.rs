@@ -1,5 +1,7 @@
 use super::*;
+mod update;
 use flowgo_core::portable::DisplayProfile;
+pub use update::UpdateAction;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DisplayAction {
@@ -12,6 +14,7 @@ pub enum DisplayAction {
 
 #[derive(Default)]
 pub(super) struct Version {
+    update: Option<update::Review>,
     review: Option<(PathBuf, Option<DisplayProfile>)>,
     notice: Option<Result<String, String>>,
 }
@@ -57,6 +60,7 @@ impl Settings {
     }
     pub fn review_display(&mut self, path: PathBuf, display: Option<DisplayProfile>) {
         self.page = 10;
+        self.close_update();
         self.version.notice = None;
         self.version.review = Some((path, display));
     }
@@ -74,6 +78,16 @@ impl Settings {
     ) -> Option<SettingEvent> {
         let mut action = None;
         let locked = status.read_only;
+        if !locked
+            && let Some(file) = ui
+                .file_dialog_result("offline-installer")
+                .and_then(|items| items.first())
+        {
+            return Some(SettingEvent::Update(UpdateAction::Select(file.clone())));
+        }
+        if let Some(review) = &self.version.update {
+            return review.show(ui, locked, self.portable);
+        }
         if !locked
             && self.version.review.is_none()
             && let Some(path) = ui
@@ -199,8 +213,21 @@ impl Settings {
                                             "桌面版"
                                         }
                                     ),
-                                    "未签名的本地预览，未配置可信发布者。",
-                                    |_| {},
+                                    if self.publisher_pinned {
+                                        "手动检查 Windows x64 稳定版。"
+                                    } else {
+                                        "本地预览未配置可信发布者，只能检查文件。"
+                                    },
+                                    |ui| {
+                                        if ui
+                                            .button("选择更新包")
+                                            .primary()
+                                            .disabled(locked)
+                                            .clicked()
+                                        {
+                                            update::choose(ui);
+                                        }
+                                    },
                                 );
                                 divider(ui);
                                 row(

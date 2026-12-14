@@ -31,6 +31,7 @@ impl Desktop {
             self.leave_display();
             return;
         }
+        self.leave_update();
         if self.settings.draft != self.prefs {
             self.leave_display();
             self.settings

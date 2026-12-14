@@ -21,6 +21,14 @@ fn exists(path: &Path) -> io::Result<bool> {
     }
 }
 
+/// Read only, while the desktop owns the instance lock. A developer build,
+/// a portable copy or a partial installation cannot initiate an upgrade.
+pub fn matches_installation(local: &Path, program: &Path, version: [u32; 3]) -> bool {
+    let live = local.join("Programs/flowGo");
+    program == live.join("flowgo.exe")
+        && installed(&live).is_ok_and(|r| r.is_some_and(|r| r.version == version))
+}
+
 // A shortcut is optional and not part of the program directory transaction.
 // Neither install nor uninstall overwrites an existing or user-edited link.
 impl Deployment {

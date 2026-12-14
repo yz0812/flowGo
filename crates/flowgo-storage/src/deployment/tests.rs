@@ -50,6 +50,31 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn only_the_complete_installed_desktop_can_hand_off_an_update() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let mut deploy = f.open()?;
+    let exe = deploy.live.join("flowgo.exe");
+    let version = [0, 1, 1];
+    assert!(!matches_installation(&f.0, &exe, version));
+    f.update(&mut deploy, 1)?;
+    assert!(matches_installation(&f.0, &exe, version));
+    assert!(!matches_installation(&f.0, &exe, [0, 1, 2]));
+    assert!(!matches_installation(
+        &f.0,
+        &f.0.join("payload/flowgo.exe"),
+        version
+    ));
+    assert!(!matches_installation(
+        &f.0,
+        &deploy.live.join("flowgo-portable.exe"),
+        version
+    ));
+    fs::write(deploy.live.join("Uninstall.exe"), b"changed")?;
+    assert!(!matches_installation(&f.0, &exe, version));
+    Ok(())
+}
+
+#[test]
 fn install_excludes_desktop_and_rechecks_displayed_versions() -> io::Result<()> {
     let f = Fixture::new()?;
     let lock = Instance::acquire(&f.0.join("flowGo"))?.unwrap();

@@ -12,6 +12,7 @@ mod portable;
 mod quick;
 mod recovery;
 mod task_windows;
+mod update;
 use files::{FileOps, file_window};
 use flowgo_actions::{Action, Outcome, arguments, perform};
 use flowgo_app::logging::Log;
@@ -79,6 +80,7 @@ fn guide_window() -> Window {
 }
 
 enum Message {
+    Update(Ticket, Box<update::Answer>),
     Display(Ticket, io::Result<display_profile::ResultPage>),
     McpReview,
     Bookmarks(Ticket, bookmarks::Loaded),
@@ -118,6 +120,7 @@ pub struct Desktop {
     damaged: bool,
     repair: recovery::Repair,
     display: display_profile::Session,
+    updates: update::Session,
     appearance: appearance::AppearanceState,
     tray: Option<Tray>,
     key: Option<Hotkey>,
@@ -215,6 +218,7 @@ impl Desktop {
         let mut settings = Settings::for_prefs(&prefs);
         let read_only = protection.is_some();
         settings.error = protection.as_ref().and_then(|start| start.warning.clone());
+        settings.publisher_pinned = flowgo_storage::update::PUBLISHER.is_some();
         settings.portable = flowgo_core::portable::data_boundary(&root) != root;
         let mut guide = Guide::new(&prefs);
         guide.portable = settings.portable;
@@ -244,6 +248,7 @@ impl Desktop {
             damaged: read_only,
             repair: Default::default(),
             display: Default::default(),
+            updates: Default::default(),
             appearance: Default::default(),
             tray: None,
             key: None,
@@ -1601,8 +1606,10 @@ impl Desktop {
         let event = self.settings.show(ui, status);
         if version_open && !self.settings.version_open() {
             self.leave_display();
+            self.leave_update();
         }
         match event {
+            Some(SettingEvent::Update(action)) => self.request_update(action),
             Some(SettingEvent::Display(action)) => self.request_display(action),
             Some(SettingEvent::ReplaceFavorite(old, id, title)) => {
                 let result = self.replace_favorite(&old, &id, &title);
@@ -1888,6 +1895,8 @@ impl Desktop {
                 self.refresh(true);
                 self.refresh_indexed_apps(true);
                 if locked {
+                    self.leave_update();
+                    self.leave_display();
                     self.server = None;
                     self.mcp.clear();
                     self.settings.clear_mcp();
@@ -2013,6 +2022,9 @@ impl App for Desktop {
                     self.settings.open_mcp(flowgo_ui::settings::McpPage::Manage);
                     self.open_settings(app);
                 }
+                Message::Update(ticket, answer) if ticket.current() => {
+                    self.update_answer(*answer, app)
+                }
                 Message::Display(ticket, result) if ticket.current() => self.display_answer(result),
                 Message::File(ticket, result) if ticket.current() => self.file_answer(result),
                 Message::Clipboard(ticket, result) if ticket.current() => self.receive_clip(result),
@@ -2073,6 +2085,9 @@ impl App for Desktop {
                 }
                 _ => (),
             }
+            if self.settings.has_update() && !self.settings.version_open() {
+                self.leave_update();
+            }
         }
     }
     fn ui(&mut self, ui: &mut Ui<'_>) {
@@ -2119,6 +2134,7 @@ impl App for Desktop {
             self.settings.close_bookmarks();
             self.settings.close_clipboard();
             self.leave_display();
+            self.leave_update();
             self.settings.clear_mcp();
         }
         if window == file_window() {

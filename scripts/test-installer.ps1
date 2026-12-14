@@ -27,6 +27,7 @@ function Invoke-IsolatedMaintenance([string]$name,[int]$expected=0,[string]$mode
         $arguments="/S $mode _?=$live"
     }else{
         $file=Join-Path $folder "$name.exe"
+        if($mode -eq '/FROMFLOWGO'){$arguments+=' /FROMFLOWGO'}
     }
     $process=Start-Process -FilePath $file -WorkingDirectory $folder -ArgumentList $arguments -WindowStyle Hidden -PassThru
     if(!$process.WaitForExit(45000)){throw "timeout waiting for $name (PID $($process.Id))"}
@@ -75,7 +76,7 @@ try{
 if((Get-FileHash -LiteralPath $marker).Hash -ne $initial -or (Get-FileHash -LiteralPath $settings).Hash -ne $original){
     throw 'invalid update replaced a live file'
 }
-Invoke-IsolatedMaintenance setup-b
+Invoke-IsolatedMaintenance setup-b 0 '/FROMFLOWGO'
 Assert-InstalledProgram $next
 if((Get-FileHash -LiteralPath $settings).Hash -ne $original -or !(Test-Path "$archive/program/flowgo.exe")){
     throw 'missing prior version or settings changed during upgrade'

@@ -26,6 +26,7 @@ Var Menu
 Var Cache
 Var Data
 Var Status
+Var Retries
 Var Dialog
 
 Page custom InstallPage InstallLeave
@@ -89,7 +90,18 @@ UninstPage custom un.Maintenance un.Confirm
   !endif
   InitPluginsDir
   File "/oname=$PLUGINSDIR\flowgo-maintenance.exe" "${HELPER}"
-  !insertmacro InvokeHelper preview
+  wait_for_preview:
+  ClearErrors
+  ExecWait '"$PLUGINSDIR\flowgo-maintenance.exe" ${MODE_PREFIX}preview ${VERSION} "$EXEPATH"' $Status
+  IfErrors 0 +2
+    StrCpy $Status 14
+  ${If} $Status == 10
+  ${AndIf} $Retries > 0
+    IntOp $Retries $Retries - 1
+    Sleep 200
+    Goto wait_for_preview
+  ${EndIf}
+  !insertmacro CheckResult
   ReadINIStr $Current "$PLUGINSDIR\summary.ini" versions current
   ReadINIStr $Previous "$PLUGINSDIR\summary.ini" versions previous
   ReadINIStr $CanRollback "$PLUGINSDIR\summary.ini" versions rollback
@@ -101,6 +113,13 @@ UninstPage custom un.Maintenance un.Confirm
 !macroend
 
 Function .onInit
+  StrCpy $Retries 0
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/FROMFLOWGO" $1
+  ${IfNot} ${Errors}
+    StrCpy $Retries 30
+  ${EndIf}
   !insertmacro Init
   StrCpy $Action install
   ${If} $Current == ""
@@ -177,6 +196,7 @@ Section
 SectionEnd
 
 Function un.onInit
+  StrCpy $Retries 0
   !insertmacro Init
   ${If} $Current != "${VERSION}"
     !insertmacro StopWith 11 "已安装的版本发生变化，请重新打开当前版本的维护入口。"

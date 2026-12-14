@@ -19,7 +19,7 @@ mod mcp;
 mod sources;
 mod version;
 pub use mcp::McpPage;
-pub use version::DisplayAction;
+pub use version::{DisplayAction, UpdateAction};
 mod modules;
 mod recovery;
 pub use recovery::Choice as RecoveryChoice;
@@ -105,6 +105,7 @@ const PAGES: [(&str, &str, &str); 11] = [
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingEvent {
     Display(DisplayAction),
+    Update(UpdateAction),
     Bookmark(BookmarkEvent),
     Clipboard(ClipboardEvent),
     ReplaceFavorite(String, String, String),
@@ -203,6 +204,7 @@ pub struct Status<'a> {
 #[derive(Default)]
 pub struct Settings {
     pub portable: bool,
+    pub publisher_pinned: bool,
     version: version::Version,
     pub draft: Preferences,
     pub error: Option<String>,
@@ -353,6 +355,9 @@ impl Settings {
             && ui.take_key(Key::Escape)
             && self.confirm.take().is_none()
         {
+            if self.reviewing_update() {
+                return Some(SettingEvent::Update(UpdateAction::Cancel));
+            }
             if self.reviewing_display() {
                 return Some(SettingEvent::Display(DisplayAction::Cancel));
             }

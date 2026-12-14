@@ -963,13 +963,18 @@ try{
         Invoke-FlowButton $guide '跳过'
         Invoke-FlowLaunch @('--settings')
         $settings=Find-FlowWindow 'flowGo 设置'
+        # The same-version fixture must wait for the desktop lock, then reject
+        # the version. It must never install anything or bypass the lock.
+        $handoff=Start-Process -FilePath "$sandbox/setup-a.exe" -ArgumentList '/S /FROMFLOWGO' -WorkingDirectory $sandbox -PassThru -WindowStyle Hidden
+        if($handoff.WaitForExit(1200)){throw "handoff returned while desktop was running ($($handoff.ExitCode))"}
         Invoke-FlowButton $settings '彻底退出 flowGo'
         if(!$app.WaitForExit(5000) -or $app.ExitCode -ne 0 -or (Test-Path "$root/flowGo/desktop.endpoint")){throw 'shutdown incomplete'}
+        if(!$handoff.WaitForExit(30000) -or $handoff.ExitCode -ne 17){throw "handoff failed ($($handoff.ExitCode))"}
         $saved=(Get-Content "$root/flowGo/config/settings.json" -Raw|ConvertFrom-Json).preferences
         if(!$saved.onboarded -or $saved.autostart -or $saved.files.enabled -or $saved.clipboard.history -or $saved.history.Count){
             throw 'unexpected installed defaults'
         }
-        Write-Output 'installed first launch, busy upgrade rejection, private defaults and shutdown passed'
+        Write-Output 'installed first launch, busy upgrade rejection, lock handoff, private defaults and shutdown passed'
         return
     }
     Invoke-FlowButton $guide '跳过'
