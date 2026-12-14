@@ -13,6 +13,7 @@ mod grouping;
 mod profiles;
 mod review;
 mod usage;
+pub(super) use usage::date as display_date;
 
 const TABS: [(AppState, &str); 4] = [
     (AppState::Included, "已收录"),

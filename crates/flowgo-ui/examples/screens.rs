@@ -309,8 +309,8 @@ impl App for PreferencesScreen {
                     log_failed: false,
                     dropped: 0,
                     hotkey_ok: true,
-                    read_only: false,
-                    damaged: false,
+                    read_only: self.settings.protected_start(),
+                    damaged: self.settings.protected_start(),
                     level: None,
                     programs: &[
                         ("notepad".to_owned(), "记事本".to_owned()),
@@ -515,11 +515,19 @@ mod mixed;
 mod preview;
 #[path = "screens/quick.rs"]
 mod quick;
+#[path = "screens/recovery.rs"]
+mod recovery;
 #[path = "screens/tools.rs"]
 mod tools;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all("target/screens")?;
+    if std::env::args().any(|arg| arg == "--recovery") {
+        for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
+            recovery::render(dark, scale)?;
+        }
+        return Ok(());
+    }
     if std::env::args().any(|arg| arg == "--diagnostics") {
         for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
             diagnostics::render(dark, scale)?;

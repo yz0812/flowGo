@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles,[switch]$DynamicArguments,[switch]$EnvironmentGroups,[switch]$ParameterAlias,[switch]$QuickAlias,[switch]$WindowPicker,[switch]$ExpectFocusDenied,[switch]$Mixed,[switch]$Tools,[switch]$Bookmarks,[switch]$Clips,[switch]$Favorites,[switch]$Diagnostics,[switch]$Maintenance)
+param([switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles,[switch]$DynamicArguments,[switch]$EnvironmentGroups,[switch]$ParameterAlias,[switch]$QuickAlias,[switch]$WindowPicker,[switch]$ExpectFocusDenied,[switch]$Mixed,[switch]$Tools,[switch]$Bookmarks,[switch]$Clips,[switch]$Favorites,[switch]$Diagnostics,[switch]$Maintenance,[switch]$Recovery)
 if($Maintenance){$Diagnostics=$true}
 if($Mixed){$WindowPicker=$true}
 if($ExpectFocusDenied -and !$WindowPicker){throw 'Use -ExpectFocusDenied only with -WindowPicker on a non-foreground desktop'}
@@ -13,6 +13,7 @@ if($Portable -and $Mcp){throw 'Run portable and MCP tests separately'}
 $ErrorActionPreference="Stop"
 if(([int]$Review.IsPresent+[int]$Grouping.IsPresent+[int]$SingleSource.IsPresent+[int]$AutoVersions.IsPresent+[int]$Rules.IsPresent+[int]$Smart.IsPresent+[int]$Manual.IsPresent+[int]$LaunchProfiles.IsPresent+[int]$QuickAlias.IsPresent+[int]$WindowPicker.IsPresent+[int]$Tools.IsPresent+[int]$Bookmarks.IsPresent+[int]$Clips.IsPresent+[int]$Favorites.IsPresent+[int]$Diagnostics.IsPresent) -gt 1){throw 'Run app scenarios separately'}
 if($Review -or $Grouping -or $SingleSource -or $AutoVersions -or $Rules -or $Smart -or $Manual -or $LaunchProfiles -or $QuickAlias -or $WindowPicker -or $Tools -or $Bookmarks -or $Clips -or $Favorites -or $Diagnostics){$Apps=$true}
+if($Recovery -and ($Apps -or $Files)){throw 'Run recovery as an isolated scenario'}
 if($Apps -and $Files){throw 'Run the isolated app and file scenarios separately'}
 Add-Type @"
 using System;
@@ -86,6 +87,22 @@ $fixture=if($LaunchProfiles){'scripts/profile-fixture.rs'}else{'scripts/fixture.
 rustc --crate-name flowgo_fixture $fixture -o "$root/Desktop/微信.exe"
 if($LASTEXITCODE -ne 0){throw 'fixture build failed'}
 $envTest=@{LOCALAPPDATA=$root;APPDATA=$root;ProgramData=$root;PUBLIC=$root;USERPROFILE=$root;CPUI_TRACE='1';FLOWGO_FIXTURE=$root}
+if($Recovery){
+    $settingsFile="$root/flowGo/config/settings.json"
+    $previous="$root/flowGo/config/settings.previous"
+    New-Item -ItemType Directory -Path "$root/flowGo/config" | Out-Null
+    # Legacy checkpoint deliberately includes values that may never be re-authorized.
+    $seed=@{version=1;preferences=@{
+        onboarded=$true;home='List';favorites=@('settings','notepad')
+        aliases=@{demo=@('notepad')};private=$false;autostart=$true
+        history=@(@{id='private-history';last=120;count=2})
+        folders=@("$root/Desktop");arguments=@{notepad=@('private-argument')}
+        clipboard=@{history=$true;paused=$true}
+    }}
+    $seed | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $previous -Encoding utf8NoBOM
+    Set-Content -LiteralPath $settingsFile -Value '{"version":1,"preferences":' -Encoding utf8NoBOM
+    $original=(Get-FileHash -LiteralPath $settingsFile).Hash
+}
 if($Portable){
     $settingsFile="$root/flowGo/config/settings.json"
     $seed=Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json -AsHashtable
@@ -367,6 +384,10 @@ if($Mcp){
 $initial=if($Files){'--files'}else{'--show'}
 $app=Start-Process -FilePath $exe -ArgumentList $initial -PassThru -WindowStyle Hidden -Environment $envTest -RedirectStandardError "$root/start.err"
 try{
+    if($Recovery){
+        . "$PSScriptRoot/test-recovery.ps1"
+        return
+    }
     if($Files){
         $view=Find-FlowWindow 'flowGo 文件搜索'
         Save-FlowWindow $view 'off'

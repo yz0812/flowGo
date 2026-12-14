@@ -53,11 +53,17 @@ Wait-FlowCacheRevision $trimmed.view.revision
 Assert-FlowPreview $settings 'flowGo 设置' '1/1 就绪' $true
 if((Get-FileHash -LiteralPath $sample).Hash -ne $checksum -or (Get-FileHash -LiteralPath $logFile).Hash -ne $archive){throw 'source or diagnostic log was modified'}
 Invoke-FlowButton $settings '只读安全模式'
+Assert-FlowPreview $settings 'flowGo 设置' '已暂停' $true
 Invoke-FlowButton $settings '打开本机日志'
 Assert-FlowPreview $settings 'flowGo 设置' '本机日志筛选' $true
 Invoke-FlowButton $settings '返回'
 Assert-FlowPreview $settings 'flowGo 设置' '本机开发者诊断' $true
 Invoke-FlowButton $settings '只读安全模式'
+Assert-FlowPreview $settings 'flowGo 设置' '1/1 就绪' $true
+Invoke-FlowButton $settings '暂停索引'
+Invoke-FlowButton $settings '只读安全模式'
+Invoke-FlowButton $settings '只读安全模式'
+Assert-FlowPreview $settings 'flowGo 设置' '已暂停' $true
 Invoke-FlowButton $settings '返回'
 Invoke-FlowButton $settings '常规'
 Invoke-FlowButton $settings '彻底退出 flowGo'

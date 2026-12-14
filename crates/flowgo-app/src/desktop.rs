@@ -8,6 +8,7 @@ mod favorites;
 mod files;
 mod portable;
 mod quick;
+mod recovery;
 mod task_windows;
 use files::{FileOps, file_window};
 use flowgo_actions::{Action, Outcome, arguments, perform};
@@ -113,6 +114,7 @@ pub struct Desktop {
     initial: Option<DesktopEvent>,
     read_only: bool,
     damaged: bool,
+    repair: recovery::Repair,
     tray: Option<Tray>,
     key: Option<Hotkey>,
     paused: bool,
@@ -218,21 +220,25 @@ impl Desktop {
         store: Store,
         prefs: Preferences,
         initial: Option<DesktopEvent>,
-        warning: Option<String>,
+        protection: Option<crate::Protection>,
     ) -> Self {
         let mut settings = Settings::for_prefs(&prefs);
-        let read_only = warning.is_some();
-        settings.error = warning;
+        let read_only = protection.is_some();
+        settings.error = protection.as_ref().and_then(|start| start.warning.clone());
         let guide = Guide::new(&prefs);
-        let app_cache = AppCache::load(&root).unwrap_or_else(|e| {
-            log.writer().record(Event::failure(
-                Module::Provider,
-                Stage::Start,
-                Code::LoadFailed,
-                e.raw_os_error(),
-            ));
+        let app_cache = if read_only {
             AppCache::default()
-        });
+        } else {
+            AppCache::load(&root).unwrap_or_else(|e| {
+                log.writer().record(Event::failure(
+                    Module::Provider,
+                    Stage::Start,
+                    Code::LoadFailed,
+                    e.raw_os_error(),
+                ));
+                AppCache::default()
+            })
+        };
         let mut app = Self {
             mcp: flowgo_mcp::Registry::new(root.clone()),
             server: None,
@@ -244,6 +250,7 @@ impl Desktop {
             initial,
             read_only,
             damaged: read_only,
+            repair: Default::default(),
             tray: None,
             key: None,
             paused: false,
@@ -282,6 +289,9 @@ impl Desktop {
         app.rebuild();
         app.mcp.set_diagnostics(app.log.writer());
         app.publish_mcp();
+        if let Some(start) = protection {
+            app.startup_mode(start);
+        }
         app
     }
     pub fn options(&self) -> Options {
@@ -569,7 +579,9 @@ impl Desktop {
                 self.settings.error = Some(msg);
             }
         }
-        self.rescan();
+        if !self.read_only {
+            self.rescan();
+        }
         self.sync_bookmarks(None);
         self.sync_clips();
         if !self.read_only
@@ -741,7 +753,7 @@ impl Desktop {
     fn commit_settings(&mut self, mut next: Preferences, binding: bool) -> Result<(), String> {
         self.prepare_grants(&mut next, binding)?;
         if self.read_only {
-            return Err("配置损坏或版本过高，已保留原文件，当前只读。".into());
+            return Err("当前处于只读安全模式，未更改配置。".into());
         }
         let new_key = if next.shortcut != self.prefs.shortcut {
             Some(
@@ -1836,6 +1848,7 @@ impl Desktop {
             Some(SettingEvent::Detail(level)) => self.log.detail(level),
             Some(SettingEvent::ReadOnly(locked)) if !self.damaged => {
                 self.read_only = locked;
+                self.sync_index_lock(locked);
                 self.sync_bookmarks(None);
                 self.sync_clips();
                 if locked
@@ -1881,20 +1894,16 @@ impl Desktop {
                     }
                 }
             }
-            Some(SettingEvent::Restore) => {
-                self.settings.feedback = None;
-                match self
-                    .store
-                    .restore_candidate(&self.prefs)
-                    .map_err(|_| "没有可用的上一版配置".to_owned())
-                    .and_then(|candidate| self.commit(candidate))
-                {
-                    Ok(()) => {
-                        self.settings.error = None;
-                        self.settings.feedback = Some("已恢复上一版，原配置已保留".into());
-                    }
-                    Err(e) => self.settings.error = Some(e),
+            Some(SettingEvent::OpenRecovery) => {
+                self.open_recovery();
+                ui.request_repaint();
+            }
+            Some(SettingEvent::Restore(choice)) => {
+                match self.apply_recovery(choice) {
+                    Ok(()) => ui.set_appearance(appearance(&self.prefs)),
+                    Err(e) => self.settings.recovery_failed(e),
                 }
+                ui.request_repaint();
             }
             Some(SettingEvent::ClearCaches) => {
                 let result = self.purge_caches();
@@ -1925,6 +1934,7 @@ impl Desktop {
             None => (),
         }
         self.poll_reports(ui);
+        self.release_recovery();
     }
 }
 impl App for Desktop {
@@ -2075,6 +2085,8 @@ impl App for Desktop {
             self.reports_io.cancel();
             self.settings.close_logs();
             self.settings.close_overview();
+            self.settings.close_recovery();
+            self.release_recovery();
             self.runtime.stop_sampling();
             self.settings.close_favorites();
             self.settings.close_bookmarks();

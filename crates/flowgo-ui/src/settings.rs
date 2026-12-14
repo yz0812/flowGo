@@ -20,6 +20,7 @@ mod sources;
 pub use mcp::McpPage;
 mod modules;
 mod recovery;
+pub use recovery::Choice as RecoveryChoice;
 mod repair;
 mod results;
 pub use guide::Guide;
@@ -65,7 +66,7 @@ const PAGES: [(&str, &str, &str); 10] = [
     (
         "隐私与诊断",
         "控制本地记录、历史和排障日志",
-        "log 日志 隐私 诊断 开发者 脱敏报告 操作 ID 筛选 清理缓存 按卷重建 CPU 内存 清空数据 历史 详细 备份 bfen 导出 恢复上一版 只读 安全模式",
+        "log 日志 隐私 诊断 开发者 脱敏报告 操作 ID 筛选 清理缓存 按卷重建 CPU 内存 清空数据 历史 详细 备份 bfen 导出 恢复上一版 恢复点 修复 配置损坏 只读 安全模式",
     ),
     (
         "应用管理",
@@ -155,13 +156,13 @@ pub enum SettingEvent {
     ClearLogs,
     Detail(Option<Level>),
     Export(PathBuf),
-    Restore,
+    OpenRecovery,
+    Restore(RecoveryChoice),
     ReadOnly(bool),
     Quit,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Confirm {
-    Restore,
     Reset,
     History,
     Logs,
@@ -211,6 +212,7 @@ pub struct Settings {
     clipboard: Option<bool>,
     log_view: Option<diagnostics::Logs>,
     overview: Option<diagnostics::Overview>,
+    points: Option<recovery::Points>,
     favorites: Option<favorites::Manager>,
 }
 fn brand(ui: &mut Ui<'_>, name: &str, size: i32) {
@@ -342,6 +344,7 @@ impl Settings {
             && self.confirm.take().is_none()
         {
             if self.back_from_logs()
+                || self.back_from_recovery()
                 || self.back_from_overview()
                 || self.cancel_favorite_edit()
                 || self.cancel_clear_clipboard()
@@ -404,6 +407,7 @@ impl Settings {
                                 if clicked || response.clicked() {
                                     self.leave_subpage();
                                     self.close_overview();
+                                    self.close_recovery();
                                     self.page = i;
                                     self.mcp.reset();
                                     self.filter.clear();
@@ -420,7 +424,9 @@ impl Settings {
                         .rounded(10)
                         .border(1, t.border)
                         .children(|ui| {
-                            if let Some(bindings)=&self.manager.bindings && matches!(self.page, 3 | 5) {
+                            if let Some(bindings) = &self.manager.bindings
+                                && matches!(self.page, 3 | 5)
+                            {
                                 ui.text("别名与参数").text_size(12).font_semibold();
                                 ui.text(bindings.section()).text_size(12).muted();
                                 return;
@@ -469,16 +475,20 @@ impl Settings {
                 });
                 return;
             }
-            if self.page==4 && self.log_view.is_some() {
-                event=self.logs_page(ui,&status);
+            if self.page == 4 && self.log_view.is_some() {
+                event = self.logs_page(ui, &status);
+                return;
+            }
+            if self.recovery_open() {
+                event = self.recovery_page(ui, &status);
                 return;
             }
             if self.overview_visible() {
-                event=self.overview_page(ui,&status);
+                event = self.overview_page(ui, &status);
                 return;
             }
-            if self.page==2 && self.favorites.is_some() {
-                event=self.favorites_page(ui,&status);
+            if self.page == 2 && self.favorites.is_some() {
+                event = self.favorites_page(ui, &status);
                 return;
             }
             if self.page == 3 {
@@ -486,7 +496,7 @@ impl Settings {
                 return;
             }
             if self.page == 9 && self.clipboard.is_some() {
-                event=self.clipboard_page(ui,&status);
+                event = self.clipboard_page(ui, &status);
                 return;
             }
             if self.page == 9 && self.bookmarks.is_some() {
@@ -581,9 +591,6 @@ impl Settings {
                             }
                             if let Some(confirm) = self.confirm {
                                 let msg = match confirm {
-                                    Confirm::Restore => {
-                                        "恢复上一版布局、热键、收藏和别名？空格传参和极速执行将关闭，当前配置会保留为恢复点。"
-                                    }
                                     Confirm::Reset => "恢复默认设置？保留收藏、别名和历史。",
                                     Confirm::History => "清空本地使用历史？收藏不会被删除。",
                                     Confirm::Logs => "仅清空 flowGo 诊断日志？",
@@ -595,7 +602,6 @@ impl Settings {
                                     }
                                     if ui.button("确认").danger().clicked() {
                                         match confirm {
-                                            Confirm::Restore => event = Some(SettingEvent::Restore),
                                             Confirm::Reset => {
                                                 self.draft = Preferences {
                                                     onboarded: true,
@@ -607,7 +613,10 @@ impl Settings {
                                                         .alias_defaults
                                                         .clone(),
                                                     arguments: self.draft.arguments.clone(),
-                                                    environment_groups: self.draft.environment_groups.clone(),
+                                                    environment_groups: self
+                                                        .draft
+                                                        .environment_groups
+                                                        .clone(),
                                                     launch_profiles: self
                                                         .draft
                                                         .launch_profiles
@@ -710,11 +719,20 @@ impl Settings {
                                     )
                                 }),
                                 2 => {
-                                    group(ui,"默认打开时的首页形态",|ui|options(ui,&mut self.draft.home,&HOMES));
-                                    group(ui,"固定收藏与分类",|ui|{
-                                        row(ui,"收藏管理","自定义收藏显示名、分类、排序和失效目标。",|ui|{
-                                            if ui.button("管理收藏").outline().clicked(){self.open_favorites(None);}
-                                        });
+                                    group(ui, "默认打开时的首页形态", |ui| {
+                                        options(ui, &mut self.draft.home, &HOMES)
+                                    });
+                                    group(ui, "固定收藏与分类", |ui| {
+                                        row(
+                                            ui,
+                                            "收藏管理",
+                                            "自定义收藏显示名、分类、排序和失效目标。",
+                                            |ui| {
+                                                if ui.button("管理收藏").outline().clicked() {
+                                                    self.open_favorites(None);
+                                                }
+                                            },
+                                        );
                                     });
                                 }
                                 8 => results::show(ui, &mut self.draft),
@@ -722,21 +740,36 @@ impl Settings {
                                     modules::show(ui, &mut self.draft);
                                     match modules::sources(ui, &self.draft, &status) {
                                         Some(modules::Page::Bookmarks) => self.open_bookmarks(),
-                                        Some(modules::Page::Clipboard) => self.open_clipboard(false),
-                                        None=>{}
+                                        Some(modules::Page::Clipboard) => {
+                                            self.open_clipboard(false)
+                                        }
+                                        None => {}
                                     }
                                 }
                                 4 => {
-                                    group(ui,"本机排障",|ui|{
-                                        row(ui,"开发者诊断","进程、响应耗时、来源及缓存维护",|ui|{
-                                            if ui.button("本机诊断").outline().clicked(){self.open_overview();}
-                                        });
+                                    group(ui, "本机排障", |ui| {
+                                        row(
+                                            ui,
+                                            "开发者诊断",
+                                            "进程、响应耗时、来源及缓存维护",
+                                            |ui| {
+                                                if ui.button("本机诊断").outline().clicked() {
+                                                    self.open_overview();
+                                                }
+                                            },
+                                        );
                                         divider(ui);
-                                        row(ui,"日志筛选与脱敏报告","预览后保存到本机，不自动上传",|ui|{
-                                            if ui.button("打开本机日志").primary().clicked(){
-                                                event=Some(self.open_logs());
-                                            }
-                                        });
+                                        row(
+                                            ui,
+                                            "日志筛选与脱敏报告",
+                                            "预览后保存到本机，不自动上传",
+                                            |ui| {
+                                                if ui.button("打开本机日志").primary().clicked()
+                                                {
+                                                    event = Some(self.open_logs());
+                                                }
+                                            },
+                                        );
                                     });
                                     self.recovery(ui, &status, &mut event);
                                     group(ui, "历史与隐私", |ui| {

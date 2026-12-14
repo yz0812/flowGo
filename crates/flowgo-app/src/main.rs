@@ -4,7 +4,7 @@
 mod desktop;
 use desktop::Desktop;
 use flowgo_app::logging::Log;
-use flowgo_core::{Preferences, diagnostics::*};
+use flowgo_core::{Preferences, recovery::Mode};
 use flowgo_platform::windows::{DesktopEvent, forward};
 use flowgo_storage::{Instance, Store};
 use std::{
@@ -14,15 +14,22 @@ use std::{
     time::Duration,
 };
 
-fn request(mut args: impl Iterator<Item = String>) -> io::Result<Option<DesktopEvent>> {
+#[derive(Debug, PartialEq, Eq)]
+enum Request {
+    Desktop(Option<DesktopEvent>),
+    Safe,
+}
+
+fn request(mut args: impl Iterator<Item = String>) -> io::Result<Request> {
     let invalid = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "可用选项为 --show、--settings、--background、--files [查询] 和 --query <文本>",
+            "可用选项为 --show、--settings、--safe-mode、--background、--files [查询] 和 --query <文本>",
         )
     };
     let event = match args.next().as_deref() {
-        None => return Ok(None),
+        None => None,
+        Some("--safe-mode") if args.next().is_none() => return Ok(Request::Safe),
         Some("--settings") => Some(DesktopEvent::Settings),
         Some("--show") => Some(DesktopEvent::Show(String::new())),
         Some("--files") => {
@@ -45,7 +52,7 @@ fn request(mut args: impl Iterator<Item = String>) -> io::Result<Option<DesktopE
     if args.next().is_some() {
         return Err(invalid());
     }
-    Ok(event)
+    Ok(Request::Desktop(event))
 }
 
 fn send(root: &Path, event: &DesktopEvent) -> io::Result<()> {
@@ -72,15 +79,59 @@ fn data_root() -> io::Result<PathBuf> {
     Ok(base.join("flowGo"))
 }
 
+struct Protection {
+    mode: Mode,
+    warning: Option<String>,
+}
+
+fn load_preferences(store: &Store, log: &Log, safe: bool) -> (Preferences, Option<Protection>) {
+    if safe {
+        return (
+            Preferences::safe_start(),
+            Some(Protection {
+                mode: Mode::Manual,
+                warning: None,
+            }),
+        );
+    }
+    match store.load() {
+        Ok(p) => (p, None),
+        Err(e) => {
+            let mode = match e.kind() {
+                io::ErrorKind::InvalidData => Mode::Corrupt,
+                io::ErrorKind::Unsupported => Mode::Newer,
+                _ => Mode::Unavailable,
+            };
+            let operation = log.settings_load_failure(e.raw_os_error());
+            (
+                Preferences::safe_start(),
+                Some(Protection {
+                    mode,
+                    warning: Some(format!(
+                        "配置读取失败 · LoadFailed · {operation}（仅本次可查）"
+                    )),
+                }),
+            )
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if env::args_os().len() == 2
         && env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp-stdio"))
     {
         return Ok(flowgo_mcp::forward_stdio(&data_root()?)?);
     }
-    let event = request(env::args().skip(1))?;
+    let request = request(env::args().skip(1))?;
     let root = data_root()?;
     let Some(_instance) = Instance::acquire(&root)? else {
+        let Request::Desktop(event) = request else {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "请先从托盘退出正在运行的 flowGo，再使用 --safe-mode 启动。",
+            )
+            .into());
+        };
         if env::args().nth(1).as_deref() != Some("--background") {
             send(&root, &event.unwrap_or(DesktopEvent::Show(String::new())))?;
         }
@@ -88,39 +139,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let log = Log::open(root.join("logs"));
     let store = Store::new(&root);
-    let (prefs, warning) = match store.load() {
-        Ok(p) => (p, None),
-        Err(e) => {
-            let event = Event::failure(
-                Module::Settings,
-                Stage::Start,
-                Code::LoadFailed,
-                e.raw_os_error(),
-            );
-            log.writer().record(event);
-            (
-                Preferences {
-                    onboarded: true,
-                    shortcuts: false,
-                    source_options: Default::default(),
-                    private: true,
-                    errors: false,
-                    ..Default::default()
-                },
-                Some(format!(
-                    "配置异常，已进入只读模式。LoadFailed · {}",
-                    event.operation.id()
-                )),
-            )
-        }
-    };
+    let (prefs, protection) = load_preferences(&store, &log, request == Request::Safe);
     log.configure(prefs.errors, prefs.private);
-    let initial = if warning.is_some() {
-        Some(DesktopEvent::Settings)
-    } else {
-        event
+    let initial = match request {
+        Request::Desktop(event) if protection.is_none() => event,
+        _ => Some(DesktopEvent::Settings),
     };
-    let app = Desktop::new(root, log, store, prefs, initial, warning);
+    let app = Desktop::new(root, log, store, prefs, initial, protection);
     let options = app.options();
     cpui::run(options, app)?;
     Ok(())
@@ -132,16 +157,19 @@ mod tests {
     #[test]
     fn command_line_is_not_an_execution_channel() {
         let parse = |v: Vec<&str>| request(v.into_iter().map(str::to_owned));
+        assert_eq!(parse(vec!["--safe-mode"]).unwrap(), Request::Safe);
+        assert!(parse(vec!["--safe-mode", "--show"]).is_err());
+        assert!(parse(vec!["--settings", "--safe-mode"]).is_err());
         assert!(parse(vec!["--run", "demo"]).is_err());
         assert!(parse(vec!["--settings", "--run"]).is_err());
         assert_eq!(
             parse(vec!["--files", "@demo ext:rs"]).unwrap(),
-            Some(DesktopEvent::Files("@demo ext:rs".into()))
+            Request::Desktop(Some(DesktopEvent::Files("@demo ext:rs".into())))
         );
         assert!(parse(vec!["--files", "word", "--run"]).is_err());
         assert_eq!(
             parse(vec!["--query", "> test"]).unwrap(),
-            Some(DesktopEvent::Show("> test".into()))
+            Request::Desktop(Some(DesktopEvent::Show("> test".into())))
         );
     }
 }

@@ -1,4 +1,7 @@
 use super::*;
+mod points;
+pub use points::Choice;
+pub(super) use points::Points;
 impl Settings {
     pub(super) fn recovery(
         &mut self,
@@ -61,16 +64,16 @@ impl Settings {
         group(ui, "版本恢复与安全模式", |ui| {
             row(
                 ui,
-                "恢复到上一版配置",
+                "本机恢复点",
                 "保留当前隐私选项、目录权限、启动参数和历史。",
                 |ui| {
                     if ui
-                        .button("恢复上一版")
+                        .button("查看恢复点")
                         .outline()
-                        .disabled(status.read_only)
+                        .disabled(status.read_only && !status.damaged)
                         .clicked()
                     {
-                        self.confirm = Some(Confirm::Restore);
+                        *event = Some(SettingEvent::OpenRecovery);
                     }
                 },
             );
