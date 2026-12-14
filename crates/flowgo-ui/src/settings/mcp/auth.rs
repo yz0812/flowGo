@@ -244,11 +244,14 @@ impl Editor {
                     tr("全局名称搜索"),
                     tr("仅在勾选的目录内查名。逐次审核超时自动拒绝。"),
                     |ui| {
-                        ui.segmented(&mut g.global).small().children(|group| {
-                            group.item(Global::Deny, tr("拒绝"));
-                            group.item(Global::Ask, tr("逐次审核"));
-                            group.item(Global::Allow, tr("允许"));
-                        });
+                        ui.segmented(&mut g.global)
+                            .aria_label(tr("全局名称搜索"))
+                            .small()
+                            .children(|group| {
+                                group.item(Global::Deny, tr("拒绝"));
+                                group.item(Global::Ask, tr("逐次审核"));
+                                group.item(Global::Allow, tr("允许"));
+                            });
                     },
                 );
             },

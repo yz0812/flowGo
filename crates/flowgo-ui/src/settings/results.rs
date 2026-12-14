@@ -78,7 +78,7 @@ pub(super) fn show(ui: &mut Ui<'_>, draft: &mut Preferences) {
         let t = ui.theme();
         row(
             ui,
-            "w 设计评审",
+            tr("w 设计评审"),
             tr("输入 w 和空格，只查找已打开的窗口。"),
             |ui| {
                 ui.text(tr("Enter  切换窗口"))

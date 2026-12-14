@@ -149,7 +149,7 @@ impl Panel {
                                 if self.busy() && ui.button(tr("取消")).small().outline().clicked()
                                 {
                                     self.cancel();
-                                    self.notice = Some(tr("已取消，输入已保留。").into());
+                                    self.notice = Some("已取消，输入已保留。".into());
                                 }
                             });
                             self.tick(now);
@@ -196,16 +196,15 @@ impl Panel {
                                     && let Some(value) = self.output.as_ref()
                                 {
                                     ui.copy_text(&value.text);
-                                    self.notice = Some(tr("已提交复制").into());
+                                    self.notice = Some("已提交复制".into());
                                 }
                             });
                             self.render_output(ui);
+                            let notice = self.notice.map(language::tool_message);
                             let hint = if self.busy() {
                                 tr("正在转换…")
                             } else {
-                                self.notice
-                                    .as_deref()
-                                    .unwrap_or_else(|| tr(self.tool.hint()))
+                                notice.as_deref().unwrap_or_else(|| tr(self.tool.hint()))
                             };
                             ui.text(hint)
                                 .text_size(12)

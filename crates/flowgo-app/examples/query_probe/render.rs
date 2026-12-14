@@ -20,7 +20,7 @@ struct Scene {
 }
 
 fn results(catalog: &Catalog, prefs: &Preferences, query: &str) -> Results {
-    let m = catalog.query(query, prefs, 1_797_000_000);
+    let m = catalog.query_with_labels(query, prefs, 1_797_000_000, flowgo_ui::language::tr);
     Results {
         items: m.items,
         tiles: m.tiles,

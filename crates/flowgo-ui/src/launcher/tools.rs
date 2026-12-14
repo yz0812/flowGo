@@ -6,7 +6,7 @@ use flowgo_tools::{MAX_INPUT, Output, Tool, Visual};
 use std::sync::mpsc::{self, Receiver};
 mod view;
 
-type Reply = Result<Output, String>;
+type Reply = Result<Output, flowgo_tools::Error>;
 
 pub(super) struct Panel {
     tool: Tool,
@@ -14,7 +14,7 @@ pub(super) struct Panel {
     input: String,
     output: Option<Output>,
     image: Option<(u32, Bitmap)>,
-    notice: Option<String>,
+    notice: Option<flowgo_tools::Error>,
     focus: bool,
     pending: Option<Instant>,
     task: Option<(u64, Receiver<Reply>)>,
@@ -54,7 +54,7 @@ impl Panel {
     fn schedule(&mut self, at: Instant) {
         self.cancel();
         if self.input.len() > MAX_INPUT {
-            self.notice = Some(tr("输入超过 32 KiB，请缩短内容。").into());
+            self.notice = Some("输入超过 32 KiB，请缩短内容。".into());
         } else if !self.input.is_empty() {
             self.pending = Some(at);
         }
@@ -82,7 +82,7 @@ impl Panel {
             let response = match rx.try_recv() {
                 Ok(value) => value,
                 Err(mpsc::TryRecvError::Empty) => return,
-                Err(mpsc::TryRecvError::Disconnected) => Err(tr("转换未完成，请重试。").into()),
+                Err(mpsc::TryRecvError::Disconnected) => Err("转换未完成，请重试。".into()),
             };
             let current = *id == self.generation;
             self.task = None;
@@ -110,13 +110,13 @@ impl Panel {
         {
             self.task = Some((self.generation, rx));
         } else {
-            self.notice = Some(tr("无法启动本地转换，请重试。").into());
+            self.notice = Some("无法启动本地转换，请重试。".into());
         }
     }
     fn continue_with_result(&mut self, now: Instant) {
         if let Some(out) = &self.output {
             if out.text.len() > MAX_INPUT {
-                self.notice = Some(tr("结果超过下一次转换的输入上限。").into());
+                self.notice = Some("结果超过下一次转换的输入上限。".into());
                 return;
             }
             self.input.clone_from(&out.text);
@@ -170,9 +170,9 @@ impl Launcher {
         if let Some(panel) = &mut self.tools {
             panel.notice = Some(
                 if success {
-                    tr("已保存二维码 PNG。")
+                    "已保存二维码 PNG。"
                 } else {
-                    tr("另存失败，请选择新的本机 PNG 文件名。")
+                    "另存失败，请选择新的本机 PNG 文件名。"
                 }
                 .into(),
             );

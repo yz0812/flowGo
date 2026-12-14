@@ -1,5 +1,65 @@
 use super::*;
+use flowgo_core::clipboard::{Content, History};
 use flowgo_tools::Tool;
+
+/// Only send bounded previews to the launcher. The history owns the full contents.
+pub fn clip_targets(history: &History, term: &str, now: u64) -> Vec<Target> {
+    history
+        .query(term, now)
+        .into_iter()
+        .map(|entry| {
+            let (kind, glyph, title, size) = match &entry.data {
+                Content::Text(text) => (
+                    tr("文本"),
+                    Glyph::Pen,
+                    text.split_whitespace().collect::<Vec<_>>().join(" "),
+                    match text.chars().count() {
+                        1 => tr("1 字").into(),
+                        n => language::clip_chars(n),
+                    },
+                ),
+                Content::Files(paths) => (
+                    tr("文件引用"),
+                    Glyph::File,
+                    paths
+                        .iter()
+                        .filter_map(|p| p.file_name()?.to_str())
+                        .collect::<Vec<_>>()
+                        .join(if language::english() { ", " } else { "、" }),
+                    match paths.len() {
+                        1 => tr("1 项文件").into(),
+                        n => language::clip_files(n),
+                    },
+                ),
+                Content::Bitmap {
+                    width,
+                    height,
+                    pixels,
+                } => (
+                    tr("图片"),
+                    Glyph::Palette,
+                    language::clip_image(*width, *height),
+                    format!("{} KiB", pixels.len().div_ceil(1024)),
+                ),
+            };
+            let age = language::clip_age(now.saturating_sub(entry.time));
+            let mut detail = format!("{kind} · {age} · {size}");
+            if entry.favorite {
+                detail.push_str(" · ");
+                detail.push_str(tr("已收藏"));
+            }
+            Target::new(
+                format!("temporary:clip:{}", entry.id),
+                title.chars().take(144).collect::<String>(),
+                glyph,
+                Destination::Clip {
+                    favorite: entry.favorite,
+                },
+                detail,
+            )
+        })
+        .collect()
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ClipAction {
@@ -13,7 +73,8 @@ pub enum ClipAction {
 
 pub(super) struct Suggestion {
     input: String,
-    caption: String,
+    hint: &'static str,
+    preview: String,
     tool: Tool,
     op: usize,
 }
@@ -44,22 +105,28 @@ impl Launcher {
         {
             return;
         }
-        let (tool, op, hint) = if let Some(v) = flowgo_tools::suggest(&text) {
+        let (tool, op, hint, local_time) = if let Some(v) = flowgo_tools::suggest(&text) {
             (
                 v.tool,
                 usize::from(matches!(v.tool, Tool::Color | Tool::Base64 | Tool::Url)),
                 v.hint,
+                v.local_time,
             )
         } else if text.starts_with("https://") || text.starts_with("http://") {
-            (Tool::Qr, 0, tr("生成二维码").into())
+            (Tool::Qr, 0, "生成二维码", None)
         } else {
-            (Tool::Text, 0, tr("文本转换").into())
+            (Tool::Text, 0, "文本转换", None)
         };
         let title = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let caption = format!("{hint} · {}", title.chars().take(64).collect::<String>());
+        let title = title.chars().take(64).collect::<String>();
+        let preview = match local_time {
+            Some(time) => format!("  {time} · {title}"),
+            None => format!(" · {title}"),
+        };
         self.clip_suggestion = Some(Suggestion {
             input: text,
-            caption,
+            hint,
+            preview,
             tool,
             op,
         });
@@ -95,7 +162,10 @@ pub(super) fn card(ui: &mut Ui<'_>, s: &Suggestion, blocked: bool) -> Option<Int
                 ui.text(tr("当前剪贴板 · 本地建议"))
                     .text_size(12)
                     .text_color(t.accent);
-                ui.text(&s.caption).text_size(14).w_fill().truncate();
+                ui.text(format!("{}{}", tr(s.hint), s.preview))
+                    .text_size(14)
+                    .w_fill()
+                    .truncate();
             });
             if ui
                 .button(tr("在本地工具中打开"))
@@ -230,11 +300,13 @@ pub(super) fn row(
                     event = Some(Intent::Clip(ClipAction::Paste(index)));
                 }
                 if ui
-                    .button(if item.keywords.ends_with("已收藏") {
-                        tr("取消收藏")
-                    } else {
-                        tr("收藏")
-                    })
+                    .button(
+                        if matches!(item.destination, Destination::Clip { favorite: true }) {
+                            tr("取消收藏")
+                        } else {
+                            tr("收藏")
+                        },
+                    )
                     .outline()
                     .small()
                     .disabled(blocked)

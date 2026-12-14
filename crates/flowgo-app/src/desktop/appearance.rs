@@ -56,8 +56,11 @@ impl AppearanceState {
 }
 
 impl Desktop {
-    pub(super) fn sync_language(&self) {
-        language::set_english(self.prefs.language.english(windows::english_ui()));
+    pub(super) fn sync_language(&self) -> bool {
+        let next = self.prefs.language.english(windows::english_ui());
+        let changed = language::english() != next;
+        language::set_english(next);
+        changed
     }
 
     fn effective_appearance(&self) -> (Appearance, Accent) {

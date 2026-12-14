@@ -221,11 +221,13 @@ impl Profiles {
                                         .w_fill()
                                         .truncate()
                                         .tooltip(&title);
-                                    ui.segmented(&mut self.tab).children(|g| {
-                                        g.item(LaunchTab::Basic, tr("基本与参数"));
-                                        g.item(LaunchTab::Environment, tr("进程环境"));
-                                        g.item(LaunchTab::Policy, tr("窗口与权限"));
-                                    });
+                                    ui.segmented(&mut self.tab)
+                                        .aria_label(tr("启动配置选项"))
+                                        .children(|g| {
+                                            g.item(LaunchTab::Basic, tr("基本与参数"));
+                                            g.item(LaunchTab::Environment, tr("进程环境"));
+                                            g.item(LaunchTab::Policy, tr("窗口与权限"));
+                                        });
                                 });
                             divider(ui);
                             match self.tab {
@@ -458,11 +460,13 @@ impl Draft {
             tr("仅请求更改新窗口状态，实际表现由应用决定。"),
             71,
             |ui| {
-                ui.segmented(&mut policy.state).children(|g| {
-                    g.item(WindowState::Default, tr("应用默认"));
-                    g.item(WindowState::Minimized, tr("最小化"));
-                    g.item(WindowState::Maximized, tr("最大化"));
-                });
+                ui.segmented(&mut policy.state)
+                    .aria_label(tr("窗口状态"))
+                    .children(|g| {
+                        g.item(WindowState::Default, tr("应用默认"));
+                        g.item(WindowState::Minimized, tr("最小化"));
+                        g.item(WindowState::Maximized, tr("最大化"));
+                    });
             },
         );
         divider(ui);

@@ -57,6 +57,19 @@ Invoke-FlowButton $settings 'English'
 Invoke-FlowButton $settings 'Modules'
 Invoke-FlowButton $settings 'Clipboard settings'
 Assert-FlowPreview $settings 'flowGo Settings' 'History · 3 items' $true
+Invoke-FlowLaunch @('--query','"clip "')
+$view=Find-FlowWindow 'flowGo'
+foreach($value in @('Clipboard image','1 file','characters','SampleRef.txt','SecondClipFixture')){
+    Assert-FlowPreview $view 'flowGo' $value $true
+}
+Assert-FlowPreview $view 'flowGo' '剪贴板图片' $false
+Invoke-FlowLaunch @('--query','"clip Second"')
+$view=Find-FlowWindow 'flowGo'
+Invoke-FlowButton $view 'Favorite'
+Assert-FlowPreview $view 'flowGo' 'Unfavorite' $true
+Invoke-FlowButton $view 'Unfavorite'
+Assert-FlowPreview $view 'flowGo' 'Unfavorite' $false
+Assert-FlowClipCount 3
 Invoke-FlowButton $settings 'Clear history'
 Assert-FlowPreview $settings 'flowGo Settings' 'Clear all local history, including favorites?' $true
 Invoke-FlowButton $settings 'Cancel'

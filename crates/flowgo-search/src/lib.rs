@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 mod math;
 pub mod mixed;
 mod tools;
+type Label = fn(&'static str) -> &'static str;
 use flowgo_core::search::normalize;
 
 struct Record {
@@ -31,6 +32,16 @@ fn romanize(s: &str) -> (String, String) {
         }
     }
     (full, initials)
+}
+/// Keep the original name and its pinyin searchable when a built-in changes display language.
+pub fn rename_builtin(target: &mut Target, title: &str) {
+    if title != target.title {
+        let (full, initials) = romanize(&target.title);
+        target
+            .keywords
+            .push_str(&format!(" {} {full} {initials}", target.title));
+        target.title = title.into();
+    }
 }
 impl Record {
     fn new(target: Target) -> Self {
@@ -162,6 +173,15 @@ impl Catalog {
         self.entries.is_empty()
     }
     pub fn query(&self, input: &str, p: &Preferences, now: u64) -> Matches {
+        self.query_with_labels(input, p, now, std::convert::identity)
+    }
+    pub fn query_with_labels(
+        &self,
+        input: &str,
+        p: &Preferences,
+        now: u64,
+        label: Label,
+    ) -> Matches {
         if input.is_empty() {
             return self.home_in(p, now, &flowgo_core::favorites::Filter::All);
         }
@@ -179,11 +199,15 @@ impl Catalog {
             };
         }
         if let Some(q) = raw.strip_prefix('?') {
-            return web(q, "https://www.bing.com/search?q=", "搜索网页");
+            return web(q, "https://www.bing.com/search?q=", label("搜索网页"));
         }
         if let Some(scope) = p.parameter_input(raw) {
             let Some(id) = scope.target else {
-                return web(scope.text, "https://github.com/search?q=", "搜索 GitHub");
+                return web(
+                    scope.text,
+                    "https://github.com/search?q=",
+                    label("搜索 GitHub"),
+                );
             };
             let Some(target) = self.get(id).filter(|v| {
                 v.configurable && !v.path_command && matches!(v.destination, D::Program(_))
@@ -249,7 +273,7 @@ impl Catalog {
             kind = ">";
             term = command;
         } else if let Some(command) = raw.strip_prefix(':') {
-            return tools::command(command, p);
+            return tools::command(command, p, label);
         }
         let term = term.trim();
         if term.is_empty() && kind.is_empty() {
@@ -322,7 +346,7 @@ impl Catalog {
             ));
         }
         if kind.is_empty() && aliases.is_none() {
-            tools::augment(&mut items, raw, p);
+            tools::augment(&mut items, raw, p, label);
         }
         let warning = aliases.and_then(|_| match p.alias_default(term) {
             None => Some("别名匹配多个目标，请先用方向键或点选目标，再按回车。"),
@@ -778,6 +802,32 @@ mod tests {
         assert_eq!(c.query("gh", &p, 0).items[0].id, "temporary:gh");
         assert!(c.query("gh ", &p, 0).items.is_empty());
         assert!(catalog().query("vm unrelated", &p, 0).items.is_empty());
+    }
+    #[test]
+    fn localized_builtins_preserve_original_search_and_custom_names() {
+        let mut item = Target::new(
+            "notepad",
+            "记事本",
+            Glyph::Pen,
+            D::Program("notepad.exe".into()),
+            "",
+        );
+        rename_builtin(&mut item, "Notepad");
+        let mut p = Preferences::default();
+        let catalog = Catalog::new([item.clone()]);
+        for query in ["Notepad", "记事本", "jishiben", "jsb"] {
+            assert_eq!(
+                catalog.query(query, &p, 0).items[0].title,
+                "Notepad",
+                "{query}"
+            );
+        }
+        p.favorites = vec!["notepad".into()];
+        p.label_favorite("notepad", "设置", "").unwrap();
+        let custom = Catalog::new([p.collection.decorate(item)]);
+        for query in ["Notepad", "记事本", "jishiben", "jsb", "设置"] {
+            assert_eq!(custom.query(query, &p, 0).items[0].title, "设置", "{query}");
+        }
     }
     #[test]
     fn web_template_encodes_the_entire_value() {

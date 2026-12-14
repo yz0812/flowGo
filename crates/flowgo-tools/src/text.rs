@@ -1,4 +1,4 @@
-use super::{MAX_OUTPUT, Result};
+use super::{Error, MAX_OUTPUT, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::collections::HashSet;
 
@@ -16,7 +16,7 @@ pub(super) fn url(input: &str, op: usize) -> Result<String> {
         let mut hex = || {
             iter.next()
                 .and_then(|(_, c)| char::from(c).to_digit(16))
-                .ok_or_else(|| format!("第 {} 字节处的百分号编码不完整", i + 1))
+                .ok_or(Error::PercentEncoding(i + 1))
         };
         bytes.push((hex()? * 16 + hex()?) as u8);
     }
@@ -56,12 +56,11 @@ pub(super) fn transform(input: &str, op: usize) -> String {
     }
 }
 
-fn parse_error(e: serde_json::Error) -> String {
-    format!(
-        "JSON 格式错误 · 第 {} 行，第 {} 列",
-        e.line().max(1),
-        e.column().max(1)
-    )
+fn parse_error(e: serde_json::Error) -> Error {
+    Error::Json {
+        line: e.line().max(1),
+        column: e.column().max(1),
+    }
 }
 
 /// Validate first. Reflow whitespace outside strings without converting numeric
@@ -129,7 +128,7 @@ fn formatting_preserves_exact_literals_and_does_not_echo_invalid_data() {
     assert_eq!(json(&pretty, 1).unwrap(), input);
     assert_eq!(json(&json(input, 2).unwrap(), 3).unwrap(), input);
     let error = json("{\n  \"sample\": nope}", 0).unwrap_err();
-    assert!(error.contains("第 2 行") && !error.contains("sample"));
+    assert!(matches!(error, Error::Json { line: 2, .. }));
     assert!(json(&format!("{}{}", "[".repeat(65), "]".repeat(65)), 0).is_err());
 }
 

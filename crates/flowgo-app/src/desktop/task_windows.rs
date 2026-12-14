@@ -8,6 +8,7 @@ use flowgo_core::{
     launch::{WindowDecision, WindowMode},
 };
 use flowgo_platform::windows::tasks::{self, ProcessStamp, ProgramWindow, WindowKey};
+use flowgo_ui::language::tr;
 use flowgo_ui::launcher::{WindowAction, WindowRow};
 use std::{collections::VecDeque, path::PathBuf};
 
@@ -82,7 +83,7 @@ impl Sessions {
     }
     fn list(&self, r: Request) -> Result<Snapshot, String> {
         let mut windows = tasks::list(&r.program, &r.profile.program_id)
-            .map_err(|_| "无法核实目标程序或读取窗口，请刷新应用并检查权限。")?;
+            .map_err(|_| tr("无法核实目标程序或读取窗口，请刷新应用并检查权限。"))?;
         windows.sort_by_key(|w| {
             self.recent
                 .iter()
@@ -109,7 +110,7 @@ impl Desktop {
                 .get(&item.id)
                 .is_some_and(|t| t.configurable && t.destination == item.destination)
         {
-            return Err(CHANGED.into());
+            return Err(tr(CHANGED).into());
         }
         self.check_display(item, now())?;
         self.check_app_source(item)?;
@@ -117,8 +118,9 @@ impl Desktop {
             self.prefs
                 .launch_profiles
                 .get(&item.id)
-                .ok_or(CHANGED)?
-                .effective(&self.prefs)?
+                .ok_or(tr(CHANGED))?
+                .effective(&self.prefs)
+                .map_err(tr)?
                 .into_owned()
         } else {
             let app = self
@@ -129,12 +131,12 @@ impl Desktop {
                         && a.target.destination == item.destination
                         && a.can_configure(&self.prefs)
                 })
-                .ok_or(CHANGED)?;
+                .ok_or(tr(CHANGED))?;
             LaunchProfile {
                 dynamic: false,
                 application: item.id.clone(),
-                program_id: app.program_id.clone().ok_or(CHANGED)?,
-                name: "默认启动".into(),
+                program_id: app.program_id.clone().ok_or(tr(CHANGED))?,
+                name: tr("默认启动").into(),
                 arguments: self
                     .prefs
                     .arguments
@@ -149,9 +151,9 @@ impl Desktop {
         };
         let app = self.profile_app(&profile)?;
         if is_profile(&item.id) && item.destination.path() != Some(&app.program) {
-            return Err(CHANGED.into());
+            return Err(tr(CHANGED).into());
         }
-        flowgo_actions::verify_launch(app, &self.prefs, &profile).map_err(|(hint, _)| hint)?;
+        flowgo_actions::verify_launch(app, &self.prefs, &profile).map_err(|(hint, _)| tr(hint))?;
         Ok(Request {
             target: item.clone(),
             program: app.program.clone(),
@@ -169,10 +171,10 @@ impl Desktop {
         if matches!(r.target.destination, Destination::Link(_)) {
             // Keep the shell's original arguments, show flag and working directory intact.
             if r.profile.policy.administrator || !r.profile.arguments.is_empty() || temporary {
-                return Err("快捷方式不支持覆盖参数或权限，请通过启动配置运行。".into());
+                return Err(tr("快捷方式不支持覆盖参数或权限，请通过启动配置运行。").into());
             }
             flowgo_actions::perform(&r.target, Action::Open, &[])
-                .map_err(|_| "无法启动快捷方式，请检查目标。")?;
+                .map_err(|_| tr("无法启动快捷方式，请检查目标。"))?;
             return Ok(());
         }
         let transient = self.process_profile(
@@ -186,7 +188,13 @@ impl Desktop {
         )?;
         let stamp =
             flowgo_actions::spawn_profile(app, &self.prefs, &transient).map_err(|(hint, e)| {
-                self.failure(Module::Action, Stage::Execute, Code::LaunchFailed, &e, hint)
+                self.failure(
+                    Module::Action,
+                    Stage::Execute,
+                    Code::LaunchFailed,
+                    &e,
+                    tr(hint),
+                )
             })?;
         if !temporary
             && !self.prefs.private
@@ -202,7 +210,7 @@ impl Desktop {
 
     fn activate_window(&mut self, r: &Request, w: &ProgramWindow) -> Result<(), String> {
         w.activate(&r.program, &r.profile.program_id)
-            .map_err(|_| STALE)?;
+            .map_err(|_| tr(STALE))?;
         if !self.prefs.private {
             self.sessions.remember(w.key);
         }
@@ -230,7 +238,7 @@ impl Desktop {
                     recent: i == 0 && self.sessions.recent.contains(&w.key),
                     profile: profile
                         .map(|v| v.name.clone())
-                        .or_else(|| base.then(|| "默认启动".into())),
+                        .or_else(|| base.then(|| tr("默认启动").into())),
                     directory: profile
                         .and_then(|v| v.working_dir.as_ref())
                         .map(|p| p.display().to_string()),
@@ -284,7 +292,7 @@ impl Desktop {
                 || request.profile.has_process_settings()
                 || !matches!(item.destination, Destination::Program(_)))
         {
-            return Err(CHANGED.into());
+            return Err(tr(CHANGED).into());
         }
         let profile = &mut request.profile;
         profile.arguments = args;
@@ -293,22 +301,22 @@ impl Desktop {
         }
         if action == Action::Administrator {
             if !matches!(item.destination, Destination::Program(_)) {
-                return Err("该目标不支持管理员启动。".into());
+                return Err(tr("该目标不支持管理员启动。").into());
             }
             profile.policy.administrator = true;
         }
-        profile.validate()?;
+        profile.validate().map_err(tr)?;
         let policy = profile.policy;
         let configured = profile.has_process_settings()
             || (matches!(item.destination, Destination::Link(_))
                 && profile.application != profile.program_id);
         if action == Action::Windows && temporary {
-            return Err("切换已有窗口无法传递临时参数，请移除参数或选择新建窗口。".into());
+            return Err(tr("切换已有窗口无法传递临时参数，请移除参数或选择新建窗口。").into());
         }
         if action == Action::NewWindow && policy.mode == WindowMode::Only {
-            return Err("当前配置仅允许激活已有窗口。".into());
+            return Err(tr("当前配置仅允许激活已有窗口。").into());
         }
-        let skip = policy.needs_process(temporary, configured)?;
+        let skip = policy.needs_process(temporary, configured).map_err(tr)?;
         if action != Action::Windows && (action == Action::NewWindow || skip) {
             if interrupted() {
                 return Ok(false);
@@ -348,7 +356,7 @@ impl Desktop {
                 self.activate_window(&snapshot.request, &snapshot.windows[i])?
             }
             WindowDecision::NoWindow => {
-                return Err("未找到可激活的窗口。当前配置仅允许激活已有窗口。".into());
+                return Err(tr("未找到可激活的窗口。当前配置仅允许激活已有窗口。").into());
             }
             WindowDecision::Pick => {
                 let selection = (!snapshot.windows.is_empty()).then_some(0);
@@ -360,10 +368,10 @@ impl Desktop {
     }
 
     fn current_picker(&self) -> Result<(&Snapshot, Request), String> {
-        let snapshot = self.sessions.picker.as_ref().ok_or(CHANGED)?;
+        let snapshot = self.sessions.picker.as_ref().ok_or(tr(CHANGED))?;
         let request = self.resolve_window_request(&snapshot.request.target)?;
         if request != snapshot.request {
-            return Err(CHANGED.into());
+            return Err(tr(CHANGED).into());
         }
         Ok((snapshot, request))
     }
@@ -398,18 +406,18 @@ impl Desktop {
             }
             WindowAction::New => self.start_program(&r, false, &|| ui.clipboard_text())?,
             WindowAction::Activate(index) => {
-                let w = snapshot.windows.get(index).ok_or(STALE)?.clone();
+                let w = snapshot.windows.get(index).ok_or(tr(STALE))?.clone();
                 self.activate_window(&r, &w)?;
             }
             WindowAction::Close(index) => {
-                let w = snapshot.windows.get(index).ok_or(STALE)?;
+                let w = snapshot.windows.get(index).ok_or(tr(STALE))?;
                 w.request_close(&r.program, &r.profile.program_id)
-                    .map_err(|_| STALE)?;
-                let mut snapshot = self.sessions.picker.take().ok_or(CHANGED)?;
+                    .map_err(|_| tr(STALE))?;
+                let mut snapshot = self.sessions.picker.take().ok_or(tr(CHANGED))?;
                 snapshot.windows.remove(index);
                 self.present_picker(snapshot, None);
                 self.launcher.notice =
-                    Some("已请求关闭，应用可能提示保存。请刷新查看窗口状态。".into());
+                    Some(tr("已请求关闭，应用可能提示保存。请刷新查看窗口状态。").into());
                 return Ok(());
             }
         }

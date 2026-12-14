@@ -20,6 +20,7 @@ function Assert-FlowToolValue([IntPtr]$window,[string]$label,[string]$expected) 
     Save-FlowWindow $window 'tool-failure'
     throw "unexpected value in $label"
 }
+if((Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json).preferences.history.Count){throw 'Unexpected history before the first tool request'}
 Invoke-FlowButton $settings '功能模块'
 Save-FlowWindow $settings 'modules'
 Invoke-FlowLaunch @('--query','1700000000')
@@ -63,6 +64,24 @@ Save-FlowWindow $launcher 'local-qr'
 Invoke-FlowButton $launcher '返回主搜索'
 Invoke-FlowLaunch @('--settings')
 $settings=Find-FlowWindow 'flowGo 设置'
+Invoke-FlowButton $settings '常规'
+Invoke-FlowButton $settings 'English'
+Invoke-FlowLaunch @('--query','1700000000')
+$launcher=Find-FlowWindow 'flowGo'
+Assert-FlowPreview $launcher 'flowGo' 'Local time' $true
+Invoke-FlowLaunch @('--query',':json')
+Assert-FlowPreview $launcher 'flowGo' 'JSON · Local tool' $true
+Invoke-FlowEnter $launcher
+Set-FlowValue $launcher 'Tool input' '{"sample": nope}'
+Assert-FlowPreview $launcher 'flowGo' 'Invalid JSON · Line 1, column' $true
+Invoke-FlowButton $launcher 'URL'
+Invoke-FlowButton $launcher 'Decode'
+Set-FlowValue $launcher 'Tool input' '中%G1'
+Assert-FlowPreview $launcher 'flowGo' 'Invalid percent encoding at byte 4' $true
+Invoke-FlowButton $launcher 'Back to search'
+Invoke-FlowLaunch @('--settings')
+$settings=Find-FlowWindow 'flowGo Settings'
+Invoke-FlowButton $settings '简体中文'
 Invoke-FlowButton $settings '功能模块'
 Invoke-FlowButton $settings '智能建议'
 Invoke-FlowLaunch @('--query','1700000000')

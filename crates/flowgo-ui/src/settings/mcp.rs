@@ -314,11 +314,14 @@ impl Editor {
                             })
                             .text_size(13);
                         } else {
-                            ui.segmented(&mut self.mode).small().children(|g| {
-                                g.item(Transport::Http, tr("HTTP 回环"));
-                                g.item(Transport::Stdio, tr("stdio 管道"));
-                                g.item(Transport::Both, tr("两者"));
-                            });
+                            ui.segmented(&mut self.mode)
+                                .aria_label(tr("服务传输方式"))
+                                .small()
+                                .children(|g| {
+                                    g.item(Transport::Http, tr("HTTP 回环"));
+                                    g.item(Transport::Stdio, tr("stdio 管道"));
+                                    g.item(Transport::Both, tr("两者"));
+                                });
                         }
                     },
                 );

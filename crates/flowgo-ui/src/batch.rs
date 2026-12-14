@@ -184,7 +184,7 @@ impl Selection {
                                 }
                                 Status::Success => (tr("成功"), t.accent),
                                 Status::Failed(message) | Status::Skipped(message) => {
-                                    (message, t.danger)
+                                    (tr(message), t.danger)
                                 }
                                 Status::Cancelled => (tr("未执行"), t.foreground),
                             };

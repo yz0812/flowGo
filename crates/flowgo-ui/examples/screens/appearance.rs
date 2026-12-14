@@ -40,6 +40,9 @@ impl Sample {
                 ctx.frame(&mut surface, view);
             }
         }
+        if page.starts_with("en-") {
+            check_accessibility(&ctx, page);
+        }
         save(
             &surface,
             &format!("accent-{page}-{}-{}", self.label, self.scale * 100.),
@@ -48,9 +51,99 @@ impl Sample {
     }
 }
 
+// Check the actual tree after layout, including controls whose placeholder has disappeared.
+fn check_accessibility(ctx: &Context, page: &str) {
+    use cpui::accesskit::Role;
+    let tree = ctx.accessibility();
+    for (_, node) in &tree.nodes {
+        if matches!(
+            node.role(),
+            Role::Button
+                | Role::TextInput
+                | Role::RadioGroup
+                | Role::RadioButton
+                | Role::CheckBox
+                | Role::Switch
+                | Role::ComboBox
+                | Role::ColumnHeader
+                | Role::Splitter
+        ) {
+            assert!(
+                node.label().is_some_and(|label| !label.trim().is_empty()),
+                "{page}: unnamed {:?} at {:?}",
+                node.role(),
+                node.bounds()
+            );
+        }
+    }
+    let expected = match page {
+        "en-home" => "File Explorer",
+        "en-tools-error" => "Invalid JSON · Line 2",
+        "en-suggestions" => "Local time",
+        "en-clipboard" => "Clipboard image",
+        "en-menu" => "Search actions",
+        "en-files" => "Search files",
+        _ => return,
+    };
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| [node.label(), node.value()]
+                .into_iter()
+                .flatten()
+                .any(|s| s.contains(expected))),
+        "{page}: missing {expected}"
+    );
+}
+
+fn check_live_language() -> Result<(), Box<dyn std::error::Error>> {
+    use flowgo_ui::language;
+    let mut files = contrast::files();
+    let mut launcher = Screens::new("工作区 测试");
+    let selected = files.browser.selected;
+    let query = files.browser.request.input.clone();
+    let mut file_ctx = Context::new(palette(false));
+    let mut launcher_ctx = Context::new(palette(false));
+    for (english, scale) in [
+        (false, 1.),
+        (true, 1.25),
+        (true, 1.5),
+        (false, 2.),
+        (true, 1.),
+    ] {
+        language::set_english(english);
+        file_ctx.set_locale(language::locale());
+        launcher_ctx.set_locale(language::locale());
+        let mut large = Offscreen::new(1120., 720., scale)?;
+        let mut small = Offscreen::new(720., 478., scale)?;
+        for _ in 0..4 {
+            file_ctx.frame(&mut large, &mut files);
+            launcher_ctx.frame(&mut small, &mut launcher);
+        }
+        assert_eq!(files.browser.selected, selected);
+        assert_eq!(files.browser.request.input, query);
+        assert_eq!(launcher.launcher.query, "工作区 测试");
+        for (ctx, label, value) in [
+            (&file_ctx, "搜索文件", query.as_str()),
+            (&launcher_ctx, "搜索应用、文件或命令", "工作区 测试"),
+        ] {
+            assert!(
+                ctx.accessibility()
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some(language::tr(label))
+                        && node.value() == Some(value)),
+                "Missing {label} at scale {scale}, English={english}"
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn language_screens() -> Result<(), Box<dyn std::error::Error>> {
     use flowgo_core::Language;
     use flowgo_ui::language;
+    check_live_language()?;
     language::set_english(true);
     let p = Preferences {
         language: Language::English,
@@ -76,6 +169,18 @@ pub(super) fn language_screens() -> Result<(), Box<dyn std::error::Error>> {
                 sample.capture(&format!("en-narrow{page}"), (780., 500.), &mut view)?;
             }
         }
+        sample.capture("en-clipboard", (720., 360.), &mut clipboard::results())?;
+        sample.capture("en-suggestions", (720., 458.), &mut tools::suggestions())?;
+        sample.capture(
+            "en-tools-error",
+            (720., 530.),
+            &mut tools::panel("json", "{\n  \"sample\": nope\n}"),
+        )?;
+        sample.capture(
+            "en-tools-color",
+            (720., 530.),
+            &mut tools::panel("color", "#00652C"),
+        )?;
         sample.capture("en-home", (720., 478.), &mut Screens::new(""))?;
         sample.capture("en-menu", (720., 460.), &mut choice_fixture())?;
         sample.capture("en-files", (1120., 720.), &mut contrast::files())?;
@@ -119,6 +224,19 @@ pub(super) fn language_screens() -> Result<(), Box<dyn std::error::Error>> {
                 "clipboard-clear",
                 "mcp-auth",
                 "mcp-diagnostics",
+                "folder-rule",
+                "folder-invalid",
+                "single-empty",
+                "single-checked",
+                "single-duplicate",
+                "sources-status",
+                "update-pending",
+                "update-missing",
+                "update-untrusted",
+                "update-integrity",
+                "update-version",
+                "update-portable",
+                "update-ready",
             ] {
                 let mut view = app_page(&p, page);
                 sample.capture(&format!("en-{page}-{}", size.0), size, &mut view)?;
@@ -134,6 +252,36 @@ fn app_page(p: &Preferences, page: &str) -> PreferencesScreen {
     settings.page = 5;
     let first = &mut view.applications[0];
     match page {
+        "folder-rule" | "folder-invalid" => {
+            let root = PathBuf::from(r"D:\Tools\项目甲");
+            settings.draft.folders.push(root.clone());
+            settings.draft.folder_rules.insert(
+                root.clone(),
+                flowgo_core::applications::FolderRule {
+                    name: "开发工具".into(),
+                    template: if page == "folder-invalid" {
+                        "{unknown}"
+                    } else {
+                        "{name} · {folder}"
+                    }
+                    .into(),
+                    ..Default::default()
+                },
+            );
+            settings.edit_folder(Some(&root));
+        }
+        "sources-status" => status_fixture(&mut view),
+        "single-empty" => settings.open_single_app(),
+        "single-checked" | "single-duplicate" => {
+            if page == "single-duplicate" {
+                settings.draft.manual_apps.insert(
+                    first.target.id.clone(),
+                    r"D:\Tools\项目甲\SynthTerm\sterm.exe".into(),
+                );
+            }
+            single_fixture(&mut view);
+        }
+        case if case.starts_with("update-") => version::update_fixture(settings, &case[7..]),
         "aliases" => {
             let id = profile_fixture(&mut settings.draft, first);
             settings

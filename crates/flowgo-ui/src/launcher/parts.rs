@@ -537,7 +537,7 @@ pub(super) fn action_menu(
             "切换窗口"
         } else if item.destination == Destination::Bookmark {
             "默认浏览器打开"
-        } else if item.destination == Destination::Clip {
+        } else if item.destination.is_clip() {
             "复制到剪贴板"
         } else if matches!(item.destination, Destination::Copy(_)) {
             "复制结果"
@@ -548,10 +548,10 @@ pub(super) fn action_menu(
         Icon::ExternalLink,
         "dk open",
     )];
-    if item.destination == Destination::Clip {
+    if item.destination.is_clip() {
         actions.push((
             Action::Favorite,
-            if item.keywords.ends_with("已收藏") {
+            if matches!(item.destination, Destination::Clip { favorite: true }) {
                 "取消收藏"
             } else {
                 "收藏"
@@ -693,6 +693,7 @@ pub(super) fn action_menu(
                     ui.text(tr("启动参数")).font_semibold();
                     let r = ui
                         .text_input(args)
+                        .aria_label(tr("启动参数"))
                         .w_fill()
                         .max_length(8192)
                         .placeholder(tr("输入参数，用空格分隔"))
@@ -732,6 +733,7 @@ pub(super) fn action_menu(
                         .text_color(t.muted_foreground);
                     let r = ui
                         .text_input(&mut m.query)
+                        .aria_label(tr("搜索操作"))
                         .small()
                         .placeholder(tr("搜索操作"))
                         .unframed()

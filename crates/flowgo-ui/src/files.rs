@@ -306,6 +306,11 @@ impl Browser {
                         ui.text(tr("flowGo 文件搜索")).font_bold().text_size(14);
                         let input = ui
                             .text_input(&mut self.request.input)
+                            .aria_label(if self.request.folder.is_some() {
+                                tr("仅在当前目录筛选名称")
+                            } else {
+                                tr("搜索文件")
+                            })
                             .icon(Icon::Search)
                             .placeholder(if self.request.folder.is_some() {
                                 tr("仅在当前目录筛选名称")
@@ -714,7 +719,7 @@ impl Browser {
                             } else {
                                 match &self.result {
                                     None => (tr("正在检索…"), String::new()),
-                                    Some(Err(e)) => (tr("无法完成检索"), e.to_string()),
+                                    Some(Err(e)) => (tr("无法完成检索"), language::query_error(*e)),
                                     Some(Ok(_)) => (
                                         tr("没有匹配的结果"),
                                         tr("请修改关键词、筛选条件或目录范围。").into(),

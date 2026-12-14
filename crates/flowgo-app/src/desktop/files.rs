@@ -6,6 +6,7 @@ use flowgo_core::index::{DirectoryQuery, Root};
 use flowgo_files::query::{Error, Hit, Page, Request};
 use flowgo_files::text::{Content, Report, explicit};
 use flowgo_ui::files::{Browser, Intent as FileIntent};
+use flowgo_ui::language;
 use flowgo_ui::launcher::Directory;
 use std::time::SystemTime;
 
@@ -123,17 +124,19 @@ impl Drop for FileOps {
 
 pub(super) fn loading(p: &Preferences, input: &str) -> Results {
     let directory = match p.files.directory_query(input) {
-        Some(DirectoryQuery::Unavailable(message)) => return Results::directory_error(message),
+        Some(DirectoryQuery::Unavailable(message)) => {
+            return Results::directory_error(language::directory_error(message));
+        }
         Some(DirectoryQuery::Open(root)) => Some(Directory::Open(root.clone())),
         Some(DirectoryQuery::Search(root)) => Some(Directory::Search(root.clone())),
         None => None,
     };
     let warning = if !p.files.enabled {
-        "文件索引已关闭"
+        tr("文件索引已关闭")
     } else if p.files.roots.is_empty() {
-        "尚未添加文件索引目录"
+        tr("尚未添加文件索引目录")
     } else {
-        "正在检索本机文件…"
+        tr("正在检索本机文件…")
     };
     Results {
         directory,
@@ -158,7 +161,7 @@ fn browser_request(p: &Preferences, input: &str) -> Result<Request, String> {
         Some(DirectoryQuery::Open(root) | DirectoryQuery::Search(root)) => {
             request.root = Some(root.identity.clone())
         }
-        Some(DirectoryQuery::Unavailable(hint)) => return Err(hint),
+        Some(DirectoryQuery::Unavailable(hint)) => return Err(language::directory_error(hint)),
         None => (),
     }
     Ok(request)
@@ -169,23 +172,23 @@ pub(super) fn verify_directory_target(
     item: &Target,
 ) -> Result<(), String> {
     let Some(DirectoryQuery::Open(root)) = p.files.directory_query(input) else {
-        return Err("目录别名或授权已变化，请重新选择。".into());
+        return Err(tr("目录别名或授权已变化，请重新选择。").into());
     };
     if root.launcher_target() != *item || check_directory(root).is_err() {
-        return Err("目录已移动或身份已变化，请在文件索引设置中核对。".into());
+        return Err(tr("目录已移动或身份已变化，请在文件索引设置中核对。").into());
     }
     Ok(())
 }
 impl Desktop {
     fn file_job(&mut self, job: Job) -> Result<(), String> {
-        let port = self.port.as_ref().ok_or("文件检索尚未就绪")?;
+        let port = self.port.as_ref().ok_or(tr("文件检索尚未就绪"))?;
         self.file_ops.queue(port, job).map_err(|e| {
             self.failure(
                 Module::Search,
                 Stage::Start,
                 Code::SearchFailed,
                 &e,
-                "无法启动文件检索",
+                tr("无法启动文件检索"),
             )
         })
     }
@@ -274,7 +277,7 @@ impl Desktop {
                         ..Default::default()
                     }
                 } else {
-                    Results::directory_error(format!("目录 @{} 已离线或身份发生变化", root.alias))
+                    Results::directory_error(language::directory_offline(&root.alias))
                 };
                 self.launcher.replace(result, false);
             }
@@ -290,15 +293,17 @@ impl Desktop {
                     Ok(page) => {
                         result.items = page.items.iter().map(Hit::as_target).collect();
                         if page.partial {
-                            result.warning = Some("部分目录尚未就绪，当前结果可能不完整".into());
+                            result.warning =
+                                Some(tr("部分目录尚未就绪，当前结果可能不完整").into());
                         }
                         ops.quick = Some(page);
                     }
                     Err(Error::Unavailable | Error::UnknownRoot) if result.directory.is_some() => {
-                        result =
-                            Results::directory_error("目录已离线、尚未就绪或身份发生变化".into());
+                        result = Results::directory_error(
+                            tr("目录已离线、尚未就绪或身份发生变化").into(),
+                        );
                     }
-                    Err(e) => result.warning = Some(e.to_string()),
+                    Err(e) => result.warning = Some(language::query_error(e)),
                 }
                 self.launcher.replace(result, false);
                 if let Some(path) = ops.previous.take()
@@ -426,7 +431,7 @@ impl Desktop {
             FileIntent::ReadText(regex) => {
                 let browser = &mut self.file_ops.browser;
                 let content =
-                    Content::parse(&browser.request, &self.files).map_err(|e| e.to_string())?;
+                    Content::parse(&browser.request, &self.files).map_err(language::query_error)?;
                 let ticket = self.file_ops.full.begin();
                 if let Err(e) =
                     self.file_job(Job::Content(ticket, self.files.clone(), content, regex))
@@ -447,7 +452,7 @@ impl Desktop {
             FileIntent::Save(text) => {
                 let mut p = self.prefs.clone();
                 if p.private || self.read_only {
-                    return Err("当前模式不保存搜索。".into());
+                    return Err(tr("当前模式不保存搜索。").into());
                 }
                 if p.saved_searches.contains(&text) {
                     p.saved_searches.retain(|s| s != &text);
@@ -458,7 +463,7 @@ impl Desktop {
                         || text
                             != flowgo_ui::browse::bookmark(&self.file_ops.browser.request, &p.files)
                     {
-                        return Err("搜索条件已变化，请重新检索。".into());
+                        return Err(tr("搜索条件已变化，请重新检索。").into());
                     }
                     p.saved_searches.push(text);
                 }
@@ -469,17 +474,17 @@ impl Desktop {
             FileIntent::Copy(i) => (i, Action::Copy),
         };
         self.current_folder(false)?;
-        let hit = self.file_ops.browser.hit(i).ok_or("选择已失效")?;
+        let hit = self.file_ops.browser.hit(i).ok_or(tr("选择已失效"))?;
         self.files
             .verify_hit(hit)
-            .map_err(|_| "结果已失效，请更新索引")?;
+            .map_err(|_| tr("结果已失效，请更新索引"))?;
         let out = perform(&hit.as_target(), action, &[]).map_err(|e| {
             self.failure(
                 Module::Action,
                 Stage::Execute,
                 Code::LaunchFailed,
                 &e,
-                "操作失败，请核实文件和系统关联",
+                tr("操作失败，请核实文件和系统关联"),
             )
         })?;
         if let Outcome::Copy(text) = out {

@@ -173,6 +173,7 @@ impl Manager {
             }
             ui.row().w_fill().items_center().gap(9).children(|ui| {
                 ui.text_input(&mut self.filter)
+                    .aria_label(tr("应用筛选"))
                     .w_fill()
                     .placeholder(tr("筛选名称、分类、别名、路径或版本号…"))
                     .icon(super::Icon::Search)

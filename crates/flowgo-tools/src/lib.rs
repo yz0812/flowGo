@@ -6,7 +6,20 @@ mod time;
 mod units;
 
 use qrcode::{Color, QrCode};
-type Result<T> = std::result::Result<T, String>;
+type Result<T> = std::result::Result<T, Error>;
+
+/// Conversion diagnostics never carry input data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    Message(&'static str),
+    PercentEncoding(usize),
+    Json { line: usize, column: usize },
+}
+impl From<&'static str> for Error {
+    fn from(message: &'static str) -> Self {
+        Self::Message(message)
+    }
+}
 
 pub const MAX_INPUT: usize = 32 * 1024;
 const MAX_OUTPUT: usize = 128 * 1024;
@@ -184,7 +197,8 @@ impl Tool {
 pub struct Suggestion {
     pub tool: Tool,
     pub result: String,
-    pub hint: String,
+    pub hint: &'static str,
+    pub local_time: Option<String>,
 }
 
 /// Operate only on a small, unambiguous subset of ordinary typed input.
@@ -204,7 +218,7 @@ pub fn suggest(input: &str) -> Option<Suggestion> {
             .bytes()
             .all(|c| c.is_ascii_digit())
     {
-        (Tool::Time, 0, "Unix 时间戳")
+        (Tool::Time, 0, "本地时间")
     } else if first.is_ascii_digit() || first == '-' {
         (Tool::Units, 0, "单位换算")
     } else if input.contains('%')
@@ -227,12 +241,17 @@ pub fn suggest(input: &str) -> Option<Suggestion> {
     if result.is_empty() || result.chars().any(|c| c.is_control() && !c.is_whitespace()) {
         return None;
     }
-    let hint = if tool == Tool::Time {
-        format!("本地时间  {}", time::convert(input, 1).ok()?)
+    let local_time = if tool == Tool::Time {
+        Some(time::convert(input, 1).ok()?)
     } else {
-        hint.into()
+        None
     };
-    Some(Suggestion { tool, result, hint })
+    Some(Suggestion {
+        tool,
+        result,
+        hint,
+        local_time,
+    })
 }
 
 #[cfg(test)]

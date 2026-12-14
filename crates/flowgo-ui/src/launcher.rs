@@ -17,7 +17,7 @@ const FILTERS: [(&str, &str); 6] = [
 
 pub use flowgo_actions::Action;
 mod clipboard;
-pub use clipboard::ClipAction;
+pub use clipboard::{ClipAction, clip_targets};
 mod directory;
 mod favorites;
 mod parameters;
@@ -106,6 +106,12 @@ pub struct Launcher {
     first_row: usize,
 }
 
+fn same_result(a: &Target, b: &Target) -> bool {
+    // A favorite toggle can reorder a clip without changing its identity.
+    a.id == b.id
+        && (a.destination == b.destination || (a.destination.is_clip() && b.destination.is_clip()))
+}
+
 impl Launcher {
     pub fn effective_query(&self) -> Cow<'_, str> {
         if self.location.is_some() {
@@ -175,12 +181,7 @@ impl Launcher {
                 preserve
                     && (!results.exact_alias || (self.results.exact_alias && self.user_selected))
             })
-            .and_then(|old| {
-                results
-                    .items
-                    .iter()
-                    .position(|x| x.id == old.id && x.destination == old.destination)
-            });
+            .and_then(|old| results.items.iter().position(|x| same_result(x, old)));
         // An app-provider refresh may arrive just before or after the file
         // watcher. Neither may silently clear the need for another selection.
         let invalidated = preserve
@@ -229,9 +230,7 @@ impl Launcher {
         let old = self.results.items.get(self.selected);
         let same = old.and_then(|t| {
             results.items.iter().position(|n| {
-                n.id == t.id
-                    && n.destination == t.destination
-                    && (n.destination != Destination::Window || n.title == t.title)
+                same_result(n, t) && (n.destination != Destination::Window || n.title == t.title)
             })
         });
         let restored = previous.and_then(|path| {
@@ -613,7 +612,7 @@ impl Launcher {
                 .results
                 .items
                 .get(self.selected)
-                .is_some_and(|v| v.destination == Destination::Clip)
+                .is_some_and(|v| v.destination.is_clip())
         {
             return Some(Intent::Clip(ClipAction::Paste(self.selected)));
         }
@@ -949,7 +948,7 @@ impl Launcher {
                                 .results
                                 .items
                                 .get(self.selected)
-                                .is_some_and(|t| t.destination == Destination::Clip)
+                                .is_some_and(|t| t.destination.is_clip())
                             && ui.take_key(Key::Delete)
                         {
                             intent = Some(Intent::Clip(ClipAction::Delete(self.selected)));
@@ -1214,7 +1213,7 @@ impl Launcher {
                                                         respond(index, r);
                                                         return;
                                                     }
-                                                    if item.destination == Destination::Clip {
+                                                    if item.destination.is_clip() {
                                                         let (r, action) = clipboard::row(
                                                             ui,
                                                             item,
@@ -1434,7 +1433,10 @@ impl Launcher {
                     } else if choosing {
                         tr("启动配置")
                     } else if self.results.items.get(self.selected).is_some_and(|t| {
-                        matches!(t.destination, Destination::Copy(_) | Destination::Clip)
+                        matches!(
+                            t.destination,
+                            Destination::Copy(_) | Destination::Clip { .. }
+                        )
                     }) {
                         tr("复制")
                     } else if self

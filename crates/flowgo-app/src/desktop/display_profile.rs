@@ -35,7 +35,7 @@ impl Desktop {
         if self.settings.draft != self.prefs {
             self.leave_display();
             self.settings
-                .finish_display(Some(Err("请先保存本机设置，再选择便携目录。".into())));
+                .finish_display(Some(Err(tr("请先保存本机设置，再选择便携目录。").into())));
             return;
         }
         let Some(port) = self.port.clone() else {
@@ -46,7 +46,7 @@ impl Desktop {
         let local = DisplayProfile::from(&self.prefs);
         let portable = self.settings.portable;
         self.settings
-            .finish_display(Some(Ok("正在核对显示设置和目录…".into())));
+            .finish_display(Some(Ok(tr("正在核对显示设置和目录…").into())));
         let started = thread::Builder::new()
             .name("display-profile".into())
             .spawn(move || {
@@ -85,7 +85,7 @@ impl Desktop {
             });
         if started.is_err() {
             self.settings
-                .finish_display(Some(Err("无法开始检查，请稍后重试。".into())));
+                .finish_display(Some(Err(tr("无法开始检查，请稍后重试。").into())));
         }
     }
 
@@ -107,16 +107,18 @@ impl Desktop {
                 let mut candidate = self.prefs.clone();
                 value.apply(&mut candidate);
                 self.commit(candidate)
-                    .map(|_| "已应用三项显示设置。".into())
+                    .map(|_| tr("已应用三项显示设置。").into())
             }
-            Ok(ResultPage::Saved) => Ok("已保存 display-profile.json，仅包含三项显示设置。".into()),
+            Ok(ResultPage::Saved) => {
+                Ok(tr("已保存 display-profile.json，仅包含三项显示设置。").into())
+            }
             Err(e) if e.kind() == io::ErrorKind::Unsupported => {
-                Err("显示文件版本不受支持，原文件已保留。".into())
+                Err(tr("显示文件版本不受支持，原文件已保留。").into())
             }
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-                Err("目录不可写或包含不受支持的链接，请选择其他目录。".into())
+                Err(tr("目录不可写或包含不受支持的链接，请选择其他目录。").into())
             }
-            _ => Err("文件无效、介质不可用或设置已变化。请重新选择目录并核对。".into()),
+            _ => Err(tr("文件无效、介质不可用或设置已变化。请重新选择目录并核对。").into()),
         };
         self.settings.finish_display(Some(notice));
     }

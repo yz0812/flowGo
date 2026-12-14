@@ -112,10 +112,12 @@ impl Decision {
                         .items_center()
                         .children(|ui| {
                             identity(ui, &info(id), tr("新增"));
-                            ui.segmented(&mut self.mode).children(|g| {
-                                g.item(0, tr("合并目标"));
-                                g.item(1, tr("替换原绑定"));
-                            });
+                            ui.segmented(&mut self.mode)
+                                .aria_label(tr("别名冲突处理"))
+                                .children(|g| {
+                                    g.item(0, tr("合并目标"));
+                                    g.item(1, tr("替换原绑定"));
+                                });
                         });
                 },
             );
@@ -205,7 +207,7 @@ impl Decision {
                 |ui| {
                     ui.row().w_fill().px(14).py(12).gap(14).items_center().children(|ui|{
                     ui.text(tr("手动选择时，先按方向键或点选目标，再按回车。首项优先时，若首项失效，仍需手动选择。")).w_fill().text_size(12).muted();
-                    ui.segmented(&mut self.behavior).children(|g|{g.item(0,tr("手动选择"));g.item(1,tr("首项优先"));});
+                    ui.segmented(&mut self.behavior).aria_label(tr("多目标选择方式")).children(|g|{g.item(0,tr("手动选择"));g.item(1,tr("首项优先"));});
                 });
                 },
             );

@@ -60,7 +60,7 @@ impl Clips {
             source: Some(source),
             warning: warning.or(self.failure).map(tr).map(str::to_owned),
             items: if warning.is_none() {
-                self.history.query(term, now())
+                flowgo_ui::launcher::clip_targets(&self.history, term, now())
             } else {
                 vec![]
             },
@@ -297,7 +297,7 @@ impl Desktop {
                 route(&self.launcher.effective_query(), &self.prefs),
                 Route::Clipboard(_)
             )
-            || target.destination != Destination::Clip
+            || !target.destination.is_clip()
             || !self.launcher.results.items.contains(target)
         {
             return Err(stale.into());
@@ -414,7 +414,10 @@ mod tests {
         prefs.clipboard.paused = true;
         assert!(clips.results("", &prefs, true).items.is_empty());
         let result = clips.results("echo", &prefs, false);
-        assert_eq!(result.items[0].destination, Destination::Clip);
+        assert_eq!(
+            result.items[0].destination,
+            Destination::Clip { favorite: false }
+        );
         assert!(!result.items[0].persistent());
         prefs.private = true;
         assert!(clips.results("echo", &prefs, false).items.is_empty());

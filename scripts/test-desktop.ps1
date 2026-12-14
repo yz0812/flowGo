@@ -63,6 +63,26 @@ public static class FlowSmoke {
     }
     [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr window,uint flags);
     [DllImport("user32.dll")] static extern bool GetMonitorInfoW(IntPtr monitor,ref MonitorInfo info);
+    delegate bool MonitorHandler(IntPtr monitor, IntPtr dc, IntPtr rect, IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc,IntPtr rect,MonitorHandler handler,IntPtr data);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int width,int height,uint flags);
+    public static IntPtr[] Monitors() {
+        var list=new System.Collections.Generic.List<IntPtr>();
+        if(!EnumDisplayMonitors(IntPtr.Zero,IntPtr.Zero,(monitor,dc,rect,data)=>{
+            list.Add(monitor);
+            return true;
+        },IntPtr.Zero)) throw new InvalidOperationException("Cannot enumerate displays");
+        return list.ToArray();
+    }
+    public static bool MoveSettings(int pid,IntPtr h,string title,IntPtr monitor) {
+        var info=new MonitorInfo{size=Marshal.SizeOf(typeof(MonitorInfo))};
+        if(h==IntPtr.Zero || Find(pid,title)!=h || !GetMonitorInfoW(monitor,ref info)) return false;
+        // Preserve size, Z order and activation. Only the isolated settings window moves.
+        return SetWindowPos(h,IntPtr.Zero,info.work.l+8,info.work.t+8,0,0,0x15);
+    }
+    public static bool OnMonitor(IntPtr h,IntPtr monitor) {
+        return MonitorFromWindow(h,0)==monitor;
+    }
     public static bool Anchored(int pid, IntPtr h, bool preview) {
         if (h==IntPtr.Zero || Find(pid,"flowGo")!=h) return false;
         var info=new MonitorInfo{size=Marshal.SizeOf(typeof(MonitorInfo))};
@@ -79,6 +99,38 @@ public static class FlowSmoke {
         int y=work.t+Math.Min((height*22+50)/100,Math.Max(0,height-(152*dpi+48)/96));
         return Math.Abs(box.t-y)<=2 && Math.Abs(box.l-x)<=2 && Math.Abs(box.r-box.l-size)<=2 &&
             box.l>=work.l-1 && box.t>=work.t-1 && box.r<=work.r+1 && box.b<=work.b+1;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct MenuBar {
+        public int size;
+        public RECT rect;
+        public IntPtr menu,window;
+        public uint flags;
+    }
+    [DllImport("user32.dll")] static extern bool GetMenuBarInfo(IntPtr h,int obj,int item,ref MenuBar bar);
+    [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr h);
+    [DllImport("user32.dll")] static extern uint GetMenuItemID(IntPtr h,int i);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetMenuString(IntPtr h,uint i,StringBuilder label,int cap,uint flags);
+    public static string[] TrayLabels(int pid,IntPtr tray) {
+        int owner;
+        int thread=GetWindowThreadProcessId(tray,out owner);
+        if(thread==0 || owner!=pid || IsWindowVisible(tray)) throw new InvalidOperationException("Unexpected tray owner");
+        string[] labels=null;
+        EnumWindows((h,x)=>{
+            int p;
+            if(GetWindowThreadProcessId(h,out p)!=thread || p!=pid || !IsWindowVisible(h)) return true;
+            var bar=new MenuBar{size=Marshal.SizeOf(typeof(MenuBar))};
+            if(!GetMenuBarInfo(h,-4,0,ref bar) || bar.menu==IntPtr.Zero) return true; // OBJID_CLIENT
+            int count=GetMenuItemCount(bar.menu);
+            if(count<1 || count>32) return true;
+            labels=new string[count];
+            for(int i=0;i<count;i++){
+                var name=new StringBuilder(128);
+                GetMenuString(bar.menu,(uint)i,name,name.Capacity,0x400); // MF_BYPOSITION
+                labels[i]=GetMenuItemID(bar.menu,i)+"="+name.ToString();
+            }
+            return false;
+        },IntPtr.Zero);
+        return labels;
     }
     public static IntPtr Find(int pid,string name) {
         IntPtr match=IntPtr.Zero;
@@ -347,7 +399,7 @@ function Invoke-FlowButton([IntPtr]$window,[string]$label,[int]$skip=0) {
                 Start-Sleep -Milliseconds 450
                 return
             }
-            if(($SingleSource -or $LaunchProfiles -or $QuickAlias -or $Appearance -or $Language -or $Diagnostics -or $Favorites -or $Clips -or $Bookmarks) -and $child.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$invoke)){
+            if(($SingleSource -or $LaunchProfiles -or $QuickAlias -or $Tools -or $Appearance -or $Language -or $Diagnostics -or $Favorites -or $Clips -or $Bookmarks) -and $child.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$invoke)){
                 $invoke.Select()
                 Start-Sleep -Milliseconds 450
                 return
@@ -446,7 +498,7 @@ if($Mcp){
     $envTest.Remove('CPUI_TRACE')
     . "$PSScriptRoot/test-mcp.ps1"
 }
-$initial=if($Files){'--files'}else{'--show'}
+$initial=if($Files){'--files'}elseif($Tools){'--settings'}else{'--show'}
 $app=Start-Process -FilePath $exe -ArgumentList $initial -PassThru -WindowStyle Hidden -Environment $envTest -RedirectStandardError "$root/start.err"
 try{
     if($Language){
@@ -644,8 +696,11 @@ try{
     }
     if($Apps){
         $cache="$root/flowGo/applications-v1.cache"
-        $launcher=Find-FlowWindow 'flowGo'
-        Invoke-FlowLaunch @('--settings')
+        # The tools scenario opens its launcher only when a query is ready.
+        if(!$Tools){
+            $launcher=Find-FlowWindow 'flowGo'
+            Invoke-FlowLaunch @('--settings')
+        }
         $settings=Find-FlowWindow 'flowGo 设置'
         if($Maintenance){
             . "$PSScriptRoot/test-maintenance.ps1"

@@ -1,7 +1,7 @@
 use super::*;
 use flowgo_core::clipboard::{Content, History};
 
-fn results() -> Screens {
+pub(super) fn results() -> Screens {
     let mut view = Screens::new("clip 评审");
     view.prefs.clipboard.history = true;
     let mut history = History::default();
@@ -22,8 +22,8 @@ fn results() -> Screens {
         400,
     );
     view.launcher.results = Results {
-        source: Some("本机历史 · 7 天内"),
-        items: history.query("", 510),
+        source: Some(flowgo_ui::language::tr("本机历史 · 7 天内")),
+        items: flowgo_ui::launcher::clip_targets(&history, "", 510),
         ..Default::default()
     };
     view.launcher.query = "clip ".into();

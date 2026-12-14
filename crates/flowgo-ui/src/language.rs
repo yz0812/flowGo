@@ -44,14 +44,391 @@ pub fn tr(label: &'static str) -> &'static str {
 macro_rules! catalog {
     ($($zh:literal => $en:literal,)+) => {
         #[deny(unreachable_patterns)]
+        fn translation(label:&str)->Option<&'static str> {
+            match label { $($zh => Some($en),)+ _=>None }
+        }
         pub(crate) fn translated(label:&'static str)->&'static str {
-            match label { $($zh => $en,)+ _=>label }
+            translation(label).unwrap_or(label)
         }
         #[cfg(test)]
         const PAIRS:&[(&str,&str)]=&[$(($zh,$en),)+];
     }
 }
+/// Only for built-in provider titles, before user aliases and custom names are applied.
+pub fn builtin_translation(title: &str) -> Option<&'static str> {
+    if english() { translation(title) } else { None }
+}
 catalog! {
+    "设置启动器和设置窗口的主题" => "Choose the theme for the launcher and settings",
+    "1 字" => "1 character",
+    "1 项文件" => "1 file",
+    "模板传输方式" => "Template transport",
+    "客户端模板" => "Client template",
+    "服务传输方式" => "Service transport",
+    "别名冲突处理" => "Alias conflict resolution",
+    "多目标选择方式" => "Target selection",
+    "执行方式" => "Execution mode",
+    "启动配置选项" => "Launch profile options",
+    "窗口状态" => "Window state",
+    "请输入 #RGB、#RRGGBB 或 rgb(0, 101, 44)" => "Enter #RGB, #RRGGBB or rgb(0, 101, 44)",
+    "请输入要处理的内容" => "Enter a value to convert",
+    "输入超过 32 KiB，请缩短内容" => "Input exceeds 32 KiB. Shorten the input.",
+    "操作不可用" => "Operation unavailable",
+    "二维码最多支持 1024 字节" => "QR codes support up to 1024 bytes",
+    "无法生成二维码，请缩短输入" => "Could not generate a QR code. Shorten the input.",
+    "输出超过 128 KiB，请缩短输入" => "Output exceeds 128 KiB. Shorten the input.",
+    "结果包含空字符，无法作为文本复制" => "Cannot copy text containing a null character",
+    "JSON 格式化" => "Format JSON",
+    "颜色转换" => "Convert color",
+    "URL 解码" => "Decode URL",
+    "Base64 解码" => "Decode Base64",
+    "解码结果不是 UTF-8 文本" => "Decoded data is not UTF-8 text",
+    "Base64 数据无效，请检查字符和末尾的填充" => "Invalid Base64. Check the characters and padding.",
+    "输出过长，请缩短输入或改为压缩" => "Output too long. Shorten the input or minify it.",
+    "括号不匹配" => "Mismatched brackets",
+    "JSON 最多支持 64 层嵌套" => "JSON supports up to 64 levels of nesting",
+    "时间戳超出范围" => "Timestamp out of range",
+    "请输入 Unix 秒或毫秒、日期时间或带时区的 ISO 8601 时间" => "Enter Unix seconds or milliseconds, a date and time, or an ISO 8601 timestamp with a time zone",
+    "本地时间有歧义或不存在，请补充时区偏移" => "Ambiguous or nonexistent local time. Add a UTC offset.",
+    "请输入数值和单位，如 12 km to m" => "Enter a value and units, e.g. 12 km to m",
+    "请输入起始单位" => "Enter a source unit",
+    "请指定目标单位，如 12 km to m" => "Specify a target unit, e.g. 12 km to m",
+    "不支持该起始单位" => "Unsupported source unit",
+    "不支持该目标单位" => "Unsupported target unit",
+    "无法在不同量纲之间换算" => "Cannot convert between different dimensions",
+    "温度低于绝对零度" => "Temperature below absolute zero",
+    "数值超出范围" => "Value out of range",
+    "使用默认浏览器打开 · 仅在确认后访问" => "Open in your default browser after confirmation",
+    "搜索网页" => "Search the web",
+    "资源管理器" => "File Explorer",
+    "终端" => "Terminal",
+    "记事本" => "Notepad",
+    "计算器" => "Calculator",
+    "画图" => "Paint",
+    "截图工具" => "Snipping Tool",
+    "下载" => "Downloads",
+    "控制面板" => "Control Panel",
+    "任务管理器" => "Task Manager",
+    "系统信息" => "System Information",
+    "资源监视器" => "Resource Monitor",
+    "性能监视器" => "Performance Monitor",
+    "事件查看器" => "Event Viewer",
+    "1 天前" => "1 day ago",
+    "文稿" => "Document",
+    "文稿编辑器" => "Document Editor",
+    "w 设计评审" => "w design review",
+    "目录别名" => "Folder alias",
+    "搜索文件" => "Search files",
+    "可用选项为 --show、--settings、--safe-mode、--background、--files [查询] 和 --query <文本>" => "Available options are --show, --settings, --safe-mode, --background, --files [query] and --query <text>",
+    "现有实例暂时无法响应，请从托盘打开" => "The running instance is not responding. Open flowGo from the system tray.",
+    "请先从托盘退出正在运行的 flowGo，再使用 --safe-mode 启动。" => "Quit flowGo from the system tray before starting with --safe-mode.",
+    "部分应用来源不可用" => "Some app sources are unavailable",
+    "无法保存本机应用缓存" => "Could not save the local app cache",
+    "此来源已变化或扫描服务不可用，请刷新来源后再试。" => "Source changed or scanner unavailable. Refresh sources and try again.",
+    "无法扫描应用目录" => "Could not scan app folders",
+    "无法建立重复启动唤醒通道" => "Could not set up activation from a second launch",
+    "托盘不可用" => "System tray unavailable",
+    "快捷键被占用，请更换" => "Hotkey in use. Choose another",
+    "无法启动本机文件索引" => "Could not start the local file index",
+    "请选择未重复的本机固定磁盘子目录，并核对别名和读取权限。" => "Choose a unique subfolder on a local fixed drive. Check its alias and read permissions.",
+    "请选择已授权范围内尚未排除的本机子目录。" => "Select a local subfolder within the authorized scope that is not already excluded.",
+    "目录不可读，请选择可访问的本机文件夹。" => "Folder unreadable. Choose an accessible local folder.",
+    "便携版不修改 Windows 开机启动设置。" => "Portable mode leaves Windows startup settings unchanged.",
+    "开机启动项 flowGo 已存在，已保留原命令" => "The flowGo startup entry already exists. Original command kept",
+    "无法修改开机启动" => "Could not change Windows startup settings",
+    "保存失败，开机启动回退失败，请核对系统设置" => "Save and startup rollback failed. Check Windows startup settings",
+    "应用状态已变化，请重新选择。" => "App status changed. Select again.",
+    "配置的应用不可用，请重新核对。" => "Profile app unavailable. Check the app.",
+    "本地工具已关闭或操作不可用。" => "Local tools disabled or action unavailable.",
+    "窗口不支持启动参数。" => "Windows do not support launch arguments.",
+    "当前文件结果已过期" => "File result expired",
+    "文件目录授权已变化，请重新选择。" => "Folder permissions changed. Select again.",
+    "文件状态已改变，请更新索引" => "File changed. Update the index",
+    "启动目标已变化，请重新选择。" => "Launch target changed. Select again.",
+    "空格传参目标已变化，请重新选择。" => "Argument alias target changed. Select again.",
+    "空格传参仅支持普通权限启动。" => "Arguments after Space require a non-elevated launch.",
+    "参数格式有误，请检查双引号" => "Invalid arguments. Check double quotes",
+    "请在启动配置中保存参数。" => "Save arguments in a launch profile.",
+    "操作失败，请检查目标与参数" => "Action failed. Check the target and arguments",
+    "分类已被移除。" => "Category removed.",
+    "该启动配置已不可用，请重新选择。" => "Launch profile unavailable. Select again.",
+    "无法核对程序，请重新选择。" => "Could not verify the app. Select it again.",
+    "文件已变化，请重新核对程序。" => "File changed. Check the app again.",
+    "请选择本机固定磁盘上可访问的 EXE 文件。" => "Select an accessible EXE on a local fixed drive.",
+    "已导出本地配置快照" => "Local settings snapshot exported",
+    "文件已存在，请换一个文件名" => "File already exists. Choose another name",
+    "导出失败，请检查文件名和权限" => "Export failed. Check file name and permissions",
+    "日志队列繁忙，请稍后重试" => "Log queue busy. Try again later",
+    "无法打开日志目录" => "Could not open the log folder",
+    "动态参数仅支持普通权限的本机应用。" => "Dynamic arguments require a non-elevated local app.",
+    "请在启动器的搜索框中选择文本。" => "Select text in the launcher search box.",
+    "隐私模式下不读取剪贴板。" => "Clipboard access is disabled in private mode.",
+    "剪贴板没有可用文本。" => "No usable text on the clipboard.",
+    "无法读取 Windows 用户目录。" => "Could not read the Windows user folder.",
+    "无法读取程序路径或文件名。" => "Could not read the program path or file name.",
+    "缺少动态参数值，请在启动器中输入内容。" => "Missing argument value. Enter text in the launcher.",
+    "仅激活不能传递动态参数。" => "Activate only cannot pass dynamic arguments.",
+    "所选项目不支持这项批量操作。" => "Selection does not support this batch action.",
+    "不支持此操作" => "Unsupported action",
+    "目录身份已变化" => "Folder identity changed",
+    "目录授权已变化" => "Folder access changed",
+    "已变化或无法访问" => "Changed or inaccessible",
+    "目标已失效" => "Invalid target",
+    "已在收藏中" => "Already in favorites",
+    "当前模式不可保存" => "Saving disabled",
+    "配置已变化" => "Profile changed",
+    "应用路径已变化" => "App path changed",
+    "应用已失效" => "Invalid app",
+    "应用已不可用" => "App unavailable",
+    "应用来源已变化" => "App source changed",
+    "目标已变化" => "Target changed",
+    "打开失败，请检查关联" => "Open failed. Check file association",
+    "无法表示此路径" => "Unsupported path",
+    "保存收藏失败" => "Could not save favorites",
+    "无法清空剪贴板历史。" => "Could not clear clipboard history.",
+    "部分剪贴板记录不可读，已跳过。" => "Skipped unreadable clipboard entries.",
+    "无法保存剪贴板更改，请检查数据目录和可用空间。" => "Could not save clipboard changes. Check the data folder and available space.",
+    "请先保存本机设置，再选择便携目录。" => "Save local settings before selecting a portable folder.",
+    "正在核对显示设置和目录…" => "Checking display settings and folder…",
+    "无法开始检查，请稍后重试。" => "Could not start the check. Try again later.",
+    "已应用三项显示设置。" => "Applied all three display settings.",
+    "已保存 display-profile.json，仅包含三项显示设置。" => "Saved only the three display settings to display-profile.json.",
+    "显示文件版本不受支持，原文件已保留。" => "Unsupported display profile version. Original file kept.",
+    "目录不可写或包含不受支持的链接，请选择其他目录。" => "Folder is read-only or contains unsupported links. Choose another folder.",
+    "文件无效、介质不可用或设置已变化。请重新选择目录并核对。" => "Invalid file, unavailable media or changed settings. Select the folder and check again.",
+    "文件夹已移动、被替换或不在授权范围内，请返回上一级。" => "Folder moved, replaced or outside the authorized scope. Go up one level.",
+    "文件索引已关闭" => "File indexing is off",
+    "尚未添加文件索引目录" => "No folders added to the file index",
+    "正在检索本机文件…" => "Searching local files…",
+    "目录别名或授权已变化，请重新选择。" => "Folder alias or access changed. Select again.",
+    "目录已移动或身份已变化，请在文件索引设置中核对。" => "Folder moved or identity changed. Check File Index settings.",
+    "文件检索尚未就绪" => "File search is not ready",
+    "无法启动文件检索" => "Could not start file search",
+    "部分目录尚未就绪，当前结果可能不完整" => "Some folders are still loading. Results may be incomplete",
+    "目录已离线、尚未就绪或身份发生变化" => "Folder offline, not ready or replaced",
+    "当前模式不保存搜索。" => "Searches cannot be saved in this mode.",
+    "搜索条件已变化，请重新检索。" => "Search criteria changed. Search again.",
+    "选择已失效" => "Selection expired",
+    "结果已失效，请更新索引" => "Result expired. Update the index",
+    "操作失败，请核实文件和系统关联" => "Action failed. Check the file and its Windows association",
+    "无法读取已授权索引" => "Could not read the authorized index",
+    "应用已移除，请刷新后重试。" => "App removed. Refresh and try again.",
+    "此应用的索引授权或文件已变化，请刷新后重新核对。" => "Index access or app file changed. Refresh and check again.",
+    "极速执行目标或授权已变化，请重新核对绑定。" => "Quick launch target or authorization changed. Check the binding.",
+    "请在普通权限下使用极速执行。" => "Use quick launch without administrator privileges.",
+    "空格传参目标已变化，请重新核对绑定。" => "Argument alias target changed. Check the binding.",
+    "启动目标或配置已变化，请返回搜索结果重新选择。" => "Launch target or profile changed. Select it again in search results.",
+    "窗口已变化或系统拒绝了请求，请刷新并核对窗口。" => "Window changed or Windows denied the request. Refresh and check the window.",
+    "无法核实目标程序或读取窗口，请刷新应用并检查权限。" => "Could not verify the program or read its windows. Refresh apps and check permissions.",
+    "默认启动" => "Default launch",
+    "快捷方式不支持覆盖参数或权限，请通过启动配置运行。" => "Shortcuts cannot override arguments or privileges. Use a launch profile.",
+    "无法启动快捷方式，请检查目标。" => "Could not launch the shortcut. Check its target.",
+    "应用或程序身份已变化，请刷新应用管理并核对来源。" => "App or program identity changed. Refresh App Manager and check the source.",
+    "PATH 目录不可用，请检查前置和后置目录。" => "PATH folder unavailable. Check the prepended and appended folders.",
+    "凭据引用仅支持普通权限的本机应用。" => "Credential references require a non-elevated local app.",
+    "请先应用环境组。" => "Apply the environment group first.",
+    "敏感环境变量不能用于启动参数。" => "Sensitive environment variables cannot be used in launch arguments.",
+    "环境变量缺失、为空或已从当前配置中移除。" => "Environment variable missing, empty or removed from this profile.",
+    "工作目录不可用，请重新选择本机目录。" => "Working directory unavailable. Select a local folder.",
+    "本机凭据不可用，请核对 Windows 通用凭据引用。" => "Local credential unavailable. Check the Windows Generic Credential reference.",
+    "已取消管理员启动，未重试。" => "Administrator launch cancelled. No retry.",
+    "系统拒绝管理员启动，请核对程序权限。" => "Windows denied administrator launch. Check program permissions.",
+    "管理员启动失败，请核对目标程序和工作目录。" => "Administrator launch failed. Check the target and working directory.",
+    "启动前需要先解析动态参数。" => "Resolve dynamic arguments before launching.",
+    "仅激活不允许新建进程，请先更改窗口策略。" => "Activate only prevents new processes. Change the window policy first.",
+    "启动失败，请核对程序权限、参数和进程环境。" => "Launch failed. Check program permissions, arguments and process environment.",
+    "操作失败，请检查程序位置。" => "Action failed. Check the program location.",
+    "双引号未闭合" => "Unclosed double quote",
+    "搜索词为空" => "Empty search term",
+    "请填写目录别名" => "Enter a folder alias",
+    "多余的分组符号" => "Unexpected group delimiter",
+    "缺少排除条件" => "Missing exclusion",
+    "缺少结束分组符号" => "Missing closing group delimiter",
+    "缺少条件" => "Missing condition",
+    "逻辑运算符缺少条件" => "Logical operator needs a condition",
+    "目录别名只能用在查询开头" => "Folder aliases must come first",
+    "缺少筛选值" => "Missing filter value",
+    "扩展名格式错误" => "Invalid file extension",
+    "大小条件无效" => "Invalid size filter",
+    "日期条件无效" => "Invalid date filter",
+    "名称检索不读取正文，请改用受限文本搜索" => "Use scoped text search to search file contents",
+    "无法识别筛选条件" => "Unknown filter",
+    "目录范围无效" => "Invalid folder scope",
+    "模式错误或正则表达式过于复杂" => "Invalid pattern or overly complex regular expression",
+    "切换已有窗口无法传递临时参数，请移除参数或选择新建窗口。" => "Switching windows cannot pass temporary arguments. Remove them or open a new window.",
+    "当前配置仅允许激活已有窗口。" => "This profile can only activate an existing window.",
+    "未找到可激活的窗口。当前配置仅允许激活已有窗口。" => "No window available. This profile can only activate an existing window.",
+    "已请求关闭，应用可能提示保存。请刷新查看窗口状态。" => "Close requested. The app may ask you to save. Refresh to check the window.",
+    "请在 @ 后填写目录别名" => "Enter a folder alias after @",
+    "重复目标" => "Duplicate target",
+    "当前索引中没有这个目录或别名" => "Folder or alias missing from the current index",
+    "指定目录尚未就绪或已离线" => "Folder offline or not ready",
+    "查询已取消" => "Query cancelled",
+    "超出表达式长度、层数或分页限制" => "Query length, nesting or page limit exceeded",
+    "请用 @别名 或左侧目录限定正文查找范围" => "Limit text search with @alias or a folder on the left",
+    "请检查逐行正则表达式" => "Check the line-by-line regular expression",
+    "请使用 @目录 ext:rs content:\"关键词\"，正文条件放在最后" => "Put the content filter last, e.g. @folder ext:rs content:\"keyword\"",
+    "请选择本机磁盘上的具体目录。" => "Choose a folder below the root of a local drive.",
+    "请选择文件类型，每项过滤规则最多 32 个模式、512 个字符。" => "Select a file type. Each filter allows up to 32 patterns and 512 characters.",
+    "已添加该目录，请编辑已有规则。" => "Folder already added. Edit its existing rule.",
+    "原目录已移除，请重新添加。" => "The original folder was removed. Add it again.",
+    "排序与展示" => "Ranking & display",
+    "仅影响本目录发现的应用" => "Apps from this folder only",
+    "搜索权重" => "Search weight",
+    "只调整同等匹配的结果顺序" => "Break ties between equally good matches",
+    "降低" => "Lower",
+    "提高" => "Higher",
+    "应用分类" => "App category",
+    "可以在启动器中搜索分类词" => "Search by category in the launcher",
+    "例如 开发工具" => "e.g. Developer tools",
+    "显示名模板" => "Name template",
+    "支持 {name}、{folder}、{category}，留空沿用原名" => "Use {name}, {folder}, {category} or leave blank for the original name",
+    "手动显示名" => "Custom name",
+    "预览显示名" => "Name preview",
+    "示例显示名" => "Sample output",
+    "示例名称" => "Sample name",
+    "文件路径" => "File path",
+    "手动显示名优先于模板。排序与展示设置不会改变启动参数、程序或文件权限。" => "Custom names override templates. Ranking and display leave launch arguments and app and file permissions unchanged.",
+    "请先选择目录。" => "Select a folder first.",
+    "规则只影响应用发现" => "App discovery only",
+    "递归深度、类型和匹配规则可单独设置" => "Set depth, file types and filters per folder",
+    "添加目录" => "Add folder",
+    "编辑规则" => "Edit rule",
+    "手动指定的程序" => "Manually added apps",
+    "仅访问该程序" => "Selected files only",
+    "移除来源只取消绑定，保留原文件" => "Removing the source keeps the original file",
+    "移除单项" => "Remove app",
+    "自定义目录规则" => "Custom folder rule",
+    "设置扫描范围、识别、排序与展示" => "Set scan scope, detection, ranking and display",
+    "返回应用来源" => "Back to sources",
+    "本规则只影响应用发现，不授权文件搜索，也不会将此目录提供给外部 MCP 客户端。" => "This rule only affects app discovery. It grants no file search or external MCP access to this folder.",
+    "目录与基本设置" => "Folder settings",
+    "保存后生效" => "Applies on save",
+    "目标目录" => "Target folder",
+    "选择包含程序或快捷方式的本机目录" => "Local folder with apps or shortcuts",
+    "本机目录" => "Local folder",
+    "来源列表中的名称" => "Name shown in the source list",
+    "默认使用目录路径" => "Defaults to the folder path",
+    "启用此规则" => "Enable rule",
+    "关闭后保留配置，停止从此目录发现应用" => "Turn off to keep the rule and stop scanning",
+    "深度与类型过滤" => "Depth & file types",
+    "0 表示仅扫描目录本层" => "0 scans only this folder",
+    "最大扫描深度" => "Max scan depth",
+    "建议不超过 2 层" => "Recommended depth of 2 or less",
+    "0（仅本层）" => "0 (this folder only)",
+    "文件类型多选" => "File types",
+    "只识别勾选的文件类型" => "Only scan selected types",
+    "包含规则" => "Include",
+    "分号分隔，留空表示所有已选类型" => "Separate with semicolons. Blank includes all selected types",
+    "排除规则" => "Exclude",
+    "支持 * 和 ?，可匹配相对路径" => "Use * and ? to match relative paths",
+    "识别与监听选项" => "Detection & tracking",
+    "仅在本机执行" => "Local only",
+    "智能识别" => "Smart detection",
+    "高分收录，中分待审，低分仅作为文件" => "High scores added, medium reviewed, low kept as files",
+    "跟踪目录变化" => "Track changes",
+    "关闭后可通过刷新来源更新" => "Refresh sources manually when off",
+    "请至少选择一种文件类型。" => "Select at least one file type.",
+    "只读模式，无法保存。" => "Read-only mode. Cannot save.",
+    "点击保存后写入本机配置" => "Save to apply these settings locally",
+    "搜索与启动 · 目录规则" => "Search & launch · Folder rules",
+    "只添加选中的文件，不扫描所在目录，也不授予文件索引或 MCP 权限。添加时不会运行程序。" => "Only the selected file is added. No folder scan, file indexing, MCP access or app launch.",
+    "程序文件" => "Program file",
+    "仅限本机固定磁盘上的 EXE 文件" => "EXE on a local fixed drive",
+    "程序文件路径" => "Program file path",
+    "选择文件" => "Browse",
+    "核对程序" => "Check app",
+    "核对结果" => "Check results",
+    "等待核对" => "Pending",
+    "选择或填写完整文件路径后，点击「核对程序」检查目标信息。" => "Select a file or enter its full path, then choose Check app.",
+    "只读模式，无法添加程序。" => "Read-only mode. Cannot add apps.",
+    "确认时重新核对文件身份，不新增启动参数。" => "Confirmation rechecks file identity and adds no arguments.",
+    "已有手动来源" => "Already added manually",
+    "目前仅作为文件，添加后成为手动来源" => "Currently a file only. Adding it creates a manual source",
+    "已有来源，添加后合并同一程序的入口" => "Existing entries for this app will be merged",
+    "尚无手动来源" => "No manual source yet",
+    "已核对本机文件身份" => "Local file identity checked",
+    "程序名" => "App name",
+    "公司" => "Company",
+    "识别结果" => "Detection",
+    "仅绑定所选文件，不自动改用同名程序。" => "Only this file is linked. Same-name apps are never substituted.",
+    "沿用已有审核和隐藏设置" => "Keep review and visibility settings",
+    "必须审核" => "Review required",
+    "正在刷新" => "Refreshing",
+    "达到扫描上限" => "Scan limit reached",
+    "不可访问" => "Inaccessible",
+    "部分受限" => "Limited",
+    "已关闭跟踪" => "Tracking off",
+    "跟随刷新" => "Linked",
+    "正常" => "OK",
+    "只核验每个已授权根的前 4096 个程序候选。" => "Only the first 4,096 app candidates per authorized root are checked.",
+    "已达到安装记录枚举上限，部分条目未检查。" => "Installation record limit reached. Some entries were skipped.",
+    "单个来源最多检查 30000 个目录项，可缩小范围或降低递归深度。" => "Up to 30,000 entries per source. Narrow the scope or reduce scan depth.",
+    "部分入口缺失或当前权限无法读取，已跳过。可检查路径与访问权限。" => "Missing or unreadable entries were skipped. Check paths and permissions.",
+    "按本机自定义目录规则发现应用。" => "Discovers apps using local folder rules.",
+    ".exe 和 .lnk" => ".exe and .lnk",
+    "已启用变化跟踪" => "Tracking on",
+    "未跟踪变化，需手动刷新" => "Tracking off, refresh manually",
+    "解析快捷方式与程序的本机目标，不触发启动。" => "Resolves local shortcut and program targets without launching them.",
+    "仅读取可访问的安装目录和本机版本信息。" => "Reads accessible installation folders and local version data only.",
+    "仅查看本机 PATH 目录的顶层可执行文件。" => "Checks only top-level executables in local PATH folders.",
+    "读取本机 App Paths 注册的程序路径。" => "Reads local programs registered in App Paths.",
+    "只在本次会话中保留可见窗口对应的应用。" => "Keeps apps with visible windows for this session only.",
+    "按 Windows 系统应用标识识别打包应用。" => "Identifies packaged apps by Windows app ID.",
+    "只核对手动指定的程序文件。" => "Checks only manually selected programs.",
+    "随已授权的文件索引刷新，不额外遍历磁盘。" => "Refreshes with the authorized file index without an extra drive scan.",
+    "只读取已固定的快捷方式。" => "Reads pinned shortcuts only.",
+    "随应用列表更新，无需单独扫描。" => "Refreshes with the app list. No separate scan needed.",
+    "桌面快捷方式" => "Desktop shortcuts",
+    "正在核对当前来源，其他来源会保留上次扫描结果。" => "Checking this source. Other sources keep their previous results.",
+    "重新扫描" => "Rescan",
+    "随索引刷新" => "With index",
+    "随列表刷新" => "With app list",
+    "单独重扫只检查所选来源根，不扩大文件索引范围，不运行程序，也不会删除本机文件。" => "Rescanning checks only the selected source. It leaves the index scope unchanged, runs no apps and deletes no files.",
+    "已启用来源的扫描状态" => "Enabled sources",
+    "暂无来源记录，请启用来源或刷新。" => "No records. Enable a source or refresh.",
+    "flowGo 安装包" => "flowGo installer",
+    "已通过" => "Passed",
+    "未通过" => "Failed",
+    "正在核对安装文件、版本和发布者…" => "Checking the installer, version and publisher…",
+    "发布者不受信任，已拒绝此更新包。未执行安装程序。" => "Update rejected. Untrusted publisher. The installer did not run.",
+    "安装文件与签名清单不符，请重新获取。" => "Installer differs from the signed manifest. Download it again.",
+    "版本、平台或更新渠道不符，已拒绝此更新包。" => "Update rejected. Version, platform or channel mismatch.",
+    "便携版不运行安装向导，请使用对应的便携压缩包。" => "Portable mode cannot run the installer. Use the matching portable archive.",
+    "校验通过。选择安装将退出 flowGo，随后打开安装向导。" => "Verified. Install closes flowGo and opens the setup wizard.",
+    "版本与便携 · 本地校验" => "Version & portable · Local check",
+    "检查更新" => "Check for updates",
+    "稳定渠道 · Windows x64" => "Stable · Windows x64",
+    "已选安装包" => "Selected installer",
+    "变更摘要" => "Changes",
+    "权限差异" => "Permissions",
+    "未验证来源，已隐藏声明" => "Unverified publisher. Details hidden.",
+    "本地安全校验结果" => "Local verification",
+    "发布者签名" => "Publisher signature",
+    "使用程序内置的发布者公钥校验离线清单。" => "Checks the offline manifest with the built-in publisher public key.",
+    "版本、架构与渠道" => "Version, architecture & channel",
+    "只接受高于当前版本的 Windows x64 稳定版。" => "Only newer Windows x64 stable releases are accepted.",
+    "安装文件完整性" => "Installer integrity",
+    "核对文件大小和清单中的 SHA-256。" => "Checks file size and SHA-256 against the manifest.",
+    "安装" => "Install",
+    "请先返回并保存当前设置，再选择更新包。" => "Go back and save your settings before selecting an update.",
+    "无法启动校验，请稍后重试。" => "Could not start verification. Try again later.",
+    "当前程序不在安装目录、版本不符或文件有改动，无法升级。" => "Upgrade unavailable. Check the installation folder, version and file integrity.",
+    "当前设置已变化，请返回保存后重新选择。" => "Settings changed. Go back, save and select the installer again.",
+    "无法打开已验证的安装向导，当前程序仍在运行。" => "Could not open the verified installer. flowGo is still running.",
+    "确认后安装文件或清单发生变化，请重新选择。" => "Installer or manifest changed after confirmation. Select it again.",
+    "缺少安装文件或同目录的 .exe.json 清单，未运行任何文件。" => "Missing installer or adjacent .exe.json manifest. No files were run.",
+    "安装文件为空或超过 40 MB，已停止校验。" => "Verification stopped. The installer is empty or exceeds 40 MB.",
+    "请使用本机固定盘上的普通文件，不能选择链接或映射目录。" => "Select a regular file on a local fixed drive. Links and mapped folders are unsupported.",
+    "安装文件或离线清单无效，已停止校验。" => "Verification stopped. Invalid installer or offline manifest.",
+    "请重新核对本机程序文件。" => "Check the local program file again.",
+    "该程序已有手动来源。重新定位请使用失效修复。" => "Already added manually. Use Repair to locate the app again.",
+    "该路径已绑定其他文件，请先核对原有来源。" => "This path is linked to a different file. Check the original source first.",
+    "分类最多 32 个字符，不支持控制字符。" => "Use up to 32 characters for the category, without control characters.",
+    "显示名模板最多 96 个字符，仅支持 {name}、{folder}、{category}。" => "Use up to 96 characters and only {name}, {folder} and {category}.",
+    "更新包未通过验证。" => "Update verification failed.",
+    "项目甲" => "Project A",
+    "程序.exe" => "App.exe",
     "正在检索文件和窗口…" => "Searching files and windows…",
     "正在检索文件和目录…" => "Searching files and folders…",
     "正在检索窗口…" => "Searching windows…",
@@ -778,7 +1155,7 @@ catalog! {
     "管理员启动不能覆盖进程环境，请先恢复默认继承或关闭管理员选项。" => "Elevated launches require the default environment. Reset inheritance or turn off elevation.",
     "仅激活不会创建新窗口，请关闭管理员选项并使用应用默认窗口状态。" => "Activate only requires elevation off and the default window state.",
     "仅激活不能传递临时参数，请移除参数或修改窗口策略。" => "Remove temporary arguments or change the window policy.",
-    "动态参数格式有误，请使用 {变量名}，字面花括号写成 {{ 或 }}。" => "Use {name} for a variable and {{ or }} for literal braces.",
+    "动态参数格式有误，请使用 {name} 等变量，字面花括号写成 {{ 或 }}。" => "Use a variable such as {name} and {{ or }} for literal braces.",
     "替换后的启动参数过长或包含非法字符。" => "Expanded arguments are too long or contain invalid characters.",
     "动态参数含未知变量，请核对名称。" => "Unknown variable. Check its name.",
     "凭据变量不能用于启动参数。" => "Credential variables cannot be used in arguments.",
@@ -1729,6 +2106,21 @@ message!(remove_category(name:&str) "删除「{name}」并将其中的收藏移�
 message!(favorite_original(name:&str) "原目标　{name}", "Original target  {name}");
 message!(bookmark_sources(n:usize,limit:usize) "已授权来源 · {n} / {limit}", "Authorized sources · {n} / {limit}");
 message!(bookmark_ready(n:usize) "已就绪 · {n} 条", "Ready · {n}");
+message!(clip_image(width:u32,height:u32) "剪贴板图片 {width} × {height}", "Clipboard image {width} × {height}");
+message!(clip_chars(n:usize) "{n} 字", "{n} characters");
+message!(clip_files(n:usize) "{n} 项文件", "{n} files");
+message!(clip_minutes(n:u64) "{n} 分钟前", "{n} min ago");
+message!(clip_hours(n:u64) "{n} 小时前", "{n} hr ago");
+message!(clip_days(n:u64) "{n} 天前", "{n} days ago");
+pub(crate) fn clip_age(seconds: u64) -> String {
+    match seconds {
+        0..60 => tr("刚刚").into(),
+        60..3600 => clip_minutes(seconds / 60),
+        3600..86400 => clip_hours(seconds / 3600),
+        86400..172800 => tr("1 天前").into(),
+        _ => clip_days(seconds / 86400),
+    }
+}
 message!(clip_excluded(n:usize) "已排除 {n} 个程序", "Excluded apps {n}");
 message!(clip_history(n:usize,mb:f32) "本机历史 · {n} 条 · {mb:.1} MiB 图片", "History · {n} items · Images {mb:.1} MiB");
 message!(tool_calls(n:u64) "{n} 次", "Calls {n}");
@@ -1757,6 +2149,16 @@ message!(profile_args(aliases:&str,n:usize) "别名 {aliases} · {n} 个参数",
 message!(quick_delay(ms:u128) "将在 {ms} 毫秒后启动", "Launching in {ms} ms");
 message!(folder_scope(alias:&str,path:&str) "仅搜索 @{alias}  ·  {path}", "Only @{alias} · {path}");
 message!(extension(ext:&str) "{ext} 文件", "{ext} file");
+message!(invalid_percent(byte:usize) "第 {byte} 字节处的百分号编码不完整", "Invalid percent encoding at byte {byte}");
+message!(invalid_json(line:usize,column:usize) "JSON 格式错误 · 第 {line} 行，第 {column} 列", "Invalid JSON · Line {line}, column {column}");
+pub fn tool_message(error: flowgo_tools::Error) -> String {
+    use flowgo_tools::Error;
+    match error {
+        Error::Message(key) => tr(key).into(),
+        Error::PercentEncoding(byte) => invalid_percent(byte),
+        Error::Json { line, column } => invalid_json(line, column),
+    }
+}
 message!(tool_input(tool:&str) "输入 · {tool}", "Input · {tool}");
 message!(tool_bytes(n:usize) "{n} / 32768 字节", "{n} / 32768 bytes");
 message!(clipboard_count(n:usize) "{n} 条", "{n} items");
@@ -1882,6 +2284,47 @@ message!(log_status(status:&str,n:u64) "{status} · 已丢弃 {n} 条","{status}
 message!(minutes(n:u64) "{n} 分钟前","{n} min ago");
 message!(hours(n:u64) "{n} 小时前","{n} h ago");
 message!(days(n:u64) "{n} 天前","{n} d ago");
+pub fn directory_error(error: flowgo_core::index::DirectoryError) -> String {
+    use flowgo_core::index::DirectoryError::*;
+    match error {
+        Disabled => tr("文件索引已关闭").into(),
+        MissingAlias => tr("请在 @ 后填写目录别名").into(),
+        Unknown(alias) => unknown_alias(&alias),
+        Unavailable(alias) => unavailable_alias(&alias),
+    }
+}
+
+pub fn directory_offline(alias: &str) -> String {
+    offline_alias(alias)
+}
+
+pub fn query_error(error: flowgo_files::query::Error) -> String {
+    use flowgo_files::query::Error::*;
+    match error {
+        Syntax(n, reason) => query_condition(n, tr(reason)),
+        UnknownRoot => tr("当前索引中没有这个目录或别名").into(),
+        Unavailable => tr("指定目录尚未就绪或已离线").into(),
+        Cancelled => tr("查询已取消").into(),
+        Limit => tr("超出表达式长度、层数或分页限制").into(),
+    }
+}
+message!(query_condition(n:usize,reason:&str) "第 {n} 个条件有误 · {reason}", "Condition {n} · {reason}");
+message!(unknown_alias(alias:&str) "未找到目录别名 @{alias}", "Folder alias @{alias} not found");
+message!(unavailable_alias(alias:&str) "目录别名 @{alias} 不可用", "Folder alias @{alias} unavailable");
+message!(offline_alias(alias:&str) "目录 @{alias} 已离线或身份发生变化", "Folder @{alias} is offline or has changed");
+message!(index_scope(roots:usize,entries:usize) "{roots} 个授权目录 · 已覆盖 {entries} 项 · 普通用户权限", "Authorized folders {roots} · Indexed {entries} · Standard user");
+message!(index_revoke(dir:&str) "撤销 {dir} 的授权并清理相应索引？原文件会保留。", "Revoke access to {dir} and clear its index? Original files will be kept.");
+message!(index_progress(phase:&str,n:usize,mode:&str) "{phase} · {n} 项 · {mode}", "{phase} · Entries {n} · {mode}");
+message!(folder_line(path:std::path::Display<'_>,depth:usize,info:&str) "{path} · 深度 {depth} · {info}", "{path} · Depth {depth} · {info}");
+message!(folder_depth(n:usize) "向下扫描 {n} 层", "Levels below root: {n}");
+message!(unchecked_company(name:&str) "{name}（未验证签名）", "{name} (signature unverified)");
+message!(source_count(n:usize,issues:usize) "{n} 项 · 异常 {issues}", "Sources {n} · Issues {issues}");
+message!(source_stats(age:&str,entries:usize,errors:usize) "上次刷新 {age}   ·   已识别 {entries} 项   ·   异常数 {errors}", "Updated {age} · Found {entries} · Errors {errors}");
+message!(source_folder(depth:usize,types:&str,tracking:&str) "深度 {depth} · 仅匹配 {types} · {tracking}", "Depth {depth} · {types} only · {tracking}");
+message!(source_summary(normal:usize,scanning:usize,errors:usize,linked:usize) "正常 {normal}   ·   正在刷新 {scanning}   ·   异常 {errors}   ·   跟随刷新 {linked}", "OK {normal} · Refreshing {scanning} · Issues {errors} · Linked {linked}");
+message!(installer_version(current:&str,target:&str,size:u64) "{current} → {target}    ·    {size} 字节", "{current} → {target} · {size} bytes");
+message!(installer_unverified(current:&str,size:u64) "当前 {current}    ·    {size} 字节    ·    未验证目标版本", "Current {current} · {size} bytes · Target version unverified");
+message!(installer_current(version:&str) "当前版本 {version}", "Current version {version}");
 message!(refreshed(entries:usize,age:&str) "{entries} 项 · 最近刷新 {age}","{entries} items · Updated {age}");
 message!(source_errors(n:usize) " · {n} 处缺失或不可读"," · {n} missing or unreadable");
 message!(folder_rules(n:usize) "已配置 {n} 条目录规则","Folder rules: {n}");
@@ -1917,6 +2360,26 @@ fn variable_labels_keep_the_template_keys_in_both_languages() {
         let english = translated(label);
         assert_ne!(english, label);
         assert!(english.starts_with(&token), "{english}");
+    }
+}
+
+#[test]
+fn folder_errors_and_examples_keep_the_supported_template_fields() {
+    use flowgo_core::applications::FolderRule;
+    let invalid = FolderRule {
+        template: "{unsupported}".into(),
+        ..Default::default()
+    };
+    for key in [
+        invalid.validate_display().unwrap_err(),
+        "支持 {name}、{folder}、{category}，留空沿用原名",
+    ] {
+        let en = translated(key);
+        assert_ne!(key, en);
+        for token in ["{name}", "{folder}", "{category}"] {
+            assert_eq!(key.matches(token).count(), 1);
+            assert_eq!(en.matches(token).count(), 1);
+        }
     }
 }
 

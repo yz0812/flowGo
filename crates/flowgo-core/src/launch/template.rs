@@ -23,7 +23,7 @@ pub const VARIABLES: &[(&str, &str)] = &[
     ("time", "{time} · 本地时间"),
     ("env:NAME", "{env:NAME} · 环境变量（替换 NAME）"),
 ];
-const INVALID: &str = "动态参数格式有误，请使用 {变量名}，字面花括号写成 {{ 或 }}。";
+const INVALID: &str = "动态参数格式有误，请使用 {name} 等变量，字面花括号写成 {{ 或 }}。";
 const LIMIT: &str = "替换后的启动参数过长或包含非法字符。";
 
 fn known(key: &str) -> bool {

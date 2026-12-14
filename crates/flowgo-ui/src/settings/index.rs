@@ -105,7 +105,7 @@ impl Editor {
                     ui.row().w_fill().rounded(10).bg(t.secondary).border(1,t.border).p(14).gap(10).items_center().children(|ui|{
                         let msg=if !f.enabled {tr("索引当前已关闭。仅保留目录配置，不会在后台扫描文件。").into()}
                             else if !running {tr("请添加本机目录。应用来源不会自动加入文件索引。").into()}
-                            else {format!("{} 个授权目录 · 已覆盖 {} 项 · 普通用户权限", f.roots.len(),s.files.count())};
+                            else {crate::language::index_scope(f.roots.len(),s.files.count())};
                         ui.text(msg).w_fill().text_size(13).text_color(t.accent);
                         if !f.enabled && ui.button(tr("启用本机索引")).primary().disabled(s.read_only).clicked(){f.enabled=true;}
                     });
@@ -129,7 +129,7 @@ impl Editor {
                         let clear=id.is_empty();
                         let msg=if clear {tr("清理本机索引缓存及其变更历史并关闭索引？保留目录配置。").into()} else {
                             let dir=f.roots.iter().find(|r|r.identity==id).map(|r|r.path.display().to_string()).unwrap_or_default();
-                            format!("撤销 {dir} 的授权并清理相应索引？原文件会保留。")
+                            crate::language::index_revoke(&dir)
                         };
                         ui.row().w_fill().p(12).rounded(10).bg(t.surface).gap(8).items_center().children(|ui|{
                             ui.text(msg).w_fill().text_size(13).text_color(t.danger);
@@ -151,7 +151,7 @@ impl Editor {
                                 ui.text(path.display().to_string()).w_fill().line_clamp(2);
                                 ui.row().w_fill().gap(8).items_center().children(|ui|{
                                     ui.text(tr("目录别名  @")).text_size(12);
-                                    ui.text_input(&mut self.alias).max_length(64).w_fill().placeholder(tr("字母、数字、中文、短横线或下划线"));
+                                    ui.text_input(&mut self.alias).aria_label(tr("目录别名")).max_length(64).w_fill().placeholder(tr("字母、数字、中文、短横线或下划线"));
                                     if ui.button(tr("取消")).outline().clicked(){self.pending=None;}
                                     if ui.button(tr("确认添加")).primary().disabled(self.alias.is_empty() || s.read_only).clicked(){
                                         event=Some(SettingEvent::IndexRoot(path,self.alias.clone()));self.pending=None;
@@ -165,7 +165,7 @@ impl Editor {
                         for root in &f.roots {
                             let info=s.files.coverage.iter().find(|c|c.root.identity==root.identity);
                             let status=if let Some(c)=info{
-                                format!("{} · {} 项 · {}",c.phase.label(),c.visited,if c.watching {tr("目录通知")} else if c.phase==Phase::Ready {tr("定时对账")} else {tr("未监听")})
+                                crate::language::index_progress(tr(c.phase.label()),c.visited,if c.watching {tr("目录通知")} else if c.phase==Phase::Ready {tr("定时对账")} else {tr("未监听")})
                             } else {tr("未监听").into()};
                             row(ui,&root.path.display().to_string(),&format!("@{}  ·  {status}",root.alias),|ui|{
                                 if ui.button(tr("撤销授权")).outline().disabled(s.read_only).clicked(){self.confirm=Some(root.identity.clone());}

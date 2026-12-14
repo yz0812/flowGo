@@ -65,7 +65,7 @@ const PAGES: [(&str, &str, &str); 11] = [
     (
         "搜索与启动",
         "管理应用来源、手动目录、单个程序、别名与启动参数",
-        "应用 开始菜单 别名 alias 文件 目录 参数 搜索 来源 来源状态 重新扫描 识别 规则 PATH 固定项",
+        "应用 开始菜单 别名 alias 文件 目录 参数 搜索 来源 来源状态 重新扫描 识别 规则 path 固定项 folder rules source status single program add a program rescan",
     ),
     (
         "隐私与诊断",
@@ -100,7 +100,7 @@ const PAGES: [(&str, &str, &str); 11] = [
     (
         "版本与便携",
         "当前版本、更新校验与便携显示设置",
-        "更新 升级 签名 检查更新 便携模式 便携版 便携显示设置 version portable update",
+        "更新 升级 签名 检查更新 便携模式 便携版 便携显示设置 version portable update installer verification package signature",
     ),
 ];
 
@@ -329,6 +329,7 @@ fn find_page(term: &str) -> Option<usize> {
             || sub.contains(&term)
             || keys.contains(&term)
             || language::translated(title).to_lowercase().contains(&term)
+            || language::translated(sub).to_lowercase().contains(&term)
     })
 }
 impl Settings {
@@ -416,6 +417,7 @@ impl Settings {
                     });
                     if ui
                         .text_input(&mut self.filter)
+                        .aria_label(tr("搜索设置"))
                         .w_fill()
                         .large()
                         .placeholder(tr("搜索设置项…"))
@@ -975,6 +977,7 @@ impl Settings {
                 .items_center()
                 .children(|ui| {
                     ui.text_input(&mut self.alias)
+                        .aria_label(tr("输入别名"))
                         .w_fill()
                         .placeholder(tr("输入别名"))
                         .max_length(32);
@@ -1034,6 +1037,10 @@ fn search_keys() {
     assert_eq!(find_page("language"), Some(0));
     assert_eq!(find_page("界面语言"), Some(0));
     assert_eq!(find_page("Appearance"), Some(1));
+    for query in ["Folder rules", "Single program", "Source status", "PATH"] {
+        assert_eq!(find_page(query), Some(3));
+    }
+    assert_eq!(find_page("installer"), Some(10));
     assert_eq!(find_page("kjqd"), Some(0));
     assert_eq!(find_page("hotkey"), Some(0));
     assert_eq!(find_page("黑色"), Some(1));

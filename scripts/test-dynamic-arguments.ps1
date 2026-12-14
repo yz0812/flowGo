@@ -60,6 +60,11 @@ Invoke-FlowButton $settings 'App Manager'
 Invoke-FlowButton $settings 'Launch profiles'
 Assert-FlowPreview $settings $en '动态参数样例' $true
 $before=Get-Content -LiteralPath $settingsFile -Raw
+Set-FlowValue $settings 'Arguments' '{query'
+Invoke-FlowButton $settings 'Save'
+Assert-FlowPreview $settings $en '{name}' $true
+Assert-FlowPreview $settings $en '{{ or }}' $true
+Assert-FlowDraftIdle
 Set-FlowValue $settings 'Arguments' '{missing}'
 Invoke-FlowButton $settings 'Save'
 Assert-FlowPreview $settings $en 'Unknown variable' $true

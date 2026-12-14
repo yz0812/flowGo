@@ -15,7 +15,7 @@ impl Desktop {
     pub(super) fn start_batch(&mut self, quick: bool, op: BatchOp) -> Result<(), String> {
         self.current_folder(quick)?;
         let mut frozen = vec![];
-        let missing = "目标已变化，请重新选择。";
+        let missing = tr("目标已变化，请重新选择。");
         if quick {
             for &index in &self.launcher.batch.rows {
                 let target = self.launcher.results.items.get(index).ok_or(missing)?;
@@ -40,7 +40,7 @@ impl Desktop {
                 frozen.push((hit.as_target(), Some(hit.clone())));
             }
         }
-        let plan = Review::new(op, frozen).ok_or("所选项目不支持这项批量操作。")?;
+        let plan = Review::new(op, frozen).ok_or(tr("所选项目不支持这项批量操作。"))?;
         self.selection(quick).plan = Some(plan);
         Ok(())
     }

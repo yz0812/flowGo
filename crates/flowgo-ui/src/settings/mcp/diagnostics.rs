@@ -55,10 +55,13 @@ impl Editor {
                 .text_size(14)
                 .font_semibold()
                 .w_fill();
-            ui.segmented(&mut self.stdio).small().children(|group| {
-                group.item(false, tr("HTTP 回环模板"));
-                group.item(true, tr("stdio 管道模板"));
-            });
+            ui.segmented(&mut self.stdio)
+                .aria_label(tr("模板传输方式"))
+                .small()
+                .children(|group| {
+                    group.item(false, tr("HTTP 回环模板"));
+                    group.item(true, tr("stdio 管道模板"));
+                });
         });
         let url = self.address();
         let valid = self
@@ -77,14 +80,17 @@ impl Editor {
                     .h(48)
                     .items_center()
                     .children(|ui| {
-                        ui.segmented(&mut self.template).small().children(|group| {
-                            for (i, name) in [tr("通用"), "Codex", "Claude Code", "Cursor"]
-                                .iter()
-                                .enumerate()
-                            {
-                                group.item(i, *name);
-                            }
-                        });
+                        ui.segmented(&mut self.template)
+                            .aria_label(tr("客户端模板"))
+                            .small()
+                            .children(|group| {
+                                for (i, name) in [tr("通用"), "Codex", "Claude Code", "Cursor"]
+                                    .iter()
+                                    .enumerate()
+                                {
+                                    group.item(i, *name);
+                                }
+                            });
                     });
                 divider(ui);
                 let data = configuration(self.template, self.stdio, &url);

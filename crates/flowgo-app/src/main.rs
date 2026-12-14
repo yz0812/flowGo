@@ -7,6 +7,7 @@ use flowgo_app::logging::Log;
 use flowgo_core::{Preferences, recovery::Mode};
 use flowgo_platform::windows::{DesktopEvent, forward};
 use flowgo_storage::{Instance, Store};
+use flowgo_ui::language::{self, tr};
 use std::{
     env, io,
     path::{Path, PathBuf},
@@ -24,7 +25,9 @@ fn request(mut args: impl Iterator<Item = String>) -> io::Result<Request> {
     let invalid = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "可用选项为 --show、--settings、--safe-mode、--background、--files [查询] 和 --query <文本>",
+            tr(
+                "可用选项为 --show、--settings、--safe-mode、--background、--files [查询] 和 --query <文本>",
+            ),
         )
     };
     let event = match args.next().as_deref() {
@@ -68,7 +71,7 @@ fn send(root: &Path, event: &DesktopEvent) -> io::Result<()> {
     }
     Err(io::Error::new(
         io::ErrorKind::TimedOut,
-        "现有实例暂时无法响应，请从托盘打开",
+        tr("现有实例暂时无法响应，请从托盘打开"),
     ))
 }
 fn data_root() -> io::Result<PathBuf> {
@@ -120,13 +123,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Ok(flowgo_mcp::forward_stdio(&data_root()?)?);
     }
+    // CLI and second-instance errors precede loading preferences, including safe mode.
+    language::set_english(flowgo_platform::windows::english_ui());
     let request = request(env::args().skip(1))?;
     let root = data_root()?;
     let Some(_instance) = Instance::acquire(&root)? else {
         let Request::Desktop(event) = request else {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                "请先从托盘退出正在运行的 flowGo，再使用 --safe-mode 启动。",
+                tr("请先从托盘退出正在运行的 flowGo，再使用 --safe-mode 启动。"),
             )
             .into());
         };

@@ -182,7 +182,7 @@ fn preview(ui: &mut Ui<'_>) {
             .border(1, t.ring)
             .children(|ui| {
                 ui.icon(Icon::Search).size(16).text_color(t.accent);
-                ui.text("文稿").text_size(14);
+                ui.text(tr("文稿")).text_size(14);
                 ui.column().size(2, 16).bg(t.ring).children(|_| {});
             });
         let row = crate::contrast::selected(t, true);
@@ -203,7 +203,7 @@ fn preview(ui: &mut Ui<'_>) {
                     .children(|_| {});
                 ui.icon(Icon::Edit).size(16).text_color(row.accent);
                 ui.column().w_fill().children(|ui| {
-                    ui.text("文稿编辑器")
+                    ui.text(tr("文稿编辑器"))
                         .text_size(14)
                         .font_semibold()
                         .text_color(row.accent);

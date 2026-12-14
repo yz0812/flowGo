@@ -1,4 +1,5 @@
 use super::*;
+use crate::language;
 use flowgo_core::update::Verification;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,7 +17,7 @@ pub(super) struct Review {
 pub(super) fn choose(ui: &mut Ui<'_>) {
     ui.show_file_dialog(
         "offline-installer",
-        FileDialog::open_file().filter("flowGo 安装包", &["exe"]),
+        FileDialog::open_file().filter(tr("flowGo 安装包"), &["exe"]),
     );
 }
 
@@ -80,10 +81,14 @@ fn check(ui: &mut Ui<'_>, title: &str, desc: &str, pass: bool) {
         if compact { "" } else { desc },
         if compact { 36 } else { 56 },
         |ui| {
-            ui.text(if pass { "已通过" } else { "未通过" })
-                .text_size(12)
-                .font_semibold()
-                .text_color(if pass { t.accent } else { t.danger });
+            ui.text(if pass {
+                tr("已通过")
+            } else {
+                tr("未通过")
+            })
+            .text_size(12)
+            .font_semibold()
+            .text_color(if pass { t.accent } else { t.danger });
         },
     );
 }
@@ -102,13 +107,13 @@ impl Review {
         let compact = ui.window_size().1 < 600.0;
         let blocked = locked || !passed || portable;
         let status = match result {
-            None => "正在核对安装文件、版本和发布者…",
-            Some(Err(e)) => e,
-            Some(Ok(s)) if !s.trusted => "发布者不受信任，已拒绝此更新包。未执行安装程序。",
-            Some(Ok(s)) if !s.intact => "安装文件与签名清单不符，请重新获取。",
-            Some(Ok(s)) if !s.compatible => "版本、平台或更新渠道不符，已拒绝此更新包。",
-            _ if portable => "便携版不运行安装向导，请使用对应的便携压缩包。",
-            _ => "校验通过。选择安装将退出 flowGo，随后打开安装向导。",
+            None => tr("正在核对安装文件、版本和发布者…"),
+            Some(Err(e)) => tr(e),
+            Some(Ok(s)) if !s.trusted => tr("发布者不受信任，已拒绝此更新包。未执行安装程序。"),
+            Some(Ok(s)) if !s.intact => tr("安装文件与签名清单不符，请重新获取。"),
+            Some(Ok(s)) if !s.compatible => tr("版本、平台或更新渠道不符，已拒绝此更新包。"),
+            _ if portable => tr("便携版不运行安装向导，请使用对应的便携压缩包。"),
+            _ => tr("校验通过。选择安装将退出 flowGo，随后打开安装向导。"),
         };
         ui.column().fill().children(|ui| {
             ui.row()
@@ -118,14 +123,14 @@ impl Review {
                 .items_center()
                 .gap(12)
                 .children(|ui| {
-                    if ui.button("返回").outline().clicked() {
+                    if ui.button(tr("返回")).outline().clicked() {
                         event = Some(UpdateAction::Cancel);
                     }
                     ui.column().w_fill().gap(3).children(|ui| {
-                        ui.text("版本与便携 · 本地校验").text_size(12).muted();
-                        ui.text("检查更新").text_size(20).font_bold();
+                        ui.text(tr("版本与便携 · 本地校验")).text_size(12).muted();
+                        ui.text(tr("检查更新")).text_size(20).font_bold();
                     });
-                    ui.text("稳定渠道 · Windows x64").text_size(12).muted();
+                    ui.text(tr("稳定渠道 · Windows x64")).text_size(12).muted();
                 });
             divider(ui);
             ui.scroll().fill().children(|ui| {
@@ -156,24 +161,21 @@ impl Review {
                                     .font_semibold()
                                     .text_color(color);
                             });
-                        group(ui, "已选安装包", |ui| {
+                        group(ui, tr("已选安装包"), |ui| {
                             let version = env!("CARGO_PKG_VERSION");
                             let summary = match result {
                                 Some(Ok(v)) if v.trusted => {
-                                    format!("{} → {}    ·    {} 字节", version, v.label(), v.size)
+                                    language::installer_version(version, &v.label(), v.size)
                                 }
-                                Some(Ok(v)) => format!(
-                                    "当前 {}    ·    {} 字节    ·    未验证目标版本",
-                                    version, v.size
-                                ),
-                                _ => format!("当前版本 {version}"),
+                                Some(Ok(v)) => language::installer_unverified(version, v.size),
+                                _ => language::installer_current(version),
                             };
                             settings_row(ui, &self.path.to_string_lossy(), &summary, 54, |_| {});
                             if let Some(Ok(v)) = result {
                                 let notes = notes(v);
                                 for (title, details) in [
-                                    ("变更摘要", notes.map(|(a, _)| a.as_str())),
-                                    ("权限差异", notes.map(|(_, b)| b.as_str())),
+                                    (tr("变更摘要"), notes.map(|(a, _)| a.as_str())),
+                                    (tr("权限差异"), notes.map(|(_, b)| b.as_str())),
                                 ] {
                                     divider(ui);
                                     ui.row()
@@ -184,34 +186,36 @@ impl Review {
                                         .px(16)
                                         .py(6)
                                         .children(|ui| {
-                                            ui.text(title).w(84).text_size(13).muted();
-                                            ui.text(details.unwrap_or("未验证来源，已隐藏声明"))
-                                                .w_fill()
-                                                .text_size(13);
+                                            ui.text(title).w(96).text_size(13).muted();
+                                            ui.text(
+                                                details.unwrap_or(tr("未验证来源，已隐藏声明")),
+                                            )
+                                            .w_fill()
+                                            .text_size(13);
                                         });
                                 }
                             }
                         });
                         if let Some(Ok(v)) = result {
-                            group(ui, "本地安全校验结果", |ui| {
+                            group(ui, tr("本地安全校验结果"), |ui| {
                                 check(
                                     ui,
-                                    "发布者签名",
-                                    "使用程序内置的发布者公钥校验离线清单。",
+                                    tr("发布者签名"),
+                                    tr("使用程序内置的发布者公钥校验离线清单。"),
                                     v.trusted,
                                 );
                                 divider(ui);
                                 check(
                                     ui,
-                                    "版本、架构与渠道",
-                                    "只接受高于当前版本的 Windows x64 稳定版。",
+                                    tr("版本、架构与渠道"),
+                                    tr("只接受高于当前版本的 Windows x64 稳定版。"),
                                     v.compatible,
                                 );
                                 divider(ui);
                                 check(
                                     ui,
-                                    "安装文件完整性",
-                                    "核对文件大小和清单中的 SHA-256。",
+                                    tr("安装文件完整性"),
+                                    tr("核对文件大小和清单中的 SHA-256。"),
                                     v.intact,
                                 );
                             });
@@ -227,15 +231,20 @@ impl Review {
                 .gap(8)
                 .children(|ui| {
                     ui.spacer();
-                    if ui.button("取消").outline().clicked() {
+                    if ui.button(tr("取消")).outline().clicked() {
                         event = Some(UpdateAction::Cancel);
                     }
-                    if ui.button("重新选择").outline().disabled(locked).clicked() {
+                    if ui
+                        .button(tr("重新选择"))
+                        .outline()
+                        .disabled(locked)
+                        .clicked()
+                    {
                         choose(ui);
                     }
                     if blocked {
-                        ui.button("安装").outline().disabled(true);
-                    } else if ui.button("安装").primary().clicked() {
+                        ui.button(tr("安装")).outline().disabled(true);
+                    } else if ui.button(tr("安装")).primary().clicked() {
                         event = Some(UpdateAction::Install);
                     }
                 });

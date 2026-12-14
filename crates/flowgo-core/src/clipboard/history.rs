@@ -1,5 +1,4 @@
 use super::safe_text;
-use crate::{Destination, Glyph, Target};
 use std::{path::PathBuf, sync::Arc};
 
 pub const MAX_ITEMS: usize = 200;
@@ -68,29 +67,6 @@ impl Content {
             Self::Bitmap { .. } => None,
         }
     }
-    fn label(&self) -> (&'static str, Glyph, String) {
-        match self {
-            Self::Text(s) => (
-                "文本",
-                Glyph::Pen,
-                s.split_whitespace().collect::<Vec<_>>().join(" "),
-            ),
-            Self::Files(paths) => (
-                "文件引用",
-                Glyph::File,
-                paths
-                    .iter()
-                    .filter_map(|p| p.file_name()?.to_str())
-                    .collect::<Vec<_>>()
-                    .join("、"),
-            ),
-            Self::Bitmap { width, height, .. } => (
-                "图片",
-                Glyph::Palette,
-                format!("剪贴板图片 {width} × {height}"),
-            ),
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -107,30 +83,6 @@ impl Entry {
     }
     pub fn valid(&self) -> bool {
         self.id.len() == 32 && self.id.bytes().all(|b| b.is_ascii_hexdigit()) && self.data.valid()
-    }
-    pub fn target(&self, now: u64) -> Target {
-        let (kind, glyph, title) = self.data.label();
-        let when = match now.saturating_sub(self.time) {
-            0..60 => "刚刚".into(),
-            t @ 60..3600 => format!("{} 分钟前", t / 60),
-            t @ 3600..86400 => format!("{} 小时前", t / 3600),
-            t => format!("{} 天前", t / 86400),
-        };
-        let size = match &self.data {
-            Content::Text(text) => format!("{} 字", text.chars().count()),
-            Content::Files(paths) => format!("{} 项", paths.len()),
-            Content::Bitmap { pixels, .. } => format!("{} KiB", pixels.len().div_ceil(1024)),
-        };
-        Target::new(
-            format!("temporary:clip:{}", self.id),
-            title.chars().take(144).collect::<String>(),
-            glyph,
-            Destination::Clip,
-            format!(
-                "{kind} · {when} · {size}{}",
-                if self.favorite { " · 已收藏" } else { "" }
-            ),
-        )
     }
 }
 
@@ -207,7 +159,7 @@ impl History {
         });
         self.rows.truncate(MAX_ITEMS);
     }
-    pub fn query(&self, term: &str, now: u64) -> Vec<Target> {
+    pub fn query(&self, term: &str, now: u64) -> Vec<&Entry> {
         let term = term.to_lowercase();
         let mut records = self
             .rows
@@ -219,13 +171,22 @@ impl History {
                 }
                 let text = match &entry.data {
                     Content::Text(s) => s.to_lowercase(),
-                    _ => entry.data.label().2.to_lowercase(),
+                    Content::Files(paths) => {
+                        return paths.iter().any(|path| {
+                            path.file_name().is_some_and(|name| {
+                                name.to_string_lossy().to_lowercase().contains(&term)
+                            })
+                        });
+                    }
+                    Content::Bitmap { width, height, .. } => {
+                        format!("剪贴板图片 {width} × {height} clipboard image {width} × {height}")
+                    }
                 };
                 text.contains(&term)
             })
             .collect::<Vec<_>>();
         records.sort_by_key(|e| !e.favorite);
-        records.into_iter().map(|e| e.target(now)).collect()
+        records
     }
 }
 
@@ -262,9 +223,9 @@ mod tests {
         assert!(h.record(Content::Text("another item".into()), 53));
         assert_eq!(h.rows.len(), 2);
         assert!(h.get(&id, 54).unwrap().favorite);
-        let hit = &h.query("示例", 54)[0];
-        assert!(!hit.persistent() && hit.destination == Destination::Clip);
-        assert_eq!(h.query("", 54)[0], *hit);
+        let hit = h.query("示例", 54)[0];
+        assert_eq!(hit.id, id);
+        assert_eq!(h.query("", 54)[0].id, hit.id);
         h.prune(52 + MAX_AGE);
         assert_eq!(h.rows.len(), 1);
         assert!(h.get(&id, 54).is_none());

@@ -1,6 +1,6 @@
 //! Application sources and the explicit-save folder editor are independent of file search.
 use super::{FileDialog, Preferences, SettingEvent, Settings, Status, Ui, divider, settings_row};
-use crate::language::tr;
+use crate::language::{self, tr};
 use flowgo_core::{
     Discovery,
     applications::{FolderRule, SourceKind, SourceReport},
@@ -33,7 +33,7 @@ impl Sources {
                 .count();
             (
                 tr("来源状态"),
-                format!("{} 项 · 异常 {issues}", reports.len()),
+                language::source_count(reports.len(), issues),
             )
         } else {
             let active = kinds
@@ -63,6 +63,20 @@ struct FolderEdit {
     rule: FolderRule,
 }
 
+fn rule_error(rule: &FolderRule) -> Option<&'static str> {
+    if !rule.exe && !rule.lnk {
+        Some(tr("请至少选择一种文件类型。"))
+    } else if let Err(reason) = rule.validate_display() {
+        Some(tr(reason))
+    } else if !rule.valid() {
+        Some(tr(
+            "请选择文件类型，每项过滤规则最多 32 个模式、512 个字符。",
+        ))
+    } else {
+        None
+    }
+}
+
 impl FolderEdit {
     fn apply(&self, prefs: &Preferences) -> Result<Preferences, String> {
         let path = PathBuf::from(self.path.trim());
@@ -73,22 +87,21 @@ impl FolderEdit {
                 .components()
                 .any(|c| matches!(c, std::path::Component::ParentDir))
         {
-            return Err("请选择本机磁盘上的具体目录。".into());
+            return Err(tr("请选择本机磁盘上的具体目录。").into());
         }
-        self.rule.validate_display()?;
-        if !self.rule.valid() {
-            return Err("请选择文件类型，每项过滤规则最多 32 个模式、512 个字符。".into());
+        if let Some(issue) = rule_error(&self.rule) {
+            return Err(issue.into());
         }
         if prefs.folders.iter().any(|root| {
             Some(root) != self.original.as_ref()
                 && root.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase()
         }) {
-            return Err("已添加该目录，请编辑已有规则。".into());
+            return Err(tr("已添加该目录，请编辑已有规则。").into());
         }
         let mut next = prefs.clone();
         if let Some(old) = &self.original {
             let Some(i) = next.folders.iter().position(|p| p == old) else {
-                return Err("原目录已移除，请重新添加。".into());
+                return Err(tr("原目录已移除，请重新添加。").into());
             };
             next.folders[i] = path.clone();
             next.folder_rules.remove(old);
@@ -213,48 +226,48 @@ fn folder_display(
     let t = ui.theme();
     section(
         ui,
-        "排序与展示",
-        "仅影响本目录发现的应用",
+        tr("排序与展示"),
+        tr("仅影响本目录发现的应用"),
         |ui| {
             row(
                 ui,
-                "搜索权重",
-                "只调整同等匹配的结果顺序",
+                tr("搜索权重"),
+                tr("只调整同等匹配的结果顺序"),
                 |ui| {
                     ui.select(
                         &mut draft.weight,
                         &[
-                            (FolderWeight::Lower, "降低"),
-                            (FolderWeight::Normal, "默认"),
-                            (FolderWeight::Higher, "提高"),
+                            (FolderWeight::Lower, tr("降低")),
+                            (FolderWeight::Normal, tr("默认")),
+                            (FolderWeight::Higher, tr("提高")),
                         ],
                     )
-                    .aria_label("搜索权重")
+                    .aria_label(tr("搜索权重"))
                     .w(width);
                 },
             );
             divider(ui);
             row(
                 ui,
-                "应用分类",
-                "可以在启动器中搜索分类词",
+                tr("应用分类"),
+                tr("可以在启动器中搜索分类词"),
                 |ui| {
                     ui.text_input(&mut draft.category)
                         .w(width)
-                        .aria_label("应用分类")
-                        .placeholder("例如 开发工具")
+                        .aria_label(tr("应用分类"))
+                        .placeholder(tr("例如 开发工具"))
                         .max_length(32);
                 },
             );
             divider(ui);
             row(
                 ui,
-                "显示名模板",
-                "支持 {name}、{folder}、{category}，留空沿用原名",
+                tr("显示名模板"),
+                tr("支持 {name}、{folder}、{category}，留空沿用原名"),
                 |ui| {
                     ui.text_input(&mut draft.template)
                         .w(width)
-                        .aria_label("显示名模板")
+                        .aria_label(tr("显示名模板"))
                         .placeholder("{name} · {folder}")
                         .max_length(96);
                 },
@@ -271,7 +284,7 @@ fn folder_display(
                 })
             });
             let example = if root.as_os_str().is_empty() {
-                Path::new(r"D:\Tools\项目甲")
+                &Path::new(r"D:\Tools").join(tr("项目甲"))
             } else {
                 root
             };
@@ -283,11 +296,11 @@ fn folder_display(
             let display =
                 manual.map_or_else(|| draft.title(name, example), |name| name.as_str().into());
             let label = if manual.is_some() {
-                "手动显示名"
+                tr("手动显示名")
             } else if sample.is_some() {
-                "预览显示名"
+                tr("预览显示名")
             } else {
-                "示例显示名"
+                tr("示例显示名")
             };
             ui.column().w_fill().p(12).children(|ui| {
                 ui.column()
@@ -300,17 +313,22 @@ fn folder_display(
                         for (title, text) in [
                             (
                                 if sample.is_some() {
-                                    "原始名称"
+                                    tr("原始名称")
                                 } else {
-                                    "示例名称"
+                                    tr("示例名称")
                                 },
                                 name,
                             ),
-                            ("文件路径", path.to_string_lossy().as_ref()),
+                            (tr("文件路径"), path.to_string_lossy().as_ref()),
                             (label, display.as_ref()),
                         ] {
                             ui.row().w_fill().gap(8).children(|ui| {
-                                ui.text(title).w(100).text_size(12).muted();
+                                ui.text(title)
+                                    .w(104)
+                                    .text_size(12)
+                                    .muted()
+                                    .truncate()
+                                    .tooltip(title);
                                 ui.text(text)
                                     .w_fill()
                                     .text_size(12)
@@ -329,7 +347,7 @@ fn folder_display(
     );
     notice(
         ui,
-        "手动显示名优先于模板。排序与展示设置不会改变启动参数、程序或文件权限。",
+        tr("手动显示名优先于模板。排序与展示设置不会改变启动参数、程序或文件权限。"),
     );
 }
 
@@ -353,7 +371,7 @@ impl Settings {
         self.sources
             .edit
             .as_ref()
-            .ok_or("请先选择目录。")?
+            .ok_or(tr("请先选择目录。"))?
             .apply(&self.draft)
     }
 
@@ -426,7 +444,7 @@ impl Settings {
                     }
                     if ui.button(tr("应用管理")).primary().clicked() { self.page = 5; }
                 });
-                ui.segmented(&mut self.sources.tab).children(|g| {
+                ui.segmented(&mut self.sources.tab).aria_label(tr("搜索与启动")).children(|g| {
                     g.item(0, tr("应用来源"));
                     g.item(1, tr("目录规则"));
                     g.item(2, tr("别名与参数"));
@@ -591,16 +609,16 @@ impl Settings {
         let mut remove = None;
         section(
             ui,
-            "自定义目录列表",
-            "规则只影响应用发现",
+            tr("自定义目录列表"),
+            tr("规则只影响应用发现"),
             |ui| {
                 row(
                     ui,
-                    "选择本机目录",
-                    "递归深度、类型和匹配规则可单独设置",
+                    tr("选择本机目录"),
+                    tr("递归深度、类型和匹配规则可单独设置"),
                     |ui| {
                         if ui
-                            .button("添加单个程序")
+                            .button(tr("添加单个程序"))
                             .outline()
                             .disabled(s.read_only)
                             .clicked()
@@ -608,7 +626,7 @@ impl Settings {
                             self.open_single_app();
                         }
                         if ui
-                            .button("添加目录")
+                            .button(tr("添加目录"))
                             .primary()
                             .disabled(s.read_only)
                             .clicked()
@@ -637,12 +655,17 @@ impl Settings {
                     row(
                         ui,
                         &title,
-                        &format!("{} · 深度 {} · {info}", path.display(), rule.depth),
+                        &language::folder_line(path.display(), rule.depth, &info),
                         |ui| {
-                            if ui.button("编辑规则").outline().clicked() {
+                            if ui.button(tr("编辑规则")).outline().clicked() {
                                 edit = Some(path.clone());
                             }
-                            if ui.button("移除").ghost().disabled(s.read_only).clicked() {
+                            if ui
+                                .button(tr("移除"))
+                                .ghost()
+                                .disabled(s.read_only)
+                                .clicked()
+                            {
                                 remove = Some(path.clone());
                             }
                         },
@@ -658,24 +681,29 @@ impl Settings {
             self.draft.folder_rules.remove(&path);
         }
         if !self.draft.manual_apps.is_empty() {
-            section(ui, "手动指定的程序", "仅访问该程序", |ui| {
-                self.draft.manual_apps.retain(|_, path| {
-                    let mut keep = true;
-                    row(
-                        ui,
-                        &path.to_string_lossy(),
-                        "移除来源只取消绑定，保留原文件",
-                        |ui| {
-                            keep = !ui
-                                .button("移除单项")
-                                .outline()
-                                .disabled(s.read_only)
-                                .clicked();
-                        },
-                    );
-                    keep
-                });
-            });
+            section(
+                ui,
+                tr("手动指定的程序"),
+                tr("仅访问该程序"),
+                |ui| {
+                    self.draft.manual_apps.retain(|_, path| {
+                        let mut keep = true;
+                        row(
+                            ui,
+                            &path.to_string_lossy(),
+                            tr("移除来源只取消绑定，保留原文件"),
+                            |ui| {
+                                keep = !ui
+                                    .button(tr("移除单项"))
+                                    .outline()
+                                    .disabled(s.read_only)
+                                    .clicked();
+                            },
+                        );
+                        keep
+                    });
+                },
+            );
         }
     }
 
@@ -704,12 +732,12 @@ impl Settings {
         ui.column().fill().children(|ui| {
             ui.row().w_fill().h(70).px(22).items_center().gap(8).children(|ui| {
                 ui.column().w_fill().gap(3).children(|ui| {
-                    ui.text("自定义目录规则").font_bold().text_size(19);
-                    let info = if draft.name.trim().is_empty() { "设置扫描范围、识别、排序与展示".to_owned() }
+                    ui.text(tr("自定义目录规则")).font_bold().text_size(19);
+                    let info = if draft.name.trim().is_empty() { tr("设置扫描范围、识别、排序与展示").to_owned() }
                         else { format!("{} · {}", draft.name, edit.path) };
                     ui.text(&info).text_size(12).muted().w_fill().truncate().tooltip(&info);
                 });
-                if ui.button("返回应用来源").outline().clicked() {
+                if ui.button(tr("返回应用来源")).outline().clicked() {
                     self.sources.tab = 0;
                     cancel = true;
                 }
@@ -718,38 +746,38 @@ impl Settings {
             ui.key("folder-rule", |ui| {
                 ui.scroll().fill().children(|ui| {
                     ui.column().w_fill().px(22).py(14).gap(12).children(|ui| {
-                        notice(ui, "本规则只影响应用发现，不授权文件搜索，也不会将此目录提供给外部 MCP 客户端。");
-                        section(ui, "目录与基本设置", "保存后生效", |ui| {
-                            row(ui, "目标目录", "选择包含程序或快捷方式的本机目录", |ui| {
-                                ui.text_input(&mut edit.path).w(width-80).placeholder("本机目录").aria_label("目标目录");
-                                if ui.button("选择目录").outline().clicked() {
+                        notice(ui, tr("本规则只影响应用发现，不授权文件搜索，也不会将此目录提供给外部 MCP 客户端。"));
+                        section(ui, tr("目录与基本设置"), tr("保存后生效"), |ui| {
+                            row(ui, tr("目标目录"), tr("选择包含程序或快捷方式的本机目录"), |ui| {
+                                ui.text_input(&mut edit.path).w(width-80).placeholder(tr("本机目录")).aria_label(tr("目标目录"));
+                                if ui.button(tr("选择目录")).outline().clicked() {
                                     ui.show_file_dialog("app-folder", FileDialog::open_folder());
                                 }
                             });
                             divider(ui);
-                            row(ui, "显示名称", "来源列表中的名称", |ui| {
-                                ui.text_input(&mut draft.name).w(width).max_length(64).placeholder("默认使用目录路径").aria_label("显示名称");
+                            row(ui, tr("显示名称"), tr("来源列表中的名称"), |ui| {
+                                ui.text_input(&mut draft.name).w(width).max_length(64).placeholder(tr("默认使用目录路径")).aria_label(tr("显示名称"));
                             });
                             divider(ui);
-                            row(ui, "启用此规则", "关闭后保留配置，停止从此目录发现应用", |ui| {
-                                ui.switch(&mut draft.enabled, "").aria_label("启用此规则");
+                            row(ui, tr("启用此规则"), tr("关闭后保留配置，停止从此目录发现应用"), |ui| {
+                                ui.switch(&mut draft.enabled, "").aria_label(tr("启用此规则"));
                             });
                         });
-                        section(ui, "深度与类型过滤", "0 表示仅扫描目录本层", |ui| {
-                            row(ui, "最大扫描深度", "建议不超过 2 层", |ui| {
+                        section(ui, tr("深度与类型过滤"), tr("0 表示仅扫描目录本层"), |ui| {
+                            row(ui, tr("最大扫描深度"), tr("建议不超过 2 层"), |ui| {
                                 let depths: Vec<_> = (0..=FolderRule::MAX_DEPTH).map(|n| (n, if n == 0 {
-                                    "0（仅本层）".to_string()
-                                } else { format!("{n}（含 {n} 级子目录）") })).collect();
-                                ui.select(&mut draft.depth, &depths).w(192).aria_label("最大扫描深度");
+                                    tr("0（仅本层）").to_string()
+                                } else { language::folder_depth(n) })).collect();
+                                ui.select(&mut draft.depth, &depths).w(192).aria_label(tr("最大扫描深度"));
                             });
                             divider(ui);
-                            row(ui, "文件类型多选", "只识别勾选的文件类型", |ui| {
+                            row(ui, tr("文件类型多选"), tr("只识别勾选的文件类型"), |ui| {
                                 ui.checkbox(&mut draft.exe, ".exe");
                                 ui.checkbox(&mut draft.lnk, ".lnk");
                             });
                             for (label, hint, value, placeholder) in [
-                                ("包含规则", "分号分隔，留空表示所有已选类型", &mut draft.include, "*.exe; *.lnk"),
-                                ("排除规则", "支持 * 和 ?，可匹配相对路径", &mut draft.exclude, r"*unins*; temp\*; build\*"),
+                                (tr("包含规则"), tr("分号分隔，留空表示所有已选类型"), &mut draft.include, "*.exe; *.lnk"),
+                                (tr("排除规则"), tr("支持 * 和 ?，可匹配相对路径"), &mut draft.exclude, r"*unins*; temp\*; build\*"),
                             ] {
                                 divider(ui);
                                 row(ui, label, hint, |ui| {
@@ -757,13 +785,13 @@ impl Settings {
                                 });
                             }
                         });
-                        section(ui, "识别与监听选项", "仅在本机执行", |ui| {
-                            row(ui, "智能识别", "高分收录，中分待审，低分仅作为文件", |ui| {
-                                ui.switch(&mut draft.smart, "").aria_label("智能识别");
+                        section(ui, tr("识别与监听选项"), tr("仅在本机执行"), |ui| {
+                            row(ui, tr("智能识别"), tr("高分收录，中分待审，低分仅作为文件"), |ui| {
+                                ui.switch(&mut draft.smart, "").aria_label(tr("智能识别"));
                             });
                             divider(ui);
-                            row(ui, "跟踪目录变化", "关闭后可通过刷新来源更新", |ui| {
-                                ui.switch(&mut draft.track, "").aria_label("跟踪目录变化");
+                            row(ui, tr("跟踪目录变化"), tr("关闭后可通过刷新来源更新"), |ui| {
+                                ui.switch(&mut draft.track, "").aria_label(tr("跟踪目录变化"));
                             });
                         });
                         folder_display(ui, &edit.path, draft, &self.draft, status, width);
@@ -772,12 +800,17 @@ impl Settings {
             });
             divider(ui);
             ui.row().w_fill().min_h(55).px(22).gap(8).items_center().children(|ui| {
-                let issue = if !draft.exe && !draft.lnk { Some("请至少选择一种文件类型。") }
-                    else if status.read_only { Some("只读模式，无法保存。") } else { draft.validate_display().err().or(self.error.as_deref()) };
-                ui.text(issue.unwrap_or("点击保存后写入本机配置")).text_size(12)
+                let invalid = rule_error(draft);
+                let issue = if status.read_only {
+                    Some(tr("只读模式，无法保存。"))
+                } else {
+                    invalid.or(self.error.as_deref())
+                };
+                let message = issue.unwrap_or(tr("点击保存后写入本机配置"));
+                ui.text(message).tooltip(message).text_size(12)
                     .text_color(if issue.is_some() { t.danger } else { t.muted_foreground }).w_fill().line_clamp(2);
-                if ui.button("取消").outline().clicked() { cancel = true; }
-                if ui.button("保存").primary().disabled(status.read_only || edit.path.trim().is_empty() || !draft.valid()).clicked() {
+                if ui.button(tr("取消")).outline().clicked() { cancel = true; }
+                if ui.button(tr("保存")).primary().disabled(status.read_only || edit.path.trim().is_empty() || invalid.is_some()).clicked() {
                     event = Some(SettingEvent::SaveFolder);
                 }
             });

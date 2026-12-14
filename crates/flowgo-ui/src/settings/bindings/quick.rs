@@ -156,12 +156,14 @@ impl Options {
                 },
                 60,
                 |ui| {
-                    ui.segmented(&mut self.mode).children(|g| {
-                        g.item(Mode::Manual, tr("手动回车"));
-                        g.item(Mode::Delay, tr("延迟执行")).disabled(blocked);
-                        g.item(Mode::Immediate, tr("立即执行"))
-                            .disabled(blocked || longer.is_some());
-                    });
+                    ui.segmented(&mut self.mode)
+                        .aria_label(tr("执行方式"))
+                        .children(|g| {
+                            g.item(Mode::Manual, tr("手动回车"));
+                            g.item(Mode::Delay, tr("延迟执行")).disabled(blocked);
+                            g.item(Mode::Immediate, tr("立即执行"))
+                                .disabled(blocked || longer.is_some());
+                        });
                 },
             );
             if before != self.mode {

@@ -312,7 +312,9 @@ pub enum Destination {
     Window,
     /// Redacted, transient entry. Only the owner can resolve its current URL.
     Bookmark,
-    Clip,
+    Clip {
+        favorite: bool,
+    },
     Tool,
     Settings,
     Program(PathBuf),
@@ -324,6 +326,9 @@ pub enum Destination {
     Copy(String),
 }
 impl Destination {
+    pub fn is_clip(&self) -> bool {
+        matches!(self, Self::Clip { .. })
+    }
     pub fn path(&self) -> Option<&std::path::Path> {
         match self {
             Self::Program(p) | Self::Link(p) | Self::Folder(p) | Self::Document(p) => Some(p),
@@ -334,7 +339,7 @@ impl Destination {
         match self {
             Self::Window => "窗口",
             Self::Bookmark => "书签",
-            Self::Clip => "剪贴板",
+            Self::Clip { .. } => "剪贴板",
             Self::Tool => "本地工具",
             Self::Settings => "设置",
             Self::Program(_) | Self::Link(_) => "应用",
@@ -389,7 +394,7 @@ impl Target {
                 | Destination::Website(_)
                 | Destination::Window
                 | Destination::Bookmark
-                | Destination::Clip
+                | Destination::Clip { .. }
                 | Destination::Tool
         ) && !self.id.starts_with("temporary:")
     }

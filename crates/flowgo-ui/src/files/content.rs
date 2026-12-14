@@ -33,7 +33,7 @@ impl Browser {
                 self.content.selected = (!report.lines.is_empty()).then_some(0);
                 self.content.report = Some(report);
             }
-            Err(e) => self.notice = Some(e.to_string()),
+            Err(e) => self.notice = Some(language::query_error(e)),
         }
     }
 
@@ -235,7 +235,9 @@ impl Browser {
                                     }
                                     match &spec {
                                         Err(e) => {
-                                            ui.text(e.to_string()).text_color(t.danger).w_fill();
+                                            ui.text(language::query_error(*e))
+                                                .text_color(t.danger)
+                                                .w_fill();
                                         }
                                         Ok(spec) => {
                                             ui.column()

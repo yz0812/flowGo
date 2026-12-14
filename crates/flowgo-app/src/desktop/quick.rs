@@ -4,6 +4,7 @@ use flowgo_core::{
     applications::{Application, Scope, SourceKind},
     quick::Grant,
 };
+use flowgo_ui::language::tr;
 
 const CHANGED: &str = "极速执行目标或授权已变化，请重新核对绑定。";
 
@@ -55,7 +56,7 @@ impl Desktop {
             return Ok(());
         }
         let item = self.verify_grant(&self.prefs, &request.name, &request.grant)?;
-        super::windows::require_unelevated().map_err(|_| "请在普通权限下使用极速执行。")?;
+        super::windows::require_unelevated().map_err(|_| tr("请在普通权限下使用极速执行。"))?;
         if self.dispatch_program(
             &item,
             super::Action::Open,
@@ -84,20 +85,20 @@ impl Desktop {
         grant: &Grant,
     ) -> Result<Target, String> {
         if self.read_only || !self.current_grant(p, name, grant) {
-            return Err(CHANGED.into());
+            return Err(tr(CHANGED).into());
         }
         let item = self
             .catalog
             .get(&grant.target.id)
             .filter(|t| grant.target.matches(t))
-            .ok_or(CHANGED)?;
+            .ok_or(tr(CHANGED))?;
         let app = self
             .applications
             .iter()
             .find(|app| app.target.id == grant.target.program_id)
-            .ok_or(CHANGED)?;
+            .ok_or(tr(CHANGED))?;
         self.check_app_source(&app.target)?;
-        flowgo_providers::verify(&app.target).map_err(|_| CHANGED)?;
+        flowgo_providers::verify(&app.target).map_err(|_| tr(CHANGED))?;
         Ok(item.clone())
     }
 
@@ -116,20 +117,25 @@ impl Desktop {
                     continue;
                 }
                 const STALE: &str = "空格传参目标已变化，请重新核对绑定。";
-                if next.parameter_target(name, &self.applications)? != id {
-                    return Err(STALE.into());
+                if next
+                    .parameter_target(name, &self.applications)
+                    .map_err(tr)?
+                    != id
+                {
+                    return Err(tr(STALE).into());
                 }
                 let program = self
                     .catalog
                     .get(id)
                     .filter(|t| t.configurable)
-                    .ok_or(STALE)?;
+                    .ok_or(tr(STALE))?;
                 self.check_app_source(program)?;
                 if let Some(profile) = next.launch_profiles.get(id) {
                     let app = self.profile_app(profile)?;
-                    flowgo_actions::verify_profile(app, next, profile).map_err(|(hint, _)| hint)?;
+                    flowgo_actions::verify_profile(app, next, profile)
+                        .map_err(|(hint, _)| tr(hint))?;
                 } else {
-                    flowgo_providers::verify(program).map_err(|_| STALE)?;
+                    flowgo_providers::verify(program).map_err(|_| tr(STALE))?;
                 }
             }
         }

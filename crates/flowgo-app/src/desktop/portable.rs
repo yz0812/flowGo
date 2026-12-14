@@ -202,13 +202,15 @@ impl Desktop {
             });
         if let Err(e) = result {
             self.indexed.busy = false;
-            self.source_warning = Some(self.failure(
-                Module::Provider,
-                Stage::Start,
-                Code::SourceUnavailable,
-                &e,
-                "无法读取已授权索引",
-            ));
+            self.source_warning = Some(ServiceWarning {
+                key: "无法读取已授权索引",
+                diagnostic: self.log_failure(
+                    Module::Provider,
+                    Stage::Start,
+                    Code::SourceUnavailable,
+                    &e,
+                ),
+            });
         }
     }
 
@@ -239,7 +241,7 @@ impl Desktop {
             .applications
             .iter()
             .find(|a| a.target.id == item.id && a.target.destination == item.destination)
-            .ok_or("应用已移除，请刷新后重试。")?;
+            .ok_or(tr("应用已移除，请刷新后重试。"))?;
         if app.sources.iter().any(|s| s.kind != SourceKind::Indexed) {
             return Ok(());
         }
@@ -270,7 +272,7 @@ impl Desktop {
         {
             return Ok(());
         }
-        Err("此应用的索引授权或文件已变化，请刷新后重新核对。".into())
+        Err(tr("此应用的索引授权或文件已变化，请刷新后重新核对。").into())
     }
 }
 

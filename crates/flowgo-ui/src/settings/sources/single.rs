@@ -3,7 +3,10 @@ use super::{
     Discovery, FileDialog, Preferences, SettingEvent, Settings, Status, Ui, divider, notice,
     section,
 };
-use crate::settings::manager::field;
+use crate::{
+    language::{self, tr},
+    settings::manager::field,
+};
 use flowgo_core::applications::{AppState, Application};
 use std::path::{Path, PathBuf};
 
@@ -73,10 +76,10 @@ impl Settings {
             .items_center()
             .children(|ui| {
                 ui.column().w_fill().gap(3).children(|ui| {
-                    ui.text("添加单个程序").font_bold().text_size(18);
-                    ui.text("搜索与启动 · 目录规则").text_size(12).muted();
+                    ui.text(tr("添加单个程序")).font_bold().text_size(18);
+                    ui.text(tr("搜索与启动 · 目录规则")).text_size(12).muted();
                 });
-                if ui.button("返回应用来源").outline().clicked() {
+                if ui.button(tr("返回应用来源")).outline().clicked() {
                     back = true;
                 }
             });
@@ -84,18 +87,18 @@ impl Settings {
         ui.key("add-single-program",|ui| {
             ui.scroll().fill().children(|ui| {
                 ui.column().w_fill().px(22).py(14).gap(12).children(|ui| {
-                    notice(ui,"只添加选中的文件，不扫描所在目录，也不授予文件索引或 MCP 权限。添加时不会运行程序。");
-                    section(ui,"程序文件","仅限本机固定磁盘上的 EXE 文件",|ui| {
+                    notice(ui,tr("只添加选中的文件，不扫描所在目录，也不授予文件索引或 MCP 权限。添加时不会运行程序。"));
+                    section(ui,tr("程序文件"),tr("仅限本机固定磁盘上的 EXE 文件"),|ui| {
                         ui.row().w_fill().p(12).gap(8).items_center().children(|ui| {
-                            if ui.text_input(&mut page.path).w_fill().aria_label("程序文件路径")
-                                .placeholder(r"D:\Tools\程序.exe").disabled(s.read_only).changed() {
+                            if ui.text_input(&mut page.path).w_fill().aria_label(tr("程序文件路径"))
+                                .placeholder(format!(r"D:\Tools\{}",tr("程序.exe"))).disabled(s.read_only).changed() {
                                 page.checked = None;
                                 page.problem = None;
                             }
-                            if ui.button("选择文件").outline().disabled(s.read_only).clicked() {
-                                ui.show_file_dialog("single-program", FileDialog::open_file().filter("应用程序", &["exe"]));
+                            if ui.button(tr("选择文件")).outline().disabled(s.read_only).clicked() {
+                                ui.show_file_dialog("single-program", FileDialog::open_file().filter(tr("应用程序"), &["exe"]));
                             }
-                            if ui.button("核对程序").primary().disabled(s.read_only || page.path.trim().is_empty()).clicked() {
+                            if ui.button(tr("核对程序")).primary().disabled(s.read_only || page.path.trim().is_empty()).clicked() {
                                 page.checked = None;
                                 page.problem = None;
                                 event = Some(SettingEvent::InspectSingle(PathBuf::from(page.path.trim())));
@@ -105,9 +108,9 @@ impl Settings {
                     if let Some(app) = page.selected() {
                         details(ui, app, s, &self.draft);
                     } else {
-                        section(ui, "核对结果", "等待核对", |ui| {
+                        section(ui, tr("核对结果"), tr("等待核对"), |ui| {
                             ui.row().w_fill().p(14).children(|ui| {
-                                ui.text("选择或填写完整文件路径后，点击「核对程序」检查目标信息。")
+                                ui.text(tr("选择或填写完整文件路径后，点击「核对程序」检查目标信息。"))
                                     .text_size(13).muted().w_fill().line_clamp(2);
                             });
                         });
@@ -118,11 +121,11 @@ impl Settings {
         divider(ui);
         let app = page.selected();
         let error = if s.read_only {
-            Some("只读模式，无法添加程序。")
+            Some(tr("只读模式，无法添加程序。"))
         } else {
             page.problem
                 .as_deref()
-                .or_else(|| app.and_then(|a| self.draft.manual_conflict(a)))
+                .or_else(|| app.and_then(|a| self.draft.manual_conflict(a).map(tr)))
         };
         ui.row()
             .w_fill()
@@ -132,7 +135,7 @@ impl Settings {
             .gap(8)
             .items_center()
             .children(|ui| {
-                ui.text(error.unwrap_or("确认时重新核对文件身份，不新增启动参数。"))
+                ui.text(error.unwrap_or(tr("确认时重新核对文件身份，不新增启动参数。")))
                     .text_size(12)
                     .w_fill()
                     .line_clamp(3)
@@ -141,11 +144,11 @@ impl Settings {
                     } else {
                         t.muted_foreground
                     });
-                if ui.button("取消").outline().clicked() {
+                if ui.button(tr("取消")).outline().clicked() {
                     back = true;
                 }
                 if ui
-                    .button("确认添加")
+                    .button(tr("确认添加"))
                     .primary()
                     .disabled(app.is_none() || error.is_some())
                     .clicked()
@@ -177,49 +180,58 @@ fn details(ui: &mut Ui<'_>, app: &Application, s: &Status<'_>, p: &Preferences) 
     let id = &app.target.id;
     let existing = s.applications.iter().find(|a| a.target.id == *id);
     let status = if p.manual_apps.contains_key(id) {
-        "已有手动来源"
+        tr("已有手动来源")
     } else if existing.is_some_and(|a| a.state(p) == AppState::FileOnly) {
-        "目前仅作为文件，添加后成为手动来源"
+        tr("目前仅作为文件，添加后成为手动来源")
     } else if existing.is_some() {
-        "已有来源，添加后合并同一程序的入口"
+        tr("已有来源，添加后合并同一程序的入口")
     } else {
-        "尚无手动来源"
+        tr("尚无手动来源")
     };
     let mut review = !p.approved_apps.contains(id)
         && (p.discovery == Discovery::Review || existing.is_some_and(|a| a.changed || a.elevated));
     let mut hidden = p.hidden_apps.contains(id);
-    let company = format!("{}（未验证签名）", metadata(&app.metadata.company));
-    section(ui, "核对结果", "已核对本机文件身份", |ui| {
-        ui.column().w_fill().p(14).gap(8).children(|ui| {
-            field(ui, "程序名", &app.target.title);
-            field(ui, "实际目标", &app.program.to_string_lossy());
-            field(ui, "版本", metadata(&app.metadata.version));
-            field(ui, "公司", &company);
-            field(ui, "当前状态", status);
-            field(ui, "识别结果", "仅绑定所选文件，不自动改用同名程序。");
-        });
-        divider(ui);
-        ui.row()
-            .w_fill()
-            .px(14)
-            .py(10)
-            .gap(12)
-            .items_center()
-            .children(|ui| {
-                ui.text("沿用已有审核和隐藏设置")
-                    .text_size(12)
-                    .muted()
-                    .w_fill()
-                    .line_clamp(2);
-                ui.checkbox(&mut review, "必须审核").disabled(true);
-                ui.checkbox(&mut hidden, "手动隐藏").disabled(true);
+    let company = language::unchecked_company(metadata(&app.metadata.company));
+    section(
+        ui,
+        tr("核对结果"),
+        tr("已核对本机文件身份"),
+        |ui| {
+            ui.column().w_fill().p(14).gap(8).children(|ui| {
+                field(ui, tr("程序名"), &app.target.title);
+                field(ui, tr("实际目标"), &app.program.to_string_lossy());
+                field(ui, tr("版本"), metadata(&app.metadata.version));
+                field(ui, tr("公司"), &company);
+                field(ui, tr("当前状态"), status);
+                field(
+                    ui,
+                    tr("识别结果"),
+                    tr("仅绑定所选文件，不自动改用同名程序。"),
+                );
             });
-    });
+            divider(ui);
+            ui.row()
+                .w_fill()
+                .px(14)
+                .py(10)
+                .gap(12)
+                .items_center()
+                .children(|ui| {
+                    ui.text(tr("沿用已有审核和隐藏设置"))
+                        .text_size(12)
+                        .muted()
+                        .w_fill()
+                        .line_clamp(2);
+                    ui.checkbox(&mut review, tr("必须审核")).disabled(true);
+                    ui.checkbox(&mut hidden, tr("手动隐藏")).disabled(true);
+                });
+        },
+    );
 }
 
 fn metadata(value: &str) -> &str {
     if value.trim().is_empty() {
-        "未提供"
+        tr("未提供")
     } else {
         value
     }

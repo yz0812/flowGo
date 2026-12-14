@@ -1,10 +1,10 @@
 use super::*;
 use std::time::Duration;
-fn panel(key: &str, input: &str) -> Screens {
+pub(super) fn panel(key: &str, input: &str) -> Screens {
     let mut view = Screens::new(&format!(":{key} {input}"));
     let entry = Target::new(
         format!("temporary:tool:{key}"),
-        "本地工具",
+        flowgo_ui::language::tr("本地工具"),
         G::Calculator,
         D::Tool,
         "",
@@ -16,7 +16,7 @@ fn panel(key: &str, input: &str) -> Screens {
     assert!(view.launcher.open_tool(&entry, &view.prefs));
     view
 }
-fn suggestions() -> Screens {
+pub(super) fn suggestions() -> Screens {
     let mut view = Screens::new("1700000000");
     let s = flowgo_tools::suggest(&view.launcher.query).unwrap();
     view.launcher.results = Results {
@@ -26,7 +26,11 @@ fn suggestions() -> Screens {
                 &s.result,
                 G::Calculator,
                 D::Copy(s.result.clone()),
-                s.hint,
+                format!(
+                    "{}  {}",
+                    flowgo_ui::language::tr(s.hint),
+                    s.local_time.unwrap()
+                ),
             ),
             Target::new(
                 "temporary:file:f",
@@ -44,13 +48,17 @@ fn suggestions() -> Screens {
             ),
             Target::new(
                 "temporary:tool:time",
-                "时间与日期 · 本地工具",
+                format!(
+                    "{} · {}",
+                    flowgo_ui::language::tr("时间与日期"),
+                    flowgo_ui::language::tr("本地工具")
+                ),
                 G::Calculator,
                 D::Tool,
                 "",
             ),
         ],
-        source: Some("普通搜索就绪"),
+        source: Some(flowgo_ui::language::tr("普通搜索就绪")),
         ..Default::default()
     };
     view

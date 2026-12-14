@@ -6,6 +6,7 @@ use super::{
 };
 use chrono::Local;
 use flowgo_core::launch::template::url_component;
+use flowgo_ui::language::tr;
 use std::{borrow::Cow, path::Path};
 
 pub(super) struct Inputs<'a> {
@@ -88,19 +89,16 @@ impl Desktop {
         inputs: Inputs<'_>,
     ) -> Result<Cow<'a, LaunchProfile>, String> {
         if !profile.dynamic {
-            return Ok(profile.effective(&self.prefs)?);
+            return Ok(profile.effective(&self.prefs).map_err(tr)?);
         }
-        let profile =
-            flowgo_actions::verify_launch(app, &self.prefs, profile).map_err(|(hint, _)| hint)?;
+        let profile = flowgo_actions::verify_launch(app, &self.prefs, profile)
+            .map_err(|(hint, _)| tr(hint))?;
         if profile.policy.mode == flowgo_core::launch::WindowMode::Only {
-            return Err("仅激活不能传递动态参数。".into());
+            return Err(tr("仅激活不能传递动态参数。").into());
         }
-        Ok(Cow::Owned(resolve(
-            app,
-            &profile,
-            inputs,
-            self.prefs.private,
-        )?))
+        Ok(Cow::Owned(
+            resolve(app, &profile, inputs, self.prefs.private).map_err(tr)?,
+        ))
     }
 }
 

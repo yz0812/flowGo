@@ -2,34 +2,34 @@
 use super::*;
 use flowgo_tools::Tool;
 
-fn entry(tool: Tool) -> Target {
+fn entry(tool: Tool, label: Label) -> Target {
     Target::new(
         format!("temporary:tool:{}", tool.key()),
-        format!("{} · 本地工具", tool.name()),
+        format!("{} · {}", label(tool.name()), label("本地工具")),
         Glyph::Calculator,
         D::Tool,
-        tool.hint(),
+        label(tool.hint()),
     )
 }
 
-pub(super) fn command(text: &str, p: &Preferences) -> Matches {
+pub(super) fn command(text: &str, p: &Preferences, label: Label) -> Matches {
     let name = text.split_whitespace().next().unwrap_or("tools");
     if !p.modules.tools {
         return warning("本地工具已关闭，可在设置的功能模块页开启。");
     }
     if let Some(tool) = Tool::named(name) {
-        one(entry(tool))
+        one(entry(tool, label))
     } else {
         warning("未找到该工具，输入 :tools 查看本地工具。")
     }
 }
 
-pub(super) fn augment(items: &mut Vec<Target>, raw: &str, p: &Preferences) {
+pub(super) fn augment(items: &mut Vec<Target>, raw: &str, p: &Preferences, label: Label) {
     if !p.modules.tools {
         return;
     }
     if let Some(tool) = Tool::named(raw.trim()) {
-        items.push(entry(tool));
+        items.push(entry(tool, label));
         return;
     }
     if !p.modules.suggestions || raw.contains(" -- ") {
@@ -38,7 +38,7 @@ pub(super) fn augment(items: &mut Vec<Target>, raw: &str, p: &Preferences) {
     if let Some(t) = items.first_mut().filter(|t| t.id == "temporary:url") {
         t.id = "temporary:suggest:url".into();
         t.title = raw.split(['?', '#']).next().unwrap_or(raw).into();
-        t.keywords = "使用默认浏览器打开 · 仅在确认后访问".into();
+        t.keywords = label("使用默认浏览器打开 · 仅在确认后访问").into();
         return;
     }
     if raw.contains("://") && !raw.starts_with(['{', '[']) {
@@ -52,12 +52,17 @@ pub(super) fn augment(items: &mut Vec<Target>, raw: &str, p: &Preferences) {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
+    let mut caption = label(suggestion.hint).to_owned();
+    if let Some(time) = suggestion.local_time {
+        caption.push_str("  ");
+        caption.push_str(&time);
+    }
     let target = Target::new(
         format!("temporary:suggest:{}", suggestion.tool.key()),
         title,
         Glyph::Calculator,
         D::Copy(suggestion.result),
-        suggestion.hint,
+        caption,
     );
     items.insert(0, target);
 }

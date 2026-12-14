@@ -23,12 +23,17 @@ impl Desktop {
             .iter()
             .find(|r| self.prefs.files.enabled && r.identity == id)
             .cloned()
-            .ok_or_else(|| UNAVAILABLE.into())
+            .ok_or_else(|| tr(UNAVAILABLE).into())
     }
     fn folder_target(&self, quick: bool, index: usize) -> Result<(Root, PathBuf), String> {
         let ops = &self.file_ops;
         let hit = if quick {
-            let item = self.launcher.results.items.get(index).ok_or(UNAVAILABLE)?;
+            let item = self
+                .launcher
+                .results
+                .items
+                .get(index)
+                .ok_or(tr(UNAVAILABLE))?;
             if let Some(Directory::Open(root)) = &self.launcher.results.directory
                 && root.launcher_target() == *item
             {
@@ -41,10 +46,13 @@ impl Desktop {
         } else {
             ops.browser.hit(index)
         };
-        let hit = hit.filter(|h| h.entry.directory).ok_or(UNAVAILABLE)?;
+        let hit = hit.filter(|h| h.entry.directory).ok_or(tr(UNAVAILABLE))?;
         let root = self.browse_root(&hit.root)?;
-        self.files.verify_hit(hit).map_err(|_| UNAVAILABLE)?;
-        let path = hit.path.strip_prefix(&root.path).map_err(|_| UNAVAILABLE)?;
+        self.files.verify_hit(hit).map_err(|_| tr(UNAVAILABLE))?;
+        let path = hit
+            .path
+            .strip_prefix(&root.path)
+            .map_err(|_| tr(UNAVAILABLE))?;
         Ok((root, path.into()))
     }
     fn leave_folder(&mut self, quick: bool) {
@@ -76,20 +84,20 @@ impl Desktop {
                     .location
                     .as_mut()
                     .filter(|l| quick && offset < l.total)
-                    .ok_or(UNAVAILABLE)?;
+                    .ok_or(tr(UNAVAILABLE))?;
                 location.offset = offset;
                 self.refresh(false);
                 return Ok(());
             }
             Navigation::Up => {
                 let (id, folder) = if quick {
-                    let loc = self.launcher.location.as_ref().ok_or(UNAVAILABLE)?;
+                    let loc = self.launcher.location.as_ref().ok_or(tr(UNAVAILABLE))?;
                     (&loc.root.identity, &loc.folder)
                 } else {
                     let request = &self.file_ops.browser.request;
                     (
-                        request.root.as_ref().ok_or(UNAVAILABLE)?,
-                        request.folder.as_ref().ok_or(UNAVAILABLE)?,
+                        request.root.as_ref().ok_or(tr(UNAVAILABLE))?,
+                        request.folder.as_ref().ok_or(tr(UNAVAILABLE))?,
                     )
                 };
                 let Some(parent) = folder.relative.parent() else {
@@ -108,12 +116,12 @@ impl Desktop {
         };
         let path = root.path.join(&relative);
         if self.prefs.files.excludes(&path) {
-            return Err(UNAVAILABLE.into());
+            return Err(tr(UNAVAILABLE).into());
         }
         let folder = self
             .files
             .folder(&root.identity, &relative)
-            .map_err(|_| UNAVAILABLE)?;
+            .map_err(|_| tr(UNAVAILABLE))?;
         let mut request = Request {
             root: Some(root.identity.clone()),
             folder: Some(folder.clone()),
@@ -180,12 +188,12 @@ impl Desktop {
             &self.file_ops.browser.request
         };
         if let Some(folder) = &scope.folder {
-            let root = self.browse_root(scope.root.as_deref().ok_or(UNAVAILABLE)?)?;
+            let root = self.browse_root(scope.root.as_deref().ok_or(tr(UNAVAILABLE))?)?;
             let path = root.path.join(&folder.relative);
             if self.prefs.files.excludes(&path)
                 || self.files.folder(&root.identity, &folder.relative).as_ref() != Ok(folder)
             {
-                return Err(UNAVAILABLE.into());
+                return Err(tr(UNAVAILABLE).into());
             }
         }
         Ok(())

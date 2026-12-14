@@ -98,6 +98,14 @@ impl IndexSettings {
 pub enum DirectoryQuery<'a> {
     Open(&'a Root),
     Search(&'a Root),
+    Unavailable(DirectoryError),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum DirectoryError {
+    Disabled,
+    MissingAlias,
+    Unknown(String),
     Unavailable(String),
 }
 
@@ -106,10 +114,10 @@ impl IndexSettings {
         let query = input.trim().strip_prefix('@')?;
         let alias = query.split_whitespace().next().unwrap_or_default();
         if !self.enabled {
-            return Some(DirectoryQuery::Unavailable("文件索引已关闭".into()));
+            return Some(DirectoryQuery::Unavailable(DirectoryError::Disabled));
         }
         if alias.is_empty() || query.starts_with(char::is_whitespace) {
-            return Some(DirectoryQuery::Unavailable("请在 @ 后填写目录别名".into()));
+            return Some(DirectoryQuery::Unavailable(DirectoryError::MissingAlias));
         }
         let key = alias.to_lowercase();
         let mut matches = self
@@ -117,13 +125,13 @@ impl IndexSettings {
             .iter()
             .filter(|root| root.alias.to_lowercase() == key);
         let Some(root) = matches.next() else {
-            return Some(DirectoryQuery::Unavailable(format!(
-                "未找到目录别名 @{alias}"
+            return Some(DirectoryQuery::Unavailable(DirectoryError::Unknown(
+                alias.into(),
             )));
         };
         if matches.next().is_some() || self.excludes(&root.path) {
-            return Some(DirectoryQuery::Unavailable(format!(
-                "目录别名 @{alias} 不可用"
+            return Some(DirectoryQuery::Unavailable(DirectoryError::Unavailable(
+                alias.into(),
             )));
         }
         if query == alias {
