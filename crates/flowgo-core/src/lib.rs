@@ -45,6 +45,30 @@ pub enum Appearance {
     Light,
     Dark,
 }
+
+/// Store the source, never the OS color or a contrast-adjusted rendering.
+#[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Accent {
+    #[default]
+    Green,
+    Indigo,
+    Violet,
+    Amber,
+    Windows,
+    Custom([u8; 3]),
+}
+
+impl Accent {
+    pub fn parse_hex(value: &str) -> Option<Self> {
+        let digits = value.strip_prefix('#')?;
+        if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let [_, r, g, b] = u32::from_str_radix(digits, 16).ok()?.to_be_bytes();
+        Some(Self::Custom([r, g, b]))
+    }
+}
+
 #[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Discovery {
     #[default]
@@ -86,6 +110,7 @@ pub struct Preferences {
     pub onboarded: bool,
     pub shortcut: Shortcut,
     pub appearance: Appearance,
+    pub accent: Accent,
     pub home: Home,
     pub discovery: Discovery,
     pub autostart: bool,
@@ -147,6 +172,7 @@ impl Default for Preferences {
             onboarded: false,
             shortcut: Shortcut::default(),
             appearance: Appearance::System,
+            accent: Accent::default(),
             home: Home::Grid,
             discovery: Discovery::Basic,
             autostart: false,

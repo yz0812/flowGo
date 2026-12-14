@@ -193,7 +193,7 @@ pub fn export_settings(p: &Preferences, path: &Path) -> io::Result<()> {
     collection.labels.retain(|id, _| allowed(id));
     let payload = serde_json::json!({
         "collection":collection,
-        "format":"flowGo-settings","version":1,"appearance":p.appearance,"home":p.home,
+        "format":"flowGo-settings","version":1,"appearance":p.appearance,"accent":p.accent,"home":p.home,
         "shortcut":p.shortcut,"hide_on_blur":p.hide_on_blur,"private":p.private,"errors":p.errors,
         "favorites":p.favorites.iter().filter(|id|allowed(id)).collect::<Vec<_>>(),"aliases":aliases,"alias_defaults":alias_defaults
     });
@@ -259,6 +259,7 @@ impl Store {
         // arguments, privacy settings and history stay with the running instance.
         Ok(Preferences {
             appearance: old.appearance,
+            accent: old.accent,
             home: old.home,
             hide_on_blur: old.hide_on_blur,
             shortcut: old.shortcut,
@@ -517,6 +518,30 @@ mod tests {
         assert!(
             parse(br#"{"version":1,"preferences":{"folder_rules":{"C:\\Tools":{}}}}"#).is_err()
         );
+    }
+
+    #[test]
+    fn accent_survives_restart_and_local_recovery() -> io::Result<()> {
+        use flowgo_core::{Accent, Appearance};
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let store = Store::new(&dir);
+        let mut p = parse(br#"{"version":1,"preferences":{"appearance":"Dark"}}"#)?.preferences;
+        assert_eq!(p.accent, Accent::Green);
+        p.accent = Accent::Custom([0, 32, 255]);
+        store.save(&p)?;
+        assert_eq!(store.load()?, p);
+        assert_eq!(recovery::projection(&p).accent, p.accent);
+        store.save(&Preferences {
+            accent: Accent::Windows,
+            ..p.clone()
+        })?;
+        let next = store.load()?;
+        assert_eq!(
+            (next.appearance, next.accent),
+            (Appearance::Dark, Accent::Windows)
+        );
+        assert_eq!(store.restore_candidate(&next)?.accent, p.accent);
+        fs::remove_dir_all(dir)
     }
 
     #[test]

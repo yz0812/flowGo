@@ -16,6 +16,7 @@ pub(super) fn projection(p: &Preferences) -> Preferences {
         onboarded: p.onboarded,
         home: p.home,
         appearance: p.appearance,
+        accent: p.accent,
         hide_on_blur: p.hide_on_blur,
         shortcut: p.shortcut,
         collection: p.collection.clone(),
