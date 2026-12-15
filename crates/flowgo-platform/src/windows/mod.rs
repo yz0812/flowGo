@@ -1,7 +1,7 @@
 //! Windows 桌面和文件系统，所有注册的资源由持有者释放。
 mod appearance;
 mod capture;
-pub use capture::{Region, capture_region, program_icon};
+pub use capture::{Region, capture_region, file_type_icon, launcher_icon, program_icon};
 mod file_actions;
 mod recycle;
 pub use recycle::{RecycleOutcome, RecycleTarget};
@@ -42,7 +42,9 @@ pub use directory::{
 pub use keyboard::{KeyboardFrame, keyboard_current, keyboard_frame};
 pub use known_folders::{KnownFolder, known_folder};
 pub use metrics::process_cpu_time;
-pub use packages::{activate_package, packaged_apps, valid_package_id, verify_package};
+pub use packages::{
+    activate_package, package_icon, packaged_apps, valid_package_id, verify_package,
+};
 pub use pipe::{LocalListener, connect_local, local_pipe_ready, require_unelevated};
 pub use protect::{protect_local, unprotect_local};
 pub use registrations::{Registrations, distributions, registered_programs};

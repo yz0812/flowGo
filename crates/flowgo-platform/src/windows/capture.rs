@@ -215,8 +215,6 @@ fn negative_monitor_and_reverse_drag_are_bounded() {
 
 /// Draw twice to recover transparency for both legacy mask and 32-bit icons.
 pub fn program_icon(path: &std::path::Path) -> io::Result<Region> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::UI::Shell::ExtractIconExW;
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     if !super::fixed_path(path)
         || !path
@@ -229,23 +227,170 @@ pub fn program_icon(path: &std::path::Path) -> io::Result<Region> {
     let id = super::directory_identity(parent)?;
     let _pin = super::PinnedDirectory::open(parent, &id)?;
     let _file = super::ScopedFile::open(parent, &id, path)?;
+    extract_icon(path, 0, false)
+}
+
+/// Read-only launcher artwork. Windows system binaries often have multiple
+/// hard links. Keep the stricter single-link rule for user imports above.
+pub fn launcher_icon(path: &std::path::Path) -> io::Result<Region> {
+    if path
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
+    {
+        if !super::fixed_path(path) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let id = super::directory_identity(parent)?;
+        let _pin = super::ScopedFile::open(parent, &id, path)?;
+        if let Ok((file, index)) = super::shortcut::icon_location(path)
+            && let Ok(icon) = local_resource(&file, index)
+        {
+            return Ok(icon);
+        }
+        return executable_icon(&super::read_link(path)?.program);
+    }
+    executable_icon(path)
+}
+
+fn executable_icon(path: &std::path::Path) -> io::Result<Region> {
+    if !path
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("exe"))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    local_resource(path, 0)
+}
+
+fn local_resource(path: &std::path::Path, index: i32) -> io::Result<Region> {
+    use std::{fs::File, os::windows::fs::OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_READ,
+    };
+    let deny = || io::Error::from(io::ErrorKind::PermissionDenied);
+    if !super::fixed_path(path)
+        || !path.extension().is_some_and(|x| {
+            ["exe", "dll", "ico"]
+                .iter()
+                .any(|ext| x.eq_ignore_ascii_case(ext))
+        })
+    {
+        return Err(deny());
+    }
+    // Pin every ancestor, including mixed-case PATH components such as system32.
+    let root = path
+        .parent()
+        .and_then(|p| p.ancestors().filter(|dir| dir.parent().is_some()).last())
+        .ok_or_else(deny)?;
+    let id = super::directory_identity(root)?;
+    let _parents = super::shell::pin_parents(root, &id, path)?;
+    let file = File::options()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)?;
+    let attributes = super::shell::file_info(&file)?.dwFileAttributes;
+    if attributes & FILE_ATTRIBUTE_DIRECTORY != 0
+        || !super::shell::final_name(&file)?
+            .as_os_str()
+            .eq_ignore_ascii_case(path.as_os_str())
+    {
+        return Err(deny());
+    }
+    if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        if index != 0
+            || !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        {
+            return Err(deny());
+        }
+        return super::packages::alias_icon(&file);
+    }
+    extract_icon(path, index, true)
+}
+
+fn extract_icon(path: &std::path::Path, index: i32, high_resolution: bool) -> io::Result<Region> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{ExtractIconExW, SHDefExtractIconW};
+    let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: valid UTF-16 path and single HICON output. Shell extracts an
-    // icon resource only. The caller owns this icon and releases both DCs.
+    // icon resource only. Transfer the extracted handle to draw_icon.
     unsafe {
         let mut icon = null_mut();
-        if ExtractIconExW(name.as_ptr(), 0, &mut icon, null_mut(), 1) != 1 || icon.is_null() {
+        // Request the largest standard icon resource before Windows reduces it
+        // to the system large-icon metric. Keep the editor's 32px import unchanged.
+        let large = high_resolution
+            && SHDefExtractIconW(name.as_ptr(), index, 0, &mut icon, null_mut(), 256) == 0
+            && !icon.is_null();
+        let side = if large { 256 } else { 32 };
+        let owned = large
+            || (ExtractIconExW(name.as_ptr(), index, &mut icon, null_mut(), 1) == 1
+                && !icon.is_null());
+        if !owned {
             return Err(invalid());
         }
+        draw_icon(icon, side)
+    }
+}
+
+/// Look up a type using a synthetic name. Never open a search hit or load a thumbnail.
+pub fn file_type_icon(extension: &str, directory: bool) -> io::Result<Region> {
+    use windows_sys::Win32::{
+        Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL},
+        UI::Shell::{SHFILEINFOW, SHGFI_ICON, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW},
+    };
+    let _guard = super::shortcut::apartment()?;
+    let mut info = SHFILEINFOW::default();
+    let mut name = String::from("item");
+    if !directory
+        && !extension.is_empty()
+        && extension.len() <= 32
+        && extension
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '+'))
+    {
+        name.push('.');
+        name.push_str(extension);
+    }
+    let name = super::shell::wide(name.as_ref())?;
+    let attributes = if directory {
+        FILE_ATTRIBUTE_DIRECTORY
+    } else {
+        FILE_ATTRIBUTE_NORMAL
+    };
+    // SAFETY: the name and output struct live for this call. SHGFI_ICON transfers ownership.
+    unsafe {
+        if SHGetFileInfoW(
+            name.as_ptr(),
+            attributes,
+            &mut info,
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_USEFILEATTRIBUTES | SHGFI_ICON,
+        ) == 0
+            || info.hIcon.is_null()
+        {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        draw_icon(info.hIcon, 32)
+    }
+}
+
+// SAFETY: callers transfer one owned HICON, released even if drawing fails.
+unsafe fn draw_icon(icon: HICON, side: i32) -> io::Result<Region> {
+    unsafe {
         let screen = GetDC(null_mut());
         if screen.is_null() {
             DestroyIcon(icon);
-            return Err(invalid());
+            return Err(io::Error::last_os_error());
         }
         let render = |fill| {
-            pixels(screen, 32, 32, |dc| {
-                PatBlt(dc, 0, 0, 32, 32, fill) != 0
-                    && DrawIconEx(dc, 0, 0, icon, 32, 32, 0, null_mut(), DI_NORMAL) != 0
+            pixels(screen, side, side, |dc| {
+                PatBlt(dc, 0, 0, side, side, fill) != 0
+                    && DrawIconEx(dc, 0, 0, icon, side, side, 0, null_mut(), DI_NORMAL) != 0
             })
         };
         let black = render(BLACKNESS);

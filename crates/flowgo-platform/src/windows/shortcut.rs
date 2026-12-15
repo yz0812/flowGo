@@ -53,6 +53,22 @@ fn with_link<T>(
     f(&link, &file).map_err(io::Error::other)
 }
 
+// Caller holds the verified local shortcut open. Do not resolve or launch it.
+pub(super) fn icon_location(path: &Path) -> io::Result<(PathBuf, i32)> {
+    use std::os::windows::ffi::OsStringExt;
+    with_link(|link, file| {
+        let mut buf = vec![0u16; 32768];
+        let mut index = 0;
+        // SAFETY: IPersistFile is read-only and the icon location buffer is writable.
+        unsafe {
+            file.Load(&HSTRING::from(path.as_os_str()), STGM_READ)?;
+            link.GetIconLocation(&mut buf, &mut index)?;
+        }
+        let end = buf.iter().position(|c| *c == 0).unwrap_or(0);
+        Ok((std::ffi::OsString::from_wide(&buf[..end]).into(), index))
+    })
+}
+
 pub fn read_link(path: &Path) -> io::Result<LinkInfo> {
     if !path.is_absolute()
         || !path
