@@ -32,20 +32,36 @@ pub fn builtin() -> Vec<Target> {
                 .map(|p| p.join(r"Microsoft\WindowsApps").join(name))
                 .filter(|p| p.is_file())
         };
+        let cmd = sys.join("cmd.exe");
+        let (terminal, terminal_keywords) = if let Some(wt) = alias("wt.exe") {
+            if cmd.is_file() {
+                targets.push(Target::new(
+                    "cmd",
+                    "命令提示符",
+                    G::Terminal,
+                    D::Program(cmd),
+                    "cmd command prompt",
+                ));
+            }
+            (wt, "windows terminal wt")
+        } else {
+            (cmd, "terminal cmd 命令提示符 command prompt")
+        };
         for (id, label, icon, path, keywords) in [
             (
                 "explorer",
                 "资源管理器",
                 G::Folder,
                 win.join("explorer.exe"),
-                "explorer 文件管理器",
+                "file explorer 文件资源管理器 文件管理器",
             ),
+            ("terminal", "终端", G::Terminal, terminal, terminal_keywords),
             (
-                "terminal",
-                "终端",
+                "powershell",
+                "Windows PowerShell",
                 G::Terminal,
-                alias("wt.exe").unwrap_or_else(|| sys.join("cmd.exe")),
-                "terminal wt cmd 命令提示符",
+                sys.join(r"WindowsPowerShell\v1.0\powershell.exe"),
+                "powershell",
             ),
             (
                 "notepad",
@@ -72,13 +88,64 @@ pub fn builtin() -> Vec<Target> {
                 "snip",
                 "截图工具",
                 G::Scissors,
-                sys.join("SnippingTool.exe"),
-                "snip screenshot",
+                alias("SnippingTool.exe").unwrap_or_else(|| sys.join("SnippingTool.exe")),
+                "snip screenshot snipping tool 截屏",
+            ),
+            (
+                "mstsc",
+                "远程桌面连接",
+                G::Application,
+                sys.join("mstsc.exe"),
+                "远程控制 远控 mstsc rdp remote desktop connection",
             ),
         ] {
             if path.is_file() {
                 targets.push(Target::new(id, label, icon, D::Program(path), keywords));
             }
+        }
+        for (id, title, keywords) in [
+            (
+                "msra",
+                "Windows 远程协助",
+                "Windows Remote Assistance 远程帮助",
+            ),
+            ("charmap", "字符映射表", "Character Map 特殊字符"),
+            ("psr", "步骤记录器", "Steps Recorder 问题步骤记录器"),
+            ("magnify", "放大镜", "Magnifier"),
+            ("osk", "屏幕键盘", "On-Screen Keyboard 虚拟键盘 软键盘"),
+            ("narrator", "讲述人", "Narrator 屏幕阅读器"),
+            ("livecaptions", "实时字幕", "Live Captions"),
+            ("voiceaccess", "语音访问", "Voice Access"),
+            ("winver", "Windows 版本", "About Windows 关于系统 系统版本"),
+            (
+                "dxdiag",
+                "DirectX 诊断工具",
+                "DirectX Diagnostic Tool 显卡信息",
+            ),
+            ("displayswitch", "投影", "Project 切换显示器"),
+        ] {
+            let path = sys.join(format!("{id}.exe"));
+            if path.is_file() {
+                targets.push(Target::new(
+                    id,
+                    title,
+                    G::Application,
+                    D::Program(path),
+                    keywords,
+                ));
+            }
+        }
+        if let Some(path) = known("ProgramFiles")
+            .map(|p| p.join(r"Windows NT\Accessories\wordpad.exe"))
+            .filter(|p| p.is_file())
+        {
+            targets.push(Target::new(
+                "wordpad",
+                "写字板",
+                G::Pen,
+                D::Program(path),
+                "wordpad",
+            ));
         }
     }
     targets.extend(windows_settings::entries().map(|&(id, title, keywords)| {
@@ -97,27 +164,113 @@ pub fn builtin() -> Vec<Target> {
 
 /// Fixed entry points only. Do not resolve .cpl or .msc files on the search path.
 pub fn control_panel() -> Vec<Target> {
-    let Some(system) = known("SystemRoot").map(|p| p.join("System32")) else {
+    let Some(win) = known("SystemRoot") else {
         return vec![];
     };
+    let system = win.join("System32");
     [
-        ("control", "控制面板", "control.exe"),
-        ("taskmgr", "任务管理器", "Taskmgr.exe"),
-        ("msinfo32", "系统信息", "msinfo32.exe"),
-        ("resmon", "资源监视器", "resmon.exe"),
-        ("perfmon", "性能监视器", "perfmon.exe"),
-        ("eventvwr", "事件查看器", "eventvwr.exe"),
+        ("control.exe", "控制面板", "Control Panel"),
+        ("taskmgr.exe", "任务管理器", "Task Manager"),
+        ("msinfo32.exe", "系统信息", "System Information"),
+        ("resmon.exe", "资源监视器", "Resource Monitor"),
+        (
+            "perfmon.exe",
+            "性能监视器",
+            "Performance Monitor perfmon.msc",
+        ),
+        ("eventvwr.exe", "事件查看器", "Event Viewer eventvwr.msc"),
+        ("regedit.exe", "注册表编辑器", "Registry Editor 注册表"),
+        ("cleanmgr.exe", "磁盘清理", "Disk Cleanup 清理磁盘"),
+        (
+            "dfrgui.exe",
+            "碎片整理和优化驱动器",
+            "Defragment and Optimize Drives 磁盘碎片整理 磁盘优化",
+        ),
+        ("msconfig.exe", "系统配置", "System Configuration"),
+        (
+            "mdsched.exe",
+            "Windows 内存诊断",
+            "Windows Memory Diagnostic 内存检测",
+        ),
+        ("recoverydrive.exe", "恢复驱动器", "Recovery Drive"),
+        ("odbcad32.exe", "ODBC 数据源", "ODBC Data Sources"),
+        ("iscsicpl.exe", "iSCSI 发起程序", "iSCSI Initiator"),
+        (
+            "systempropertiesadvanced.exe",
+            "高级系统设置",
+            "Advanced System Settings 系统属性 环境变量",
+        ),
+        (
+            "optionalfeatures.exe",
+            "Windows 功能",
+            "Windows Features 启用或关闭 Windows 功能",
+        ),
+        ("compmgmt.msc", "计算机管理", "Computer Management 电脑管理"),
+        ("devmgmt.msc", "设备管理器", "Device Manager 设备管理"),
+        (
+            "diskmgmt.msc",
+            "磁盘管理",
+            "Disk Management 硬盘管理 磁盘分区",
+        ),
+        ("services.msc", "服务", "Services 系统服务 服务管理"),
+        (
+            "taskschd.msc",
+            "任务计划程序",
+            "Task Scheduler 计划任务 定时任务",
+        ),
+        (
+            "gpedit.msc",
+            "本地组策略编辑器",
+            "Local Group Policy Editor 组策略",
+        ),
+        ("secpol.msc", "本地安全策略", "Local Security Policy"),
+        ("comexp.msc", "组件服务", "Component Services"),
+        (
+            "printmanagement.msc",
+            "打印管理",
+            "Print Management 打印机管理",
+        ),
+        (
+            "wf.msc",
+            "高级安全 Windows Defender 防火墙",
+            "Windows Defender Firewall with Advanced Security 防火墙",
+        ),
+        (
+            "lusrmgr.msc",
+            "本地用户和组",
+            "Local Users and Groups 用户管理",
+        ),
+        (
+            "certmgr.msc",
+            "用户证书管理",
+            "Manage User Certificates 证书管理器",
+        ),
+        (
+            "certlm.msc",
+            "计算机证书管理",
+            "Manage Computer Certificates",
+        ),
+        ("fsmgmt.msc", "共享文件夹", "Shared Folders 共享管理"),
     ]
     .into_iter()
-    .filter_map(|(id, name, exe)| {
-        let path = system.join(exe);
+    .filter_map(|(file, name, keywords)| {
+        let (id, ext) = file.rsplit_once('.')?;
+        let path = if file == "regedit.exe" {
+            win.join(file)
+        } else {
+            system.join(file)
+        };
         path.is_file().then(|| {
             Target::new(
                 id,
                 name,
                 G::Settings,
-                D::Program(path),
-                format!("{id} 控制面板 管理工具"),
+                if ext == "msc" {
+                    D::Document(path)
+                } else {
+                    D::Program(path)
+                },
+                format!("{id} {file} {keywords} 控制面板 管理工具"),
             )
         })
     })

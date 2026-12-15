@@ -14,7 +14,7 @@ pub mod text;
 pub use engine::{
     Change, ChangeKind, Controller, Coverage, FileView, JournalCheckpoint, JournalEntry,
     JournalEvent, JournalState, Phase, ReplayOutcome, apply_journal_batch, authorize,
-    clear_offline_cache,
+    clear_offline_cache, fixed_drive_index,
 };
 
 use flowgo_platform::windows::ChangeSignal;
@@ -64,20 +64,36 @@ fn walk_matching(
     include_child: impl Fn(&Path) -> bool,
 ) -> io::Result<Snapshot> {
     const REPARSE: u32 = 0x400;
+    let volume = root.is_absolute() && root.parent().is_none();
     let mut pending = vec![root.to_owned()];
     let mut result = Snapshot::new();
     while let Some(parent) = pending.pop() {
         if !progress(result.len()) {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        if fs::symlink_metadata(&parent)?.file_attributes() & REPARSE != 0 {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        for child in fs::read_dir(&parent)? {
+        let children = fs::symlink_metadata(&parent).and_then(|meta| {
+            if meta.file_attributes() & REPARSE != 0 {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            fs::read_dir(&parent)
+        });
+        let children = match children {
+            Ok(children) => children,
+            Err(e) if volume && parent != root && skippable(&e) => continue,
+            Err(e) => return Err(e),
+        };
+        for child in children {
             if !progress(result.len()) {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            let child = child?;
+            let child = match child {
+                Ok(child) => child,
+                Err(e) if volume && skippable(&e) => continue,
+                Err(e) => return Err(e),
+            };
+            if volume && parent == root && system_folder(&child.file_name()) {
+                continue;
+            }
             let path = child.path();
             if (parent == root && !include_child(&path)) || excluded(&path) {
                 continue;
@@ -85,11 +101,17 @@ fn walk_matching(
             // Windows enumeration can return an older last-write time for a
             // directory than opening that directory by name. Use the same
             // source as verify_hit so a fresh snapshot can be selected.
-            let meta = child.metadata()?;
-            let meta = if meta.is_dir() && meta.file_attributes() & REPARSE == 0 {
-                fs::symlink_metadata(&path)?
-            } else {
-                meta
+            let meta = child.metadata().and_then(|meta| {
+                if meta.is_dir() && meta.file_attributes() & REPARSE == 0 {
+                    fs::symlink_metadata(&path)
+                } else {
+                    Ok(meta)
+                }
+            });
+            let meta = match meta {
+                Ok(meta) => meta,
+                Err(e) if volume && skippable(&e) => continue,
+                Err(e) => return Err(e),
             };
             if meta.file_attributes() & REPARSE != 0 {
                 continue;
@@ -115,6 +137,20 @@ fn walk_matching(
         }
     }
     Ok(result)
+}
+
+fn system_folder(name: &std::ffi::OsStr) -> bool {
+    name.eq_ignore_ascii_case("$Recycle.Bin")
+        || name.eq_ignore_ascii_case("System Volume Information")
+}
+
+// Protected directories and transient items are expected during a volume walk.
+// Keep cancellation, device errors and failures at the root fatal.
+fn skippable(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    ) || matches!(error.raw_os_error(), Some(32 | 33 | 123 | 206))
 }
 
 pub struct DirectoryIndex {
@@ -160,6 +196,17 @@ impl DirectoryIndex {
 mod tests {
     use super::*;
     use flowgo_platform::windows::JournalWindow;
+    #[test]
+    fn volume_skips_system_folders_and_transient_errors_only() {
+        assert!(system_folder("$RECYCLE.bin".as_ref()));
+        assert!(system_folder("System Volume Information".as_ref()));
+        assert!(!system_folder("Users".as_ref()));
+        assert!(skippable(&io::ErrorKind::PermissionDenied.into()));
+        assert!(skippable(&io::ErrorKind::NotFound.into()));
+        assert!(!skippable(&io::ErrorKind::Interrupted.into()));
+        assert!(!skippable(&io::ErrorKind::Other.into()));
+    }
+
     #[test]
     fn reject_unrelated_wrapped_or_future_cursor() {
         let log = JournalWindow {

@@ -143,6 +143,8 @@ pub type SourceKey = (SourceKind, PathBuf);
 
 #[derive(Default, Clone, Debug)]
 pub struct SourceReport {
+    /// First scan error, without paths or free-form OS messages.
+    pub first_error: Option<std::io::ErrorKind>,
     /// Shared directory work counts toward each participating source.
     pub elapsed: Option<std::time::Duration>,
     pub kind: SourceKind,

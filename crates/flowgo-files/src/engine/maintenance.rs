@@ -65,7 +65,7 @@ pub(super) fn purge(path: &Path, config: &IndexSettings, view: &FileView) -> io:
     save_cache(
         path,
         config,
-        &disk_view(view, &vec![true; view.coverage.len()]),
+        &disk_view(view, &vec![true; view.coverage.len()], true),
         // This bounded history-only write must finish even on desktop shutdown.
         &Generation::default().begin(),
     )
@@ -73,12 +73,16 @@ pub(super) fn purge(path: &Path, config: &IndexSettings, view: &FileView) -> io:
 
 /// Live snapshots may still be needed to compare a returning root. After a
 /// cache purge, never write such a baseline back until a full scan succeeds.
-pub(super) fn disk_view(view: &FileView, purged: &[bool]) -> FileView {
+pub(super) fn disk_view(view: &FileView, purged: &[bool], keep_baseline: bool) -> FileView {
     assert_eq!(view.coverage.len(), purged.len());
     let mut disk = view.clone();
     disk.cache_failed = false;
     for (row, &clear) in disk.coverage.iter_mut().zip(purged) {
-        if clear {
+        // Without history or journal replay, a volume is rebuilt on every
+        // launch. Avoid serializing millions of unused rows into the bounded cache.
+        if row.root.path.parent().is_none() && !keep_baseline {
+            row.discard_baseline();
+        } else if clear {
             disk.gap = true;
             disk.checkpoints.remove(&row.root.identity);
             row.discard_baseline();

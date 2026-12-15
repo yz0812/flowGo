@@ -35,13 +35,28 @@ const CACHE_LIMIT: u64 = 128 * 1024 * 1024;
 const HISTORY_LIMIT: usize = 4096;
 const ROOT_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
+/// Discover readable fixed volumes using the same validation as manual grants.
+pub fn fixed_drive_index(private: &Path) -> IndexSettings {
+    let mut scope = IndexSettings {
+        enabled: true,
+        ..Default::default()
+    };
+    for drive in 'A'..='Z' {
+        let path = PathBuf::from(format!(r"{drive}:\"));
+        if let Ok(root) = authorize(&path, &drive.to_string(), &scope, private) {
+            scope.roots.push(root);
+        }
+    }
+    scope
+}
+
 pub fn authorize(
     path: &Path,
     alias: &str,
     settings: &IndexSettings,
     private: &Path,
 ) -> io::Result<Root> {
-    if covered(path, flowgo_core::portable::data_boundary(private)) || path.parent().is_none() {
+    if covered(path, flowgo_core::portable::data_boundary(private)) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let root = Root {
@@ -610,7 +625,7 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
             .roots
             .iter()
             .map(|r| {
-                if !covered(&r.path, private) && current(r) {
+                if r.path.parent().is_some() && !covered(&r.path, private) && current(r) {
                     ChangeSignal::watch(&r.path).ok()
                 } else {
                     None
@@ -626,7 +641,7 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
             .map(|(c, cleared)| *cleared || c.phase == Phase::Ready)
             .collect();
         let mut last_check = Instant::now();
-        let mut last_sweep = Instant::now();
+        let mut last_scan = vec![Instant::now(); signals.len()];
         while ticket.current() {
             pending.mark(&config, &mut dirty, &mut force);
             let mut changed = false;
@@ -654,7 +669,9 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                     changed = true;
                     continue;
                 }
-                if signals[i].is_none() {
+                // Volume notifications include our own cache and continuous OS writes.
+                // Reconcile whole drives on the sweep timer instead of looping.
+                if root.path.parent().is_some() && signals[i].is_none() {
                     signals[i] = ChangeSignal::watch(&root.path).ok();
                 }
                 row.watching = signals[i].is_some();
@@ -719,6 +736,7 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                     row.verified = false;
                     view.gap = true;
                 }
+                last_scan[i] = Instant::now();
                 changed = true;
             }
             if !ticket.current() {
@@ -732,7 +750,11 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                 if committed
                     || (!previous_gap && view.gap && view.coverage.iter().any(|c| c.updated != 0))
                 {
-                    let disk = maintenance::disk_view(&view, &purged);
+                    let disk = maintenance::disk_view(
+                        &view,
+                        &purged,
+                        config.history || config.use_journal,
+                    );
                     view.cache_failed = save_cache(&path, &config, &disk, &ticket).is_err();
                 }
                 publish(&ticket, &view);
@@ -742,32 +764,26 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                 thread::sleep(Duration::from_millis(180));
                 pending.mark(&config, &mut dirty, &mut force);
                 let retry = last_check.elapsed() >= ROOT_CHECK_INTERVAL;
-                let sweep = last_sweep.elapsed() >= Duration::from_secs(15 * 60);
                 if retry {
                     last_check = Instant::now();
                 }
-                if sweep {
-                    last_sweep = Instant::now();
-                }
                 for (i, signal) in signals.iter_mut().enumerate() {
                     let row = &view.coverage[i];
+                    let sweep = last_scan[i].elapsed() >= Duration::from_secs(15 * 60);
                     force[i] |= sweep;
                     if row.phase == Phase::Offline {
                         // A still-absent root must not invalidate a ready sibling's
                         // query results and name index every five seconds.
-                        if (retry || sweep)
-                            && !covered(&row.root.path, private)
-                            && current(&row.root)
-                        {
+                        if retry && !covered(&row.root.path, private) && current(&row.root) {
                             dirty[i] = true;
                         }
                         continue;
                     }
                     if sweep
                         || (retry
-                            && (row.phase != Phase::Ready
-                                || !current(&row.root)
-                                || signal.is_none()))
+                            && (!current(&row.root)
+                                || (row.root.path.parent().is_some()
+                                    && (row.phase != Phase::Ready || signal.is_none()))))
                     {
                         dirty[i] = true;
                     }

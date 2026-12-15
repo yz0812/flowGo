@@ -72,7 +72,7 @@ fn notify(hwnd: HWND, op: u32) -> bool {
             uID: 1,
             uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
             uCallbackMessage: CALLBACK,
-            hIcon: LoadIconW(null_mut(), IDI_APPLICATION),
+            hIcon: LoadIconW(GetModuleHandleW(null()), std::ptr::without_provenance(1)),
             ..Default::default()
         };
         for (dst, c) in data.szTip.iter_mut().zip("flowGo".encode_utf16()) {

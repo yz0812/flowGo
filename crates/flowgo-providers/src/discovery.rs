@@ -335,11 +335,20 @@ fn classify(app: &mut Application, scope: &Scope) {
 
 #[derive(Default)]
 struct Snapshot {
+    skip_missing_path: bool,
+    first_error: Option<io::ErrorKind>,
     elapsed: Duration,
     items: Vec<Application>,
     errors: usize,
     limited: bool,
     refreshed: u64,
+}
+
+impl Snapshot {
+    fn record_error(&mut self, error: io::ErrorKind) {
+        self.errors += 1;
+        self.first_error.get_or_insert(error);
+    }
 }
 
 struct Watch {
@@ -388,7 +397,7 @@ fn refresh(
                     .snapshot
                     .items
                     .extend(entries.into_iter().map(|(id, name)| packaged(id, name))),
-                Err(_) => watch.snapshot.errors += 1,
+                Err(e) => watch.snapshot.record_error(e.kind()),
             }
         } else if matches!(watch.scope.kind, K::Registered | K::Running) {
             let registry = if watch.scope.kind == K::Registered {
@@ -428,10 +437,15 @@ fn refresh(
             {
                 watch.snapshot.items.push(app);
             }
-        } else if directory_identity(root).is_ok() {
-            dirs.entry(root.clone()).or_default().push(i);
         } else {
-            watch.snapshot.errors += 1;
+            match directory_identity(root) {
+                Ok(_) => dirs.entry(root.clone()).or_default().push(i),
+                Err(e) if watch.scope.kind == K::Path && e.kind() == io::ErrorKind::NotFound => {
+                    // Keep watching the configured scope so a later refresh can discover it.
+                    watch.snapshot.skip_missing_path = true;
+                }
+                Err(e) => watch.snapshot.record_error(e.kind()),
+            }
         }
         watch.snapshot.elapsed = start.elapsed();
     }
@@ -444,13 +458,21 @@ fn refresh(
             continue;
         }
         let start = Instant::now();
-        let Ok(entries) = directory_identity(&dir).and_then(|_| fs::read_dir(&dir)) else {
-            let elapsed = start.elapsed();
-            for &i in &owners {
-                watches[i].snapshot.elapsed += elapsed;
-                watches[i].snapshot.errors += 1;
+        let entries = match directory_identity(&dir).and_then(|_| fs::read_dir(&dir)) {
+            Ok(entries) => entries,
+            Err(e) => {
+                let elapsed = start.elapsed();
+                for &i in &owners {
+                    let watch = &mut watches[i];
+                    watch.snapshot.elapsed += elapsed;
+                    if watch.scope.kind == K::Path && e.kind() == io::ErrorKind::NotFound {
+                        watch.snapshot.skip_missing_path = true;
+                    } else {
+                        watch.snapshot.record_error(e.kind());
+                    }
+                }
+                continue;
             }
-            continue;
         };
         let participants = owners.clone();
         for entry in entries {
@@ -468,11 +490,14 @@ fn refresh(
             if owners.is_empty() {
                 break;
             }
-            let Ok((entry, meta)) = entry.and_then(|e| e.metadata().map(|m| (e, m))) else {
-                for &i in &owners {
-                    watches[i].snapshot.errors += 1;
+            let (entry, meta) = match entry.and_then(|e| e.metadata().map(|m| (e, m))) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    for &i in &owners {
+                        watches[i].snapshot.record_error(e.kind());
+                    }
+                    continue;
                 }
-                continue;
             };
             if meta.file_attributes() & 0x400 != 0 {
                 continue;
@@ -540,7 +565,12 @@ fn combine(watches: &[Watch], p: &Preferences) -> Batch {
         let scope = &watch.scope;
         let part = &watch.snapshot;
         result.scopes.push(scope.clone());
+        if part.skip_missing_path {
+            result.unavailable.insert(scope.root.clone());
+            continue;
+        }
         result.reports.push(SourceReport {
+            first_error: part.first_error,
             kind: scope.kind,
             root: scope.root.clone(),
             entries: part.items.len(),
@@ -706,6 +736,34 @@ pub fn monitor_sources(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_path_is_skipped_but_explicit_folder_failure_is_reported() {
+        let root = env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+        let mut watches = [K::Path, K::Folder].map(|kind| Watch {
+            scope: Scope {
+                kind,
+                root: root.clone(),
+                rule: FolderRule::default(),
+            },
+            signal: None,
+            snapshot: Snapshot::default(),
+        });
+        let prefs = Preferences::default();
+        let ticket = flowgo_core::Generation::default().begin();
+        refresh(&mut watches, &mut HashSet::from([0, 1]), &prefs, &ticket).unwrap();
+        let batch = combine(&watches, &prefs);
+        assert_eq!(batch.failed, 1);
+        assert_eq!(batch.reports.len(), 1);
+        assert_eq!(batch.reports[0].kind, K::Folder);
+        assert_eq!(batch.reports[0].first_error, Some(io::ErrorKind::NotFound));
+        fs::create_dir(&root).unwrap();
+        refresh(&mut watches, &mut HashSet::from([0, 1]), &prefs, &ticket).unwrap();
+        fs::remove_dir(&root).unwrap();
+        let batch = combine(&watches, &prefs);
+        assert_eq!(batch.failed, 0);
+        assert_eq!(batch.reports.len(), 2);
+    }
+
     #[test]
     fn smart_discovery_keeps_build_outputs_as_files_until_an_explicit_decision() -> io::Result<()> {
         use flowgo_core::{

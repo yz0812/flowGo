@@ -266,7 +266,6 @@ impl ScopedFile {
         if relative.as_os_str().is_empty()
             || !fixed_path(path)
             || !fixed_path(root)
-            || root.parent().is_none()
         {
             return Err(deny());
         }
@@ -287,7 +286,7 @@ pub(super) fn pin_parents(root: &Path, expected: &str, path: &Path) -> io::Resul
         .parent()
         .ok_or_else(deny)?
         .ancestors()
-        .filter(|p| p.parent().is_some())
+        .filter(|p| p.parent().is_some() || *p == root)
         .collect::<Vec<_>>();
     components.reverse();
     let mut checked = false;
