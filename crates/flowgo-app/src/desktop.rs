@@ -827,7 +827,7 @@ impl Desktop {
         let mut next = self.prefs.clone();
         let root =
             flowgo_files::authorize(&path, &alias, &next.files, &self.root).map_err(|_| {
-                tr("请选择未重复的本机固定磁盘子目录，并核对别名和读取权限。").to_string()
+                tr("请选择未被索引覆盖的本机固定磁盘或目录，并核对别名和读取权限。").to_string()
             })?;
         next.files.roots.push(root);
         self.commit(next)
@@ -1858,6 +1858,16 @@ impl Desktop {
                 self.server = None;
                 self.settings
                     .mcp_notice(tr("服务已停止，全部会话授权已撤销。").into());
+            }
+            Some(SettingEvent::IndexAllDrives) => {
+                if self.prefs.files.roots.is_empty() {
+                    let mut next = self.prefs.clone();
+                    next.files.roots = flowgo_files::fixed_drive_index(&self.root).roots;
+                    next.files.use_journal = true;
+                    next.files.enabled = true;
+                    self.settings.error = self.commit(next).err();
+                    self.settings.saved = self.settings.error.is_none();
+                }
             }
             Some(SettingEvent::IndexRoot(path, alias)) => {
                 self.settings.error = self.add_file_root(path, alias).err();

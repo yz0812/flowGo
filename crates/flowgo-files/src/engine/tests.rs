@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn volume_scope_can_scan_and_open_a_file_without_following_unrelated_paths() -> io::Result<()> {
+    let sample = std::env::current_dir()?.join("Cargo.toml");
+    let drive = sample.ancestors().last().unwrap();
+    let private = std::env::temp_dir().join("flowgo-volume-test");
+    let scope = fixed_drive_index(&private);
+    let root = scope.roots.iter().find(|r| r.path == drive).unwrap();
+    assert!(authorize(sample.parent().unwrap(), "nested", &scope, &private).is_err());
+    let entries = walk(drive, false, |path| !sample.starts_with(path), |_| true)?;
+    assert!(entries.contains_key(sample.strip_prefix(drive).unwrap()));
+    assert!(entries.keys().all(|p| sample.starts_with(drive.join(p))));
+    let open = |id: &str| flowgo_platform::windows::ScopedFile::open(drive, id, &sample);
+    open(&root.identity)?;
+    assert!(open("dir:invalid").is_err());
+    Ok(())
+}
+
+#[test]
 fn history_and_baseline_are_bound_even_without_a_journal() -> io::Result<()> {
     let root = Root {
         identity: "dir:local".into(),
@@ -467,4 +484,70 @@ fn history_tracks_swaps_overwrites_and_ambiguous_links() {
             );
         }
     }
+}
+
+/// Use a real drive root but exclude siblings at every level down to the fixture.
+#[test]
+#[ignore = "requires NTFS and readable USN records on the current drive"]
+fn probe_drive_controller_restart() -> io::Result<()> {
+    let dir = std::env::current_dir()?.join(flowgo_core::diagnostics::Operation::begin().id());
+    let private = dir.join("private");
+    fs::create_dir_all(&private)?;
+    let drive = dir.ancestors().last().unwrap();
+    let mut scope = IndexSettings {
+        enabled: true,
+        use_journal: true,
+        ..Default::default()
+    };
+    let root = authorize(drive, "drive", &scope, &private)?;
+    scope.roots.push(root.clone());
+    for parent in dir.ancestors().skip(1) {
+        for child in fs::read_dir(parent)? {
+            let path = child?.path();
+            if !dir.starts_with(&path) {
+                scope.excluded.push(path);
+            }
+        }
+    }
+    assert!(scope.valid());
+    let file = dir.join("first.txt");
+    let renamed = dir.join("renamed.txt");
+    let relative = |p: &Path| p.strip_prefix(drive).unwrap().to_owned();
+    let ready = |v: &FileView| v.coverage[0].phase == Phase::Ready;
+    let start = || -> io::Result<Controller> {
+        let engine = Controller::start(private.clone(), || {})?;
+        engine.configure(scope.clone(), false)?;
+        Ok(engine)
+    };
+    let engine = start()?;
+    let first = wait(&engine, ready);
+    assert!(!first.cache_failed && first.journal_checkpoint(&root.identity).is_some());
+    assert!(
+        first.coverage[0]
+            .entries
+            .keys()
+            .all(|p| dir.starts_with(drive.join(p)))
+    );
+    fs::write(&file, "a")?;
+    let live = wait(&engine, |v| {
+        ready(v) && v.coverage[0].entries.contains_key(&relative(&file))
+    });
+    assert!(!live.gap);
+    drop(engine);
+    fs::rename(&file, &renamed)?;
+    let engine = start()?;
+    let restored = wait(&engine, ready);
+    assert!(!restored.gap && restored.journal_checkpoint(&root.identity).is_some());
+    assert!(
+        restored.coverage[0]
+            .entries
+            .contains_key(&relative(&renamed))
+    );
+    assert!(!restored.coverage[0].entries.contains_key(&relative(&file)));
+    fs::remove_file(&renamed)?;
+    wait(&engine, |v| {
+        ready(v) && !v.coverage[0].entries.contains_key(&relative(&renamed))
+    });
+    drop(engine);
+    fs::remove_dir_all(dir)
 }

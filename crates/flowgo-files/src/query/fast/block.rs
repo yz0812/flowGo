@@ -99,7 +99,7 @@ impl Block {
     ) -> Option<(&'a PathBuf, &'a Entry)> {
         let row = self.ordinal(i);
         snapshot
-            .range::<PathBuf, _>(&self.anchors[row / SKIP]..)
+            .range::<_, PathBuf>(&self.anchors[row / SKIP]..)
             .nth(row % SKIP)
     }
 
@@ -135,7 +135,7 @@ impl Block {
             let mut previous = None;
             let paths = range
                 .entries
-                .range::<PathBuf, _>(&self.anchors[0]..)
+                .range::<_, PathBuf>(&self.anchors[0]..)
                 .take(self.indices.len());
             for (i, (path, _)) in paths.enumerate() {
                 if i % 128 == 0

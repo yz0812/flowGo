@@ -22,8 +22,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod cache;
 mod incremental;
 mod journal;
+mod mft;
+mod volume;
 pub use journal::{
     JournalCheckpoint, JournalEntry, JournalEvent, JournalState, ReplayOutcome, apply_journal_batch,
 };
@@ -31,9 +34,26 @@ mod maintenance;
 pub use maintenance::clear_offline_cache;
 mod prepare;
 const CACHE: &str = "file-index-v1.cache";
-const CACHE_LIMIT: u64 = 128 * 1024 * 1024;
 const HISTORY_LIMIT: usize = 4096;
+const JOURNAL_POLL: Duration = Duration::from_secs(1);
+const CACHE_INTERVAL: Duration = Duration::from_secs(120);
 const ROOT_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Discover readable fixed volumes using the same validation as manual grants.
+pub fn fixed_drive_index(private: &Path) -> IndexSettings {
+    let mut scope = IndexSettings {
+        enabled: true,
+        use_journal: true,
+        ..Default::default()
+    };
+    for drive in 'A'..='Z' {
+        let path = PathBuf::from(format!(r"{drive}:\"));
+        if let Ok(root) = authorize(&path, &drive.to_string(), &scope, private) {
+            scope.roots.push(root);
+        }
+    }
+    scope
+}
 
 pub fn authorize(
     path: &Path,
@@ -41,7 +61,7 @@ pub fn authorize(
     settings: &IndexSettings,
     private: &Path,
 ) -> io::Result<Root> {
-    if covered(path, flowgo_core::portable::data_boundary(private)) || path.parent().is_none() {
+    if covered(path, flowgo_core::portable::data_boundary(private)) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let root = Root {
@@ -262,19 +282,21 @@ fn read_cache(path: &Path, scope: &IndexSettings) -> io::Result<Option<FileView>
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
-    if file.metadata()?.len() > CACHE_LIMIT {
+    read_cache_file(file, scope)
+}
+
+fn read_cache_file(
+    file: flowgo_platform::windows::ScopedFile,
+    scope: &IndexSettings,
+) -> io::Result<Option<FileView>> {
+    if file.metadata()?.len() > cache::DISK_LIMIT {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
     decode_cache(file, scope)
 }
 
 fn decode_cache(file: impl Read, scope: &IndexSettings) -> io::Result<Option<FileView>> {
-    let mut reader = BufReader::with_capacity(64 * 1024, file.take(CACHE_LIMIT + 1));
-    let mut state: Stored =
-        serde_json::from_reader(&mut reader).map_err(|_| io::ErrorKind::InvalidData)?;
-    if reader.get_ref().limit() == 0 {
-        return Err(io::ErrorKind::FileTooLarge.into());
-    }
+    let mut state = cache::read(file)?;
     if state.version != 1 || state.scope != *scope || state.view.coverage.len() != scope.roots.len()
     {
         return Ok(None);
@@ -385,16 +407,8 @@ fn save_cache(
     atomic_write_with(
         path,
         |file| {
-            let mut writer = BufWriter::with_capacity(
-                64 * 1024,
-                CacheWriter {
-                    writer: file,
-                    remaining: CACHE_LIMIT,
-                    ticket,
-                },
-            );
-            serde_json::to_writer(
-                &mut writer,
+            cache::write(
+                file,
                 &Stored {
                     version: 1,
                     proof_version: 2,
@@ -402,8 +416,8 @@ fn save_cache(
                     scope: scope.clone(),
                     view: view.clone(),
                 },
-            )?;
-            writer.flush()
+                ticket,
+            )
         },
         || ticket.current(),
     )
@@ -610,7 +624,7 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
             .roots
             .iter()
             .map(|r| {
-                if !covered(&r.path, private) && current(r) {
+                if r.path.parent().is_some() && !covered(&r.path, private) && current(r) {
                     ChangeSignal::watch(&r.path).ok()
                 } else {
                     None
@@ -625,13 +639,20 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
             .zip(&purged)
             .map(|(c, cleared)| *cleared || c.phase == Phase::Ready)
             .collect();
+        let mut parents: Vec<std::cell::RefCell<volume::Parents>> =
+            (0..signals.len()).map(|_| Default::default()).collect();
+        let mut last_poll = Instant::now();
+        let mut last_save: Option<Instant> = None;
+        let mut pending_save = false;
+        let has_volumes = config.roots.iter().any(|r| r.path.parent().is_none());
         let mut last_check = Instant::now();
-        let mut last_sweep = Instant::now();
+        let mut last_scan = vec![Instant::now(); signals.len()];
         while ticket.current() {
             pending.mark(&config, &mut dirty, &mut force);
             let mut changed = false;
             let mut committed = false;
             let previous_gap = view.gap;
+            let mut batch = VecDeque::new();
             for (i, root) in config.roots.iter().enumerate() {
                 if !ticket.current() {
                     break;
@@ -639,10 +660,31 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                 if !std::mem::take(&mut dirty[i]) {
                     continue;
                 }
-                if !changed {
-                    builder.cancel();
+                if batch.is_empty()
+                    && dirty.get(i + 1) == Some(&true)
+                    && volume::cold_pair(&view.coverage[i..i + 2], private)
+                {
+                    batch = volume::start_pair(
+                        &config,
+                        i,
+                        private,
+                        &ticket,
+                        &mut parents[i..i + 2],
+                        |idx, phase, n| {
+                            let row = &mut view.coverage[idx];
+                            row.phase = phase;
+                            row.visited = n;
+                            publish(&ticket, &view);
+                        },
+                    );
                 }
+                let prefetched = batch.pop_front();
+                let saved = view.journal_checkpoint(&root.identity);
                 let row = &mut view.coverage[i];
+                let tail = row.phase == Phase::Ready
+                    && !force[i]
+                    && root.path.parent().is_none()
+                    && saved.is_some();
                 if covered(&root.path, private) || !current(root) {
                     signals[i] = None;
                     row.visited = row.entries.len();
@@ -654,34 +696,42 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                     changed = true;
                     continue;
                 }
-                if signals[i].is_none() {
+                // Volume notifications include our own cache and continuous OS writes.
+                // Poll the journal instead. Only untracked drives need periodic walks.
+                if root.path.parent().is_some() && signals[i].is_none() {
                     signals[i] = ChangeSignal::watch(&root.path).ok();
                 }
                 row.watching = signals[i].is_some();
-                row.phase = Phase::Building;
-                row.visited = 0;
-                publish(&ticket, &view);
-                let saved = view.journal_checkpoint(&root.identity);
-                let previous = view.coverage[i].entries.clone();
-                let result = incremental::Scan {
-                    root,
-                    scope: &config,
-                    private,
-                    ticket: &ticket,
+                if !tail && prefetched.is_none() {
+                    row.phase = Phase::Building;
+                    row.visited = 0;
+                    publish(&ticket, &view);
                 }
-                .refresh(&previous, saved, force[i], |phase, n| {
-                    let row = &mut view.coverage[i];
-                    let step = if phase == Phase::CatchingUp { 8 } else { 2048 };
-                    if phase != row.phase || n >= row.visited + step {
-                        row.phase = phase;
-                        row.visited = n;
-                        publish(&ticket, &view);
+                let previous = view.coverage[i].entries.clone();
+                let result = prefetched.unwrap_or_else(|| {
+                    incremental::Scan {
+                        root,
+                        scope: &config,
+                        private,
+                        ticket: &ticket,
+                        volume: root.path.parent().is_none().then_some(&parents[i]),
                     }
+                    .refresh(&previous, saved, force[i], |phase, n| {
+                        if tail && phase == Phase::CatchingUp {
+                            return;
+                        }
+                        let row = &mut view.coverage[i];
+                        let step = if phase == Phase::CatchingUp { 8 } else { 2048 };
+                        if phase != row.phase || n >= row.visited + step {
+                            row.phase = phase;
+                            row.visited = n;
+                            publish(&ticket, &view);
+                        }
+                    })
                 });
                 if !ticket.current() {
                     break;
                 }
-                view.names = Default::default();
                 if let Ok(incremental::Update {
                     entries,
                     checkpoint,
@@ -689,6 +739,17 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                 }) = result
                     && current(root)
                 {
+                    if tail
+                        && !gap
+                        && let Some(cp) = checkpoint
+                        && entries.ptr_eq(&previous)
+                    {
+                        // Changes outside visible parents (including our own
+                        // cache writes) need no publication or cache rewrite.
+                        view.checkpoints.insert(root.identity.clone(), cp);
+                        last_scan[i] = Instant::now();
+                        continue;
+                    }
                     let stamp = now();
                     if config.history {
                         view.diff(i, &entries, stamp);
@@ -719,6 +780,8 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                     row.verified = false;
                     view.gap = true;
                 }
+                view.names = Default::default();
+                last_scan[i] = Instant::now();
                 changed = true;
             }
             if !ticket.current() {
@@ -729,45 +792,77 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                 // Save completed roots even when a sibling is unavailable. Offline
                 // rows retain their last complete entries/cursor, never a half walk.
                 // Do not rewrite the same snapshot on every offline retry.
-                if committed
-                    || (!previous_gap && view.gap && view.coverage.iter().any(|c| c.updated != 0))
-                {
-                    let disk = maintenance::disk_view(&view, &purged);
+                pending_save |= committed
+                    || (!previous_gap && view.gap && view.coverage.iter().any(|c| c.updated != 0));
+                if pending_save && (!has_volumes || last_save.is_none()) {
+                    let disk = maintenance::disk_view(
+                        &view,
+                        &purged,
+                        config.history || config.use_journal,
+                    );
                     view.cache_failed = save_cache(&path, &config, &disk, &ticket).is_err();
+                    last_save = Some(Instant::now());
+                    pending_save = false;
                 }
                 publish(&ticket, &view);
                 builder.replace(&view, &ticket);
             }
             while !dirty.iter().any(|v| *v) && ticket.current() {
+                // A sealed snapshot from an earlier cursor remains recoverable.
+                // Coalesce busy volume writes, including the final quiet interval.
+                if pending_save && last_save.is_some_and(|t| t.elapsed() >= CACHE_INTERVAL) {
+                    let disk = maintenance::disk_view(
+                        &view,
+                        &purged,
+                        config.history || config.use_journal,
+                    );
+                    let failed = save_cache(&path, &config, &disk, &ticket).is_err();
+                    if view.cache_failed != failed {
+                        view.cache_failed = failed;
+                        publish(&ticket, &view);
+                    }
+                    last_save = Some(Instant::now());
+                    pending_save = false;
+                }
                 thread::sleep(Duration::from_millis(180));
                 pending.mark(&config, &mut dirty, &mut force);
+                let poll = last_poll.elapsed() >= JOURNAL_POLL;
+                if poll {
+                    last_poll = Instant::now();
+                }
                 let retry = last_check.elapsed() >= ROOT_CHECK_INTERVAL;
-                let sweep = last_sweep.elapsed() >= Duration::from_secs(15 * 60);
                 if retry {
                     last_check = Instant::now();
                 }
-                if sweep {
-                    last_sweep = Instant::now();
-                }
                 for (i, signal) in signals.iter_mut().enumerate() {
                     let row = &view.coverage[i];
+                    let checkpoint = view
+                        .journal_checkpoint(&row.root.identity)
+                        .filter(|_| row.phase == Phase::Ready && row.root.path.parent().is_none());
+                    if poll
+                        && let Some(cp) = checkpoint
+                        && let Some(drive) = row.root.drive()
+                    {
+                        dirty[i] |= journal_window(char::from(drive)).map_or(true, |w| {
+                            !w.contains(cp.journal_id, cp.next_usn) || w.end != cp.next_usn
+                        });
+                    }
+                    let sweep = checkpoint.is_none()
+                        && last_scan[i].elapsed() >= Duration::from_secs(15 * 60);
                     force[i] |= sweep;
                     if row.phase == Phase::Offline {
                         // A still-absent root must not invalidate a ready sibling's
                         // query results and name index every five seconds.
-                        if (retry || sweep)
-                            && !covered(&row.root.path, private)
-                            && current(&row.root)
-                        {
+                        if retry && !covered(&row.root.path, private) && current(&row.root) {
                             dirty[i] = true;
                         }
                         continue;
                     }
                     if sweep
                         || (retry
-                            && (row.phase != Phase::Ready
-                                || !current(&row.root)
-                                || signal.is_none()))
+                            && (!current(&row.root)
+                                || (row.root.path.parent().is_some()
+                                    && (row.phase != Phase::Ready || signal.is_none()))))
                     {
                         dirty[i] = true;
                     }

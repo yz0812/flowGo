@@ -142,7 +142,7 @@ Function InstallPage
     ${NSD_CreateCheckbox} 0 54u 100% 14u "在开始菜单创建快捷方式"
     Pop $Menu
     ${NSD_Check} $Menu
-    ${NSD_CreateLabel} 0 79u 100% 28u "开机启动、文件索引和 MCP 默认关闭。首次启动时可选择应用发现范围。"
+    ${NSD_CreateLabel} 0 79u 100% 28u "新配置默认索引本机固定磁盘，可在设置中关闭。开机启动和 MCP 默认关闭。"
     Pop $0
     ${NSD_CreateLabel} 0 115u 100% 22u "版本 ${VERSION} · 未签名的本地预览，仅供本机验证。"
     Pop $0

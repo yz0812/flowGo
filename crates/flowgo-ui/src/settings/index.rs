@@ -51,6 +51,7 @@ impl Editor {
             self.pending = Some(path.clone());
             self.alias = path
                 .file_name()
+                .or_else(|| path.components().next().map(|part| part.as_os_str()))
                 .unwrap_or_default()
                 .to_string_lossy()
                 .chars()
@@ -98,7 +99,7 @@ impl Editor {
             ui.row().w_fill().min_h(78).px(26).items_center().gap(12).children(|ui|{
                 ui.column().w_fill().gap(3).children(|ui|{
                     ui.text(tr("文件索引设置")).font_bold().text_size(20);
-                    ui.text(tr("仅索引指定目录，不申请管理员权限。关闭后仍可搜索应用。")).text_size(12).muted().w_fill();
+                    ui.text(tr("默认索引本机固定磁盘。可用时读取 NTFS 主文件表，否则遍历可访问目录。")).text_size(12).muted().w_fill();
                 });
                 ui.text(label).text_size(12).muted();
                 ui.switch(&mut f.enabled,"").aria_label(tr("启用本机文件索引"));
@@ -154,7 +155,7 @@ impl Editor {
                             }
                         });
                     }
-                    section(ui,tr("本机索引目录与按卷覆盖范围"),|ui|{
+                    section(ui,tr("索引磁盘与目录"),|ui|{
                         if ui.button(tr("添加本机目录")).primary().disabled(s.read_only).clicked(){ui.show_file_dialog("file-root",FileDialog::open_folder());}
                     },|ui|{
                         if let Some(path)=self.pending.clone() {
@@ -171,7 +172,12 @@ impl Editor {
                             });
                         }
                         if f.roots.is_empty() && self.pending.is_none() {
-                            ui.column().w_fill().min_h(99).p(16).center().children(|ui|{ui.text(tr("未添加目录，当前没有文件访问范围。")).text_size(12).muted();});
+                            ui.row().w_fill().min_h(56).px(16).py(12).items_center().children(|ui|{
+                                ui.text(tr("未添加目录，当前没有文件访问范围。")).w_fill().text_size(12).muted();
+                                if ui.button(tr("开启全盘扫描")).primary().small().disabled(s.read_only).clicked(){
+                                    event=Some(SettingEvent::IndexAllDrives);
+                                }
+                            });
                         }
                         for root in &f.roots {
                             let info=s.files.coverage.iter().find(|c|c.root.identity==root.identity);

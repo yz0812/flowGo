@@ -14,12 +14,11 @@ pub mod text;
 pub use engine::{
     Change, ChangeKind, Controller, Coverage, FileView, JournalCheckpoint, JournalEntry,
     JournalEvent, JournalState, Phase, ReplayOutcome, apply_journal_batch, authorize,
-    clear_offline_cache,
+    clear_offline_cache, fixed_drive_index,
 };
 
 use flowgo_platform::windows::ChangeSignal;
 use std::{
-    collections::BTreeMap,
     fs, io,
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -37,7 +36,8 @@ pub struct Entry {
     pub attributes: u32,
 }
 
-pub type Snapshot = BTreeMap<PathBuf, Entry>;
+/// Readers retain their generation while journal updates copy only changed tree nodes.
+pub type Snapshot = imbl::OrdMap<PathBuf, Entry>;
 
 /// Ordinary access fallback. Never publish a half-walk as a new generation.
 /// Directory reparse points (including junctions) must not expand the scope.
@@ -51,7 +51,15 @@ fn walk(
     excluded: impl Fn(&Path) -> bool,
     mut progress: impl FnMut(usize) -> bool,
 ) -> io::Result<Snapshot> {
-    walk_matching(root, history, excluded, &mut progress, |_| true)
+    walk_matching(
+        root,
+        history,
+        excluded,
+        &mut progress,
+        |_| true,
+        |_, _| true,
+        false,
+    )
 }
 
 // Select changed children by enumeration under a verified parent. Never open
@@ -62,22 +70,40 @@ fn walk_matching(
     excluded: impl Fn(&Path) -> bool,
     progress: &mut impl FnMut(usize) -> bool,
     include_child: impl Fn(&Path) -> bool,
+    descend: impl Fn(&Path, &Entry) -> bool,
+    volume_delta: bool,
 ) -> io::Result<Snapshot> {
     const REPARSE: u32 = 0x400;
+    let volume = volume_delta || (root.is_absolute() && root.parent().is_none());
     let mut pending = vec![root.to_owned()];
     let mut result = Snapshot::new();
     while let Some(parent) = pending.pop() {
         if !progress(result.len()) {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        if fs::symlink_metadata(&parent)?.file_attributes() & REPARSE != 0 {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        for child in fs::read_dir(&parent)? {
+        let children = fs::symlink_metadata(&parent).and_then(|meta| {
+            if meta.file_attributes() & REPARSE != 0 {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            fs::read_dir(&parent)
+        });
+        let children = match children {
+            Ok(children) => children,
+            Err(e) if volume && parent != root && skippable(&e) => continue,
+            Err(e) => return Err(e),
+        };
+        for child in children {
             if !progress(result.len()) {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            let child = child?;
+            let child = match child {
+                Ok(child) => child,
+                Err(e) if volume && skippable(&e) => continue,
+                Err(e) => return Err(e),
+            };
+            if parent.parent().is_none() && system_folder(&child.file_name()) {
+                continue;
+            }
             let path = child.path();
             if (parent == root && !include_child(&path)) || excluded(&path) {
                 continue;
@@ -85,36 +111,56 @@ fn walk_matching(
             // Windows enumeration can return an older last-write time for a
             // directory than opening that directory by name. Use the same
             // source as verify_hit so a fresh snapshot can be selected.
-            let meta = child.metadata()?;
-            let meta = if meta.is_dir() && meta.file_attributes() & REPARSE == 0 {
-                fs::symlink_metadata(&path)?
-            } else {
-                meta
+            let meta = child.metadata().and_then(|meta| {
+                if meta.is_dir() && meta.file_attributes() & REPARSE == 0 {
+                    fs::symlink_metadata(&path)
+                } else {
+                    Ok(meta)
+                }
+            });
+            let meta = match meta {
+                Ok(meta) => meta,
+                Err(e) if volume && skippable(&e) => continue,
+                Err(e) => return Err(e),
             };
             if meta.file_attributes() & REPARSE != 0 {
                 continue;
             }
-            if meta.is_dir() {
-                pending.push(path.clone());
-            }
-            result.insert(
-                path.strip_prefix(root).map_err(io::Error::other)?.into(),
-                Entry {
-                    number: if history {
-                        flowgo_platform::windows::history_number(&path)
-                    } else {
-                        None
-                    },
-                    directory: meta.is_dir(),
-                    size: if meta.is_dir() { 0 } else { meta.len() },
-                    modified: meta.modified().ok(),
-                    created: meta.created().ok(),
-                    attributes: meta.file_attributes(),
+            let relative = path.strip_prefix(root).map_err(io::Error::other)?;
+            let entry = Entry {
+                number: if history || (volume && meta.is_dir()) {
+                    flowgo_platform::windows::history_number(&path)
+                } else {
+                    None
                 },
-            );
+                directory: meta.is_dir(),
+                size: if meta.is_dir() { 0 } else { meta.len() },
+                modified: meta.modified().ok(),
+                created: meta.created().ok(),
+                attributes: meta.file_attributes(),
+            };
+            let recurse = entry.directory && descend(relative, &entry);
+            result.insert(relative.to_owned(), entry);
+            if recurse {
+                pending.push(path);
+            }
         }
     }
     Ok(result)
+}
+
+fn system_folder(name: &std::ffi::OsStr) -> bool {
+    name.eq_ignore_ascii_case("$Recycle.Bin")
+        || name.eq_ignore_ascii_case("System Volume Information")
+}
+
+// Protected directories and transient items are expected during a volume walk.
+// Keep cancellation, device errors and failures at the root fatal.
+fn skippable(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    ) || matches!(error.raw_os_error(), Some(32 | 33 | 123 | 206))
 }
 
 pub struct DirectoryIndex {
@@ -160,6 +206,17 @@ impl DirectoryIndex {
 mod tests {
     use super::*;
     use flowgo_platform::windows::JournalWindow;
+    #[test]
+    fn volume_skips_system_folders_and_transient_errors_only() {
+        assert!(system_folder("$RECYCLE.bin".as_ref()));
+        assert!(system_folder("System Volume Information".as_ref()));
+        assert!(!system_folder("Users".as_ref()));
+        assert!(skippable(&io::ErrorKind::PermissionDenied.into()));
+        assert!(skippable(&io::ErrorKind::NotFound.into()));
+        assert!(!skippable(&io::ErrorKind::Interrupted.into()));
+        assert!(!skippable(&io::ErrorKind::Other.into()));
+    }
+
     #[test]
     fn reject_unrelated_wrapped_or_future_cursor() {
         let log = JournalWindow {

@@ -356,9 +356,12 @@ impl Store {
         }
     }
     pub fn load(&self) -> io::Result<Preferences> {
+        self.load_or_else(Preferences::default)
+    }
+    pub fn load_or_else(&self, defaults: impl FnOnce() -> Preferences) -> io::Result<Preferences> {
         match read(&self.path) {
             Ok(bytes) => Ok(parse(&bytes)?.preferences),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Preferences::default()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(defaults()),
             Err(e) => Err(e),
         }
     }

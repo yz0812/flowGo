@@ -44,8 +44,10 @@ fn compare(view: &FileView, scope: &IndexSettings) -> io::Result<()> {
         if !row.visible() {
             continue;
         }
-        let mut actual = flowgo_files::scan(&root.path)?;
-        actual.retain(|p, _| !scope.excludes(&root.path.join(p)));
+        let actual: flowgo_files::Snapshot = flowgo_files::scan(&root.path)?
+            .into_iter()
+            .filter(|(p, _)| !scope.excludes(&root.path.join(p)))
+            .collect();
         assert!(
             row.entries.keys().eq(actual.keys()),
             "visible path mismatch"
