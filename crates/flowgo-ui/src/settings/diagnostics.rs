@@ -144,8 +144,8 @@ impl Settings {
                         } else {
                             tr("本机日志筛选")
                         })
-                        .font_bold()
-                        .text_size(18);
+                        .font_semibold()
+                        .text_size(20);
                     });
                     ui.text(tr("仅限本机 · 不自动上传"))
                         .text_color(crate::accent_text(t))

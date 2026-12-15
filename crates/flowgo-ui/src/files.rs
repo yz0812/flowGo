@@ -458,7 +458,7 @@ impl Browser {
                 .children(|ui| {
                     ui.row().w_fill().items_center().gap(10).children(|ui| {
                         crate::logo(ui, 18, false);
-                        ui.text(tr("flowGo 文件搜索")).font_bold().text_size(14);
+                        ui.text(tr("flowGo 文件搜索")).font_semibold().text_size(14);
                         let input = ui
                             .text_input(&mut self.request.input)
                             .aria_label(if self.request.folder.is_some() {
@@ -883,7 +883,7 @@ impl Browser {
                                     .gap(13)
                                     .children(|ui| {
                                         ui.icon(Icon::Search).size(22).text_color(t.accent);
-                                        ui.text(title).font_bold().text_size(17);
+                                        ui.text(title).font_semibold().text_size(16);
                                         ui.text(help).w_fill().text_size(13).muted();
                                         if !enabled
                                             && ui.button(tr("前往文件索引设置")).primary().clicked()

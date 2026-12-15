@@ -299,8 +299,7 @@ impl RulesPage {
                                     .when(editing, |c| c.bg(t.secondary))
                                     .children(|ui| {
                                         let mut enabled = r.enabled;
-                                        if ui
-                                            .switch(&mut enabled, "")
+                                        if crate::toggle::switch(ui, &mut enabled)
                                             .aria_label(language::enable_rule(&r.name))
                                             .disabled(s.read_only)
                                             .changed()
@@ -534,7 +533,7 @@ impl RulesPage {
             .items_center()
             .children(|ui| {
                 ui.column().w_fill().gap(3).children(|ui| {
-                    ui.text(tr("应用展示规则")).text_size(18).font_bold();
+                    ui.text(tr("应用展示规则")).text_size(20).font_semibold();
                     ui.text(if s.read_only {
                         tr("只读安全模式")
                     } else if saved {

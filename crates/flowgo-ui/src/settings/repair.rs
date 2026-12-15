@@ -128,8 +128,8 @@ impl Repair {
                     badge(ui, old, 38);
                     ui.column().w_fill().gap(4).children(|ui| {
                         ui.text(language::repair_title(&old.display(p)))
-                            .font_bold()
-                            .text_size(17)
+                            .font_semibold()
+                            .text_size(20)
                             .w_fill()
                             .truncate();
                         ui.text(tr("应用管理 · 核对文件身份、名称、版本分组与启动参数"))

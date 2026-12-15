@@ -62,8 +62,7 @@ impl Overview {
                 tr("暂停配置和使用历史写入，停用剪贴板、书签和 MCP 连接。"),
                 56,
                 |ui| {
-                    if ui
-                        .switch(&mut mode, "")
+                    if crate::toggle::switch(ui, &mut mode)
                         .aria_label(tr("只读安全模式"))
                         .disabled(s.damaged)
                         .changed()

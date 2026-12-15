@@ -3,6 +3,7 @@
 pub mod batch;
 pub mod browse;
 mod contrast;
+mod toggle;
 pub use contrast::{accent_themes, themes};
 pub mod files;
 pub mod language;
@@ -29,6 +30,27 @@ fn embedded_logo() -> &'static cpui::Bitmap {
 
 pub fn app_icon() -> cpui::Bitmap {
     embedded_logo().clone()
+}
+
+/// Inter (OFL), Latin subset at the text optical size, weights 400–700.
+const LATIN_FONT: &[u8] = include_bytes!("../assets/fonts/Inter-flowgo.ttf");
+/// Noto Sans SC (OFL), subset to GB2312 plus every Han character in the sources and pinned
+/// to weights 400–700; `assets/fonts/subset_chars.py` documents how it was built.
+const CJK_FONT: &[u8] = include_bytes!("../assets/fonts/NotoSansSC-flowgo.ttf");
+
+/// Interface fonts before the system fallbacks: user choices first, then the bundled Inter
+/// for Latin and Noto Sans SC for Chinese. Characters outside both subsets still fall back
+/// to Segoe UI and Microsoft YaHei.
+pub fn ui_fonts(custom: &[&str]) -> Vec<cpui::FontSpec> {
+    custom
+        .iter()
+        .filter(|name| !name.is_empty())
+        .map(|name| cpui::FontSpec::Name((*name).to_owned()))
+        .chain([
+            cpui::FontSpec::Bytes(LATIN_FONT),
+            cpui::FontSpec::Bytes(CJK_FONT),
+        ])
+        .collect()
 }
 
 fn logo(ui: &mut cpui::Ui<'_>, size: i32, private: bool) {
@@ -234,8 +256,8 @@ pub fn palette(dark: bool) -> Theme {
     t.background = pair(0xffffff, 0x16171b);
     t.surface = pair(0xffffff, 0x1c1d22);
     t.muted = pair(0xf2f4f7, 0x24252b);
-    t.foreground = pair(0x1d2129, 0xe3e5ea);
-    t.muted_foreground = pair(0x5c6573, 0x969aa6);
+    t.foreground = pair(0x272b34, 0xdde0e6);
+    t.muted_foreground = pair(0x646b78, 0x959aa5);
     t.accent = pair(GREEN, DARK_GREEN);
     t.accent_foreground = Color::hex(0xffffff);
     t.secondary = pair(0xf0faf4, 0x2a2c33);

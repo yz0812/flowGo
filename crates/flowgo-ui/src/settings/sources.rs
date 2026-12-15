@@ -435,7 +435,7 @@ impl Settings {
         ui.column().fill().children(|ui| {
             ui.column().w_fill().px(22).pt(16).pb(12).gap(10).children(|ui| {
                 ui.row().w_fill().items_center().gap(8).children(|ui| {
-                    ui.text(tr("应用来源与识别")).text_size(19).font_bold();
+                    ui.text(tr("应用来源与识别")).text_size(20).font_semibold();
                     ui.spacer();
                     if self.saved { ui.text(tr("已保存")).text_size(12).text_color(crate::accent_text(t)); }
                     if ui.button(if s.scanning {tr("刷新中…")} else {tr("刷新来源")}).disabled(s.scanning).outline().clicked() {
@@ -587,7 +587,7 @@ impl Settings {
                             ui.column().w_fill().gap(3).children(|ui| {
                                 ui.row().items_center().gap(10).children(|ui| {
                                     ui.text(tr(kind.label())).text_size(13).font_semibold();
-                                    ui.text(tr(state)).text_size(11).text_color(color);
+                                    ui.text(tr(state)).text_size(12).text_color(color);
                                 });
                                 ui.text(&desc)
                                     .text_size(12)
@@ -596,7 +596,7 @@ impl Settings {
                                     .truncate()
                                     .tooltip(&desc);
                             });
-                            ui.switch(on, "")
+                            crate::toggle::switch(ui, on)
                                 .disabled(s.read_only || (indexed && basic))
                                 .aria_label(tr(kind.label()));
                         });
@@ -733,7 +733,7 @@ impl Settings {
         ui.column().fill().children(|ui| {
             ui.row().w_fill().h(70).px(22).items_center().gap(8).children(|ui| {
                 ui.column().w_fill().gap(3).children(|ui| {
-                    ui.text(tr("自定义目录规则")).font_bold().text_size(19);
+                    ui.text(tr("自定义目录规则")).font_semibold().text_size(20);
                     let info = if draft.name.trim().is_empty() { tr("设置扫描范围、识别、排序与展示").to_owned() }
                         else { format!("{} · {}", draft.name, edit.path) };
                     ui.text(&info).text_size(12).muted().w_fill().truncate().tooltip(&info);
@@ -761,7 +761,7 @@ impl Settings {
                             });
                             divider(ui);
                             row(ui, tr("启用此规则"), tr("关闭后保留配置，停止从此目录发现应用"), |ui| {
-                                ui.switch(&mut draft.enabled, "").aria_label(tr("启用此规则"));
+                                crate::toggle::switch(ui, &mut draft.enabled).aria_label(tr("启用此规则"));
                             });
                         });
                         section(ui, tr("深度与类型过滤"), tr("0 表示仅扫描目录本层"), |ui| {
@@ -788,11 +788,11 @@ impl Settings {
                         });
                         section(ui, tr("识别与监听选项"), tr("仅在本机执行"), |ui| {
                             row(ui, tr("智能识别"), tr("高分收录，中分待审，低分仅作为文件"), |ui| {
-                                ui.switch(&mut draft.smart, "").aria_label(tr("智能识别"));
+                                crate::toggle::switch(ui, &mut draft.smart).aria_label(tr("智能识别"));
                             });
                             divider(ui);
                             row(ui, tr("跟踪目录变化"), tr("关闭后可通过刷新来源更新"), |ui| {
-                                ui.switch(&mut draft.track, "").aria_label(tr("跟踪目录变化"));
+                                crate::toggle::switch(ui, &mut draft.track).aria_label(tr("跟踪目录变化"));
                             });
                         });
                         folder_display(ui, &edit.path, draft, &self.draft, status, width);

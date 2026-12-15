@@ -346,7 +346,7 @@ pub(super) fn tag(ui: &mut Ui<'_>, text: &str) {
         .py(2)
         .children(|ui| {
             ui.text(text)
-                .text_size(11)
+                .text_size(12)
                 .text_color(crate::accent_text(t));
         });
 }
@@ -356,8 +356,8 @@ fn header(ui: &mut Ui<'_>, app: &Application, p: &Preferences) {
     ui.column().w_fill().gap(3).children(|ui| {
         let title = language::profile_title(&name);
         ui.text(&title)
-            .font_bold()
-            .text_size(17)
+            .font_semibold()
+            .text_size(20)
             .w_fill()
             .truncate()
             .tooltip(&title);
@@ -499,7 +499,7 @@ impl Draft {
             65,
             |ui| {
                 ui.text(tr("以管理员身份启动")).text_size(13).font_medium();
-                ui.switch(&mut policy.administrator, "")
+                crate::toggle::switch(ui, &mut policy.administrator)
                     .aria_label(tr("以管理员身份启动"));
             },
         );
@@ -622,12 +622,12 @@ fn preview(ui: &mut Ui<'_>, draft: &mut Draft) {
                                     .border(1, t.border)
                                     .children(|ui| {
                                         ui.text(n.to_string())
-                                            .text_size(11)
+                                            .text_size(12)
                                             .text_color(crate::accent_text(t))
                                             .mono();
                                         ui.text(arg)
                                             .mono()
-                                            .text_size(11)
+                                            .text_size(12)
                                             .w_fill()
                                             .truncate()
                                             .tooltip(arg);

@@ -118,7 +118,7 @@ impl Guide {
                             ui.column().w_fill().items_center().gap(4).children(|ui| {
                                 ui.text(tr(STEPS[self.step].0))
                                     .text_size(24)
-                                    .font_bold()
+                                    .font_semibold()
                                     .line_height(32);
                                 ui.text(tr(STEPS[self.step].1))
                                     .text_size(14)
@@ -144,7 +144,7 @@ impl Guide {
                                                 .unwrap();
                                             for (i, key) in [left, right].iter().enumerate() {
                                                 if i == 1 {
-                                                    ui.text("+").font_bold().muted();
+                                                    ui.text("+").font_semibold().muted();
                                                 }
                                                 let color =
                                                     if i == 1 { t.accent } else { t.border };
@@ -159,8 +159,8 @@ impl Guide {
                                                     .shadow(1, 3, t.border)
                                                     .children(|ui| {
                                                         ui.text(key)
-                                                            .text_size(18)
-                                                            .font_bold()
+                                                            .text_size(20)
+                                                            .font_semibold()
                                                             .mono()
                                                             .text_color(if i == 1 {
                                                                 crate::accent_text(t)
@@ -239,7 +239,7 @@ impl Guide {
                                                 tr("仅记录脱敏错误码和故障阶段"),
                                                 60,
                                                 |ui| {
-                                                    ui.switch(&mut self.draft.errors, "")
+                                                    crate::toggle::switch(ui, &mut self.draft.errors)
                                                         .aria_label(label);
                                                 },
                                             );
@@ -392,7 +392,7 @@ impl Guide {
                 .bg(t.surface)
                 .children(|ui| {
                     settings_row(ui, label, description, 58, |ui| {
-                        ui.switch(&mut self.draft.indexed_apps, "")
+                        crate::toggle::switch(ui, &mut self.draft.indexed_apps)
                             .disabled(basic)
                             .aria_label(label);
                     });

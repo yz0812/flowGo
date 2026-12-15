@@ -97,7 +97,7 @@ impl Browser {
                     ui.row().w_fill().items_center().gap(10).children(|ui| {
                         crate::logo(ui, 18, false);
                         ui.text(tr("专业文件搜索 · 按需正文"))
-                            .font_bold()
+                            .font_semibold()
                             .text_size(13);
                         ui.text_input(&mut self.request.input)
                             .max_length(1024)
@@ -268,7 +268,7 @@ impl Browser {
                                     } else {
                                         tr("按需正文查找确认（仅限本次会话）")
                                     })
-                                    .font_bold()
+                                    .font_semibold()
                                     .text_size(16);
                                     if let Some(msg) = &self.notice {
                                         ui.text(msg).text_color(t.danger).w_fill();

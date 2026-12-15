@@ -151,7 +151,7 @@ fn source_row(
                             t.muted
                         })
                         .children(|ui| {
-                            ui.text(tr(state)).text_size(11).text_color(color);
+                            ui.text(tr(state)).text_size(12).text_color(color);
                         });
                     let root = r.root.to_string_lossy();
                     if root != name && root != r.kind.label() {

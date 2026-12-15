@@ -97,7 +97,7 @@ fn metrics(ui: &mut Ui<'_>, items: &[(&str, String)]) {
                 .children(|ui| {
                     ui.text(value)
                         .mono()
-                        .font_bold()
+                        .font_semibold()
                         .text_color(crate::accent_text(t))
                         .text_size(16)
                         .w_fill()
@@ -183,7 +183,7 @@ fn tools(ui: &mut Ui<'_>, stats: Option<&Stats>) {
                                         },
                                     );
                                     ui.text(label)
-                                        .text_size(11)
+                                        .text_size(12)
                                         .text_color(crate::accent_text(t));
                                 });
                         }
@@ -243,7 +243,7 @@ impl Editor {
                         } else {
                             tr("MCP")
                         })
-                        .font_bold()
+                        .font_semibold()
                         .text_size(20);
                         ui.text(if diagnostic {
                             tr("复制配置模板，查看工具状态与脱敏统计")

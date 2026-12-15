@@ -93,7 +93,7 @@ impl Settings {
                     }
                     ui.column().w_fill().gap(2).children(|ui| {
                         ui.text(tr("首页布局 · 收藏管理")).muted().text_size(12);
-                        ui.text(tr("收藏管理")).font_bold().text_size(18);
+                        ui.text(tr("收藏管理")).font_semibold().text_size(20);
                     });
                     ui.text(tr("仅管理引用与分类，不改动原目标"))
                         .text_size(12)
@@ -179,7 +179,7 @@ impl Manager {
                                     self.problem = None;
                                 }
                                 ui.spacer();
-                                ui.text(count.to_string()).text_size(11).muted();
+                                ui.text(count.to_string()).text_size(12).muted();
                             });
                         if !locked
                             && f != Filter::All

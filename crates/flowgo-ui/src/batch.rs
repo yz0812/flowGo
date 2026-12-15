@@ -158,7 +158,7 @@ impl Selection {
                     .children(|ui| {
                         ui.row().w_fill().gap(10).items_center().children(|ui| {
                             ui.text(&title)
-                                .font_bold()
+                                .font_semibold()
                                 .text_size(16)
                                 .w_fill()
                                 .truncate();
@@ -268,7 +268,7 @@ pub(crate) fn row(ui: &mut Ui<'_>, item: &Target, active: bool, marked: bool) ->
                 .children(|ui| {
                     if marked {
                         ui.text("✓")
-                            .font_bold()
+                            .font_semibold()
                             .text_color(t.accent_foreground)
                             .text_size(12);
                     }
@@ -282,7 +282,7 @@ pub(crate) fn row(ui: &mut Ui<'_>, item: &Target, active: bool, marked: bool) ->
                 if let Some(path) = item.destination.path() {
                     ui.text(path.display())
                         .mono()
-                        .text_size(11)
+                        .text_size(12)
                         .muted()
                         .w_fill()
                         .truncate()

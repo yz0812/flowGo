@@ -88,11 +88,11 @@ impl Editor {
         ui.column().fill().children(|ui|{
             ui.row().w_fill().min_h(78).px(26).items_center().gap(12).children(|ui|{
                 ui.column().w_fill().gap(3).children(|ui|{
-                    ui.text(tr("文件索引设置")).font_bold().text_size(20);
+                    ui.text(tr("文件索引设置")).font_semibold().text_size(20);
                     ui.text(tr("默认索引本机固定磁盘。可用时读取 NTFS 主文件表，否则遍历可访问目录。")).text_size(12).muted().w_fill();
                 });
                 ui.text(label).text_size(12).muted();
-                ui.switch(&mut f.enabled,"").aria_label(tr("启用本机文件索引"));
+                crate::toggle::switch(ui, &mut f.enabled).aria_label(tr("启用本机文件索引"));
             });
             divider(ui);
             ui.scroll().fill().children(|ui|{
@@ -115,7 +115,7 @@ impl Editor {
                     section(ui,tr("索引运行控制"),|ui|{ui.text(label).muted().text_size(12);},|ui| {
                         let journal_label = tr("使用 NTFS 增量日志");
                         super::settings_row(ui,journal_label,tr("读取所在卷的变更记录，仅索引授权目录。不可用时自动补扫，不申请提权。"),61,|ui| {
-                            ui.switch(&mut f.use_journal,"").aria_label(journal_label);
+                            crate::toggle::switch(ui, &mut f.use_journal).aria_label(journal_label);
                         });
                         divider(ui);
                         super::settings_row(ui,tr("暂停、重建与清理"),tr("清理缓存会关闭索引并保留排除规则"),65,|ui|{

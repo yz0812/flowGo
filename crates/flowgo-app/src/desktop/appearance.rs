@@ -119,15 +119,15 @@ impl Desktop {
         let [light, dark] = self.appearance.colors(source);
         let mut fonts = cpui::FontSet::default();
         let style = &self.prefs.layout.style;
-        if style.valid() && !self.read_only {
-            for name in [&style.latin, &style.cjk] {
-                if !name.is_empty() {
-                    fonts.ui.push(cpui::FontSpec::Name(name.clone()));
-                }
-            }
-            if !style.mono.is_empty() {
-                fonts.mono.push(cpui::FontSpec::Name(style.mono.clone()));
-            }
+        let custom = style.valid() && !self.read_only;
+        let names: Vec<&str> = if custom {
+            vec![style.latin.as_str(), style.cjk.as_str()]
+        } else {
+            Vec::new()
+        };
+        fonts.ui = flowgo_ui::ui_fonts(&names);
+        if custom && !style.mono.is_empty() {
+            fonts.mono.push(cpui::FontSpec::Name(style.mono.clone()));
         }
         Options::new(language::tr(title))
             .icon(flowgo_ui::app_icon())

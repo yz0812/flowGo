@@ -62,7 +62,7 @@ impl Panel {
                         {
                             self.back = true;
                         }
-                        ui.text(tr("本地工具")).font_bold().text_size(16);
+                        ui.text(tr("本地工具")).font_semibold().text_size(16);
                         ui.text(tr("离线处理"))
                             .font_semibold()
                             .text_color(crate::accent_text(t))

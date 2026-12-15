@@ -76,7 +76,7 @@ impl Settings {
             .items_center()
             .children(|ui| {
                 ui.column().w_fill().gap(3).children(|ui| {
-                    ui.text(tr("添加单个程序")).font_bold().text_size(18);
+                    ui.text(tr("添加单个程序")).font_semibold().text_size(20);
                     ui.text(tr("搜索与启动 · 目录规则")).text_size(12).muted();
                 });
                 if ui.button(tr("返回应用来源")).outline().clicked() {

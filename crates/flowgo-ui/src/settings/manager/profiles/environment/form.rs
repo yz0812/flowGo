@@ -31,7 +31,7 @@ impl Profiles {
                         .muted()
                         .w_fill();
                 });
-                ui.switch(&mut env.inherit, "")
+                crate::toggle::switch(ui, &mut env.inherit)
                     .aria_label(tr("继承父进程环境"));
             });
         divider(ui);

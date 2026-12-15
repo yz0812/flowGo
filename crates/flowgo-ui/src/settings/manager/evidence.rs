@@ -270,8 +270,8 @@ impl Manager {
                 ui.column().w_fill().gap(2).children(|ui| {
                     ui.row().w_fill().items_center().gap(8).children(|ui| {
                         ui.text(display_name.as_ref())
-                            .font_bold()
-                            .text_size(17)
+                            .font_semibold()
+                            .text_size(20)
                             .w_fill()
                             .truncate()
                             .tooltip(display_name.as_ref());

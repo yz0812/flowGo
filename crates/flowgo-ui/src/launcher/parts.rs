@@ -578,7 +578,7 @@ pub(super) fn footer(
                                 "flowGo"
                             })
                             .text_size(13)
-                            .font_bold();
+                            .font_semibold();
                         }
                     });
                     if !enabled {

@@ -254,7 +254,7 @@ pub struct Settings {
 pub fn brand(ui: &mut Ui<'_>, name: &str, size: i32) {
     ui.row().items_center().gap(8).children(|ui| {
         crate::logo(ui, size, false);
-        ui.text(name).text_size(15).font_bold();
+        ui.text(name).text_size(14).font_semibold();
     });
 }
 fn divider(ui: &mut Ui<'_>) {
@@ -277,12 +277,12 @@ fn card(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
         .w_fill()
         .bg(t.surface)
         .border(1, t.border)
-        .rounded(14)
+        .rounded(10)
         .p(1)
         .children(body);
 }
 fn row(ui: &mut Ui<'_>, label: &str, desc: &str, body: impl FnOnce(&mut Ui<'_>)) {
-    settings_row(ui, label, desc, 67, body);
+    settings_row(ui, label, desc, 72, body);
 }
 fn settings_row(
     ui: &mut Ui<'_>,
@@ -296,12 +296,12 @@ fn settings_row(
         .min_h(height)
         .items_center()
         .px(16)
-        .py(if height < 60 { 6 } else { 10 })
+        .py(if height < 60 { 6 } else { 12 })
         .gap(12)
         .children(|ui| {
-            ui.column().w_fill().gap(3).children(|ui| {
+            ui.column().w_fill().gap(4).children(|ui| {
                 ui.text(label)
-                    .font_semibold()
+                    .font_medium()
                     .text_size(14)
                     .w_fill()
                     .truncate()
@@ -315,7 +315,7 @@ fn settings_row(
 }
 fn toggle(ui: &mut Ui<'_>, label: &str, desc: &str, on: &mut bool) {
     row(ui, label, desc, |ui| {
-        ui.switch(on, "").aria_label(label);
+        crate::toggle::switch(ui, on).aria_label(label);
     });
 }
 fn options<T: Copy + PartialEq>(
@@ -332,6 +332,19 @@ fn options<T: Copy + PartialEq>(
         });
     }
 }
+const PAGE_ICONS: [Icon; 11] = [
+    Icon::Gear,
+    Icon::Palette,
+    Icon::Home,
+    Icon::Rocket,
+    Icon::ShieldCheck,
+    Icon::Package,
+    Icon::Folder,
+    Icon::Server,
+    Icon::List,
+    Icon::Modules,
+    Icon::Info,
+];
 fn find_page(term: &str) -> Option<usize> {
     let term = term.trim().to_lowercase();
     PAGES.iter().position(|(title, sub, keys)| {
@@ -446,36 +459,48 @@ impl Settings {
                         ui.column().w_fill().gap(2).children(|ui| {
                             for (i, (name, _, _)) in PAGES.iter().enumerate() {
                                 let active = i == self.page;
-                                let neutral_dark = t.is_dark() && !crate::contrast::active(t);
                                 let t = crate::contrast::selected(t, active);
+                                let contrast = crate::contrast::active(t);
                                 let (clicked, response) = ui
                                     .row()
                                     .w_fill()
-                                    .h(30)
-                                    .rounded(8)
-                                    .when(active && neutral_dark, |c| c.bg(t.secondary))
-                                    .when(active && !neutral_dark, |c| {
+                                    .h(38)
+                                    .rounded(6)
+                                    .items_center()
+                                    .when(active && contrast, |c| {
                                         c.bg(t.secondary)
                                             .border(1, crate::contrast::selected_border(t))
                                     })
+                                    .when(active && !contrast, |c| {
+                                        c.bg(crate::contrast::nav_selected(t))
+                                    })
                                     .when(!active, |c| c.hover(|s| s.bg(t.muted)))
-                                    .items_center()
-                                    .when(!active && crate::contrast::active(t), |c| {
+                                    .when(!active && contrast, |c| {
                                         c.hover(|s| s.border(1, t.border))
                                     })
                                     .children_with_response(|ui| {
+                                        ui.column()
+                                            .size(3, 16)
+                                            .rounded(2)
+                                            .bg(if active && !contrast {
+                                                t.accent
+                                            } else {
+                                                t.accent.alpha(0.)
+                                            })
+                                            .children(|_| {});
                                         ui.with_theme(
                                             cpui::Theme {
-                                                control_height: 30.,
+                                                control_height: 38.,
                                                 muted: t.muted.alpha(0.),
-                                                foreground: if active && !neutral_dark {
-                                                    crate::accent_text(t)
-                                                } else {
-                                                    t.foreground
-                                                },
+                                                foreground: t.foreground,
                                                 ..t
                                             },
-                                            |ui| ui.button(tr(name)).ghost().clicked(),
+                                            |ui| {
+                                                ui.button(tr(name))
+                                                    .ghost()
+                                                    .icon(PAGE_ICONS[i % PAGE_ICONS.len()])
+                                                    .clicked()
+                                            },
                                         )
                                     });
                                 if clicked || response.clicked() {
@@ -635,46 +660,31 @@ impl Settings {
                     "",
                 ));
                 let expanded = self.page == 0 && !self.language_collapsed;
-                let (header, padding, gap) = match (self.page, expanded) {
-                    (0, true) => (61, 15, 23),
-                    (0, false) => (89, 14, 14),
-                    _ => (84, 20, 16),
-                };
-                if expanded {
-                    ui.row()
-                        .w_fill()
-                        .h(48)
-                        .px(28)
-                        .items_center()
-                        .children(|ui| {
-                            ui.text(tr(name)).text_size(20).font_bold().w_fill();
-                            if ui.button(tr("收起语言选项")).ghost().clicked() {
-                                self.language_collapsed = true;
-                            }
-                        });
-                }
+                let (padding, gap) = (20, 16);
                 ui.row()
                     .w_fill()
-                    .h(header)
+                    .h(84)
                     .px(28)
                     .items_center()
                     .gap(10)
                     .children(|ui| {
                         ui.column().w_fill().gap(4).children(|ui| {
-                            if !expanded {
-                                ui.text(tr(name)).text_size(20).font_bold();
-                            }
+                            ui.text(tr(name)).text_size(20).font_semibold();
                             ui.text(tr(description))
                                 .text_size(13)
                                 .muted()
                                 .w_fill()
                                 .line_clamp(2);
                         });
-                        if self.page == 0
-                            && !expanded
-                            && ui.button(tr("界面语言 / Language")).outline().clicked()
-                        {
-                            self.language_collapsed = false;
+                        if self.page == 0 {
+                            let label = if expanded {
+                                tr("收起语言选项")
+                            } else {
+                                tr("界面语言 / Language")
+                            };
+                            if ui.button(label).ghost().clicked() {
+                                self.language_collapsed = expanded;
+                            }
                         }
                         if self.saved {
                             ui.text(tr("已保存"))
@@ -950,7 +960,7 @@ impl Settings {
         expanded: bool,
         event: &mut Option<SettingEvent>,
     ) {
-        let height = if expanded { 56 } else { 67 };
+        let height = if expanded { 62 } else { 72 };
         let mut startup = |ui: &mut Ui<'_>| {
             version::startup(
                 ui,
@@ -985,7 +995,7 @@ impl Settings {
                 tr("点击桌面其他窗口时自动收起启动器"),
                 height,
                 |ui| {
-                    ui.switch(&mut self.draft.hide_on_blur, "")
+                    crate::toggle::switch(ui, &mut self.draft.hide_on_blur)
                         .aria_label(label);
                 },
             );
@@ -1170,10 +1180,22 @@ fn search_keys() {
 }
 
 fn quit_button(ui: &mut Ui<'_>) -> bool {
-    ui.button(tr("彻底退出 flowGo"))
-        .ghost()
-        .icon(Icon::Power)
-        .clicked()
+    let t = ui.theme();
+    let danger = if crate::contrast::active(t) {
+        t
+    } else {
+        cpui::Theme {
+            foreground: t.danger,
+            border: crate::contrast::danger_surface(t).1,
+            ..t
+        }
+    };
+    ui.with_theme(danger, |ui| {
+        ui.button(tr("彻底退出 flowGo"))
+            .outline()
+            .icon(Icon::Power)
+            .clicked()
+    })
 }
 
 fn language_picker(ui: &mut Ui<'_>, choice: &mut flowgo_core::Language, read_only: bool) {
@@ -1196,7 +1218,14 @@ fn language_picker(ui: &mut Ui<'_>, choice: &mut flowgo_core::Language, read_onl
                         .px(8)
                         .rounded(8)
                         .bg(if on { t.secondary } else { t.background })
-                        .border(1, if on { t.ring } else { t.border })
+                        .border(
+                            1,
+                            if on {
+                                crate::contrast::selected_border(t)
+                            } else {
+                                t.border
+                            },
+                        )
                         .focus_within(|s| s.border(2, t.ring))
                         .children_with_response(|ui| {
                             ui.radio(choice, value, name).disabled(read_only);

@@ -46,7 +46,7 @@ impl Editor {
                         ui.icon(Icon::Table).size(20).text_color(t.accent);
                     });
                 ui.column().w_fill().gap(3).children(|ui| {
-                    ui.text(tr("管理环境组")).font_bold().text_size(17);
+                    ui.text(tr("管理环境组")).font_semibold().text_size(20);
                     ui.text(tr("多个启动配置可共享普通变量与 PATH 目录"))
                         .w_fill()
                         .truncate()
@@ -229,7 +229,7 @@ let title=self.original.as_ref().map_or_else(||tr("新建环境组").into(),|(_,
                                                     }
                                                     if pending {
                                                         ui.text(tr("待确认删除"))
-                                                            .text_size(11)
+                                                            .text_size(12)
                                                             .text_color(t.danger);
                                                     }
                                                 },

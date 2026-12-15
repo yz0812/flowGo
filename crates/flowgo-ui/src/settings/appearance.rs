@@ -308,7 +308,7 @@ impl Settings {
                     .w_fill()
                     .truncate()
                     .tooltip(caption);
-                ui.text(tr("外观")).text_size(20).font_bold();
+                ui.text(tr("外观")).text_size(20).font_semibold();
             });
             divider(ui);
             ui.key("appearance", |ui| {

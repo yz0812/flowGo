@@ -156,13 +156,13 @@ fn metric(ui: &mut Ui<'_>, label: &str, value: &str, detail: &str) {
                 .truncate()
                 .tooltip(label);
             ui.text(value)
-                .font_bold()
-                .text_size(15)
+                .font_semibold()
+                .text_size(14)
                 .w_fill()
                 .truncate()
                 .tooltip(value);
             ui.text(detail)
-                .text_size(11)
+                .text_size(12)
                 .muted()
                 .w_fill()
                 .truncate()
@@ -323,8 +323,8 @@ impl Manager {
                     badge(ui, app, 38);
                     ui.column().w_fill().gap(3).children(|ui| {
                         ui.text(display_name.as_ref())
-                            .text_size(17)
-                            .font_bold()
+                            .text_size(20)
+                            .font_semibold()
                             .w_fill()
                             .truncate()
                             .tooltip(display_name.as_ref());

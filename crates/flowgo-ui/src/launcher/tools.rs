@@ -211,7 +211,7 @@ pub(super) fn suggestion(
                 .text_size(12)
                 .font_semibold();
                 ui.text(&item.title)
-                    .font_bold()
+                    .font_semibold()
                     .text_size(16)
                     .truncate()
                     .w_fill();

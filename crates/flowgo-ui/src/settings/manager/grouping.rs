@@ -393,8 +393,8 @@ impl Manager {
                     );
 
                     ui.text(&title)
-                        .text_size(18)
-                        .font_bold()
+                        .text_size(20)
+                        .font_semibold()
                         .w_fill()
                         .truncate()
                         .tooltip(&title);
@@ -416,7 +416,7 @@ impl Manager {
                                 ui.text(tr("自动聚合同渠道稳定版")).text_size(13).font_semibold();
                                 ui.text(tr("同产品、公司和文件名，安装路径仅版本目录不同。手动首选优先，其次是最近使用和最新稳定版。手动拆分会保留。")).w_fill().text_size(12).muted().line_clamp(3);
                             });
-                            if ui.switch(&mut group.auto_versions,"").aria_label(tr("自动聚合同渠道稳定版")).disabled(s.read_only).changed() && !group.manual {
+                            if crate::toggle::switch(ui, &mut group.auto_versions).aria_label(tr("自动聚合同渠道稳定版")).disabled(s.read_only).changed() && !group.manual {
                                 group.preview(s.applications,p,false);
                             }
                         });

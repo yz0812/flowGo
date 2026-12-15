@@ -53,7 +53,7 @@ impl Settings {
                 if ui.button(tr("返回")).outline().clicked(){back=true;}
                 ui.column().w_fill().gap(2).children(|ui|{
                     ui.text(tr("功能模块 · 仅在本机处理")).muted().text_size(12);
-                    ui.text(tr("剪贴板权限与保留")).font_bold().text_size(18);
+                    ui.text(tr("剪贴板权限与保留")).font_semibold().text_size(20);
                 });
                 ui.text(if locked {tr("只读暂停")} else if self.draft.private {tr("隐私暂停")} else if snapshot.listening {tr("正在监听")} else {tr("未监听")}).text_size(12).text_color(crate::accent_text(t));
             });
@@ -87,12 +87,12 @@ impl Settings {
                         }
                         group(ui,tr("剪贴板开关与读取方式 · 默认关闭"),|ui|{
                             settings_row(ui,tr("当前内容建议"),tr("唤醒空白首页时读取一次文本，使用本地工具，不写入历史。"),59,|ui|{
-                                ui.switch(&mut config.suggestions,"").aria_label(tr("当前内容建议")).disabled(locked);
+                                crate::toggle::switch(ui, &mut config.suggestions).aria_label(tr("当前内容建议")).disabled(locked);
                             });
                             divider(ui);
                             settings_row(ui,tr("剪贴板历史"),tr("监听新复制的内容，按当前用户加密保存在本机。输入 clip 加空格查看。"),64,|ui|{
                                 if config.history && ui.button(if config.paused {tr("继续监听")} else {tr("暂停监听")}).outline().small().disabled(paused).clicked(){config.paused = !config.paused;}
-                                if ui.switch(&mut config.history,"").aria_label(tr("剪贴板历史")).disabled(locked).changed(){
+                                if crate::toggle::switch(ui, &mut config.history).aria_label(tr("剪贴板历史")).disabled(locked).changed(){
                                     config.paused=false;
                                 }
                             });

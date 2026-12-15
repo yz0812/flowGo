@@ -88,8 +88,7 @@ impl Settings {
                 tr("只读安全模式"),
                 tr("暂停配置和使用记录写入，重启后自动解除手动锁定。"),
                 |ui| {
-                    if ui
-                        .switch(&mut read_only, "")
+                    if crate::toggle::switch(ui, &mut read_only)
                         .aria_label(tr("只读安全模式"))
                         .disabled(status.damaged)
                         .changed()

@@ -85,7 +85,7 @@ impl Settings {
                         ui.text(tr("隐私与诊断 · 本机运行状态"))
                             .text_size(12)
                             .muted();
-                        ui.text(tr("本机开发者诊断")).font_bold().text_size(18);
+                        ui.text(tr("本机开发者诊断")).font_semibold().text_size(20);
                     });
                     if ui.button(tr("打开本机日志")).primary().clicked() {
                         logs = true;
@@ -145,13 +145,13 @@ fn card(ui: &mut Ui<'_>, title: &str, value: &str, note: &str) {
         .children(|ui| {
             ui.text(title).muted().text_size(12).w_fill().truncate();
             ui.text(value)
-                .font_bold()
-                .text_size(15)
+                .font_semibold()
+                .text_size(14)
                 .w_fill()
                 .truncate()
                 .tooltip(value);
             ui.text(note)
-                .text_size(11)
+                .text_size(12)
                 .w_fill()
                 .truncate()
                 .tooltip(note)
@@ -363,8 +363,7 @@ impl Overview {
             };
             let mut detail = s.level.is_some();
             settings_row(ui, tr("临时详细日志"), &sampling, 52, |ui| {
-                if ui
-                    .switch(&mut detail, "")
+                if crate::toggle::switch(ui, &mut detail)
                     .aria_label(tr("临时详细日志"))
                     .disabled(p.private || s.read_only)
                     .changed()

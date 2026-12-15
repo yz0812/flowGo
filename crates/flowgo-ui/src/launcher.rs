@@ -953,7 +953,7 @@ impl Launcher {
                                     ui.spacer();
                                     ui.text(tr("Shift+↑↓ 扩选 · Ctrl+单击切换"))
                                         .muted()
-                                        .text_size(11);
+                                        .text_size(12);
                                 } else if let Some(source) = self.results.source {
                                     ui.spacer();
                                     ui.text(source)

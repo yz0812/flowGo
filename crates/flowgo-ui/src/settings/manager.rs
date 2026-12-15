@@ -384,8 +384,8 @@ impl Manager {
             badge(ui, app, 42);
             ui.column().w_fill().gap(3).children(|ui| {
                 ui.text(display_name.as_ref())
-                    .text_size(17)
-                    .font_bold()
+                    .text_size(20)
+                    .font_semibold()
                     .truncate()
                     .w_fill()
                     .tooltip(display_name.as_ref());

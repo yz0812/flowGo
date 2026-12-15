@@ -223,7 +223,7 @@ impl Pane {
                                 .tooltip(&child.name);
                             ui.text(child.size.map_or_else(|| tr("文件夹").into(), bytes))
                                 .mono()
-                                .text_size(11)
+                                .text_size(12)
                                 .muted();
                         });
                 }
@@ -268,7 +268,7 @@ impl Pane {
             .items_center()
             .bg(t.muted)
             .children(|ui| {
-                ui.text(tr("预览")).font_bold().text_size(14);
+                ui.text(tr("预览")).font_semibold().text_size(14);
                 if inline && let Some(item) = item {
                     ui.text(&item.title)
                         .text_size(13)
@@ -277,7 +277,7 @@ impl Pane {
                     if let Some(path) = item.destination.path() {
                         ui.text(path.display())
                             .mono()
-                            .text_size(11)
+                            .text_size(12)
                             .muted()
                             .w_fill()
                             .truncate()
@@ -313,8 +313,8 @@ impl Pane {
                 }
                 if !inline {
                     ui.text(&item.title)
-                        .font_bold()
-                        .text_size(15)
+                        .font_semibold()
+                        .text_size(14)
                         .line_clamp(2)
                         .w_fill();
                     if let Some(path) = item.destination.path() {
@@ -386,8 +386,8 @@ fn application(ui: &mut Ui<'_>, item: &Target, p: &Preferences, apps: &[Applicat
         );
         ui.column().w_fill().gap(3).children(|ui| {
             ui.text(&item.title)
-                .font_bold()
-                .text_size(15)
+                .font_semibold()
+                .text_size(14)
                 .line_clamp(2)
                 .w_fill();
             if let Some(company) = app.map(|a| &a.metadata.company).filter(|v| !v.is_empty()) {

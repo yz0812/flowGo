@@ -73,7 +73,7 @@ fn line(ui: &mut Ui<'_>) {
 }
 fn tag(ui: &mut Ui<'_>, text: &str, fg: Color, bg: Color) {
     ui.row().px(6).py(2).rounded(5).bg(bg).children(|ui| {
-        ui.text(text).text_size(11).font_medium().text_color(fg);
+        ui.text(text).text_size(12).font_medium().text_color(fg);
     });
 }
 

@@ -99,8 +99,8 @@ impl Manager {
                     } else {
                         tr("应用管理")
                     })
-                    .text_size(18)
-                    .font_bold();
+                    .text_size(20)
+                    .font_semibold();
                     ui.spacer();
                     if s.read_only {
                         ui.text(tr("只读安全模式"))
@@ -291,7 +291,7 @@ impl Manager {
                 } else {
                     tr("需单独核对")
                 })
-                .text_size(11)
+                .text_size(12)
                 .text_color(if allowed {
                     crate::accent_text(t)
                 } else {

@@ -247,7 +247,9 @@ impl Sample {
         }
         let mut ctx = Context::new(self.theme);
         ctx.set_locale(flowgo_ui::language::locale());
-        let mut surface = Offscreen::new(size.0, size.1, self.scale)?;
+        let mut fonts = cpui::FontSet::default();
+        fonts.ui = flowgo_ui::ui_fonts(&[]);
+        let mut surface = Offscreen::with_fonts(size.0, size.1, self.scale, &fonts)?;
         for _ in 0..4 {
             ctx.frame(&mut surface, view);
         }
@@ -344,18 +346,18 @@ fn check_general(ctx: &Context, collapsed: bool) {
                 .any(|(_, n)| n.label() == Some("English"))
         );
         for (label, y) in [
-            ("保存更改", 44.5),
-            ("Windows 开机自启动", 164.5),
-            ("失去焦点时自动隐藏", 299.5),
-            ("打开引导", 409.5),
-            ("恢复默认", 477.5),
+            ("保存更改", 42.),
+            ("Windows 开机自启动", 166.),
+            ("失去焦点时自动隐藏", 312.),
+            ("打开引导", 426.),
+            ("恢复默认", 499.),
         ] {
             check_center(ctx, tr(label), y);
         }
     } else {
-        check_center(ctx, tr("保存更改"), 78.5);
+        check_center(ctx, tr("保存更改"), 42.);
         for label in [tr("跟随系统"), "简体中文", "English"] {
-            check_center(ctx, label, 178.);
+            check_center(ctx, label, 156.);
         }
         for (i, label) in [
             "Windows 开机自启动",
@@ -367,7 +369,7 @@ fn check_general(ctx: &Context, collapsed: bool) {
         .iter()
         .enumerate()
         {
-            check_center(ctx, tr(label), 278.796875 + 57. * i as f64);
+            check_center(ctx, tr(label), 252. + 63. * i as f64);
         }
     }
 }

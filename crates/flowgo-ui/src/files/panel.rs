@@ -33,8 +33,8 @@ pub(super) fn panel(
             ui.text(hit.name())
                 .w_fill()
                 .line_clamp(2)
-                .font_bold()
-                .text_size(15);
+                .font_semibold()
+                .text_size(14);
             ui.text(hit.path.display())
                 .mono()
                 .w_fill()

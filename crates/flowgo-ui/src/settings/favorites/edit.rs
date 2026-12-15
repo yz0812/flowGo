@@ -48,7 +48,7 @@ impl Edit {
                                     ui.text(tr("原目标已恢复，可直接返回。")).text_color(crate::accent_text(t));
                                 }else if let Some((id,title))=&self.candidate{
                                     ui.text(tr("请确认替换目标。仅保留此收藏的显示名、位置与分类，不迁移别名或启动参数。")).w_fill().line_clamp(3);
-                                    ui.text(title).font_bold().w_fill().truncate();
+                                    ui.text(title).font_semibold().w_fill().truncate();
                                     ui.text(location(s,id).as_deref().unwrap_or(id)).mono().text_size(12).w_fill().line_clamp(3);
                                     if ui.button(tr("确认替换")).primary().disabled(s.read_only).clicked(){
                                         event=Some(SettingEvent::ReplaceFavorite(self.id.clone(),id.clone(),title.clone()));

@@ -103,7 +103,7 @@ impl Options {
                         60,
                         |ui| {
                             let disabled = !available && !self.parameters;
-                            ui.switch(&mut self.parameters, "")
+                            crate::toggle::switch(ui, &mut self.parameters)
                                 .aria_label(tr("空格后输入临时参数"))
                                 .disabled(disabled);
                         },

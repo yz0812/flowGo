@@ -68,7 +68,7 @@ fn identity(
                     .px(5)
                     .py(1)
                     .children(|ui| {
-                        ui.text(tag).text_size(11).text_color(crate::accent_text(t));
+                        ui.text(tag).text_size(12).text_color(crate::accent_text(t));
                     });
             }
         });
@@ -259,8 +259,8 @@ impl Bindings {
                         .w_fill()
                         .truncate()
                         .tooltip(&title)
-                        .font_bold()
-                        .text_size(18);
+                        .font_semibold()
+                        .text_size(20);
                     ui.text(language::binding_count(d.selected().len()))
                         .text_size(12)
                         .muted();

@@ -27,7 +27,7 @@ fn tag(ui: &mut Ui<'_>, label: &str) {
         .rounded(5)
         .children(|ui| {
             ui.text(label)
-                .text_size(11)
+                .text_size(12)
                 .font_semibold()
                 .text_color(crate::accent_text(t))
                 .truncate();

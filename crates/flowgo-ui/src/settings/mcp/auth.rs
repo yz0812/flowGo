@@ -324,7 +324,7 @@ impl Editor {
                     ),
                 ] {
                     row(ui, tr(label), tr(hint), |ui| {
-                        stop(ui.switch(value, "").aria_label(tr(label)).response());
+                        stop(crate::toggle::switch(ui, value).aria_label(tr(label)).response());
                     });
                     divider(ui);
                 }

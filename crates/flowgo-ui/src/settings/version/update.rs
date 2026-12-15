@@ -132,7 +132,7 @@ impl Review {
                     }
                     ui.column().w_fill().gap(3).children(|ui| {
                         ui.text(tr("版本与便携 · 本地校验")).text_size(12).muted();
-                        ui.text(tr("检查更新")).text_size(20).font_bold();
+                        ui.text(tr("检查更新")).text_size(20).font_semibold();
                     });
                     ui.text(tr("稳定渠道 · Windows x64")).text_size(12).muted();
                 });

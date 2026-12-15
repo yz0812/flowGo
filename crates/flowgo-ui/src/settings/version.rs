@@ -50,7 +50,7 @@ pub(super) fn startup(ui: &mut Ui<'_>, portable: bool, on: &mut bool, desc: &str
         if portable {
             ui.text(tr("不可用")).muted().text_size(13);
         } else {
-            ui.switch(on, "").aria_label(label);
+            crate::toggle::switch(ui, on).aria_label(label);
         }
     });
 }
@@ -151,7 +151,7 @@ impl Settings {
                             tr("版本与便携")
                         })
                         .text_size(20)
-                        .font_bold();
+                        .font_semibold();
                     });
                     ui.text(if locked {
                         tr("只读安全模式")

@@ -239,6 +239,17 @@ pub(crate) fn panel(t: Theme) -> Color {
     }
 }
 
+/// Neutral fill of the selected sidebar item; the accent shows only as its indicator.
+pub(crate) fn nav_selected(t: Theme) -> Color {
+    if active(t) {
+        t.secondary
+    } else if t.is_dark() {
+        Color::hex(0x2a2c33)
+    } else {
+        Color::hex(0xeaecf0)
+    }
+}
+
 pub(crate) fn hairline(t: Theme) -> Color {
     if active(t) {
         t.border

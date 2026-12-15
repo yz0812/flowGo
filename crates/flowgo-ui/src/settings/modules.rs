@@ -20,8 +20,7 @@ pub(super) fn show(ui: &mut Ui<'_>, draft: &mut Preferences) {
             },
             |ui| {
                 let mut enabled = draft.modules.tools && draft.modules.suggestions;
-                if ui
-                    .switch(&mut enabled, "")
+                if crate::toggle::switch(ui, &mut enabled)
                     .aria_label(tr("智能建议"))
                     .disabled(!draft.modules.tools)
                     .changed()

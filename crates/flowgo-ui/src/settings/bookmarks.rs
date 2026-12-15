@@ -68,11 +68,11 @@ impl Settings {
                 if ui.button(tr("返回")).outline().clicked() { back = true; }
                 ui.column().w_fill().gap(3).children(|ui| {
                     ui.text(tr("功能模块 · 本机书签来源")).muted().text_size(12);
-                    ui.text(tr("浏览器书签")).font_bold().text_size(18);
+                    ui.text(tr("浏览器书签")).font_semibold().text_size(20);
                 });
                 ui.text(if status.read_only {tr("只读暂停")} else if self.draft.private {tr("隐私暂停")} else if active {tr("已启用")} else {tr("默认关闭")}).text_size(12).text_color(crate::accent_text(t));
                 let mut on = config.enabled;
-                if ui.switch(&mut on, "").aria_label(tr("启用浏览器书签")).disabled(status.read_only).changed() {
+                if crate::toggle::switch(ui, &mut on).aria_label(tr("启用浏览器书签")).disabled(status.read_only).changed() {
                     event = Some(BookmarkEvent::Enable(on));
                     page.revoke = None;
                 }
