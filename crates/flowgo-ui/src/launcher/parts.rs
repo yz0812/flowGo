@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn filter_bar(ui: &mut Ui<'_>, active: &mut usize) {
     let t = ui.theme();
-    if ui.window_size().0 < 660. {
+    if ui.window_size().0 < crate::WIDTH as f32 {
         ui.select(
             active,
             &[

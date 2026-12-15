@@ -502,7 +502,11 @@ fn directory_screens() -> Result<(), Box<dyn std::error::Error>> {
         for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
             let mut app = directory_fixture(i);
             let mut ctx = Context::new(palette(dark));
-            let mut surface = Offscreen::new(720., app.launcher.height(&app.prefs) as f32, scale)?;
+            let mut surface = Offscreen::new(
+                flowgo_ui::WIDTH as f32,
+                app.launcher.height(&app.prefs) as f32,
+                scale,
+            )?;
             for _ in 0..4 {
                 ctx.frame(&mut surface, &mut app);
             }
@@ -843,7 +847,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ] {
             let mut app = Screens::new(query);
             let mut ctx = Context::new(palette(dark));
-            let mut surface = Offscreen::new(720., app.launcher.height(&app.prefs) as f32, scale)?;
+            let mut surface = Offscreen::new(
+                flowgo_ui::WIDTH as f32,
+                app.launcher.height(&app.prefs) as f32,
+                scale,
+            )?;
             for _ in 0..4 {
                 ctx.frame(&mut surface, &mut app);
             }

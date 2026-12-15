@@ -164,7 +164,7 @@ pub fn window_bar(ui: &mut cpui::Ui<'_>, title: &str, subtitle: Option<&str>) {
 
 mod native_icons;
 
-pub const WIDTH: i32 = 720;
+pub const WIDTH: i32 = 640;
 pub const HEADER: i32 = 64;
 pub const FOOTER: i32 = 40;
 pub const ROW: i32 = 48;
@@ -277,9 +277,9 @@ mod tests {
         assert_eq!(
             p,
             Placement {
-                x: -2600,
+                x: -2520,
                 y: 265,
-                width: 1440,
+                width: 1280,
                 height: 976
             }
         );

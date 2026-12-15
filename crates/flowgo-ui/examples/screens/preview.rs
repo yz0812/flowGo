@@ -261,7 +261,7 @@ mod tests {
         ctx.input.shortcuts.push(key);
         ctx.frame(&mut surface, &mut view);
         assert!(view.launcher.preview.open);
-        assert_eq!(view.launcher.width(1039.), 720);
+        assert_eq!(view.launcher.width(1039.), flowgo_ui::WIDTH);
         assert_eq!(view.launcher.width(1040.), 1040);
         ctx.input.shortcuts.push(Shortcut::command('k'));
         ctx.frame(&mut surface, &mut view);

@@ -141,13 +141,8 @@ impl Desktop {
                 .map(|t| t.title.chars().take(200).collect())
                 .collect(),
         );
-        if self.active
-            && matches!(
-                route(&self.launcher.effective_query(), &self.prefs),
-                Route::Bookmarks(_) | Route::Mixed(_)
-            )
-        {
-            self.refresh(true);
+        if self.active {
+            self.update_bookmark_results();
         }
     }
 

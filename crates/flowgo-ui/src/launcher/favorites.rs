@@ -65,7 +65,7 @@ pub(super) fn header(
                 .text_size(13)
                 .font_semibold()
                 .muted();
-            let compact = ui.window_size().0 < 690.
+            let compact = ui.window_size().0 < crate::WIDTH as f32
                 || pages > 1
                 || p.collection.groups.len() > 3
                 || p.collection
@@ -158,7 +158,7 @@ pub(super) fn header(
                     view.selected = view.page * p.layout.columns.clamp(4, 7);
                     view.focus = true;
                 }
-            } else if tiles > 1 && ui.window_size().0 >= 670. {
+            } else if tiles > 1 && ui.window_size().0 >= crate::WIDTH as f32 {
                 for (name, to) in [
                     (tr("前移"), view.selected.checked_sub(1)),
                     (tr("后移"), Some(view.selected + 1)),

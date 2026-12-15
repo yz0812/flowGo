@@ -1,5 +1,5 @@
 //! Each source has one running task and at most one replaceable pending query.
-//! Editing, changing scopes and hiding invalidate both generations. Index
+//! Editing, changing scopes and hiding invalidate all generations. Index
 //! updates only prune stale hits or fill in newly ready roots.
 use super::*;
 use flowgo_core::search::WindowScope;
@@ -103,6 +103,7 @@ struct Query {
 impl Query {
     fn status(&self) -> &'static str {
         match (self.waiting_files, self.waiting_windows) {
+            (true, _) if let Some(note) = self.file_error => note,
             (true, true) => tr("正在检索文件和窗口…"),
             (true, false) => tr("正在检索文件和目录…"),
             (false, true) => tr("正在检索窗口…"),
@@ -174,11 +175,13 @@ pub(super) struct Mixed {
     file_generation: Generation,
     windows: Worker,
     bookmarks: Worker,
+    bookmark_generation: Generation,
     query: Option<Query>,
 }
 impl Mixed {
     pub(super) fn clear(&mut self) {
         self.file_generation.cancel();
+        self.bookmark_generation.cancel();
         self.files.clear();
         self.windows.clear();
         self.bookmarks.clear();
@@ -270,31 +273,6 @@ impl Desktop {
             local: self.launcher.results.items.clone(),
             ..Default::default()
         };
-        if find_bookmarks {
-            let catalogs = self.bookmarks.catalogs();
-            q.bookmark_note = self.bookmarks.status();
-            if !catalogs.is_empty() {
-                let search = q.term.clone();
-                let limit = if scope == Scope::Bookmarks { 256 } else { 32 };
-                q.waiting_bookmarks = self
-                    .file_ops
-                    .mixed
-                    .bookmarks
-                    .submit(port.clone(), ticket.clone(), move |ticket| {
-                        let rows = Catalog::matching_bookmarks(
-                            catalogs.iter().map(Arc::as_ref),
-                            &search,
-                            limit + 1,
-                            || ticket.current(),
-                        );
-                        Supplement::Bookmarks(rows, scope == Scope::Bookmarks)
-                    })
-                    .is_ok();
-                if !q.waiting_bookmarks {
-                    q.bookmark_note = Some(tr("书签来源不可用"));
-                }
-            }
-        }
         if find_windows {
             let included = self.window_programs();
             q.waiting_windows = self
@@ -314,9 +292,48 @@ impl Desktop {
         }
         self.launcher.results.source = Some(q.status());
         self.file_ops.mixed.query = Some(q);
+        if find_bookmarks {
+            self.update_bookmark_results();
+        }
         if find_files {
             self.update_suggestions(true);
         }
+    }
+
+    pub(in crate::desktop) fn update_bookmark_results(&mut self) {
+        let mixed = &mut self.file_ops.mixed;
+        let Some(q) = mixed.query.as_mut().filter(|q| q.scope != Scope::Windows) else {
+            return;
+        };
+        let Some(port) = self.port.clone() else {
+            return;
+        };
+        let ticket = mixed.bookmark_generation.begin();
+        let catalogs = self.bookmarks.catalogs();
+        q.bookmark_note = self.bookmarks.status();
+        if catalogs.is_empty() {
+            q.waiting_bookmarks = false;
+        } else {
+            let search = q.term.clone();
+            let exclusive = q.scope == Scope::Bookmarks;
+            let limit = if exclusive { 256 } else { 32 };
+            q.waiting_bookmarks = mixed
+                .bookmarks
+                .submit(port, ticket, move |ticket| {
+                    let rows = Catalog::matching_bookmarks(
+                        catalogs.iter().map(Arc::as_ref),
+                        &search,
+                        limit + 1,
+                        || ticket.current(),
+                    );
+                    Supplement::Bookmarks(rows, exclusive)
+                })
+                .is_ok();
+            if !q.waiting_bookmarks {
+                q.bookmark_note = Some(tr("书签来源不可用"));
+            }
+        }
+        self.launcher.results.source = Some(q.status());
     }
 
     pub(in crate::desktop) fn has_mixed_query(&self) -> bool {
@@ -345,6 +362,13 @@ impl Desktop {
         let Some(q) = mixed.query.as_mut().filter(|q| q.scope == Scope::Mixed) else {
             return;
         };
+        if !self.files.coverage.iter().any(|row| row.visible()) {
+            mixed.file_generation.cancel();
+            q.waiting_files = false;
+            q.file_error = file_note(&self.files, false).or(Some(tr("文件索引尚未就绪")));
+            self.launcher.results.source = Some(q.status());
+            return;
+        }
         if !newly_ready(&self.files, &mut q.ready_roots) && !initial {
             return;
         }
@@ -358,12 +382,9 @@ impl Desktop {
         let submitted = mixed
             .files
             .submit(port, ticket, move |ticket| {
-                Supplement::Files(view.suggest(
-                    &search,
-                    &covered,
-                    ticket,
-                    Duration::from_millis(300),
-                ))
+                // A single wall-clock cutoff can starve every drive after C:.
+                // The worker checks the query ticket throughout the scan.
+                Supplement::Files(view.suggest(&search, &covered, ticket, Duration::MAX))
             })
             .is_ok();
         if !submitted {
@@ -371,6 +392,7 @@ impl Desktop {
             q.file_error = Some(tr("文件来源不可用"));
         } else if initial {
             q.waiting_files = true;
+            q.file_error = file_note(&self.files, false);
         }
         self.launcher.results.source = Some(q.status());
     }
@@ -468,6 +490,24 @@ impl Desktop {
                 }
             }
         }
+        let results = Results {
+            exact_alias: self.launcher.results.exact_alias,
+            require_choice: self.launcher.results.require_choice,
+            warning: self.launcher.results.warning.clone(),
+            ..Default::default()
+        };
+        self.merge_sources(q, results);
+    }
+
+    pub(in crate::desktop) fn update_mixed_local(&mut self, mut results: Results) {
+        let Some(mut q) = self.file_ops.mixed.query.take() else {
+            return;
+        };
+        q.local = std::mem::take(&mut results.items);
+        self.merge_sources(q, results);
+    }
+
+    fn merge_sources(&mut self, q: Query, mut results: Results) {
         let files: Vec<_> = self
             .file_ops
             .quick
@@ -475,18 +515,12 @@ impl Desktop {
             .flat_map(|p| p.items.iter().map(Hit::as_target))
             .collect();
         let windows: Vec<_> = q.windows.iter().map(|(t, _)| t.clone()).collect();
-        let mut results = Results {
-            window_icons: q
-                .windows
-                .iter()
-                .map(|(t, hit)| (t.id.clone(), Destination::Program(hit.path.clone())))
-                .collect(),
-            exact_alias: self.launcher.results.exact_alias,
-            require_choice: self.launcher.results.require_choice,
-            warning: self.launcher.results.warning.clone(),
-            source: Some(q.status()),
-            ..Default::default()
-        };
+        results.window_icons = q
+            .windows
+            .iter()
+            .map(|(t, hit)| (t.id.clone(), Destination::Program(hit.path.clone())))
+            .collect();
+        results.source = Some(q.status());
         if q.scope == Scope::Bookmarks {
             results.items.clone_from(&q.bookmarks);
         } else if q.scope == Scope::Windows {
@@ -604,6 +638,102 @@ mod tests {
             assert!(!newly_ready(&view, &mut seen));
         }
         assert!(newly_ready(&view, &mut BTreeSet::new()));
+    }
+
+    #[test]
+    fn background_scans_keep_results_until_the_last_drive_is_searchable() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(Operation::begin().id());
+        std::fs::create_dir(&dir)?;
+        let mut desktop = Desktop::new(
+            dir.clone(),
+            Log::open(dir.join("logs")),
+            Store::new(&dir),
+            Preferences::default(),
+            None,
+            None,
+        );
+        let (tx, rx) = mpsc::sync_channel(8);
+        desktop.port = Some(Port {
+            tx,
+            wake: Waker::new(|| {}),
+        });
+        desktop.active = true;
+        desktop.prefs.files.enabled = true;
+        desktop.prefs.search.files = true;
+        let term = "portable-01691d605bdc4763b4ac298659fc52f";
+        for (drive, suffix) in [("C", "9"), ("F", "0")] {
+            let mut row = indexed();
+            row.root = Root {
+                path: format!(r"{drive}:\").into(),
+                identity: format!("dir:{drive}"),
+                alias: drive.to_lowercase(),
+            };
+            row.phase = Phase::Building;
+            row.verified = false;
+            let mut entry = row.entries.values().next().unwrap().clone();
+            entry.directory = true;
+            row.entries = Arc::new(
+                [(PathBuf::from(format!(r"target\{term}{suffix}")), entry)]
+                    .into_iter()
+                    .collect(),
+            );
+            desktop.prefs.files.roots.push(row.root.clone());
+            desktop.files.coverage.push(row);
+        }
+        desktop.launcher.prefill(term.into());
+        desktop.refresh(false);
+        let building = Some(tr("文件索引构建中"));
+        assert_eq!(desktop.launcher.results.source, building);
+        assert!(rx.try_recv().is_err());
+        for i in 0..2 {
+            desktop.files.coverage[i].phase = Phase::Ready;
+            desktop.files.coverage[i].verified = true;
+            desktop.reload_files(false);
+            let Message::File(ticket, answer) = rx.recv_timeout(Duration::from_secs(5)).unwrap()
+            else {
+                panic!("expected file results");
+            };
+            let before = desktop.launcher.results.items.clone();
+            for _ in 0..3 {
+                desktop.files.revision += 1;
+                desktop.reload_files(false);
+                desktop.publish(Batch::default());
+                desktop.update_bookmark_results();
+                assert!(ticket.current());
+                assert_eq!(desktop.launcher.results.source, building);
+                assert_eq!(desktop.launcher.results.items, before);
+            }
+            desktop.file_answer(answer);
+            if i == 0 {
+                assert_eq!(desktop.launcher.results.source, building);
+                assert_eq!(desktop.file_ops.quick.as_ref().unwrap().items.len(), 1);
+                let index = desktop
+                    .launcher
+                    .results
+                    .items
+                    .iter()
+                    .position(|t| t.title == format!("{term}9"))
+                    .unwrap();
+                desktop.launcher.selected = index;
+                desktop.launcher.batch.toggle(index);
+            }
+        }
+        assert_eq!(desktop.launcher.results.source, Some(tr("普通搜索就绪")));
+        let selected = desktop.launcher.selected;
+        assert!(desktop.launcher.batch.rows.contains(&selected));
+        assert_eq!(
+            desktop.launcher.results.items[selected].title,
+            format!("{term}9")
+        );
+        let target = PathBuf::from(format!(r"F:\target\{term}0"));
+        assert!(
+            desktop.launcher.results.items.iter().any(|t| {
+                matches!(&t.destination, Destination::Folder(path) if path == &target)
+            })
+        );
+        assert!(rx.try_recv().is_err());
+        drop(desktop);
+        std::fs::remove_dir_all(dir)
     }
 
     #[test]

@@ -434,7 +434,8 @@ impl Desktop {
         self.applications = batch.apps;
         self.indexed
             .attach(&mut self.applications, &mut self.reports);
-        self.rebuild();
+        self.rebuild_catalog(now());
+        self.refresh_app_results();
         if new_problem {
             let mut event =
                 Event::failure(Module::Provider, Stage::Scan, Code::SourceUnavailable, None);
@@ -531,6 +532,26 @@ impl Desktop {
             },
         );
     }
+    fn local_results(&self) -> Results {
+        view(
+            &self.catalog,
+            &self.launcher.effective_query(),
+            &self.prefs,
+            (self.source_warning.as_ref(), self.app_search_unavailable),
+            (&self.clips, &self.tabs),
+            self.read_only,
+            &self.launcher.category,
+        )
+    }
+    // Application watchers can publish repeatedly while the same file query is
+    // running. Replace just the local portion without cancelling other sources.
+    fn refresh_app_results(&mut self) {
+        if self.active && self.has_mixed_query() {
+            self.update_mixed_local(self.local_results());
+        } else {
+            self.refresh(true);
+        }
+    }
     fn refresh(&mut self, preserve: bool) {
         // Refreshing application sources must not silently move a path selection.
         if preserve && self.active && self.has_current_path() {
@@ -545,15 +566,7 @@ impl Desktop {
             .and_then(|t| t.destination.path())
             .map(PathBuf::from);
         let start = Instant::now();
-        let results = view(
-            &self.catalog,
-            &self.launcher.effective_query(),
-            &self.prefs,
-            (self.source_warning.as_ref(), self.app_search_unavailable),
-            (&self.clips, &self.tabs),
-            self.read_only,
-            &self.launcher.category,
-        );
+        let results = self.local_results();
         if !self.prefs.private && !self.launcher.query.is_empty() && !preserve {
             self.runtime.search(start.elapsed(), results.items.len());
         }
@@ -631,7 +644,7 @@ impl Desktop {
         ));
         if !self.catalog.targets().any(is_application) {
             self.app_search_unavailable = true;
-            self.refresh(true);
+            self.refresh_app_results();
         }
     }
     fn attach(&mut self, app: &mut AppControl<'_>) {

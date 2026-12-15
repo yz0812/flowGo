@@ -327,9 +327,33 @@ fn options<T: Copy + PartialEq>(
         if i != 0 {
             divider(ui);
         }
-        row(ui, tr(name), tr(subtitle), |ui| {
-            ui.radio(value, opt, "").aria_label(tr(name));
-        });
+        let label = tr(name);
+        let (_, response) = ui
+            .row()
+            .w_fill()
+            .min_h(72)
+            .items_center()
+            .px(16)
+            .py(12)
+            .gap(12)
+            .children_with_response(|ui| {
+                ui.column().w_fill().gap(4).children(|ui| {
+                    ui.text(label)
+                        .font_medium()
+                        .text_size(14)
+                        .w_fill()
+                        .truncate();
+                    ui.text(tr(subtitle))
+                        .text_size(12)
+                        .muted()
+                        .w_fill()
+                        .line_clamp(2);
+                });
+                ui.radio(value, opt, "").aria_label(label);
+            });
+        if response.clicked() {
+            *value = opt;
+        }
     }
 }
 const PAGE_ICONS: [Icon; 11] = [
@@ -515,6 +539,16 @@ impl Settings {
                             }
                         });
                     });
+                    let manager_detail = self.page == 5
+                        && (self.manager.bindings.is_some()
+                            || self.manager.profiles.is_some()
+                            || self.manager.filters.is_some()
+                            || self.manager.usage.is_some()
+                            || self.manager.evidence.is_some()
+                            || self.manager.grouping.is_some());
+                    if self.page != 3 && !manager_detail {
+                        return;
+                    }
                     ui.column()
                         .w_fill()
                         .p(10)
@@ -523,9 +557,7 @@ impl Settings {
                         .rounded(10)
                         .border(1, t.border)
                         .children(|ui| {
-                            if let Some(bindings) = &self.manager.bindings
-                                && matches!(self.page, 3 | 5)
-                            {
+                            if let Some(bindings) = &self.manager.bindings {
                                 ui.text(tr("别名与参数")).text_size(12).font_semibold();
                                 ui.text(bindings.section()).text_size(12).muted();
                                 return;
@@ -534,36 +566,20 @@ impl Settings {
                                 self.sources.summary(ui, &mut self.draft, status.reports);
                                 return;
                             }
-                            if self.page == 5
-                                && (self.manager.profiles.is_some()
-                                    || self.manager.filters.is_some()
-                                    || self.manager.usage.is_some()
-                                    || self.manager.evidence.is_some()
-                                    || self.manager.grouping.is_some())
-                            {
-                                ui.text(if let Some(page) = &self.manager.profiles {
-                                    page.section()
-                                } else if self.manager.filters.is_some() {
-                                    tr("展示规则")
-                                } else if self.manager.usage.is_some() {
-                                    tr("使用与占用")
-                                } else if self.manager.grouping.is_some() {
-                                    tr("版本分组")
-                                } else {
-                                    tr("来源与版本")
-                                })
-                                .text_size(12)
-                                .font_semibold();
-                                ui.text(tr("应用管理 · 二级详情")).text_size(12).muted();
-                                return;
-                            }
-                            ui.text(tr("本地索引状态")).text_size(12).font_semibold();
-                            ui.text(language::index_totals(
-                                status.count,
-                                self.draft.folders.len(),
-                            ))
+                            ui.text(if let Some(page) = &self.manager.profiles {
+                                page.section()
+                            } else if self.manager.filters.is_some() {
+                                tr("展示规则")
+                            } else if self.manager.usage.is_some() {
+                                tr("使用与占用")
+                            } else if self.manager.grouping.is_some() {
+                                tr("版本分组")
+                            } else {
+                                tr("来源与版本")
+                            })
                             .text_size(12)
-                            .muted();
+                            .font_semibold();
+                            ui.text(tr("应用管理 · 二级详情")).text_size(12).muted();
                         });
                 });
             ui.column()

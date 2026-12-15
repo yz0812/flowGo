@@ -116,7 +116,7 @@ public static class FlowSmoke {
            !GetMonitorInfoW(MonitorFromWindow(h,2),ref info)) return false;
         var work=info.work;
         int width=work.r-work.l, height=work.b-work.t;
-        int basic=720*dpi/96;
+        int basic=640*dpi/96;
         int expanded=1040*dpi/96;
         int size=preview && width>=expanded ? expanded : Math.Min(width,basic);
         int x=work.l+Math.Max(0,Math.Min((width-basic)/2,width-size));

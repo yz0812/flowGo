@@ -5,6 +5,7 @@ use flowgo_core::search::normalize;
 use std::{collections::HashSet, time::Duration};
 
 const LIMIT: usize = 48;
+type Ranked<'a> = ((u8, String, PathBuf), &'a str, &'a Entry);
 
 impl FileView {
     pub fn suggest(
@@ -20,11 +21,16 @@ impl FileView {
         if words.is_empty() || words.len() > 16 || normalized.len() > 512 {
             return Err(Error::Limit);
         }
+        let longest = words.iter().map(|word| word.len()).max().unwrap();
+        let covered_names: HashSet<_> = covered
+            .iter()
+            .filter_map(|path| path.file_name()?.to_str())
+            .collect();
         let mut page = Page {
             revision: self.revision,
             ..Default::default()
         };
-        let mut best = Vec::with_capacity(LIMIT + 1);
+        let mut best: Vec<Ranked<'_>> = Vec::with_capacity(LIMIT + 1);
         let mut ready = false;
         'roots: for scope in &self.coverage {
             page.partial |= scope.phase != Phase::Ready;
@@ -46,6 +52,9 @@ impl FileView {
                 let name = candidate.name;
                 let unicode;
                 let lower = if name.is_ascii() {
+                    if name.len() < longest {
+                        continue;
+                    }
                     ascii.clear();
                     ascii.push_str(name);
                     ascii.make_ascii_lowercase();
@@ -57,14 +66,6 @@ impl FileView {
                 if !words.iter().all(|word| lower.contains(word)) {
                     continue;
                 }
-                let Some((path, entry)) = candidate.resolve(scope) else {
-                    continue;
-                };
-                let full = scope.root.path.join(path);
-                if covered.contains(&full) {
-                    continue;
-                }
-                page.total += 1;
                 let rank = if lower == normalized {
                     0
                 } else if lower.starts_with(&normalized) {
@@ -74,6 +75,26 @@ impl FileView {
                 } else {
                     3
                 };
+                // Resolving an indexed name walks the path map. Only ties need
+                // the path for ordering. A potential duplicate still needs an
+                // exact path check so it does not inflate the total.
+                if best.len() == LIMIT {
+                    let (last_rank, last_name, _) = &best[LIMIT - 1].0;
+                    if (rank, lower) > (*last_rank, last_name.as_str())
+                        && !covered_names.contains(name)
+                    {
+                        page.total += 1;
+                        continue;
+                    }
+                }
+                let Some((path, entry)) = candidate.resolve(scope) else {
+                    continue;
+                };
+                let full = scope.root.path.join(path);
+                if covered.contains(&full) {
+                    continue;
+                }
+                page.total += 1;
                 let key = (rank, lower.to_owned(), full);
                 let at = best.partition_point(|(other, _, _)| other < &key);
                 if at < LIMIT {
@@ -92,7 +113,7 @@ impl FileView {
             .into_iter()
             .map(|((_, _, path), root, entry)| Hit {
                 path,
-                root: root.clone(),
+                root: root.to_owned(),
                 entry: entry.clone(),
             })
             .collect();
@@ -129,7 +150,10 @@ mod tests {
         }
         entries.insert("Term".into(), entry.clone());
         entries.insert("term.exe".into(), entry);
-        let excluded = [root.path.join("term.exe")].into_iter().collect();
+        // One covered entry ranks near the top and one falls below the cutoff.
+        let excluded = [root.path.join("term.exe"), root.path.join("a-159-term.txt")]
+            .into_iter()
+            .collect();
         let mut view = FileView::default();
         view.coverage.push(Coverage {
             root,
@@ -145,7 +169,7 @@ mod tests {
         let query =
             |v: &FileView| v.suggest("Ｔｅｒｍ", &excluded, &ticket, Duration::from_secs(1));
         let page = query(&view).unwrap();
-        assert_eq!(page.total, 161);
+        assert_eq!(page.total, 160);
         assert_eq!(page.items.len(), LIMIT);
         assert_eq!(page.items[0].name(), "Term");
         assert_eq!(page.items[1].name(), "a-000-term.txt");

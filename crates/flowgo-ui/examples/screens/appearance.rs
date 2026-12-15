@@ -1294,6 +1294,36 @@ fn mouse_and_keyboard_change_preview_without_touching_saved_appearance() {
 }
 
 #[test]
+fn home_layout_rows_accept_clicks_across_their_width() {
+    use flowgo_core::Home;
+    let mut view = fixture_for(&Preferences::default());
+    view.settings.page = 2;
+    view.settings.draft.home = Home::Minimal;
+    let mut ctx = Context::new(palette(false));
+    let mut surface = Offscreen::new(1000., 720., 1.).unwrap();
+    for _ in 0..4 {
+        ctx.frame(&mut surface, &mut view);
+    }
+    let rows: Vec<_> = ctx
+        .accessibility()
+        .nodes
+        .into_iter()
+        .filter(|(_, node)| node.role() == cpui::accesskit::Role::RadioButton)
+        .map(|(_, node)| node.bounds().unwrap())
+        .collect();
+    assert_eq!(rows.len(), 3);
+    for (row, (x, dy, expected)) in rows.iter().zip([
+        (280., -10., Home::Grid),
+        (300., 10., Home::List),
+        (720., 0., Home::Minimal),
+    ]) {
+        let y = ((row.y0 + row.y1) / 2.) as f32;
+        click(&mut ctx, &mut surface, &mut view, x, y + dy);
+        assert_eq!(view.settings.draft.home, expected);
+    }
+}
+
+#[test]
 fn narrow_settings_scroll_reaches_controls_below_the_fold() {
     // Track individual nodes, including controls with the same translated label.
     for (theme, scale) in [

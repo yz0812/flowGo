@@ -2031,7 +2031,6 @@ catalog! {
     "管理离线工具、智能建议和可选数据源" => "Local tools, suggestions and optional sources",
     "当前版本、更新校验与便携显示设置" => "Updates and portable display settings",
     "搜索设置项…" => "Search settings…",
-    "本地索引状态" => "Local index",
     "搜索设置" => "Search Settings",
     "没有找到匹配的设置项" => "No matching settings",
     "已保存" => "Saved",
@@ -2357,7 +2356,6 @@ message!(client_tools(n:usize) "已选 {n} / 18 项", "Selected {n} / 18");
 message!(client_stats(success:&str,avg:u64,p95:u64,bytes:u64) "成功率 {success}  ·  平均 {avg} ms  ·  P95 {p95} ms  ·  结果 {bytes} B", "Success {success} · Avg {avg} ms · P95 {p95} ms · Results {bytes} B");
 message!(client_error(kind:&str) "最近错误类别  {kind}", "Last error  {kind}");
 message!(client_failure(code:&str,id:&str) "最近调用失败  {code}  ·  {id}", "Last failed call  {code} · {id}");
-message!(index_totals(count:usize, folders:usize) "{count} 个目标 · {folders} 个手动目录", "{count} targets · {folders} folders");
 message!(file_stage(stage:&str,count:usize) "{stage} · {count} 项","{stage} · {count} items");
 message!(page(page:usize) "第 {page} 页","Page {page}");
 message!(file_results(total:usize,ms:u128) "{total} 个结果 · {ms} ms","{total} results · {ms} ms");

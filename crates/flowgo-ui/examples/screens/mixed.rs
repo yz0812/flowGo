@@ -72,7 +72,7 @@ pub(super) fn render(dark: bool, scale: f32) -> Result<(), Box<dyn std::error::E
     prefs.settings.page = 8;
     prefs.settings.draft.search.windows = true;
     for (name, w, h) in [
-        ("mixed-results", 720., 552.),
+        ("mixed-results", flowgo_ui::WIDTH as f32, 552.),
         ("mixed-settings", 1020., 700.),
         ("mixed-settings-small", 780., 520.),
     ] {
@@ -103,7 +103,7 @@ mod tests {
         page.items.truncate(2);
         page.groups.clear();
         app.launcher.replace(page, false);
-        let mut surface = Offscreen::new(720., 552., 1.).unwrap();
+        let mut surface = Offscreen::new(flowgo_ui::WIDTH as f32, 552., 1.).unwrap();
         let mut ctx = Context::new(palette(false));
         for _ in 0..4 {
             ctx.frame(&mut surface, &mut app);
@@ -184,7 +184,7 @@ mod tests {
     fn headings_do_not_consume_shortcuts_and_window_queries_expire() {
         let mut app = Screens::new("term");
         app.launcher.replace(results(), false);
-        let mut surface = Offscreen::new(720., 552., 1.).unwrap();
+        let mut surface = Offscreen::new(flowgo_ui::WIDTH as f32, 552., 1.).unwrap();
         let mut ctx = Context::new(palette(false));
         for _ in 0..5 {
             ctx.frame(&mut surface, &mut app);

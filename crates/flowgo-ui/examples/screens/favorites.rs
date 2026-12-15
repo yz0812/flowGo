@@ -19,7 +19,7 @@ pub(super) fn example() -> Screens {
 }
 
 pub(super) fn render(dark: bool, scale: f32) -> Result<(), Box<dyn std::error::Error>> {
-    for width in [720., 540.] {
+    for width in [flowgo_ui::WIDTH as f32, 540.] {
         let mut view = example();
         let mut ctx = Context::new(palette(dark));
         let mut surface = Offscreen::new(
@@ -75,7 +75,7 @@ pub(super) fn render(dark: bool, scale: f32) -> Result<(), Box<dyn std::error::E
 fn favorite_edit_is_a_non_launching_action() {
     let mut app = example();
     let mut ctx = Context::new(palette(false));
-    let mut surface = Offscreen::new(720., 500., 1.).unwrap();
+    let mut surface = Offscreen::new(flowgo_ui::WIDTH as f32, 500., 1.).unwrap();
     for _ in 0..3 {
         ctx.frame(&mut surface, &mut app);
     }
@@ -107,7 +107,7 @@ fn tile_drops_never_open_the_target() {
     ] {
         let mut app = example();
         let mut ctx = Context::new(palette(false));
-        let mut surface = Offscreen::new(720., 454., 1.).unwrap();
+        let mut surface = Offscreen::new(flowgo_ui::WIDTH as f32, 454., 1.).unwrap();
         for _ in 0..4 {
             ctx.frame(&mut surface, &mut app);
         }
