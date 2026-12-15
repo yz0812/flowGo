@@ -1,0 +1,96 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to build and publish, such as v0.1.0'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      CARGO_TERM_COLOR: always
+    steps:
+      # The notice script hashes checked-in license files byte for byte.
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Fetch dependencies
+        run: cargo fetch --locked
+
+      - name: Check version matches tag
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --no-deps --locked --offline --format-version 1 | ConvertFrom-Json).packages |
+              Where-Object name -eq 'flowgo-app' | Select-Object -ExpandProperty version
+          if ("v$version" -ne $env:TAG -and "v$version" -notlike "$env:TAG.*") {
+              throw "Cargo version $version does not match tag $env:TAG"
+          }
+          "VERSION=$version" | Out-File -Append $env:GITHUB_ENV
+
+      - name: Build portable package
+        shell: pwsh
+        run: |
+          $archive = ./scripts/build-portable.ps1 | Select-Object -Last 1
+          # Add the licenses of the bundled fonts next to the program.
+          $fonts = 'crates/flowgo-ui/assets/fonts'
+          Compress-Archive -Update -LiteralPath "$fonts/OFL-Inter.txt","$fonts/OFL-NotoSansSC.txt" -DestinationPath $archive
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $zip = "dist/flowGo-$env:VERSION-windows-x64-portable.zip"
+          Copy-Item $archive $zip
+          Copy-Item target/release/flowgo.exe "dist/flowgo-$env:VERSION-windows-x64.exe"
+          Get-ChildItem dist | ForEach-Object {
+              "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Out-File -Encoding ascii dist/SHA256SUMS.txt
+          Get-Content dist/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flowGo-${{ env.VERSION }}-windows-x64
+          path: dist/*
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $notes = @"
+          flowGo $env:TAG Windows x64 预览版（未签名）。
+
+          - ``flowGo-$env:VERSION-windows-x64-portable.zip``：便携版，含第三方声明与字体许可
+          - ``flowgo-$env:VERSION-windows-x64.exe``：单文件程序
+          - ``SHA256SUMS.txt``：校验和
+
+          程序未做 Authenticode 签名，首次运行时 Windows SmartScreen 可能提示。
+          "@
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+              gh release upload $env:TAG (Get-ChildItem dist).FullName --clobber
+          } else {
+              gh release create $env:TAG (Get-ChildItem dist).FullName --title "flowGo $env:TAG" --notes $notes --prerelease
+          }
