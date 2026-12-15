@@ -68,6 +68,11 @@ Invoke-FlowLaunch @('--settings')
 $settings=Find-FlowWindow $initialTitle
 if($systemEnglish){Invoke-FlowButton $settings '简体中文'}
 Assert-FlowPreview $settings $zh '界面语言' $true
+Invoke-FlowButton $settings '收起语言选项'
+Assert-FlowPreview $settings $zh '跟随系统' $false
+Assert-FlowPreview $settings $zh '恢复默认' $true
+Invoke-FlowButton $settings '界面语言 / Language'
+Assert-FlowPreview $settings $zh '跟随系统' $true
 Assert-FlowTray $zhTray
 Assert-LanguageQuery '微信' '搜索应用、文件或命令'
 $lock=[System.IO.File]::Open($settingsFile,'Open','Read','Read')
@@ -79,6 +84,11 @@ try {
 } finally {$lock.Dispose()}
 Invoke-FlowButton $settings '重试保存'
 Assert-FlowPreview $settings $en 'Global hotkey' $true
+Invoke-FlowButton $settings 'Collapse language options'
+Assert-FlowPreview $settings $en 'Follow system' $false
+Assert-FlowPreview $settings $en 'Open guide' $true
+Invoke-FlowButton $settings 'Language / 界面语言'
+Assert-FlowPreview $settings $en 'Follow system' $true
 Assert-FlowTray $enTray
 Assert-FlowPreview $filesWindow 'flowGo File Search' 'Open File Index Settings' $true
 Assert-LanguageQuery '微信'

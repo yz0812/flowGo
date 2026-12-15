@@ -235,6 +235,7 @@ pub struct Settings {
     pub filter: String,
     pub page: usize,
     pub saved: bool,
+    language_collapsed: bool,
     pub feedback: Option<String>,
     confirm: Option<Confirm>,
     alias: String,
@@ -274,17 +275,20 @@ fn divider(ui: &mut Ui<'_>) {
         .children(|_| {});
 }
 fn group(ui: &mut Ui<'_>, name: &str, body: impl FnOnce(&mut Ui<'_>)) {
-    let t = ui.theme();
     ui.column().w_fill().gap(8).children(|ui| {
         ui.text(name).text_size(13).font_semibold().muted();
-        ui.column()
-            .w_fill()
-            .bg(t.surface)
-            .border(1, t.border)
-            .rounded(14)
-            .p(1)
-            .children(body);
+        card(ui, body);
     });
+}
+fn card(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
+    let t = ui.theme();
+    ui.column()
+        .w_fill()
+        .bg(t.surface)
+        .border(1, t.border)
+        .rounded(14)
+        .p(1)
+        .children(body);
 }
 fn row(ui: &mut Ui<'_>, label: &str, desc: &str, body: impl FnOnce(&mut Ui<'_>)) {
     settings_row(ui, label, desc, 67, body);
@@ -437,6 +441,9 @@ impl Settings {
                     {
                         self.leave_subpage();
                         self.page = find_page(&self.filter).unwrap_or(PAGES.len());
+                        if self.page == 0 {
+                            self.language_collapsed = false;
+                        }
                         self.confirm = None;
                     }
                     ui.scroll().fill().children(|ui| {
@@ -620,21 +627,48 @@ impl Settings {
                     "没有找到匹配的设置项",
                     "",
                 ));
+                let expanded = self.page == 0 && !self.language_collapsed;
+                let (header, padding, gap) = match (self.page, expanded) {
+                    (0, true) => (61, 15, 23),
+                    (0, false) => (89, 14, 14),
+                    _ => (84, 20, 16),
+                };
+                if expanded {
+                    ui.row()
+                        .w_fill()
+                        .h(48)
+                        .px(28)
+                        .items_center()
+                        .children(|ui| {
+                            ui.text(tr(name)).text_size(20).font_bold().w_fill();
+                            if ui.button(tr("收起语言选项")).ghost().clicked() {
+                                self.language_collapsed = true;
+                            }
+                        });
+                }
                 ui.row()
                     .w_fill()
-                    .h(if self.page == 0 { 89 } else { 84 })
+                    .h(header)
                     .px(28)
                     .items_center()
                     .gap(10)
                     .children(|ui| {
                         ui.column().w_fill().gap(4).children(|ui| {
-                            ui.text(tr(name)).text_size(20).font_bold();
+                            if !expanded {
+                                ui.text(tr(name)).text_size(20).font_bold();
+                            }
                             ui.text(tr(description))
                                 .text_size(13)
                                 .muted()
                                 .w_fill()
                                 .line_clamp(2);
                         });
+                        if self.page == 0
+                            && !expanded
+                            && ui.button(tr("界面语言 / Language")).outline().clicked()
+                        {
+                            self.language_collapsed = false;
+                        }
                         if self.saved {
                             ui.text(tr("已保存")).text_color(t.accent).text_size(12);
                         }
@@ -652,14 +686,14 @@ impl Settings {
                         }
                     });
                 divider(ui);
-                ui.key(self.page, |ui| {
+                ui.key((self.page, expanded), |ui| {
                     ui.scroll().fill().children(|ui| {
                         ui.column()
                             .w_fill()
                             .px(28)
-                            .pt(if self.page == 0 { 15 } else { 20 })
+                            .pt(padding)
                             .pb(20)
-                            .gap(16)
+                            .gap(gap)
                             .children(|ui| {
                                 if let Some(err) = &self.error {
                                     ui.text(err).text_color(t.danger).w_fill();
@@ -730,79 +764,7 @@ impl Settings {
                                     });
                                 }
                                 match self.page {
-                                    0 => {
-                                        language_picker(
-                                            ui,
-                                            &mut self.draft.language,
-                                            status.read_only,
-                                        );
-                                        group(ui, tr("启动与唤醒"), |ui| {
-                                            version::startup(
-                                                ui,
-                                                self.portable,
-                                                &mut self.draft.autostart,
-                                                tr("登录后静默驻留后台，随时按下快捷键即可唤醒"),
-                                                67,
-                                            );
-                                            divider(ui);
-                                            row(
-                                                ui,
-                                                tr("全局唤醒快捷键"),
-                                                status.hotkey.pause_notice().unwrap_or_else(|| {
-                                                    if status.hotkey == HotkeyStatus::Active {
-                                                        tr("按下快捷键可呼出或收起 flowGo")
-                                                    } else {
-                                                        tr("快捷键不可用，请更换或使用托盘")
-                                                    }
-                                                }),
-                                                |ui| {
-                                                    ui.select(&mut self.draft.shortcut, &HOTKEYS)
-                                                        .w(190)
-                                                        .aria_label(tr("全局唤醒快捷键"));
-                                                },
-                                            );
-                                            divider(ui);
-                                            toggle(
-                                                ui,
-                                                tr("失去焦点时自动隐藏"),
-                                                tr("点击桌面其他窗口时自动收起启动器"),
-                                                &mut self.draft.hide_on_blur,
-                                            );
-                                        });
-                                        group(ui, tr("引导与重置"), |ui| {
-                                            row(
-                                                ui,
-                                                tr("重新进入首次引导"),
-                                                tr("重新配置热键与发现范围"),
-                                                |ui| {
-                                                    if ui.button(tr("打开引导")).outline().clicked()
-                                                    {
-                                                        event = Some(SettingEvent::Guide);
-                                                    }
-                                                },
-                                            );
-                                            divider(ui);
-                                            row(
-                                                ui,
-                                                tr("恢复默认设置"),
-                                                tr("重置热键、布局、应用来源与隐私选项"),
-                                                |ui| {
-                                                    if ui.button(tr("恢复默认")).outline().clicked()
-                                                    {
-                                                        self.confirm = Some(Confirm::Reset);
-                                                    }
-                                                },
-                                            );
-                                        });
-                                        if ui
-                                            .button(tr("彻底退出 flowGo"))
-                                            .ghost()
-                                            .icon(Icon::Power)
-                                            .clicked()
-                                        {
-                                            event = Some(SettingEvent::Quit);
-                                        }
-                                    }
+                                    0 => self.general(ui, &status, expanded, &mut event),
                                     2 => {
                                         group(ui, tr("默认打开时的首页形态"), |ui| {
                                             options(ui, &mut self.draft.home, &HOMES)
@@ -972,6 +934,108 @@ impl Settings {
         event
     }
 
+    fn general(
+        &mut self,
+        ui: &mut Ui<'_>,
+        status: &Status<'_>,
+        expanded: bool,
+        event: &mut Option<SettingEvent>,
+    ) {
+        let height = if expanded { 56 } else { 67 };
+        let mut startup = |ui: &mut Ui<'_>| {
+            version::startup(
+                ui,
+                self.portable,
+                &mut self.draft.autostart,
+                tr("登录后静默驻留后台，随时按下快捷键即可唤醒"),
+                height,
+            );
+            divider(ui);
+            settings_row(
+                ui,
+                tr("全局唤醒快捷键"),
+                status.hotkey.pause_notice().unwrap_or_else(|| {
+                    if status.hotkey == HotkeyStatus::Active {
+                        tr("按下快捷键可呼出或收起 flowGo")
+                    } else {
+                        tr("快捷键不可用，请更换或使用托盘")
+                    }
+                }),
+                height,
+                |ui| {
+                    ui.select(&mut self.draft.shortcut, &HOTKEYS)
+                        .w(190)
+                        .aria_label(tr("全局唤醒快捷键"));
+                },
+            );
+            divider(ui);
+            let label = tr("失去焦点时自动隐藏");
+            settings_row(
+                ui,
+                label,
+                tr("点击桌面其他窗口时自动收起启动器"),
+                height,
+                |ui| {
+                    ui.switch(&mut self.draft.hide_on_blur, "")
+                        .aria_label(label);
+                },
+            );
+        };
+        let mut guide = |ui: &mut Ui<'_>| {
+            settings_row(
+                ui,
+                tr("重新进入首次引导"),
+                tr("重新配置热键与发现范围"),
+                height,
+                |ui| {
+                    if ui.button(tr("打开引导")).outline().clicked() {
+                        *event = Some(SettingEvent::Guide);
+                    }
+                },
+            );
+            divider(ui);
+            if expanded {
+                settings_row(
+                    ui,
+                    tr("彻底退出"),
+                    tr("退出后将停止后台运行并释放快捷键。"),
+                    height,
+                    |ui| {
+                        if quit_button(ui) {
+                            *event = Some(SettingEvent::Quit);
+                        }
+                    },
+                );
+                divider(ui);
+            }
+            settings_row(
+                ui,
+                tr("恢复默认设置"),
+                tr("重置热键、布局、应用来源与隐私选项"),
+                height,
+                |ui| {
+                    if ui.button(tr("恢复默认")).outline().clicked() {
+                        self.confirm = Some(Confirm::Reset);
+                    }
+                },
+            );
+        };
+        if expanded {
+            language_picker(ui, &mut self.draft.language, status.read_only);
+            card(ui, |ui| {
+                startup(ui);
+                divider(ui);
+                guide(ui);
+            });
+        } else {
+            group(ui, tr("启动与唤醒"), startup);
+            group(ui, tr("引导与重置"), guide);
+            if quit_button(ui) {
+                *event = Some(SettingEvent::Quit);
+            }
+        }
+    }
+
     fn aliases(&mut self, ui: &mut Ui<'_>, status: &Status<'_>) {
         group(ui, tr("别名与启动参数"), |ui| {
             let mut remove = None;
@@ -1094,6 +1158,13 @@ fn search_keys() {
     assert_eq!(find_page("黑色"), Some(1));
     assert_eq!(find_page("missing"), None);
     assert_eq!(find_page("便携模式"), Some(10));
+}
+
+fn quit_button(ui: &mut Ui<'_>) -> bool {
+    ui.button(tr("彻底退出 flowGo"))
+        .ghost()
+        .icon(Icon::Power)
+        .clicked()
 }
 
 fn language_picker(ui: &mut Ui<'_>, choice: &mut flowgo_core::Language, read_only: bool) {

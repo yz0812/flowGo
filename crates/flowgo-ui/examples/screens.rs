@@ -654,7 +654,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().any(|arg| {
         matches!(
             arg.as_str(),
-            "--version-matrix" | "--guide-matrix" | "--scroll-matrix"
+            "--general-matrix" | "--version-matrix" | "--guide-matrix" | "--scroll-matrix"
         )
     }) {
         appearance::render(false)?;

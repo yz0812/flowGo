@@ -196,6 +196,18 @@ pub(super) fn journal_status() -> Result<(), Box<dyn std::error::Error>> {
 
 // Reuse the exact matrix fixtures when iterating on version and update pages.
 fn include_page(page: &str) -> bool {
+    if std::env::args().any(|arg| arg == "--general-matrix") {
+        return matches!(
+            page,
+            "general"
+                | "en-page0"
+                | "en-narrow0"
+                | "detail-rules"
+                | "detail-rules-populated"
+                | "en-rules-1000"
+                | "en-rules-780"
+        );
+    }
     if std::env::args().any(|arg| arg == "--scroll-matrix") {
         return matches!(
             page,
@@ -247,7 +259,116 @@ impl Sample {
         }
         let frame = format!("accent-{page}-{}-{}", self.label, self.scale * 100.);
         capture_frame(&mut ctx, &mut surface, view, page, &frame, size)?;
+        if page == "general" || page == "en-page0" {
+            check_general(&ctx, false);
+            toggle_language(&mut ctx, &mut surface, view, true);
+            check_general(&ctx, true);
+            capture_frame(
+                &mut ctx,
+                &mut surface,
+                view,
+                page,
+                &format!("collapsed-{frame}"),
+                size,
+            )?;
+            toggle_language(&mut ctx, &mut surface, view, false);
+            check_general(&ctx, false);
+        } else if matches!(page, "detail-rules" | "detail-rules-populated") {
+            for label in ["取消", "保存"] {
+                check_center(&ctx, label, 637.578125);
+            }
+        }
         Ok(())
+    }
+}
+
+fn toggle_language(
+    ctx: &mut Context,
+    surface: &mut Offscreen,
+    view: &mut impl App,
+    collapse: bool,
+) {
+    let label = flowgo_ui::language::tr(if collapse {
+        "收起语言选项"
+    } else {
+        "界面语言 / Language"
+    });
+    let r = ctx
+        .accessibility()
+        .nodes
+        .iter()
+        .find_map(|(_, node)| {
+            (node.label() == Some(label) && node.role() == cpui::accesskit::Role::Button)
+                .then(|| node.bounds())
+                .flatten()
+        })
+        .expect("missing language toggle");
+    click(
+        ctx,
+        surface,
+        view,
+        ((r.x0 + r.x1) / 2.) as f32,
+        ((r.y0 + r.y1) / 2.) as f32,
+    );
+    for _ in 0..3 {
+        ctx.frame(surface, view);
+    }
+}
+
+// Vertical centers in logical pixels from the 1000 × 720 design windows.
+fn check_center(ctx: &Context, label: &str, expected: f64) {
+    let tree = ctx.accessibility();
+    let mut matches = tree
+        .nodes
+        .iter()
+        .filter(|(_, n)| interactive(n.role()) && n.label() == Some(label));
+    let rect = matches
+        .next()
+        .and_then(|(_, n)| n.bounds())
+        .unwrap_or_else(|| panic!("missing {label}"));
+    assert!(matches.next().is_none(), "duplicate {label}");
+    let actual = (rect.y0 + rect.y1) / 2.;
+    assert!(
+        (actual - expected).abs() <= 2.,
+        "{label}: expected {expected}, got {actual}"
+    );
+}
+
+fn check_general(ctx: &Context, collapsed: bool) {
+    use flowgo_ui::language::tr;
+    if collapsed {
+        assert!(
+            !ctx.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("English"))
+        );
+        for (label, y) in [
+            ("保存更改", 44.5),
+            ("Windows 开机自启动", 164.5),
+            ("失去焦点时自动隐藏", 299.5),
+            ("打开引导", 409.5),
+            ("恢复默认", 477.5),
+        ] {
+            check_center(ctx, tr(label), y);
+        }
+    } else {
+        check_center(ctx, tr("保存更改"), 78.5);
+        for label in [tr("跟随系统"), "简体中文", "English"] {
+            check_center(ctx, label, 178.);
+        }
+        for (i, label) in [
+            "Windows 开机自启动",
+            "全局唤醒快捷键",
+            "失去焦点时自动隐藏",
+            "打开引导",
+            "彻底退出 flowGo",
+        ]
+        .iter()
+        .enumerate()
+        {
+            check_center(ctx, tr(label), 278.796875 + 57. * i as f64);
+        }
     }
 }
 
@@ -1524,6 +1645,8 @@ pub(super) fn settings_check() -> Result<(), Box<dyn std::error::Error>> {
             for (w, h) in [(780., 500.), (1000., 720.)] {
                 let mut surface = Offscreen::new(w, h, scale)?;
                 for page in [
+                    "general",
+                    "general-collapsed",
                     "evidence",
                     "usage",
                     "versions",
@@ -1537,7 +1660,11 @@ pub(super) fn settings_check() -> Result<(), Box<dyn std::error::Error>> {
                     "single-empty",
                 ] {
                     let p = Preferences::default();
-                    let mut view = if page == "rules-populated" {
+                    let mut view = if page.starts_with("general") {
+                        let mut v = fixture_for(&p);
+                        v.settings.page = 0;
+                        v
+                    } else if page == "rules-populated" {
                         let mut v = fixture_for(&p);
                         populated_rules(&mut v);
                         v
@@ -1548,6 +1675,13 @@ pub(super) fn settings_check() -> Result<(), Box<dyn std::error::Error>> {
                     ctx.set_locale(language::locale());
                     for _ in 0..4 {
                         ctx.frame(&mut surface, &mut view);
+                    }
+                    if page == "general-collapsed" {
+                        toggle_language(&mut ctx, &mut surface, &mut view, true);
+                        assert_eq!(view.settings.draft, p);
+                    }
+                    if w == 1000. && page.starts_with("general") {
+                        check_general(&ctx, page == "general-collapsed");
                     }
                     check_accessibility(&ctx, page);
                     let tree = ctx.accessibility();

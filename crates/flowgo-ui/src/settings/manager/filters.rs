@@ -234,6 +234,13 @@ impl RulesPage {
         stamp: u64,
     ) -> Option<Operation> {
         let entries = p.display_rules.entries();
+        const ROW_HEIGHT: i32 = 54;
+        // Reserve three rows on a full-size page. Keep small windows compact.
+        let list_height = if ui.window_size().1 >= 680. {
+            3 * ROW_HEIGHT
+        } else {
+            entries.len().min(3) as i32 * ROW_HEIGHT
+        };
         let mut operation = None;
         if self.counts.len() != entries.len() {
             self.counts = entries
@@ -248,19 +255,25 @@ impl RulesPage {
             tr("从上到下，首条生效匹配优先"),
             |ui| {
                 if entries.is_empty() {
-                    ui.row().w_fill().p(14).children(|ui| {
-                        ui.text(tr("还没有自定义规则，当前按手动设置和自动识别展示。"))
-                            .text_size(12)
-                            .muted()
-                            .w_fill();
-                    });
+                    // Keep the editor steady as the first three rules are added.
+                    ui.row()
+                        .w_fill()
+                        .min_h(list_height)
+                        .items_center()
+                        .p(14)
+                        .children(|ui| {
+                            ui.text(tr("还没有自定义规则，当前按手动设置和自动识别展示。"))
+                                .text_size(12)
+                                .muted()
+                                .w_fill();
+                        });
                     return;
                 }
-                ui.column()
-                    .w_fill()
-                    .h((entries.len().min(3) * 54) as i32)
-                    .children(|ui| {
-                        ui.list(entries.len()).fill().row_height(54).show(|ui, i| {
+                ui.column().w_fill().h(list_height).children(|ui| {
+                    ui.list(entries.len())
+                        .fill()
+                        .row_height(ROW_HEIGHT)
+                        .show(|ui, i| {
                             let r = entries[i].rule();
                             let editing = self.editor.as_ref().and_then(|e| e.index) == Some(i);
                             let t = ui.theme();
@@ -279,7 +292,7 @@ impl RulesPage {
                             ui.column().w_fill().children(|ui| {
                                 ui.row()
                                     .w_fill()
-                                    .h(53)
+                                    .h(ROW_HEIGHT - 1)
                                     .px(12)
                                     .gap(7)
                                     .items_center()
@@ -370,7 +383,7 @@ impl RulesPage {
                                 divider(ui);
                             });
                         });
-                    });
+                });
             },
         );
         operation
@@ -433,6 +446,7 @@ impl RulesPage {
                 ui.column()
                     .w_fill()
                     .px(10)
+                    .min_h(51)
                     .py(8)
                     .gap(3)
                     .bg(t.muted)

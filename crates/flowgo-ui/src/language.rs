@@ -1871,6 +1871,8 @@ catalog! {
     "极简空框" => "Minimal",
     "只显示搜索框，输入后展开结果" => "Show results only when typing",
     "请尝试搜索“热键”、“外观”或“日志”。" => "Try “hotkey”, “appearance” or “logs”.",
+    "收起语言选项" => "Collapse language options",
+    "退出后将停止后台运行并释放快捷键。" => "Stop running in the background and release the hotkey.",
     "界面语言 / Language" => "Language / 界面语言",
     "立即保存并刷新所有窗口与托盘菜单。" => "Saved immediately in all windows and the tray menu.",
     "跟随系统" => "Follow system",
