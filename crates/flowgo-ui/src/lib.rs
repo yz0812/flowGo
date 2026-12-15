@@ -229,17 +229,19 @@ pub fn accent_text(t: Theme) -> Color {
 pub fn palette(dark: bool) -> Theme {
     let mut t = if dark { Theme::dark() } else { Theme::light() };
     let pair = |light, night| Color::hex(if dark { night } else { light });
-    t.background = pair(0xffffff, 0x191a23);
-    t.surface = pair(0xffffff, 0x1e1f2a);
-    t.muted = pair(0xf2f4f7, 0x252632);
-    t.foreground = pair(0x1d2129, 0xd2d6dc);
-    t.muted_foreground = pair(0x5c6573, 0x8a909e);
+    // Dark: cool graphite steps (canvas < surface < muted < selected) rather than
+    // inverted light grays, so layers separate without a purple cast.
+    t.background = pair(0xffffff, 0x16171b);
+    t.surface = pair(0xffffff, 0x1c1d22);
+    t.muted = pair(0xf2f4f7, 0x24252b);
+    t.foreground = pair(0x1d2129, 0xe3e5ea);
+    t.muted_foreground = pair(0x5c6573, 0x969aa6);
     t.accent = pair(GREEN, DARK_GREEN);
     t.accent_foreground = Color::hex(0xffffff);
-    t.secondary = pair(0xf0faf4, 0x2b2c34);
+    t.secondary = pair(0xf0faf4, 0x2a2c33);
     t.secondary_foreground = t.foreground;
-    t.border = pair(0xe5e7eb, 0x292b39);
-    t.danger = pair(0xcf2e30, 0xe87b7b);
+    t.border = pair(0xe5e7eb, 0x2e3038);
+    t.danger = pair(0xcf2e30, 0xf08b8b);
     contrast::interaction_colors(&mut t, dark);
     t
 }

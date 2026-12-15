@@ -102,6 +102,22 @@ pub(crate) fn source_rgb(accent: Accent, windows: Option<u32>) -> u32 {
     }
 }
 
+/// Dark mode uses its own presets: lighter, softer tones tuned for the graphite canvas
+/// instead of darkened copies of the light swatches. System and custom colors are kept.
+pub(crate) fn display_rgb(accent: Accent, windows: Option<u32>, dark: bool) -> u32 {
+    if !dark {
+        return source_rgb(accent, windows);
+    }
+    match accent {
+        Accent::Green => super::DARK_GREEN,
+        Accent::Indigo => 0x8ea2ff,
+        Accent::Violet => 0xb69cff,
+        Accent::Amber => 0xf0b35a,
+        Accent::Windows if windows.is_none() => super::DARK_GREEN,
+        _ => source_rgb(accent, windows),
+    }
+}
+
 pub(super) fn interaction_colors(t: &mut Theme, dark: bool) {
     let towards = Color::hex(if dark { 0xffffff } else { 0 });
     t.ring = super::accent_text(*t);
@@ -121,11 +137,7 @@ fn apply_accent(t: &mut Theme, dark: bool, source: Accent, windows: Option<u32>)
     if source == Accent::Green || (source == Accent::Windows && windows.is_none()) {
         return;
     }
-    let raw = match (source, dark) {
-        (Accent::Indigo, true) => 0x9fb5ff,
-        _ => source_rgb(source, windows),
-    };
-    let ink = Color::hex(raw);
+    let ink = Color::hex(display_rgb(source, windows, dark));
     let toward = Color::hex(if dark { 0xffffff } else { 0 });
     // Text also appears on selected rows. Adjust the displayed color only.
     for step in 0..=100 {
@@ -198,7 +210,7 @@ pub(crate) fn caution(t: Theme) -> (Color, Color, Color) {
         return (t.surface, t.foreground, t.border);
     }
     let [bg, fg, edge] = (if t.is_dark() {
-        [0x29241b, 0xe0b973, 0x52442b]
+        [0x2a2418, 0xe6bf78, 0x54452a]
     } else {
         [0xfff4e0, 0x894509, 0xecd0a0]
     })
@@ -211,7 +223,7 @@ pub(crate) fn danger_surface(t: Theme) -> (Color, Color) {
         return (t.surface, t.border);
     }
     if t.is_dark() {
-        (Color::hex(0x2a1d24), Color::hex(0x54303d))
+        (Color::hex(0x2b1c1f), Color::hex(0x5a2f35))
     } else {
         (Color::hex(0xfff2f2), Color::hex(0xf8caca))
     }
@@ -221,7 +233,7 @@ pub(crate) fn panel(t: Theme) -> Color {
     if active(t) {
         t.muted
     } else if t.is_dark() {
-        Color::hex(0x191a23)
+        Color::hex(0x1a1b20)
     } else {
         Color::hex(0xf9fafb)
     }
@@ -231,7 +243,7 @@ pub(crate) fn hairline(t: Theme) -> Color {
     if active(t) {
         t.border
     } else if t.is_dark() {
-        Color::hex(0x232430)
+        Color::hex(0x26282e)
     } else {
         Color::hex(0xf0f1f4)
     }
@@ -257,6 +269,15 @@ mod tests {
         let [light, dark] = themes(VisualSettings::default());
         assert_eq!(light.accent, Color::hex(0x07c160));
         assert_eq!(dark.accent, Color::hex(0x029e74));
+    }
+
+    #[test]
+    fn dark_presets_are_used_verbatim_and_differ_from_light() {
+        for source in [Accent::Indigo, Accent::Violet, Accent::Amber] {
+            let [light, dark] = accent_themes(VisualSettings::default(), source);
+            assert_eq!(dark.accent, Color::hex(display_rgb(source, None, true)));
+            assert_ne!(light.accent, dark.accent);
+        }
     }
 
     #[test]

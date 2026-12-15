@@ -1,5 +1,5 @@
 use super::*;
-use crate::contrast::{active, readable, source_rgb};
+use crate::contrast::{active, display_rgb, readable, source_rgb};
 use flowgo_core::Accent;
 
 const COLORS: [(Accent, &str); 5] = [
@@ -61,7 +61,7 @@ impl Editor {
                 let dot = if active(t) {
                     t.foreground
                 } else {
-                    Color::hex(source_rgb(source, windows))
+                    Color::hex(display_rgb(source, windows, t.is_dark()))
                 };
                 let (clicked, response) = ui
                     .column()
@@ -89,8 +89,13 @@ impl Editor {
                             .children(|ui| {
                                 if on {
                                     ui.icon(Icon::Check).size(16).text_color(
-                                        if !active(t) && dot == Color::hex(crate::GREEN) {
+                                        if !active(t)
+                                            && (dot == Color::hex(crate::GREEN)
+                                                || dot == Color::hex(crate::DARK_GREEN))
+                                        {
                                             Color::hex(0xffffff)
+                                        } else if t.is_dark() {
+                                            readable(dot, t.surface)
                                         } else {
                                             readable(dot, Color::hex(0xffffff))
                                         },
