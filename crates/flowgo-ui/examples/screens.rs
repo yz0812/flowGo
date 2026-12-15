@@ -464,7 +464,10 @@ fn directory_fixture(state: usize) -> Screens {
         1 => {
             let items = [
                 ("2026年度合作合同_定稿.docx", "商务法务"),
-                ("技术服务合同模板.pdf", "模板库"),
+                (
+                    "技术服务合同模板.pdf",
+                    r"部门共享\文档管理\历史资料\年度归档\商务支持\合同审批\正式版本\模板库",
+                ),
                 ("合同归档", "归档目录"),
             ]
             .iter()
@@ -665,7 +668,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().any(|arg| arg == "--journal-status") {
         return appearance::journal_status();
     }
-    if std::env::args().any(|arg| arg == "--language") {
+    if std::env::args().any(|arg| matches!(arg.as_str(), "--language" | "--language-contrast")) {
         return appearance::language_screens();
     }
     if std::env::args().any(|arg| arg == "--appearance-overlays") {

@@ -23,15 +23,32 @@ class ThemeMatrix(unittest.TestCase):
         rows = {"base": [control], "contrast": [control | dict(rect=[5, 11, 15, 35])]}
         stats, problems = {}, []
         shifts = review["compare_contrast"](groups, rows, stats, problems)
-        self.assertEqual(problems, [])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("geometry", problems[0][1])
         self.assertEqual(shifts[0]["delta"], [0, 5, 0, 5])
         self.assertEqual(stats["contrast_controls"], 1)
+        rows["contrast"] = [control | dict(rect=[3, 8, 17, 28])]
+        problems = []
+        self.assertEqual(review["compare_contrast"](groups, rows, stats, problems), [])
+        self.assertEqual(problems, [])
         for change in (dict(label="Other"), dict(focus=False), dict(role="TextInput")):
             rows["contrast"] = [control | change]
             problems = []
             review["compare_contrast"](groups, rows, stats, problems)
             self.assertEqual(len(problems), 1)
         del groups["accent", "detail-recovery", False]
+        with self.assertRaises(ValueError):
+            review["contrast_pairs"](groups)
+
+    def test_contrast_pair_keeps_locales_separate(self):
+        groups = {
+            ("accent", "home", False): {}, ("overlay", "home", True): {},
+            ("accent-en", "home", False): {}, ("accent-en", "home", True): {},
+        }
+        self.assertEqual(review["contrast_pairs"](groups), {
+            "home": ("accent", "home"), "en-home": ("accent-en", "home")
+        })
+        del groups["accent-en", "home", False]
         with self.assertRaises(ValueError):
             review["contrast_pairs"](groups)
 
@@ -91,9 +108,11 @@ class ThemeMatrix(unittest.TestCase):
             for (prefix, hc), states in review["SCENES"].items() for state in states
         }
         review["validate"](groups)
-        high = {state for (_, state, hc) in groups if hc}
+        high = {review["scene_name"](prefix, state, hc) for (prefix, state, hc) in groups if hc}
         expected = review["OVERLAYS"] | (review["PAGES"] - {"detail-recovery"}) | {"recovery"}
+        expected.update("en-" + state for state in review["EN_PAGES"])
         self.assertEqual(high, expected)
+        self.assertEqual(len(groups["accent-en", "page1", True]), 6)
         self.assertEqual(len(high), sum(hc for _, _, hc in groups))
         page = groups["accent-en", "page1", False]
         self.assertEqual(len(page), 12)

@@ -53,6 +53,7 @@ SCENES = {
     # The five existing high-contrast captures below use the overlay filename.
     ("accent", True): PAGES - {"files", "home", "menu", "detail-recovery", "results"},
     ("accent-en", False): EN_PAGES,
+    ("accent-en", True): EN_PAGES,
     ("overlay", False): OVERLAYS,
     ("overlay", True): OVERLAYS | {"files", "home", "menu", "recovery", "results"},
 }
@@ -102,7 +103,10 @@ def check_contrast_swatches(path, controls, variant, scale):
     # use the system foreground. Sample above the centre to avoid the tick.
     foreground = (0, 0, 0) if variant.startswith("hc-light-") else (255, 255, 255)
     with Image.open(path) as im:
-        for name in ("默认绿，已选中", "靛蓝", "紫罗兰", "琥珀", "Windows 强调色"):
+        names = (("Default green, selected", "Indigo", "Violet", "Amber", "Windows accent")
+                 if path.name.startswith("accent-en-") else
+                 ("默认绿，已选中", "靛蓝", "紫罗兰", "琥珀", "Windows 强调色"))
+        for name in names:
             bounds = [c["rect"] for c in controls if c["role"] == "Button" and c["label"] == name]
             if len(bounds) != 1:
                 raise ValueError(f"Missing or duplicate {name} in {path.name}")
@@ -262,16 +266,24 @@ def verify_record(path, image):
             raise ValueError(f"Stale scroll capture: {capture.name}")
 
 
+def scene_name(prefix, state, hc):
+    # The review gallery combines high-contrast captures in one selector.
+    return "en-" + state if hc and prefix == "accent-en" else state
+
+
 def contrast_pairs(groups):
     pairs = {}
-    for _, state, hc in groups:
+    for source, state, hc in groups:
         if not hc:
             continue
         page = "detail-recovery" if state == "recovery" else state
         prefix = "overlay" if page in OVERLAYS else "accent"
-        if state in pairs or (prefix, page, False) not in groups:
+        if source == "accent-en":
+            prefix, page = source, state
+        key = scene_name(source, state, hc)
+        if key in pairs or (prefix, page, False) not in groups:
             raise ValueError(f"Ambiguous or missing contrast pair for {state}")
-        pairs[state] = (prefix, page)
+        pairs[key] = (prefix, page)
     return pairs
 
 
@@ -279,10 +291,10 @@ def compare_contrast(groups, rows, stats, problems):
     pairs = contrast_pairs(groups)
     shifts = []
     stats.update(contrast_pairs=0, contrast_controls=0, contrast_shifts=0)
-    for (_, state, hc), group in groups.items():
+    for (source, state, hc), group in groups.items():
         if not hc:
             continue
-        standard = groups[(*pairs[state], False)]
+        standard = groups[(*pairs[scene_name(source, state, hc)], False)]
         for variant, image in group.items():
             _, mode, scale = variant.split("-")
             ref = standard[f"{mode}-green-{scale}"]
@@ -293,13 +305,14 @@ def compare_contrast(groups, rows, stats, problems):
                        [(control_key(c), c["focus"]) for c in current]):
                 problems.append([image["file"], "high-contrast size, order, name or focus changed", ref["file"]])
                 continue
+            previous = len(shifts)
             for a, b in zip(base, current):
                 stats["contrast_controls"] += 1
                 delta = [y-x for x, y in zip(a["rect"], b["rect"])]
                 if max(map(abs, delta)) > 2:
                     shifts.append(dict(file=image["file"], reference=ref["file"], label=b["label"], delta=delta))
-    # Keep geometry changes visible separately. A contrast-only notice can
-    # displace content even when the controls and keyboard order are identical.
+            if len(shifts) > previous:
+                problems.append([image["file"], "high-contrast geometry changed by >2 px", ref["file"]])
     stats["contrast_shifts"] = len(shifts)
     return shifts
 
@@ -435,12 +448,12 @@ if __name__ == "__main__":
                 continue
             variants = (["hc-light-100", "hc-dark-100"] if hc else
                         [f"{m}-{c}-100" for c in ("green", "indigo") for m in ("light", "dark")])
-            rows.append((state, group, variants))
+            rows.append((scene_name(prefix, state, hc), group, variants))
         sheet(rows, category)
     records = [r for g in groups.values() for r in g.values()]
     pages = {}
     for (prefix, state, hc), group in groups.items():
-        pages.setdefault("hc" if hc else prefix, {})[state] = group
+        pages.setdefault("hc" if hc else prefix, {})[scene_name(prefix, state, hc)] = group
     template = Path(__file__).with_name("screen-review.html").read_text(encoding="utf8")
     payload = json.dumps(pages, sort_keys=True).replace("<", r"\u003c")
     template = template.replace("/*GROUPS*/{}", payload)

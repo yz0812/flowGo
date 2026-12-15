@@ -562,7 +562,11 @@ pub(super) fn language_screens() -> Result<(), Box<dyn std::error::Error>> {
     use flowgo_ui::language;
     check_live_language()?;
     language::set_english(true);
-    for (mut p, sample) in normal_samples() {
+    let mut variants = contrast_samples();
+    if !std::env::args().any(|arg| arg == "--language-contrast") {
+        variants.extend(normal_samples());
+    }
+    for (mut p, sample) in variants {
         p.language = Language::English;
         for (case, denied) in [
             ("en-guide-key-conflict", false),
@@ -1102,6 +1106,51 @@ pub(super) fn render_overlays() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    for (prefs, sample) in contrast_samples() {
+        sample.settings_pages(&prefs)?;
+        sample.details(&prefs)?;
+        capture_overlay(
+            &sample,
+            "home",
+            (720., 478.),
+            &mut Screens::new(""),
+            |_, _, _| {},
+        )?;
+        let mut results = Screens::new("记");
+        let h = results.launcher.height(&results.prefs) as f32;
+        capture_overlay(&sample, "results", (720., h), &mut results, |_, _, _| {})?;
+        capture_overlay(
+            &sample,
+            "menu",
+            (720., 460.),
+            &mut choice_fixture(),
+            |ctx, surface, view| {
+                ctx.input.shortcuts.push(Shortcut::command('k'));
+                for _ in 0..4 {
+                    ctx.frame(surface, view);
+                }
+            },
+        )?;
+        capture_overlay(
+            &sample,
+            "files",
+            (1120., 720.),
+            &mut contrast::files(),
+            |_, _, _| {},
+        )?;
+        capture_overlay(
+            &sample,
+            "recovery",
+            (1000., 720.),
+            &mut recovery::fixture(Mode::Corrupt),
+            |_, _, _| {},
+        )?;
+    }
+    Ok(())
+}
+
+fn contrast_samples() -> Vec<(Preferences, Sample)> {
+    let mut variants = Vec::with_capacity(6);
     for (dark, mode) in [(false, "hc-light"), (true, "hc-dark")] {
         let theme = contrast::theme(dark);
         for scale in [1., 1.5, 2.] {
@@ -1119,47 +1168,10 @@ pub(super) fn render_overlays() -> Result<(), Box<dyn std::error::Error>> {
                 accent: Accent::Green,
                 ..Default::default()
             };
-            sample.settings_pages(&prefs)?;
-            sample.details(&prefs)?;
-            capture_overlay(
-                &sample,
-                "home",
-                (720., 478.),
-                &mut Screens::new(""),
-                |_, _, _| {},
-            )?;
-            let mut results = Screens::new("记");
-            let h = results.launcher.height(&results.prefs) as f32;
-            capture_overlay(&sample, "results", (720., h), &mut results, |_, _, _| {})?;
-            capture_overlay(
-                &sample,
-                "menu",
-                (720., 460.),
-                &mut choice_fixture(),
-                |ctx, surface, view| {
-                    ctx.input.shortcuts.push(Shortcut::command('k'));
-                    for _ in 0..4 {
-                        ctx.frame(surface, view);
-                    }
-                },
-            )?;
-            capture_overlay(
-                &sample,
-                "files",
-                (1120., 720.),
-                &mut contrast::files(),
-                |_, _, _| {},
-            )?;
-            capture_overlay(
-                &sample,
-                "recovery",
-                (1000., 720.),
-                &mut recovery::fixture(Mode::Corrupt),
-                |_, _, _| {},
-            )?;
+            variants.push((prefs, sample));
         }
     }
-    Ok(())
+    variants
 }
 
 // Use the same preference values and actual CPUI theme for both languages.

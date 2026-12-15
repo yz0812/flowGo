@@ -84,7 +84,11 @@ CHECK = """async () => {
   // preview's position, while changing scenes must reset the whole group.
   select(kind, "accent-en");
   select(state, "mcp-auth-780");
-  check(el("contrast").hidden, "English has no high-contrast pair");
+  check(!el("contrast").hidden, "English contrast switch missing");
+  el("contrast").click();
+  check(kind.value === "hc" && state.value === "en-mcp-auth-780", "English contrast destination");
+  el("contrast").click();
+  check(kind.value === "accent-en" && state.value === "mcp-auth-780", "English return");
   sync.click();
   figures()[0].querySelectorAll("button")[1].click();
   const steps = () => figures().map(tile => tile.querySelector('button[aria-pressed="true"]')?.dataset.step || "0");
