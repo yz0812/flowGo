@@ -148,7 +148,7 @@ impl Settings {
                         .text_size(18);
                     });
                     ui.text(tr("仅限本机 · 不自动上传"))
-                        .text_color(t.accent)
+                        .text_color(crate::accent_text(t))
                         .text_size(12);
                 });
             divider(ui);

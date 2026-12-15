@@ -130,6 +130,21 @@ impl ServiceWarning {
     }
 }
 
+// A failed source is actionable in Settings. Only a catalog with no usable
+// application targets warrants interrupting every launcher search.
+fn app_search_unavailable(reports: &[SourceReport], targets: &[Target]) -> bool {
+    reports.iter().any(|r| r.errors > 0 || r.limited)
+        && !reports.iter().any(|r| r.entries > 0)
+        && !targets.iter().any(is_application)
+}
+
+fn is_application(target: &Target) -> bool {
+    matches!(
+        target.destination,
+        Destination::Program(_) | Destination::Link(_) | Destination::Packaged(_)
+    )
+}
+
 pub struct Desktop {
     studio: studio::Studio,
     tabs: tabs::Hub,
@@ -169,6 +184,7 @@ pub struct Desktop {
     next_expiry: Option<u64>,
     programs: Vec<(String, String)>,
     source_warning: Option<ServiceWarning>,
+    app_search_unavailable: bool,
     launcher: Launcher,
     sessions: task_windows::Sessions,
     settings: Settings,
@@ -185,7 +201,7 @@ fn view(
     catalog: &Catalog,
     q: &str,
     p: &Preferences,
-    problem: Option<&ServiceWarning>,
+    (problem, unavailable): (Option<&ServiceWarning>, bool),
     (clips, tabs): (&clipboard::Clips, &tabs::Hub),
     read_only: bool,
     category: &flowgo_core::favorites::Filter,
@@ -222,7 +238,10 @@ fn view(
             .warning
             .map(tr)
             .map(str::to_owned)
-            .or_else(|| problem.map(ServiceWarning::message)),
+            .or_else(|| problem.map(ServiceWarning::message))
+            .or_else(|| {
+                unavailable.then(|| tr("应用搜索暂不可用，请在设置中查看来源状态。").to_owned())
+            }),
         ..Default::default()
     }
 }
@@ -301,6 +320,7 @@ impl Desktop {
             next_expiry: None,
             programs: vec![],
             source_warning: None,
+            app_search_unavailable: false,
             launcher: Launcher::default(),
             sessions: Default::default(),
             settings,
@@ -355,21 +375,20 @@ impl Desktop {
         if self.rescanning == batch.requested {
             self.rescanning = None;
         }
-        if batch.failed > 0 {
-            if self.source_warning.is_none() {
-                self.source_warning = Some(ServiceWarning {
-                    key: "部分应用来源不可用",
-                    diagnostic: self.log_failure(
-                        Module::Provider,
-                        Stage::Scan,
-                        Code::SourceUnavailable,
-                        &io::ErrorKind::NotFound.into(),
-                    ),
-                });
-            }
-        } else {
-            self.source_warning = None;
-        }
+        self.source_warning = None;
+        // A watch may publish the same partial result repeatedly. Log only
+        // newly affected sources, without recording any local paths.
+        let new_problem = batch.failed > 0
+            && batch.reports.iter().any(|r| {
+                (r.errors > 0 || r.limited)
+                    && !self.reports.iter().any(|old| {
+                        old.kind == r.kind
+                            && old.root == r.root
+                            && old.errors == r.errors
+                            && old.limited == r.limited
+                            && old.first_error == r.first_error
+                    })
+            });
         self.app_cache.reconcile(
             &mut batch.apps,
             &batch.scopes,
@@ -412,6 +431,14 @@ impl Desktop {
         self.indexed
             .attach(&mut self.applications, &mut self.reports);
         self.rebuild();
+        if new_problem {
+            let mut event =
+                Event::failure(Module::Provider, Stage::Scan, Code::SourceUnavailable, None);
+            if !self.app_search_unavailable {
+                event.level = Level::Warn;
+            }
+            self.log.writer().record(event);
+        }
     }
     fn rebuild(&mut self) {
         self.rebuild_at(now());
@@ -462,6 +489,7 @@ impl Desktop {
             .chain(apps)
             .chain(profiles)
             .collect();
+        self.app_search_unavailable = app_search_unavailable(&self.reports, &all);
         self.programs = all
             .iter()
             .map(|t| (t.id.clone(), t.title.clone()))
@@ -514,7 +542,7 @@ impl Desktop {
             &self.catalog,
             &self.launcher.effective_query(),
             &self.prefs,
-            self.source_warning.as_ref(),
+            (self.source_warning.as_ref(), self.app_search_unavailable),
             (&self.clips, &self.tabs),
             self.read_only,
             &self.launcher.category,
@@ -583,15 +611,20 @@ impl Desktop {
             });
         if let Err(e) = result {
             self.scanning = false;
-            self.source_warning = Some(ServiceWarning {
-                key: "无法扫描应用目录",
-                diagnostic: self.log_failure(
-                    Module::Provider,
-                    Stage::Start,
-                    Code::SourceUnavailable,
-                    &e,
-                ),
-            });
+            self.source_start_failure("无法扫描应用目录", &e);
+        }
+    }
+    fn source_start_failure(&mut self, key: &'static str, error: &io::Error) {
+        self.settings.error = Some(self.failure(
+            Module::Provider,
+            Stage::Start,
+            Code::SourceUnavailable,
+            error,
+            tr(key),
+        ));
+        if !self.catalog.targets().any(is_application) {
+            self.app_search_unavailable = true;
+            self.refresh(true);
         }
     }
     fn attach(&mut self, app: &mut AppControl<'_>) {
@@ -709,7 +742,9 @@ impl Desktop {
         self.present(
             app,
             settings_window(),
-            self.window("flowGo 设置", 1000, 720).min_size(780, 500),
+            self.window("flowGo 设置", 1000, 720)
+                .min_size(780, 500)
+                .decorations(false),
         );
     }
     fn show(&mut self, app: &mut AppControl<'_>, input: String, user_wake: bool) {
@@ -831,7 +866,7 @@ impl Desktop {
         let mut next = self.prefs.clone();
         let root =
             flowgo_files::authorize(&path, &alias, &next.files, &self.root).map_err(|_| {
-                tr("请选择未重复的本机固定磁盘子目录，并核对别名和读取权限。").to_string()
+                tr("请选择未被索引覆盖的本机固定磁盘或目录，并核对别名和读取权限。").to_string()
             })?;
         next.files.roots.push(root);
         self.commit(next)
@@ -1410,7 +1445,7 @@ impl Desktop {
                         &self.catalog,
                         q,
                         &self.prefs,
-                        self.source_warning.as_ref(),
+                        (self.source_warning.as_ref(), self.app_search_unavailable),
                         (&self.clips, &self.tabs),
                         self.read_only,
                         &category,
@@ -1892,6 +1927,15 @@ impl Desktop {
                 self.settings
                     .mcp_notice(tr("服务已停止，全部会话授权已撤销。").into());
             }
+            Some(SettingEvent::IndexAllDrives) => {
+                if self.prefs.files.roots.is_empty() {
+                    let mut next = self.prefs.clone();
+                    next.files.roots = flowgo_files::fixed_drive_index(&self.root).roots;
+                    next.files.enabled = true;
+                    self.settings.error = self.commit(next).err();
+                    self.settings.saved = self.settings.error.is_none();
+                }
+            }
             Some(SettingEvent::IndexRoot(path, alias)) => {
                 self.settings.error = self.add_file_root(path, alias).err();
                 self.settings.saved = self.settings.error.is_none();
@@ -2360,14 +2404,34 @@ impl App for Desktop {
         }
         self.apply_appearance(ui);
         self.activate_visible(ui);
+        let framed = |ui: &mut Ui<'_>,
+                      title: &str,
+                      subtitle: Option<&str>,
+                      body: &mut dyn FnMut(&mut Ui<'_>)| {
+            let t = ui.theme();
+            ui.column().fill().bg(t.background).children(|ui| {
+                flowgo_ui::window_bar(ui, title, subtitle);
+                body(ui);
+            });
+        };
         if ui.window() == studio::window() {
-            self.studio_ui(ui)
+            framed(ui, "flowGo", None, &mut |ui| self.studio_ui(ui));
         } else if ui.window() == Window::MAIN {
             self.launcher(ui);
         } else if ui.window() == file_window() {
-            self.file_ui(ui);
+            framed(
+                ui,
+                flowgo_ui::language::tr("flowGo 文件搜索"),
+                None,
+                &mut |ui| self.file_ui(ui),
+            );
         } else if ui.window() == settings_window() {
-            self.settings(ui);
+            framed(
+                ui,
+                flowgo_ui::language::tr("flowGo 设置"),
+                Some(env!("CARGO_PKG_VERSION")),
+                &mut |ui| self.settings(ui),
+            );
         } else if ui.window() == guide_window()
             && let Some(next) = self.guide.show(ui, self.hotkey.status(), &self.prefs)
         {
@@ -2435,6 +2499,29 @@ mod tests {
     use super::*;
     use std::fs;
     #[test]
+    fn remote_desktop_is_searchable_without_shortcut_index() {
+        let path =
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\mstsc.exe");
+        let catalog = Catalog::new(builtin());
+        if !path.is_file() {
+            assert!(catalog.get("mstsc").is_none());
+            return;
+        }
+        let prefs = Preferences::default();
+        for query in [
+            "远程控制",
+            "远控",
+            "远程桌面",
+            "mstsc",
+            "rdp",
+            "remote desktop",
+        ] {
+            let results = catalog.query(query, &prefs, now());
+            assert_eq!(results.items[0].id, "mstsc", "{query}");
+        }
+    }
+
+    #[test]
     fn windows_settings_are_searchable_with_default_sources() {
         let prefs = Preferences::default();
         let catalog = Catalog::new(builtin());
@@ -2494,6 +2581,119 @@ mod tests {
             assert_eq!(result.items[0].id, id, "{query}");
             assert!(flowgo_providers::is_system_builtin(&result.items[0]));
         }
+    }
+
+    #[test]
+    fn system_tools_resolve_localized_names_and_commands() {
+        let prefs = Preferences::default();
+        let catalog = Catalog::new(
+            builtin()
+                .into_iter()
+                .chain(flowgo_providers::control_panel()),
+        );
+        let win = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let alias = PathBuf::from(local).join(r"Microsoft\WindowsApps\SnippingTool.exe");
+            if alias.is_file() {
+                assert_eq!(
+                    catalog.get("snip").unwrap().destination.path(),
+                    Some(alias.as_path())
+                );
+            }
+        }
+        for (query, file) in [
+            ("命令提示符", "cmd.exe"),
+            ("cmd", "cmd.exe"),
+            ("文件资源管理器", "explorer.exe"),
+            ("远程协助", "msra.exe"),
+            ("屏幕键盘", "osk.exe"),
+            ("注册表", "regedit.exe"),
+            ("磁盘清理", "cleanmgr.exe"),
+            ("设备管理器", "devmgmt.msc"),
+            ("diskmgmt.msc", "diskmgmt.msc"),
+            ("服务", "services.msc"),
+            ("计划任务", "taskschd.msc"),
+            ("computer management", "compmgmt.msc"),
+        ] {
+            if !win.join("System32").join(file).is_file() && !win.join(file).is_file() {
+                continue;
+            }
+            let results = catalog.query(query, &prefs, now());
+            let target = catalog.get(&results.items[0].id).unwrap();
+            assert!(
+                target.destination.path().unwrap().ends_with(file),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn source_warnings_require_an_outage_not_a_partial_scan_or_empty_query() {
+        let mut reports = [SourceReport {
+            errors: 1,
+            ..Default::default()
+        }];
+        let settings = Target::new(
+            "settings",
+            "Settings",
+            flowgo_core::Glyph::Settings,
+            Destination::Settings,
+            "",
+        );
+        let app = Target::new(
+            "app",
+            "App",
+            flowgo_core::Glyph::Application,
+            Destination::Program("app.exe".into()),
+            "",
+        );
+        assert!(app_search_unavailable(&reports, &[settings]));
+        assert!(!app_search_unavailable(&reports, &[app]));
+        reports[0].entries = 5;
+        assert!(!app_search_unavailable(&reports, &[]));
+        assert!(!app_search_unavailable(&[SourceReport::default()], &[]));
+        assert!(!app_search_unavailable(&[], &[]));
+    }
+
+    #[test]
+    fn partial_scan_is_quiet_and_outage_clears_after_refresh() -> io::Result<()> {
+        let root = std::env::temp_dir().join(Operation::begin().id());
+        fs::create_dir(&root)?;
+        let mut desktop = Desktop::new(
+            root.clone(),
+            Log::open(root.join("logs")),
+            Store::new(&root),
+            Preferences::default(),
+            None,
+            None,
+        );
+        desktop.prefs.source_options.system = false;
+        desktop.prefs.source_options.control_panel = false;
+        let scan = |entries| Batch {
+            failed: 1,
+            reports: vec![SourceReport {
+                errors: 1,
+                entries,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        desktop.launcher.query = "no-matching-app".into();
+        desktop.publish(scan(2));
+        assert!(desktop.catalog.get("osk").is_none());
+        assert!(desktop.catalog.get("ms-settings:dateandtime").is_none());
+        assert!(desktop.catalog.get("system:action:shutdown").is_none());
+        assert!(desktop.catalog.get("system:this-pc").is_none());
+        assert!(desktop.catalog.get("services").is_none());
+        assert!(desktop.launcher.results.warning.is_none());
+        assert_eq!(desktop.reports[0].errors, 1);
+        desktop.publish(scan(0));
+        let warning = desktop.launcher.results.warning.as_deref().unwrap();
+        assert_eq!(warning, tr("应用搜索暂不可用，请在设置中查看来源状态。"));
+        desktop.publish(Batch::default());
+        assert!(desktop.launcher.results.warning.is_none());
+        drop(desktop);
+        fs::remove_dir_all(root)
     }
 
     #[test]

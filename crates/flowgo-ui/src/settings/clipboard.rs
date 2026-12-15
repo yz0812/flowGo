@@ -55,7 +55,7 @@ impl Settings {
                     ui.text(tr("功能模块 · 仅在本机处理")).muted().text_size(12);
                     ui.text(tr("剪贴板权限与保留")).font_bold().text_size(18);
                 });
-                ui.text(if locked {tr("只读暂停")} else if self.draft.private {tr("隐私暂停")} else if snapshot.listening {tr("正在监听")} else {tr("未监听")}).text_size(12).text_color(t.accent);
+                ui.text(if locked {tr("只读暂停")} else if self.draft.private {tr("隐私暂停")} else if snapshot.listening {tr("正在监听")} else {tr("未监听")}).text_size(12).text_color(crate::accent_text(t));
             });
             divider(ui);
             // Keep the confirmation visible even when opened from the launcher in a short window.
@@ -108,7 +108,7 @@ impl Settings {
                                             }
                                         });
                                         ui.text(tr("跳过未知、浏览器、凭据及标记为不应记录的来源。敏感内容过滤可能遗漏，请按需排除应用。")).text_size(12).muted().w_fill().line_clamp(3);
-                                        ui.text(tr("7 天 · 最多 200 条 · 图片共 64 MiB")).text_size(12).font_semibold().text_color(t.accent);
+                                        ui.text(tr("7 天 · 最多 200 条 · 图片共 64 MiB")).text_size(12).font_semibold().text_color(crate::accent_text(t));
                                     });
                                 });
                             });

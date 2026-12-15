@@ -27,7 +27,7 @@ impl Header {
                 };
                 ui.text(text)
                     .w_fill()
-                    .text_color(t.accent)
+                    .text_color(crate::accent_text(t))
                     .text_size(12)
                     .truncate()
                     .tooltip(text);
@@ -35,7 +35,7 @@ impl Header {
                     ui.text(tr("gh + 空格"))
                         .mono()
                         .text_size(12)
-                        .text_color(t.accent);
+                        .text_color(crate::accent_text(t));
                 }
             });
     }
@@ -56,7 +56,7 @@ impl Header {
                     self.title.clone()
                 };
                 ui.text(&label)
-                    .text_color(t.accent)
+                    .text_color(crate::accent_text(t))
                     .font_semibold()
                     .text_size(13)
                     .tooltip(&self.title);

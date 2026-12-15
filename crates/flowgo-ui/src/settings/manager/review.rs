@@ -107,7 +107,9 @@ impl Manager {
                             .text_color(t.danger)
                             .text_size(12);
                     } else if saved {
-                        ui.text(tr("已保存")).text_color(t.accent).text_size(12);
+                        ui.text(tr("已保存"))
+                            .text_color(crate::accent_text(t))
+                            .text_size(12);
                     }
                     if !self.reviewing && ui.button(tr("展示规则")).outline().clicked() {
                         self.filters = Some(super::filters::RulesPage::new(p, Some(0)));
@@ -166,7 +168,11 @@ impl Manager {
                                     ui.text(format!("{} {}", tr(label), counts[i]))
                                         .font_semibold()
                                         .text_size(12)
-                                        .text_color(if active { t.accent } else { t.foreground });
+                                        .text_color(if active {
+                                            crate::accent_text(t)
+                                        } else {
+                                            t.foreground
+                                        });
                                 });
                             if r.clicked() {
                                 self.tab = i;
@@ -223,7 +229,7 @@ impl Manager {
             .children(|ui| {
                 ui.text(language::batch_review_hint(self.checked.len()))
                     .text_size(12)
-                    .text_color(t.accent)
+                    .text_color(crate::accent_text(t))
                     .w_fill()
                     .line_clamp(2);
                 let empty = self.checked.is_empty();
@@ -271,6 +277,7 @@ impl Manager {
                 self.checked.remove(id);
             }
         }
+        super::badge(ui, app, 30);
         ui.column().w_fill().gap(3).children(|ui| {
             ui.row().w_fill().items_center().gap(4).children(|ui| {
                 ui.text(display_name.as_ref())
@@ -285,7 +292,11 @@ impl Manager {
                     tr("需单独核对")
                 })
                 .text_size(11)
-                .text_color(if allowed { t.accent } else { t.danger });
+                .text_color(if allowed {
+                    crate::accent_text(t)
+                } else {
+                    t.danger
+                });
             });
             let reason = evidence::explanation(app);
             ui.text(reason)

@@ -21,20 +21,23 @@ pub(super) fn filter_bar(ui: &mut Ui<'_>, active: &mut usize) {
             for (i, (title, _)) in FILTERS.iter().enumerate() {
                 let picked = *active == i;
                 let t = crate::contrast::selected(t, picked);
-                let (_, r) = ui
-                    .row()
-                    .h(26)
-                    .px(9)
-                    .items_center()
-                    .rounded(13)
-                    .when(picked, |c| c.bg(t.secondary).border(1, t.border))
-                    .when(!picked, |c| c.hover(|s| s.bg(t.muted)))
-                    .children_with_response(|ui| {
-                        ui.text(tr(title))
-                            .font_semibold()
-                            .text_size(12)
-                            .text_color(if picked { t.accent } else { t.muted_foreground });
-                    });
+                let (_, r) =
+                    ui.row()
+                        .h(26)
+                        .px(9)
+                        .items_center()
+                        .rounded(13)
+                        .when(picked, |c| c.bg(t.secondary).border(1, t.border))
+                        .when(!picked, |c| c.hover(|s| s.bg(t.muted)))
+                        .children_with_response(|ui| {
+                            ui.text(tr(title)).font_semibold().text_size(12).text_color(
+                                if picked {
+                                    crate::accent_text(t)
+                                } else {
+                                    t.muted_foreground
+                                },
+                            );
+                        });
                 if r.clicked() {
                     *active = i;
                 }
@@ -79,8 +82,14 @@ pub(super) fn heading(ui: &mut Ui<'_>, label: &str) {
 fn badge(ui: &mut Ui<'_>, item: &Target, small: bool, skin: Skin<'_>) {
     let t = ui.theme();
     let glyph = item.glyph;
+    let side = if small { 32 } else { 40 };
+    if let Some(windows) = skin.native {
+        let dest = windows.get(&item.id).unwrap_or(&item.destination);
+        if crate::native_icons::destination(ui, dest, side) {
+            return;
+        }
+    }
     if let Some(image) = skin.icon(glyph, t) {
-        let side = if small { 32 } else { 40 };
         ui.image(image).size(side, side);
         return;
     }
@@ -91,12 +100,12 @@ fn badge(ui: &mut Ui<'_>, item: &Target, small: bool, skin: Skin<'_>) {
             } else {
                 Icon::Download
             },
-            0xfe932c,
-            0x663500,
+            0xfa9d3b,
+            0xffffff,
         ),
-        Glyph::Terminal => (Icon::Terminal, 0x2f312f, 0xf1f1ee),
-        Glyph::Pen => (Icon::Edit, 0x15803d, 0xd3ffd5),
-        Glyph::Calculator => (Icon::Table, 0x00652c, 0xffffff),
+        Glyph::Terminal => (Icon::Terminal, 0x2e2e2e, 0xf5f5f5),
+        Glyph::Pen => (Icon::Edit, 0x06ad56, 0xffffff),
+        Glyph::Calculator => (Icon::Table, crate::GREEN, 0xffffff),
         Glyph::Palette | Glyph::Scissors => (
             if glyph == Glyph::Palette {
                 Icon::Palette
@@ -104,12 +113,12 @@ fn badge(ui: &mut Ui<'_>, item: &Target, small: bool, skin: Skin<'_>) {
                 Icon::Scissors
             },
             0xb64c62,
-            0xfff1f1,
+            0xffffff,
         ),
-        Glyph::Settings => (Icon::Gear, 0xe9e8e5, 0x1a1c1a),
-        Glyph::File => (Icon::FileText, 0xdae6d7, 0x00652c),
-        Glyph::Application => (Icon::Modules, 0x15803d, 0xffffff),
-        Glyph::Search | Glyph::Globe => (Icon::Globe, 0xdae6d7, 0x00652c),
+        Glyph::Settings => (Icon::Gear, 0xf2f4f7, 0x1d2129),
+        Glyph::File => (Icon::FileText, 0xf0faf4, 0x047236),
+        Glyph::Application => (Icon::Modules, 0x06ad56, 0xffffff),
+        Glyph::Search | Glyph::Globe => (Icon::Globe, 0xf0faf4, 0x047236),
     };
     let size = if small { 32 } else { 40 };
     let (icon, bg, fg) = if item.destination == Destination::Bookmark {
@@ -288,11 +297,7 @@ pub(super) fn result_row(
         })
         .children_with_response(|ui| {
             ui.with_theme(t, |ui| {
-                if best && quick.is_some() {
-                    crate::app_initials(ui, &item.title, 32);
-                } else {
-                    badge(ui, item, true, skin);
-                }
+                badge(ui, item, true, skin);
                 if item.id == "temporary:web"
                     && let Destination::Website(url) = &item.destination
                     && url.starts_with("https://github.com/search?")
@@ -308,7 +313,9 @@ pub(super) fn result_row(
                             .truncate()
                             .tooltip(url);
                     });
-                    ui.text(tr("网页搜索")).text_size(12).text_color(t.accent);
+                    ui.text(tr("网页搜索"))
+                        .text_size(12)
+                        .text_color(crate::accent_text(t));
                     if active {
                         keycap(ui, "Enter");
                     }
@@ -333,7 +340,9 @@ pub(super) fn result_row(
                         .truncate()
                         .w_fill();
                     });
-                    ui.text(tr("运行中")).text_size(12).text_color(t.accent);
+                    ui.text(tr("运行中"))
+                        .text_size(12)
+                        .text_color(crate::accent_text(t));
                     ui.text(tr(if tab {
                         "切换标签页"
                     } else {
@@ -414,7 +423,7 @@ pub(super) fn result_row(
                             ui.text(language::alias(name))
                                 .text_size(12)
                                 .font_semibold()
-                                .text_color(t.accent)
+                                .text_color(crate::accent_text(t))
                                 .truncate();
                         });
                     return;
@@ -429,7 +438,7 @@ pub(super) fn result_row(
                     ))
                     .text_size(12)
                     .font_semibold()
-                    .text_color(t.accent);
+                    .text_color(crate::accent_text(t));
                 } else {
                     ui.text(if item.profile_owner.is_some() {
                         tr("启动配置")
@@ -495,9 +504,7 @@ pub(super) fn footer(
                 .gap(22)
                 .children(|ui| {
                     ui.row().w_fill().items_center().gap(6).children(|ui| {
-                        ui.icon(if private { Icon::Shield } else { Icon::Zap })
-                            .size(16)
-                            .text_color(t.accent);
+                        crate::logo(ui, 18, private);
                         if let Some(msg) = notice {
                             ui.text(msg)
                                 .text_color(t.danger)
@@ -829,7 +836,7 @@ pub(super) fn action_menu(
                         .children_with_response(|ui| {
                             ui.with_theme(t, |ui| {
                                 ui.icon(*icon).size(16).text_color(if active {
-                                    t.accent
+                                    crate::accent_text(t)
                                 } else {
                                     t.muted_foreground
                                 });

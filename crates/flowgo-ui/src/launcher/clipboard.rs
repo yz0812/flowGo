@@ -161,7 +161,7 @@ pub(super) fn card(ui: &mut Ui<'_>, s: &Suggestion, blocked: bool) -> Option<Int
             ui.column().w_fill().gap(3).children(|ui| {
                 ui.text(tr("当前剪贴板 · 本地建议"))
                     .text_size(12)
-                    .text_color(t.accent);
+                    .text_color(crate::accent_text(t));
                 ui.text(format!("{}{}", tr(s.hint), s.preview))
                     .text_size(14)
                     .w_fill()
@@ -190,7 +190,7 @@ pub(super) fn header(
     ui.text(results.source.unwrap_or(tr("剪贴板历史")))
         .w_fill()
         .truncate()
-        .text_color(t.accent)
+        .text_color(crate::accent_text(t))
         .text_size(12);
     ui.text(language::clipboard_count(results.items.len()))
         .text_size(12)
@@ -264,7 +264,11 @@ pub(super) fn row(
                         Icon::Copy
                     })
                     .size(17)
-                    .text_color(if active { t.background } else { t.accent });
+                    .text_color(if active {
+                        t.accent_foreground
+                    } else {
+                        crate::accent_text(t)
+                    });
                 });
             ui.column().w_fill().gap(2).children(|ui| {
                 ui.text(&item.title)

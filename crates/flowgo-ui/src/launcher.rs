@@ -17,6 +17,7 @@ const FILTERS: [(&str, &str); 6] = [
 ];
 
 pub use flowgo_actions::Action;
+type WindowIcons = std::collections::HashMap<String, Destination>;
 mod skin;
 use skin::Skin;
 pub use skin::{ICON_SLOTS, IconPack, theme_preview};
@@ -60,6 +61,8 @@ pub enum Intent {
 }
 #[derive(Default)]
 pub struct Results {
+    /// Display-only mapping for the current window search, never used to launch.
+    pub window_icons: WindowIcons,
     pub items: Vec<Target>,
     pub groups: Vec<flowgo_core::search::Group>,
     pub source: Option<&'static str>,
@@ -935,7 +938,7 @@ impl Launcher {
                                     };
                                     ui.text(self.results.source.unwrap_or(scope))
                                         .text_size(12)
-                                        .text_color(theme.accent)
+                                        .text_color(crate::accent_text(theme))
                                         .w_fill()
                                         .truncate();
                                     ui.text(language::matches(self.results.items.len()))
@@ -954,7 +957,7 @@ impl Launcher {
                                 } else if let Some(source) = self.results.source {
                                     ui.spacer();
                                     ui.text(source)
-                                        .text_color(theme.accent)
+                                        .text_color(crate::accent_text(theme))
                                         .text_size(12)
                                         .truncate()
                                         .tooltip(source);
@@ -1252,7 +1255,7 @@ impl Launcher {
                                                             item,
                                                             self.selected == i,
                                                             icon,
-                                                            Skin::new(p, &self.icons),
+                                                            Skin::new(p, &self.icons, &self.results.window_icons),
                                                         );
                                                         if let Some(action) = favorites::tile_drag(
                                                             ui, &r, item, blocked,
@@ -1377,7 +1380,7 @@ impl Launcher {
                                                                 || ui.input().shift
                                                                 || self.menu.is_some(),
                                                             index,
-                                                            Skin::new(p, &self.icons),
+                                                            Skin::new(p, &self.icons, &self.results.window_icons),
                                                         );
                                                         if action.is_some() {
                                                             intent = action;
@@ -1436,6 +1439,7 @@ impl Launcher {
                                                                                 Skin::new(
                                                                                     p,
                                                                                     &self.icons,
+                                                                                    &self.results.window_icons,
                                                                                 ),
                                                                             )
                                                                         };
@@ -1473,7 +1477,7 @@ impl Launcher {
                                                         ui,
                                                         item,
                                                         RowState {active:!pending && self.selected==index, search:!home,best:i==0 && !self.results.require_choice && parameters.is_none(), choosing, quick:self.quick.name()},
-                                                        Skin::new(p, &self.icons),
+                                                        Skin::new(p, &self.icons, &self.results.window_icons),
                                                     );
                                                     if home
                                                         && p.favorite(&item.id)

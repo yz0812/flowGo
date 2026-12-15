@@ -38,7 +38,9 @@ pub(super) fn show(ui: &mut Ui<'_>, draft: &mut Preferences) {
             tr("也可以输入 :json、:time、:unit、:url、:base64、:color、:text 或 :qr。"),
             |ui| {
                 let t = ui.theme();
-                ui.text(tr("离线处理")).text_color(t.accent).text_size(12);
+                ui.text(tr("离线处理"))
+                    .text_color(crate::accent_text(t))
+                    .text_size(12);
             },
         );
     });

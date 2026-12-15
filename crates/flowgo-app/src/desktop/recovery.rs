@@ -117,6 +117,33 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn new_profile_indexes_fixed_drives_and_respects_saved_opt_out() -> io::Result<()> {
+        let root = std::env::temp_dir().join(Operation::begin().id());
+        fs::create_dir_all(&root)?;
+        let store = Store::new(&root);
+        let log = Log::open(root.join("logs"));
+        let load = |safe| crate::load_preferences(&root, &store, &log, safe).0;
+        assert!(!load(true).files.enabled);
+        let mut prefs = load(false);
+        assert!(prefs.files.enabled && prefs.files.valid());
+        let drive = root.ancestors().last().unwrap();
+        assert!(prefs.files.roots.iter().any(|r| r.path == drive));
+        assert!(prefs.files.roots.iter().all(|r| {
+            r.path.parent().is_none()
+                && r.alias
+                    == char::from(r.drive().unwrap())
+                        .to_ascii_lowercase()
+                        .to_string()
+        }));
+        prefs.files.enabled = false;
+        prefs.files.roots.clear();
+        store.save(&prefs)?;
+        assert_eq!(load(false).files, prefs.files);
+        drop(log);
+        fs::remove_dir_all(root)
+    }
+
+    #[test]
     fn safe_start_never_unlocks_writes_or_reuses_an_expired_preview() -> io::Result<()> {
         let root = std::env::temp_dir().join(Operation::begin().id());
         fs::create_dir_all(root.join("config"))?;
@@ -126,7 +153,7 @@ mod tests {
         for manual in [true, false] {
             let store = Store::new(&root);
             let log = Log::open(root.join("logs"));
-            let (p, protection) = crate::load_preferences(&store, &log, manual);
+            let (p, protection) = crate::load_preferences(&root, &store, &log, manual);
             assert_eq!(p, Preferences::safe_start());
             let mut app = Desktop::new(root.clone(), log, store, p, None, protection);
             assert!(app.settings.protected_start());

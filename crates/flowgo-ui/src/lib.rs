@@ -12,30 +12,135 @@ pub mod settings;
 
 use cpui::{Color, Theme};
 
-fn app_initials(ui: &mut cpui::Ui<'_>, name: &str, size: i32) {
-    let t = ui.theme();
-    let initials = name
-        .chars()
-        .filter(char::is_ascii_uppercase)
-        .take(2)
-        .collect::<String>();
-    let text = if initials.is_empty() {
-        name.chars().take(1).collect()
-    } else {
-        initials
-    };
-    ui.column()
-        .size(size, size)
-        .rounded(9)
-        .bg(t.accent)
-        .center()
-        .children(|ui| {
-            ui.text(text)
-                .text_size(14)
-                .font_bold()
-                .text_color(t.accent_foreground);
-        });
+fn embedded_logo() -> &'static cpui::Bitmap {
+    static LOGO: std::sync::OnceLock<cpui::Bitmap> = std::sync::OnceLock::new();
+    LOGO.get_or_init(|| {
+        let pixels = image::ImageReader::with_format(
+            std::io::Cursor::new(include_bytes!("../../flowgo-app/assets/flowgo.png")),
+            image::ImageFormat::Png,
+        )
+        .decode()
+        .expect("embedded flowGo logo")
+        .into_rgba8();
+        cpui::Bitmap::from_rgba(pixels.width(), pixels.height(), pixels.into_raw())
+            .expect("valid logo dimensions")
+    })
 }
+
+pub fn app_icon() -> cpui::Bitmap {
+    embedded_logo().clone()
+}
+
+fn logo(ui: &mut cpui::Ui<'_>, size: i32, private: bool) {
+    let t = ui.theme();
+    if private || contrast::active(t) {
+        ui.icon(if private {
+            cpui::IconName::Shield
+        } else {
+            cpui::IconName::Zap
+        })
+        .size(size)
+        .text_color(t.accent);
+        return;
+    }
+    ui.image(embedded_logo()).size(size, size);
+}
+
+pub fn window_bar(ui: &mut cpui::Ui<'_>, title: &str, subtitle: Option<&str>) {
+    let t = ui.theme();
+    let maximized = ui.window_maximized();
+    let controls = cpui::Theme {
+        control_height: 28.,
+        ..t
+    };
+    let close_theme = cpui::Theme {
+        control_height: 28.,
+        muted: contrast::danger_surface(t).0,
+        foreground: t.foreground,
+        ..t
+    };
+    let bar_bg = if contrast::active(t) || !t.is_dark() {
+        t.surface
+    } else {
+        Color::hex(0x13131a)
+    };
+    ui.column().w_fill().bg(bar_bg).children(|ui| {
+        ui.row()
+            .w_fill()
+            .h(38)
+            .pl(14)
+            .pr(6)
+            .gap(8)
+            .items_center()
+            .drag_window()
+            .children(|ui| {
+                logo(ui, 18, false);
+                ui.text(title).text_size(13).font_semibold();
+                if let Some(sub) = subtitle {
+                    ui.text(sub).text_size(11).mono().muted();
+                }
+                ui.spacer();
+                ui.row().gap(2).items_center().children(|ui| {
+                    ui.with_theme(controls, |ui| {
+                        let min_label = language::tr("最小化");
+                        if ui
+                            .button(min_label)
+                            .icon(cpui::IconName::Minus)
+                            .icon_only()
+                            .ghost()
+                            .tooltip(min_label)
+                            .aria_label(min_label)
+                            .clicked()
+                        {
+                            ui.minimize_window();
+                        }
+                        let max_label = if maximized {
+                            language::tr("还原")
+                        } else {
+                            language::tr("最大化")
+                        };
+                        if ui
+                            .button(max_label)
+                            .icon(if maximized {
+                                cpui::IconName::WindowRestore
+                            } else {
+                                cpui::IconName::WindowMaximize
+                            })
+                            .icon_only()
+                            .ghost()
+                            .tooltip(max_label)
+                            .aria_label(max_label)
+                            .maximize_button()
+                            .clicked()
+                        {
+                            ui.set_window_maximized(!maximized);
+                        }
+                    });
+                    ui.with_theme(close_theme, |ui| {
+                        let close_label = language::tr("关闭");
+                        if ui
+                            .button(close_label)
+                            .icon(cpui::IconName::Close)
+                            .icon_only()
+                            .ghost()
+                            .tooltip(close_label)
+                            .aria_label(close_label)
+                            .clicked()
+                        {
+                            ui.request_close();
+                        }
+                    });
+                });
+            });
+        ui.row()
+            .w_fill()
+            .h(1)
+            .bg(contrast::hairline(t))
+            .children(|_| {});
+    });
+}
+
+mod native_icons;
 
 pub const WIDTH: i32 = 720;
 pub const HEADER: i32 = 64;
@@ -105,22 +210,36 @@ pub fn placement(left: i32, top: i32, width: i32, height: i32, dpi: u32) -> Opti
     Some(bounds)
 }
 
+const GREEN: u32 = 0x07c160;
+const DARK_GREEN: u32 = 0x029e74;
+
+// Small labels need more contrast than filled controls on light surfaces.
+pub fn accent_text(t: Theme) -> Color {
+    if !contrast::active(t)
+        && ((t.is_dark() && t.accent == Color::hex(DARK_GREEN))
+            || (!t.is_dark() && t.accent == Color::hex(GREEN)))
+    {
+        Color::hex(if t.is_dark() { 0x10b989 } else { 0x047236 })
+    } else {
+        t.accent
+    }
+}
+
 /// Semantic colors from the existing Stitch FlowKit system. System fonts are used locally.
 pub fn palette(dark: bool) -> Theme {
     let mut t = if dark { Theme::dark() } else { Theme::light() };
     let pair = |light, night| Color::hex(if dark { night } else { light });
-    t.background = pair(0xfaf9f6, 0x121412);
-    t.surface = pair(0xffffff, 0x1a1c1a);
-    t.muted = pair(0xefeeeb, 0x1f201e);
-    t.foreground = pair(0x1a1c1a, 0xe3e2e0);
-    t.muted_foreground = pair(0x3f493f, 0xbecabc);
-    t.accent = pair(0x00652c, 0x79db8d);
-    t.accent_foreground = pair(0xffffff, 0x003916);
-    t.ring = t.accent;
-    t.secondary = pair(0xdae6d7, 0x3f493f);
+    t.background = pair(0xffffff, 0x191a23);
+    t.surface = pair(0xffffff, 0x1e1f2a);
+    t.muted = pair(0xf2f4f7, 0x252632);
+    t.foreground = pair(0x1d2129, 0xd2d6dc);
+    t.muted_foreground = pair(0x5c6573, 0x8a909e);
+    t.accent = pair(GREEN, DARK_GREEN);
+    t.accent_foreground = Color::hex(0xffffff);
+    t.secondary = pair(0xf0faf4, 0x2b2c34);
     t.secondary_foreground = t.foreground;
-    t.border = pair(0xbecabc, 0x3f493f);
-    t.danger = pair(0xba1a1a, 0xffb4ab);
+    t.border = pair(0xe5e7eb, 0x292b39);
+    t.danger = pair(0xcf2e30, 0xe87b7b);
     contrast::interaction_colors(&mut t, dark);
     t
 }

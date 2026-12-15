@@ -406,6 +406,11 @@ impl Desktop {
             .collect();
         let windows: Vec<_> = q.windows.iter().map(|(t, _)| t.clone()).collect();
         let mut results = Results {
+            window_icons: q
+                .windows
+                .iter()
+                .map(|(t, hit)| (t.id.clone(), Destination::Program(hit.path.clone())))
+                .collect(),
             exact_alias: self.launcher.results.exact_alias,
             require_choice: self.launcher.results.require_choice,
             warning: self.launcher.results.warning.clone(),

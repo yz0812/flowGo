@@ -144,7 +144,11 @@ fn side(ui: &mut Ui<'_>, label: &str, active: bool) -> bool {
                 .truncate()
                 .text_size(13)
                 .tooltip(label)
-                .text_color(if active { t.accent } else { t.foreground });
+                .text_color(if active {
+                    crate::accent_text(t)
+                } else {
+                    t.foreground
+                });
         });
     r.clicked()
 }
@@ -453,7 +457,7 @@ impl Browser {
                 .bg(t.surface)
                 .children(|ui| {
                     ui.row().w_fill().items_center().gap(10).children(|ui| {
-                        ui.icon(Icon::Zap).text_color(t.accent).size(17);
+                        crate::logo(ui, 18, false);
                         ui.text(tr("flowGo 文件搜索")).font_bold().text_size(14);
                         let input = ui
                             .text_input(&mut self.request.input)
@@ -721,54 +725,43 @@ impl Browser {
                                                 checkbox = Some(i);
                                             }
                                         });
-                                        if hit.entry.directory && !self.batch.active() {
-                                            row.cell(|ui| {
-                                                let mut directory = |ui: &mut Ui<'_>| {
-                                                    ui.row()
-                                                        .w_fill()
-                                                        .items_center()
-                                                        .gap(4)
-                                                        .children(|ui| {
-                                                            ui.text(hit.name())
-                                                                .w_fill()
-                                                                .text_size(13)
-                                                                .font_semibold()
-                                                                .truncate()
-                                                                .tooltip(hit.name());
-                                                            if browse::enter_button(
+                                        row.cell(|ui| {
+                                            let mut name = |ui: &mut Ui<'_>| {
+                                                ui.row().w_fill().items_center().gap(6).children(
+                                                    |ui| {
+                                                        crate::native_icons::file(
+                                                            ui,
+                                                            &hit.path,
+                                                            hit.entry.directory,
+                                                            32,
+                                                        );
+                                                        ui.text(hit.name())
+                                                            .w_fill()
+                                                            .text_size(13)
+                                                            .font_semibold()
+                                                            .truncate()
+                                                            .tooltip(hit.name());
+                                                        if hit.entry.directory
+                                                            && !self.batch.active()
+                                                            && browse::enter_button(
                                                                 ui,
                                                                 hit.name(),
                                                                 false,
-                                                            ) {
-                                                                event = Some(Intent::Navigate(
-                                                                    Navigation::Enter(i),
-                                                                ));
-                                                            }
-                                                        });
-                                                };
-                                                if high {
-                                                    high_contrast_cell(ui, selected, directory);
-                                                } else {
-                                                    directory(ui);
-                                                }
-                                            });
-                                        } else if high {
-                                            row.cell(|ui| {
-                                                high_contrast_cell(ui, selected, |ui| {
-                                                    ui.text(hit.name())
-                                                        .w_fill()
-                                                        .text_size(13)
-                                                        .font_semibold()
-                                                        .truncate()
-                                                        .tooltip(hit.name());
-                                                })
-                                            });
-                                        } else {
-                                            row.text(hit.name())
-                                                .text_size(13)
-                                                .font_semibold()
-                                                .truncate();
-                                        }
+                                                            )
+                                                        {
+                                                            event = Some(Intent::Navigate(
+                                                                Navigation::Enter(i),
+                                                            ));
+                                                        }
+                                                    },
+                                                );
+                                            };
+                                            if high {
+                                                high_contrast_cell(ui, selected, name);
+                                            } else {
+                                                name(ui);
+                                            }
+                                        });
                                         let label = p
                                             .files
                                             .roots
@@ -973,7 +966,7 @@ impl Browser {
                             .text_size(12)
                             .w_fill()
                             .truncate()
-                            .text_color(t.accent);
+                            .text_color(crate::accent_text(t));
                     }
                     if enabled && (total > self.request.limit || self.request.offset > 0) {
                         if ui

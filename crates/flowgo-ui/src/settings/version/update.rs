@@ -88,7 +88,11 @@ fn check(ui: &mut Ui<'_>, title: &str, desc: &str, pass: bool) {
             })
             .text_size(12)
             .font_semibold()
-            .text_color(if pass { t.accent } else { t.danger });
+            .text_color(if pass {
+                crate::accent_text(t)
+            } else {
+                t.danger
+            });
         },
     );
 }
@@ -143,7 +147,7 @@ impl Review {
                         let color = if result.is_none() {
                             t.muted_foreground
                         } else if passed {
-                            t.accent
+                            crate::accent_text(t)
                         } else {
                             t.danger
                         };

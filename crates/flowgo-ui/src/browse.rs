@@ -44,7 +44,7 @@ impl Location {
             .bg(t.secondary)
             .children(|ui| {
                 ui.text(abbreviate(&title, 18))
-                    .text_color(t.accent)
+                    .text_color(crate::accent_text(t))
                     .font_semibold()
                     .text_size(13)
                     .tooltip(&title);
@@ -118,7 +118,7 @@ pub(crate) fn path(
             ui.text(&label)
                 .font_semibold()
                 .text_size(13)
-                .text_color(t.accent)
+                .text_color(crate::accent_text(t))
                 .w_fill()
                 .truncate()
                 .tooltip(&label);
@@ -152,7 +152,9 @@ pub(crate) fn path(
                     ui.text(language::children(total)).muted().text_size(12);
                 }
             } else {
-                ui.text(tr("仅当前层")).text_size(12).text_color(t.accent);
+                ui.text(tr("仅当前层"))
+                    .text_size(12)
+                    .text_color(crate::accent_text(t));
             }
             if ui.button(tr("返回搜索")).small().outline().clicked() {
                 nav = Some(Navigation::Exit);

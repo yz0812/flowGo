@@ -202,15 +202,7 @@ impl Desktop {
             });
         if let Err(e) = result {
             self.indexed.busy = false;
-            self.source_warning = Some(ServiceWarning {
-                key: "无法读取已授权索引",
-                diagnostic: self.log_failure(
-                    Module::Provider,
-                    Stage::Start,
-                    Code::SourceUnavailable,
-                    &e,
-                ),
-            });
+            self.source_start_failure("无法读取已授权索引", &e);
         }
     }
 

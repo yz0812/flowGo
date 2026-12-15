@@ -160,7 +160,7 @@ impl Settings {
                     } else {
                         tr("默认不联网")
                     })
-                    .text_color(t.accent)
+                    .text_color(crate::accent_text(t))
                     .text_size(12);
                 });
             divider(ui);
@@ -211,7 +211,7 @@ impl Settings {
                                                         .font_semibold()
                                                         .text_color(
                                                             if highlight {
-                                                                t.accent
+                                                                crate::accent_text(t)
                                                             } else {
                                                                 t.foreground
                                                             },
@@ -317,7 +317,7 @@ impl Settings {
                             });
                             if let Some(message) = &self.version.notice {
                                 let (text, color) = match message {
-                                    Ok(s) => (s, t.accent),
+                                    Ok(s) => (s, crate::accent_text(t)),
                                     Err(s) => (s, t.danger),
                                 };
                                 ui.text(text).text_color(color).w_fill().text_size(13);

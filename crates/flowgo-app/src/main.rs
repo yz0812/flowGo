@@ -87,7 +87,12 @@ struct Protection {
     load_operation: Option<String>,
 }
 
-fn load_preferences(store: &Store, log: &Log, safe: bool) -> (Preferences, Option<Protection>) {
+fn load_preferences(
+    root: &Path,
+    store: &Store,
+    log: &Log,
+    safe: bool,
+) -> (Preferences, Option<Protection>) {
     if safe {
         return (
             Preferences::safe_start(),
@@ -97,7 +102,10 @@ fn load_preferences(store: &Store, log: &Log, safe: bool) -> (Preferences, Optio
             }),
         );
     }
-    match store.load() {
+    match store.load_or_else(|| Preferences {
+        files: flowgo_files::fixed_drive_index(root),
+        ..Default::default()
+    }) {
         Ok(p) => (p, None),
         Err(e) => {
             let mode = match e.kind() {
@@ -153,7 +161,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let log = Log::open(root.join("logs"));
     let store = Store::new(&root);
-    let (prefs, protection) = load_preferences(&store, &log, request == Request::Safe);
+    let (prefs, protection) = load_preferences(&root, &store, &log, request == Request::Safe);
     log.configure(prefs.errors, prefs.private);
     let initial = match request {
         Request::Desktop(event) if protection.is_none() => event,

@@ -117,6 +117,7 @@ pub enum SettingEvent {
         stdio: bool,
     },
     McpStop,
+    IndexAllDrives,
     IndexRoot(PathBuf, String),
     IndexExclude(PathBuf),
     IndexRun(bool),
@@ -252,17 +253,9 @@ pub struct Settings {
     points: Option<recovery::Points>,
     favorites: Option<favorites::Manager>,
 }
-fn brand(ui: &mut Ui<'_>, name: &str, size: i32) {
-    let t = ui.theme();
+pub fn brand(ui: &mut Ui<'_>, name: &str, size: i32) {
     ui.row().items_center().gap(8).children(|ui| {
-        ui.column()
-            .size(size, size)
-            .bg(t.accent)
-            .rounded(8)
-            .center()
-            .children(|ui| {
-                ui.icon(Icon::Zap).size(18).text_color(t.accent_foreground);
-            });
+        crate::logo(ui, size, false);
         ui.text(name).text_size(15).font_bold();
     });
 }
@@ -420,16 +413,6 @@ impl Settings {
                 .gap(10)
                 .bg(crate::contrast::panel(t))
                 .children(|ui| {
-                    ui.row().px(6).w_fill().items_center().children(|ui| {
-                        brand(ui, tr("flowGo 设置"), 28);
-                        ui.spacer();
-                        if !matches!(self.page, 3 | 5) {
-                            ui.text(env!("CARGO_PKG_VERSION"))
-                                .text_size(11)
-                                .mono()
-                                .muted();
-                        }
-                    });
                     if ui
                         .text_input(&mut self.filter)
                         .aria_label(tr("搜索设置"))
@@ -450,13 +433,19 @@ impl Settings {
                         ui.column().w_fill().gap(2).children(|ui| {
                             for (i, (name, _, _)) in PAGES.iter().enumerate() {
                                 let active = i == self.page;
+                                let neutral_dark = t.is_dark() && !crate::contrast::active(t);
                                 let t = crate::contrast::selected(t, active);
                                 let (clicked, response) = ui
                                     .row()
                                     .w_fill()
                                     .h(30)
                                     .rounded(8)
-                                    .when(active, |c| c.bg(t.secondary).border(1, t.ring))
+                                    .when(active && neutral_dark, |c| c.bg(t.secondary))
+                                    .when(active && !neutral_dark, |c| {
+                                        c.bg(t.secondary)
+                                            .border(1, crate::contrast::selected_border(t))
+                                    })
+                                    .when(!active, |c| c.hover(|s| s.bg(t.muted)))
                                     .items_center()
                                     .when(!active && crate::contrast::active(t), |c| {
                                         c.hover(|s| s.border(1, t.border))
@@ -465,8 +454,9 @@ impl Settings {
                                         ui.with_theme(
                                             cpui::Theme {
                                                 control_height: 30.,
-                                                foreground: if active {
-                                                    t.accent
+                                                muted: t.muted.alpha(0.),
+                                                foreground: if active && !neutral_dark {
+                                                    crate::accent_text(t)
                                                 } else {
                                                     t.foreground
                                                 },
@@ -538,7 +528,11 @@ impl Settings {
                             .muted();
                         });
                 });
-            ui.column().w(1).h_fill().bg(t.border).children(|_| {});
+            ui.column()
+                .w(1)
+                .h_fill()
+                .bg(crate::contrast::hairline(t))
+                .children(|_| {});
             if self.page == 1 {
                 event = self.appearance_page(ui, status.read_only);
                 return;
@@ -670,7 +664,9 @@ impl Settings {
                             self.language_collapsed = false;
                         }
                         if self.saved {
-                            ui.text(tr("已保存")).text_color(t.accent).text_size(12);
+                            ui.text(tr("已保存"))
+                                .text_color(crate::accent_text(t))
+                                .text_size(12);
                         }
                         if ui
                             .button(if self.error.is_some() {
@@ -699,7 +695,7 @@ impl Settings {
                                     ui.text(err).text_color(t.danger).w_fill();
                                 }
                                 if let Some(note) = &self.feedback {
-                                    ui.text(note).text_color(t.accent).w_fill();
+                                    ui.text(note).text_color(crate::accent_text(t)).w_fill();
                                 }
                                 if status.read_only {
                                     ui.text(tr("只读安全模式已开启，配置与历史暂停写入。"))

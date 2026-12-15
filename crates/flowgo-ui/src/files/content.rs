@@ -95,7 +95,7 @@ impl Browser {
                 .bg(t.surface)
                 .children(|ui| {
                     ui.row().w_fill().items_center().gap(10).children(|ui| {
-                        ui.icon(Icon::Zap).text_color(t.accent).size(16);
+                        crate::logo(ui, 18, false);
                         ui.text(tr("专业文件搜索 · 按需正文"))
                             .font_bold()
                             .text_size(13);
@@ -146,7 +146,7 @@ impl Browser {
                             tr("等待手动确认")
                         })
                         .text_size(12)
-                        .text_color(t.accent);
+                        .text_color(crate::accent_text(t));
                     });
                 });
             ui.row().h(1).w_fill().bg(t.border).children(|_| {});

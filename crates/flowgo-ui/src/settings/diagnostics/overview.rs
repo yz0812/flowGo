@@ -155,7 +155,7 @@ fn card(ui: &mut Ui<'_>, title: &str, value: &str, note: &str) {
                 .w_fill()
                 .truncate()
                 .tooltip(note)
-                .text_color(t.accent);
+                .text_color(crate::accent_text(t));
         });
 }
 impl Overview {

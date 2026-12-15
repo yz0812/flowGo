@@ -79,7 +79,7 @@ impl Selection {
                 ui.text(language::batch_selected(self.rows.len()))
                     .text_size(13)
                     .font_semibold()
-                    .text_color(t.accent);
+                    .text_color(crate::accent_text(t));
                 if self.menu {
                     ui.text(tr("共同操作")).text_size(12).muted();
                 }
@@ -178,11 +178,11 @@ impl Selection {
                             let (status, color) = match row.status {
                                 Status::Waiting => (tr("待核对"), t.foreground),
                                 Status::Prepared => (tr("待提交"), t.foreground),
-                                Status::Ready => (tr("可执行"), t.accent),
+                                Status::Ready => (tr("可执行"), crate::accent_text(t)),
                                 Status::Success if plan.op == Operation::CopyPaths => {
-                                    (tr("已提交复制"), t.accent)
+                                    (tr("已提交复制"), crate::accent_text(t))
                                 }
-                                Status::Success => (tr("成功"), t.accent),
+                                Status::Success => (tr("成功"), crate::accent_text(t)),
                                 Status::Failed(message) | Status::Skipped(message) => {
                                     (tr(message), t.danger)
                                 }
@@ -290,7 +290,9 @@ pub(crate) fn row(ui: &mut Ui<'_>, item: &Target, active: bool, marked: bool) ->
                 }
             });
             if active {
-                ui.text(tr("当前焦点")).text_size(12).text_color(t.accent);
+                ui.text(tr("当前焦点"))
+                    .text_size(12)
+                    .text_color(crate::accent_text(t));
             }
             ui.text(tr(item.destination.label())).text_size(12).muted();
         })

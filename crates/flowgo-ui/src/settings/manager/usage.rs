@@ -320,7 +320,7 @@ impl Manager {
             .children(|ui| {
                 if let Some(app) = app {
                     let display_name = app.display(p);
-                    badge(ui, display_name.as_ref(), 38);
+                    badge(ui, app, 38);
                     ui.column().w_fill().gap(3).children(|ui| {
                         ui.text(display_name.as_ref())
                             .text_size(17)
@@ -334,7 +334,9 @@ impl Manager {
                     });
                     if let Some((_, label)) = TABS.iter().find(|(state, _)| *state == app.state(p))
                     {
-                        ui.text(tr(label)).text_size(12).text_color(t.accent);
+                        ui.text(tr(label))
+                            .text_size(12)
+                            .text_color(crate::accent_text(t));
                     }
                 } else {
                     ui.text(tr("当前应用已变化，请返回重新选择。")).w_fill();

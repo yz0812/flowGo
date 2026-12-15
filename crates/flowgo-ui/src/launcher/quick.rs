@@ -123,9 +123,11 @@ impl Quick {
                             .w_fill()
                             .text_size(12)
                             .font_semibold()
-                            .text_color(t.accent);
+                            .text_color(crate::accent_text(t));
                         keycap(ui, "Esc");
-                        ui.text(tr("取消")).text_size(12).text_color(t.accent);
+                        ui.text(tr("取消"))
+                            .text_size(12)
+                            .text_color(crate::accent_text(t));
                     });
                 let fraction = left.as_secs_f32() / wait.duration.as_secs_f32();
                 let width = ((ui.window_size().0 - 40.) * fraction).round() as i32;

@@ -65,7 +65,7 @@ impl Panel {
                         ui.text(tr("本地工具")).font_bold().text_size(16);
                         ui.text(tr("离线处理"))
                             .font_semibold()
-                            .text_color(t.accent)
+                            .text_color(crate::accent_text(t))
                             .text_size(12);
                         ui.spacer();
                         keycap(ui, "Esc");
@@ -86,7 +86,18 @@ impl Panel {
                                 .when(active, |b| b.bg(t.secondary))
                                 .when(!active, |b| b.hover(|s| s.bg(t.muted)))
                                 .children_with_response(|ui| {
-                                    ui.button(tr(tool.name())).small().ghost().clicked()
+                                    ui.with_theme(
+                                        cpui::Theme {
+                                            muted: t.muted.alpha(0.),
+                                            foreground: if active {
+                                                crate::accent_text(t)
+                                            } else {
+                                                t.foreground
+                                            },
+                                            ..t
+                                        },
+                                        |ui| ui.button(tr(tool.name())).small().ghost().clicked(),
+                                    )
                                 });
                             if !blocked && (pressed || response.clicked()) {
                                 self.select(tool, now);
@@ -245,7 +256,7 @@ impl Panel {
                         ui.spacer();
                         ui.text(tr("纯本地计算 · 无网络请求"))
                             .text_size(12)
-                            .text_color(t.accent);
+                            .text_color(crate::accent_text(t));
                     });
             });
         if self.busy() {

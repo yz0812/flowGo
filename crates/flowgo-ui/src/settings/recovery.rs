@@ -32,7 +32,7 @@ impl Settings {
                                 ui.icon(if included { Icon::Check } else { Icon::Close })
                                     .size(14)
                                     .text_color(if included {
-                                        t.accent
+                                        crate::accent_text(t)
                                     } else {
                                         t.muted_foreground
                                     });

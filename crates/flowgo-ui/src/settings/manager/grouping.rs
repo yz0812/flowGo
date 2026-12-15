@@ -57,6 +57,7 @@ impl Member {
                         preferred.clear();
                     }
                 }
+                crate::native_icons::application(ui, app.map(|a| &a.target.destination), 38);
                 ui.column().w_fill().gap(3).children(|ui| {
                     ui.row().w_fill().items_center().gap(8).children(|ui| {
                         ui.text_input(&mut self.display)
@@ -77,7 +78,7 @@ impl Member {
                             tr("独立显示")
                         };
                         ui.text(state).text_size(12).text_color(if current {
-                            t.accent
+                            crate::accent_text(t)
                         } else {
                             t.muted_foreground
                         });
@@ -447,7 +448,7 @@ else {language::version_hint(&a.metadata.product,&a.metadata.company)}
                         tr("便携版需手动勾选。输入版本号或独立别名仍可找到对应程序。所有变更仅在保存后生效。")
                     };
                     ui.column().w_fill().p(12).bg(t.secondary).rounded(10).children(|ui| {
-                        ui.text(hint).text_size(12).w_fill().text_color(t.accent).line_clamp(2);
+                        ui.text(hint).text_size(12).w_fill().text_color(crate::accent_text(t)).line_clamp(2);
                     });
                 });
             });

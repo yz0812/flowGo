@@ -16,7 +16,7 @@ impl Manager {
 }
 
 impl Profiles {
-    fn list(&mut self, ui: &mut Ui<'_>, p: &Preferences, locked: bool) {
+    fn list(&mut self, ui: &mut Ui<'_>, p: &Preferences, locked: bool, app: Option<&Application>) {
         let t = ui.theme();
         let owner = self.draft.profile.application.clone();
         let mut entries = p.profiles_for(&owner).collect::<Vec<_>>();
@@ -89,6 +89,11 @@ impl Profiles {
                                         .items_center()
                                         .when(editing, |c| c.bg(t.secondary))
                                         .children(|ui| {
+                                            crate::native_icons::application(
+                                                ui,
+                                                app.map(|a| &a.target.destination),
+                                                36,
+                                            );
                                             ui.column().w_fill().gap(3).children(|ui| {
                                                 ui.row().w_fill().items_center().gap(6).children(
                                                     |ui| {
@@ -204,7 +209,7 @@ impl Profiles {
                     .gap(9)
                     .children(|ui| {
                         if self.tab != LaunchTab::Policy {
-                            self.list(ui, p, s.read_only);
+                            self.list(ui, p, s.read_only, app);
                         }
                         ui.column()
                             .w_fill()
@@ -311,7 +316,7 @@ impl Profiles {
                     .text_color(if self.error.is_some() {
                         t.danger
                     } else {
-                        t.accent
+                        crate::accent_text(t)
                     })
                     .tooltip(msg);
                 if ui
@@ -340,12 +345,14 @@ pub(super) fn tag(ui: &mut Ui<'_>, text: &str) {
         .px(5)
         .py(2)
         .children(|ui| {
-            ui.text(text).text_size(11).text_color(t.accent);
+            ui.text(text)
+                .text_size(11)
+                .text_color(crate::accent_text(t));
         });
 }
 fn header(ui: &mut Ui<'_>, app: &Application, p: &Preferences) {
     let name = app.display(p);
-    badge(ui, &name, 36);
+    badge(ui, app, 36);
     ui.column().w_fill().gap(3).children(|ui| {
         let title = language::profile_title(&name);
         ui.text(&title)
@@ -616,7 +623,7 @@ fn preview(ui: &mut Ui<'_>, draft: &mut Draft) {
                                     .children(|ui| {
                                         ui.text(n.to_string())
                                             .text_size(11)
-                                            .text_color(t.accent)
+                                            .text_color(crate::accent_text(t))
                                             .mono();
                                         ui.text(arg)
                                             .mono()

@@ -115,32 +115,32 @@ impl FolderEdit {
 
 pub(super) fn section(ui: &mut Ui<'_>, title: &str, hint: &str, body: impl FnOnce(&mut Ui<'_>)) {
     let t = ui.theme();
-    ui.column()
-        .w_fill()
-        .rounded(11)
-        .bg(t.surface)
-        .border(1, t.border)
-        .children(|ui| {
-            ui.row()
-                .w_fill()
-                .h(38)
-                .bg(t.muted)
-                .rounded(10)
-                .px(14)
-                .gap(8)
-                .items_center()
-                .children(|ui| {
-                    ui.text(title)
-                        .text_size(13)
-                        .font_semibold()
-                        .w_fill()
-                        .truncate()
-                        .tooltip(title);
-                    ui.text(hint).text_size(12).muted().truncate().tooltip(hint);
-                });
-            divider(ui);
-            body(ui);
-        });
+    ui.column().w_fill().gap(8).children(|ui| {
+        ui.row()
+            .w_fill()
+            .min_h(22)
+            .px(2)
+            .gap(8)
+            .items_center()
+            .children(|ui| {
+                ui.text(title)
+                    .text_size(13)
+                    .font_semibold()
+                    .muted()
+                    .w_fill()
+                    .truncate()
+                    .tooltip(title);
+                ui.text(hint).text_size(12).muted().truncate().tooltip(hint);
+            });
+        ui.column()
+            .w_fill()
+            .rounded(12)
+            .bg(t.surface)
+            .border(1, t.border)
+            .p(1)
+            .overflow_hidden()
+            .children(body);
+    });
 }
 
 pub(super) fn notice(ui: &mut Ui<'_>, msg: &str) {
@@ -155,7 +155,7 @@ pub(super) fn notice(ui: &mut Ui<'_>, msg: &str) {
         .children(|ui| {
             ui.text(msg)
                 .text_size(12)
-                .text_color(t.accent)
+                .text_color(crate::accent_text(t))
                 .w_fill()
                 .line_clamp(2);
         });
@@ -335,7 +335,7 @@ fn folder_display(
                                     .truncate()
                                     .tooltip(text)
                                     .text_color(if title == label {
-                                        t.accent
+                                        crate::accent_text(t)
                                     } else {
                                         t.foreground
                                     });
@@ -438,7 +438,7 @@ impl Settings {
                 ui.row().w_fill().items_center().gap(8).children(|ui| {
                     ui.text(tr("应用来源与识别")).text_size(19).font_bold();
                     ui.spacer();
-                    if self.saved { ui.text(tr("已保存")).text_size(12).text_color(t.accent); }
+                    if self.saved { ui.text(tr("已保存")).text_size(12).text_color(crate::accent_text(t)); }
                     if ui.button(if s.scanning {tr("刷新中…")} else {tr("刷新来源")}).disabled(s.scanning).outline().clicked() {
                         event = Some(SettingEvent::Rescan);
                     }
@@ -573,7 +573,7 @@ impl Settings {
                     };
                     let t = ui.theme();
                     let color = match state {
-                        "已就绪" => t.accent,
+                        "已就绪" => crate::accent_text(t),
                         "不可用" | "受限" => t.danger,
                         _ => t.muted_foreground,
                     };

@@ -111,7 +111,7 @@ impl Settings {
                         ui.text(tr("只读安全模式"))
                             .font_semibold()
                             .text_size(12)
-                            .text_color(t.accent);
+                            .text_color(crate::accent_text(t));
                     }
                 });
             divider(ui);

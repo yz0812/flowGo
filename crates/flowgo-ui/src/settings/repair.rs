@@ -125,7 +125,7 @@ impl Repair {
                 .items_center()
                 .gap(12)
                 .children(|ui| {
-                    badge(ui, old.display(p).as_ref(), 38);
+                    badge(ui, old, 38);
                     ui.column().w_fill().gap(4).children(|ui| {
                         ui.text(language::repair_title(&old.display(p)))
                             .font_bold()
@@ -186,7 +186,7 @@ impl Repair {
                                     {
                                         t.danger
                                     } else {
-                                        t.accent
+                                        crate::accent_text(t)
                                     },
                                 );
                         });
@@ -222,7 +222,7 @@ impl Repair {
                                                     if invalid {
                                                         t.danger
                                                     } else if active {
-                                                        t.accent
+                                                        crate::accent_text(t)
                                                     } else {
                                                         t.border
                                                     },
@@ -261,7 +261,7 @@ impl Repair {
                                                         };
                                                         ui.text(hint).text_size(12).text_color(
                                                             if same && issue.is_none() {
-                                                                t.accent
+                                                                crate::accent_text(t)
                                                             } else {
                                                                 t.danger
                                                             },

@@ -326,7 +326,7 @@ impl RulesPage {
                                                     .text_color(if hide {
                                                         t.muted_foreground
                                                     } else {
-                                                        t.accent
+                                                        crate::accent_text(t)
                                                     });
                                                     if ui.window_size().0 >= 900. {
                                                         ui.text(kind).text_size(12).muted();
@@ -334,7 +334,7 @@ impl RulesPage {
                                                     if !state.is_empty() {
                                                         ui.text(state)
                                                             .text_size(12)
-                                                            .text_color(t.accent);
+                                                            .text_color(crate::accent_text(t));
                                                     }
                                                 },
                                             );

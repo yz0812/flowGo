@@ -93,7 +93,7 @@ pub(super) fn show(ui: &mut Ui<'_>, draft: &mut Preferences) {
             tr("输入 w 和空格，只查找已打开的窗口。"),
             |ui| {
                 ui.text(tr("Enter  切换窗口"))
-                    .text_color(t.accent)
+                    .text_color(crate::accent_text(t))
                     .font_semibold()
                     .text_size(13);
             },

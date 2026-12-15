@@ -315,6 +315,7 @@ impl Desktop {
             |app| format!("{app} · {}", r.target.title),
         );
         self.launcher.open_picker(
+            Some(r.program.clone()),
             name,
             rows,
             r.profile.policy.mode != WindowMode::Only,

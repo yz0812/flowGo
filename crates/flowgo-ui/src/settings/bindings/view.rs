@@ -1,6 +1,6 @@
 use super::{Bindings, Decision, Origin, Preferences, Status};
 use crate::language::{self, tr};
-use crate::settings::{divider, manager::badge, sources::section};
+use crate::settings::{divider, sources::section};
 use cpui::Ui;
 
 fn describe(id: &str, s: &Status<'_>, p: &Preferences) -> (String, String) {
@@ -33,10 +33,26 @@ fn describe(id: &str, s: &Status<'_>, p: &Preferences) -> (String, String) {
     )
 }
 
-fn identity(ui: &mut Ui<'_>, info: &(String, String), tag: &str) {
+fn identity(
+    ui: &mut Ui<'_>,
+    id: &str,
+    s: &Status<'_>,
+    p: &Preferences,
+    info: &(String, String),
+    tag: &str,
+) {
     let t = ui.theme();
     if ui.window_size().0 > 865. {
-        badge(ui, &info.0, 30);
+        let owner = p
+            .launch_profiles
+            .get(id)
+            .map_or(id, |profile| &profile.application);
+        let dest = s
+            .applications
+            .iter()
+            .find(|a| a.target.id == owner)
+            .map(|a| &a.target.destination);
+        crate::native_icons::application(ui, dest, 30);
     }
     ui.column().w_fill().gap(3).children(|ui| {
         ui.row().w_fill().gap(6).items_center().children(|ui| {
@@ -52,7 +68,7 @@ fn identity(ui: &mut Ui<'_>, info: &(String, String), tag: &str) {
                     .px(5)
                     .py(1)
                     .children(|ui| {
-                        ui.text(tag).text_size(11).text_color(t.accent);
+                        ui.text(tag).text_size(11).text_color(crate::accent_text(t));
                     });
             }
         });
@@ -111,7 +127,7 @@ impl Decision {
                         .gap(9)
                         .items_center()
                         .children(|ui| {
-                            identity(ui, &info(id), tr("新增"));
+                            identity(ui, id, s, p, &info(id), tr("新增"));
                             ui.segmented(&mut self.mode)
                                 .aria_label(tr("别名冲突处理"))
                                 .children(|g| {
@@ -160,7 +176,7 @@ impl Decision {
                                         .text_size(12)
                                         .mono()
                                         .muted();
-                                    identity(ui, &info(id), tag);
+                                    identity(ui, id, s, p, &info(id), tag);
                                     if self.quick.is_some() {
                                         return;
                                     }

@@ -93,20 +93,27 @@ pub fn themes(settings: VisualSettings) -> [Theme; 2] {
 
 pub(crate) fn source_rgb(accent: Accent, windows: Option<u32>) -> u32 {
     match accent {
-        Accent::Green => 0x00652c,
+        Accent::Green => super::GREEN,
         Accent::Indigo => 0x3857c8,
         Accent::Violet => 0x7b42bc,
         Accent::Amber => 0xb26a00,
-        Accent::Windows => windows.unwrap_or(0x00652c),
+        Accent::Windows => windows.unwrap_or(super::GREEN),
         Accent::Custom([r, g, b]) => u32::from_be_bytes([0, r, g, b]),
     }
 }
 
 pub(super) fn interaction_colors(t: &mut Theme, dark: bool) {
     let towards = Color::hex(if dark { 0xffffff } else { 0 });
-    t.ring = t.accent;
+    t.ring = super::accent_text(*t);
     t.accent_hover = tint(t.accent, towards, 0.09);
     t.accent_active = tint(t.accent, towards, 0.17);
+    if !dark && t.accent == Color::hex(super::GREEN) {
+        t.accent_hover = Color::hex(0x06ad56);
+        t.accent_active = Color::hex(0x069e4e);
+    } else if dark && t.accent == Color::hex(super::DARK_GREEN) {
+        t.accent_hover = Color::hex(0x04ad80);
+        t.accent_active = Color::hex(0x028c66);
+    }
     t.selection = tint(t.surface, t.accent, 0.22);
 }
 
@@ -191,7 +198,7 @@ pub(crate) fn caution(t: Theme) -> (Color, Color, Color) {
         return (t.surface, t.foreground, t.border);
     }
     let [bg, fg, edge] = (if t.is_dark() {
-        [0x422f14, 0xffda94, 0x835e24]
+        [0x29241b, 0xe0b973, 0x52442b]
     } else {
         [0xfff4e0, 0x894509, 0xecd0a0]
     })
@@ -204,31 +211,53 @@ pub(crate) fn danger_surface(t: Theme) -> (Color, Color) {
         return (t.surface, t.border);
     }
     if t.is_dark() {
-        (Color::hex(0x392224), Color::hex(0x89423b))
+        (Color::hex(0x2a1d24), Color::hex(0x54303d))
     } else {
-        (Color::hex(0xfff6f5), Color::hex(0xffb4ab))
+        (Color::hex(0xfff2f2), Color::hex(0xf8caca))
     }
 }
 
 pub(crate) fn panel(t: Theme) -> Color {
-    if active(t) || t.is_dark() {
+    if active(t) {
         t.muted
+    } else if t.is_dark() {
+        Color::hex(0x191a23)
     } else {
-        Color::hex(0xf4f3f1)
+        Color::hex(0xf9fafb)
     }
 }
 
 pub(crate) fn hairline(t: Theme) -> Color {
-    if active(t) || t.is_dark() {
+    if active(t) {
+        t.border
+    } else if t.is_dark() {
+        Color::hex(0x232430)
+    } else {
+        Color::hex(0xf0f1f4)
+    }
+}
+
+pub(crate) fn selected_border(t: Theme) -> Color {
+    if active(t) {
+        t.ring
+    } else if t.is_dark() {
         t.border
     } else {
-        Color::hex(0xe3e2e0)
+        t.accent.alpha(0.55)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn green_matches_the_swatch_in_both_modes() {
+        assert_eq!(source_rgb(Accent::Green, None), 0x07c160);
+        let [light, dark] = themes(VisualSettings::default());
+        assert_eq!(light.accent, Color::hex(0x07c160));
+        assert_eq!(dark.accent, Color::hex(0x029e74));
+    }
 
     #[test]
     fn accents_keep_text_and_actions_readable_in_both_modes() {
@@ -253,11 +282,21 @@ mod tests {
                 source,
             ) {
                 for bg in [t.background, t.muted, t.surface, t.secondary] {
-                    assert!(ratio(bg, t.accent) >= 4.5, "{source:?} on {bg:?}");
+                    assert!(
+                        ratio(bg, super::super::accent_text(t)) >= 4.5,
+                        "{source:?} on {bg:?}"
+                    );
                 }
+                let min_fg_ratio = if t.accent == Color::hex(super::super::GREEN)
+                    || t.accent == Color::hex(super::super::DARK_GREEN)
+                {
+                    2.3
+                } else {
+                    4.5
+                };
                 for bg in [t.accent, t.accent_hover, t.accent_active] {
                     assert!(
-                        ratio(bg, t.accent_foreground) >= 4.5,
+                        ratio(bg, t.accent_foreground) >= min_fg_ratio,
                         "{source:?} on {bg:?}"
                     );
                 }

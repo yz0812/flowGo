@@ -68,7 +68,7 @@ fn row(ui: &mut Ui<'_>, item: &Entry, narrow: bool) {
                 .text_color(if item.level == Level::Error {
                     t.danger
                 } else {
-                    t.accent
+                    crate::accent_text(t)
                 });
             if !narrow {
                 ui.text(format!("{:?}", item.stage))
@@ -158,7 +158,11 @@ impl Logs {
             ui.text(writing)
                 .font_semibold()
                 .text_size(13)
-                .text_color(if s.log_failed { t.danger } else { t.accent });
+                .text_color(if s.log_failed {
+                    t.danger
+                } else {
+                    crate::accent_text(t)
+                });
             ui.text(language::log_dropped(s.dropped))
                 .muted()
                 .text_size(12);

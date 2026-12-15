@@ -106,8 +106,16 @@ pub(super) fn header(
                         .rounded(7)
                         .items_center()
                         .when(view.category == f, |c| c.bg(t.secondary))
+                        .when(view.category != f, |c| c.hover(|s| s.bg(t.muted)))
                         .children_with_response(|ui| {
-                            if ui.button(title).ghost().small().disabled(blocked).clicked() {
+                            let clicked = ui.with_theme(
+                                cpui::Theme {
+                                    muted: t.muted.alpha(0.),
+                                    ..t
+                                },
+                                |ui| ui.button(title).ghost().small().disabled(blocked).clicked(),
+                            );
+                            if clicked {
                                 intent = Some(Intent::Category(f.clone()));
                             }
                         });

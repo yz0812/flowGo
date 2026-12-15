@@ -310,6 +310,7 @@ fn status_fixture(app: &mut PreferencesScreen) {
             );
         }
         app.reports.push(SourceReport {
+            first_error: None,
             elapsed: Some(std::time::Duration::from_millis(32)),
             kind,
             root: root.into(),
@@ -514,6 +515,7 @@ fn directory_screens() -> Result<(), Box<dyn std::error::Error>> {
 fn window_fixture() -> Screens {
     let mut a = choice_fixture();
     a.launcher.open_picker(
+        None,
         "合成终端 SynthTerm".into(),
         vec![
             WindowRow {
@@ -1617,6 +1619,7 @@ mod tests {
             c.frame(&mut s, &mut a);
         }
         a.launcher.open_picker(
+            None,
             "窗口测试".into(),
             vec![WindowRow {
                 title: "另一个窗口".into(),
@@ -1641,7 +1644,8 @@ mod tests {
             a.intent.take(),
             Some(Intent::Window(WindowAction::Activate(0)))
         );
-        a.launcher.open_picker("无窗口".into(), vec![], false, None);
+        a.launcher
+            .open_picker(None, "无窗口".into(), vec![], false, None);
         c.input.push_key(Key::Enter);
         c.frame(&mut s, &mut a);
         assert_eq!(a.intent, None);

@@ -95,7 +95,11 @@ fn source_choices(
         .children(|ui| {
             ui.text(hint)
                 .text_size(12)
-                .text_color(if missing { t.danger } else { t.accent })
+                .text_color(if missing {
+                    t.danger
+                } else {
+                    crate::accent_text(t)
+                })
                 .w_fill()
                 .line_clamp(3);
             if choice.is_some()
@@ -182,7 +186,9 @@ fn source_choices(
                                 ui.copy_text(path.as_ref());
                             }
                             if current {
-                                ui.text(tr("当前主要")).text_size(12).text_color(t.accent);
+                                ui.text(tr("当前主要"))
+                                    .text_size(12)
+                                    .text_color(crate::accent_text(t));
                             } else if eligible
                                 && (app.sources.len() > 1 || choice.is_some())
                                 && ui
@@ -260,7 +266,7 @@ impl Manager {
             .items_center()
             .children(|ui| {
                 let display_name = app.display(p);
-                badge(ui, display_name.as_ref(), 38);
+                badge(ui, app, 38);
                 ui.column().w_fill().gap(2).children(|ui| {
                     ui.row().w_fill().items_center().gap(8).children(|ui| {
                         ui.text(display_name.as_ref())
@@ -272,7 +278,7 @@ impl Manager {
                         ui.text(status)
                             .text_size(12)
                             .text_color(if state == AppState::Included {
-                                t.accent
+                                crate::accent_text(t)
                             } else {
                                 t.muted_foreground
                             });

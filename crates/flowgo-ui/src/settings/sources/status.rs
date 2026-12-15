@@ -46,7 +46,19 @@ fn note(r: &SourceReport, rule: Option<&FolderRule>) -> String {
         };
     }
     if r.errors > 0 {
-        return tr("部分入口缺失或当前权限无法读取，已跳过。可检查路径与访问权限。").into();
+        use std::io::ErrorKind;
+        return tr(match (r.kind, r.first_error) {
+            (K::Registered, _) => "部分安装记录无法读取或指向无效程序，已跳过。",
+            (K::Path, Some(ErrorKind::PermissionDenied)) => {
+                "此 PATH 目录权限不足或包含目录联接，已跳过。"
+            }
+            (_, Some(ErrorKind::PermissionDenied)) => {
+                "部分目录或文件无权访问或不符合本机路径规则，已跳过。"
+            }
+            (_, Some(ErrorKind::NotFound)) => "扫描时找不到目录或文件，请检查路径后刷新。",
+            _ => "部分入口缺失或当前权限无法读取，已跳过。可检查路径与访问权限。",
+        })
+        .into();
     }
     match r.kind {
         K::Folder => {
@@ -101,11 +113,11 @@ fn source_row(
     let scanning = busy(r, s);
     let state = state(r, scanning, rule.as_ref());
     let color = if scanning {
-        t.accent
+        crate::accent_text(t)
     } else if problem(r) {
         t.danger
     } else if state == "正常" {
-        t.accent
+        crate::accent_text(t)
     } else {
         t.muted_foreground
     };

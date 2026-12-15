@@ -66,7 +66,7 @@ pub(super) fn choose(
                         ui.text(tr("启动配置"))
                             .text_size(12)
                             .font_semibold()
-                            .text_color(t.accent);
+                            .text_color(crate::accent_text(t));
                     });
             });
             ui.row().w_fill().h(1).bg(t.border).children(|_| {});

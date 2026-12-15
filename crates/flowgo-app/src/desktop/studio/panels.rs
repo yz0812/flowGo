@@ -48,7 +48,9 @@ impl Desktop {
                 self.present(
                     app,
                     window(),
-                    self.window("flowGo", 580, 460).min_size(450, 340),
+                    self.window("flowGo", 580, 460)
+                        .min_size(450, 340)
+                        .decorations(false),
                 );
             }
             4 => self.show_file_query(app, String::new()),

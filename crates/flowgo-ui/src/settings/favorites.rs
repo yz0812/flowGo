@@ -97,7 +97,7 @@ impl Settings {
                     });
                     ui.text(tr("仅管理引用与分类，不改动原目标"))
                         .text_size(12)
-                        .text_color(t.accent);
+                        .text_color(crate::accent_text(t));
                 });
             divider(ui);
             if let Some(problem) = self.error.as_deref().or(m.problem.map(tr)) {
@@ -164,8 +164,16 @@ impl Manager {
                             .px(4)
                             .rounded(8)
                             .when(active, |r| r.bg(t.secondary))
+                            .when(!active, |r| r.hover(|s| s.bg(t.muted)))
                             .children_with_response(|ui| {
-                                if ui.button(category_name(&f)).ghost().small().clicked() {
+                                let clicked = ui.with_theme(
+                                    cpui::Theme {
+                                        muted: t.muted.alpha(0.),
+                                        ..t
+                                    },
+                                    |ui| ui.button(category_name(&f)).ghost().small().clicked(),
+                                );
+                                if clicked {
                                     self.scope = f.clone();
                                     self.form = None;
                                     self.problem = None;

@@ -37,7 +37,7 @@ impl Edit {
                 ui.column().w_fill().p(22).gap(14).children(|ui|{
                     group(ui,if self.repair {tr("失效收藏重选本机目标")}else{tr("编辑收藏")},|ui|{
                         ui.column().w_fill().p(18).gap(14).children(|ui|{
-                            ui.text(if missing {tr("目标不可用或来源未启用")} else {tr("当前可用")}).text_color(if missing {t.danger}else{t.accent}).text_size(12);
+                            ui.text(if missing {tr("目标不可用或来源未启用")} else {tr("当前可用")}).text_color(if missing {t.danger}else{crate::accent_text(t)}).text_size(12);
                             ui.text(language::favorite_original(old.unwrap_or(&self.id))).w_fill().truncate().font_semibold();
                             if let Some(path)=location(s,&self.id){
                                 ui.text(&path).mono().text_size(12).muted().w_fill().truncate().tooltip(&path);
@@ -45,7 +45,7 @@ impl Edit {
                             if let Some(e)=self.error {ui.text(tr(e)).text_color(t.danger).w_fill();}
                             if self.repair {
                                 if !missing {
-                                    ui.text(tr("原目标已恢复，可直接返回。")).text_color(t.accent);
+                                    ui.text(tr("原目标已恢复，可直接返回。")).text_color(crate::accent_text(t));
                                 }else if let Some((id,title))=&self.candidate{
                                     ui.text(tr("请确认替换目标。仅保留此收藏的显示名、位置与分类，不迁移别名或启动参数。")).w_fill().line_clamp(3);
                                     ui.text(title).font_bold().w_fill().truncate();

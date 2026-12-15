@@ -17,26 +17,32 @@ pub(super) fn section(
     body: impl FnOnce(&mut Ui<'_>),
 ) {
     let t = ui.theme();
-    ui.column()
-        .w_fill()
-        .rounded(12)
-        .border(1, t.border)
-        .bg(t.surface)
-        .children(|ui| {
-            ui.row()
-                .w_fill()
-                .h(48)
-                .px(16)
-                .items_center()
-                .gap(8)
-                .bg(t.muted)
-                .rounded(10)
-                .children(|ui| {
-                    ui.text(name).font_semibold().text_size(13).w_fill();
-                    action(ui);
-                });
-            body(ui);
-        });
+    ui.column().w_fill().gap(8).children(|ui| {
+        ui.row()
+            .w_fill()
+            .min_h(26)
+            .px(2)
+            .items_center()
+            .gap(8)
+            .children(|ui| {
+                ui.text(name)
+                    .font_semibold()
+                    .text_size(13)
+                    .muted()
+                    .w_fill()
+                    .truncate()
+                    .tooltip(name);
+                action(ui);
+            });
+        ui.column()
+            .w_fill()
+            .rounded(12)
+            .border(1, t.border)
+            .bg(t.surface)
+            .p(1)
+            .overflow_hidden()
+            .children(body);
+    });
 }
 impl Editor {
     pub(super) fn show(
@@ -51,6 +57,7 @@ impl Editor {
             self.pending = Some(path.clone());
             self.alias = path
                 .file_name()
+                .or_else(|| path.components().next().map(|part| part.as_os_str()))
                 .unwrap_or_default()
                 .to_string_lossy()
                 .chars()
@@ -98,7 +105,7 @@ impl Editor {
             ui.row().w_fill().min_h(78).px(26).items_center().gap(12).children(|ui|{
                 ui.column().w_fill().gap(3).children(|ui|{
                     ui.text(tr("文件索引设置")).font_bold().text_size(20);
-                    ui.text(tr("仅索引指定目录，不申请管理员权限。关闭后仍可搜索应用。")).text_size(12).muted().w_fill();
+                    ui.text(tr("默认扫描本机固定磁盘，跳过无权访问的目录。可撤销整盘授权或排除子目录。")).text_size(12).muted().w_fill();
                 });
                 ui.text(label).text_size(12).muted();
                 ui.switch(&mut f.enabled,"").aria_label(tr("启用本机文件索引"));
@@ -113,7 +120,7 @@ impl Editor {
                         let msg=if !f.enabled {tr("索引当前已关闭。仅保留目录配置，不会在后台扫描文件。").into()}
                             else if !running {tr("请添加本机目录。应用来源不会自动加入文件索引。").into()}
                             else {crate::language::index_scope(f.roots.len(),s.files.count())};
-                        ui.text(msg).w_fill().text_size(13).text_color(t.accent);
+                        ui.text(msg).w_fill().text_size(13).text_color(crate::accent_text(t));
                         if !f.enabled && ui.button(tr("启用本机索引")).primary().disabled(s.read_only).clicked(){f.enabled=true;}
                     });
                     if running && !f.use_journal {
@@ -126,6 +133,7 @@ impl Editor {
                         super::settings_row(ui,journal_label,tr("读取所在卷的变更记录，仅索引授权目录。不可用时自动补扫，不申请提权。"),61,|ui| {
                             ui.switch(&mut f.use_journal,"").aria_label(journal_label);
                         });
+                        divider(ui);
                         super::settings_row(ui,tr("暂停、重建与清理"),tr("清理缓存会同时关闭索引，保留目录配置"),65,|ui|{
                             if ui.button(if s.paused {tr("继续索引")} else {tr("暂停索引")}).outline().disabled(!running || s.read_only).clicked(){
                                 event=Some(SettingEvent::IndexRun(!s.paused));
@@ -154,8 +162,8 @@ impl Editor {
                             }
                         });
                     }
-                    section(ui,tr("本机索引目录与按卷覆盖范围"),|ui|{
-                        if ui.button(tr("添加本机目录")).primary().disabled(s.read_only).clicked(){ui.show_file_dialog("file-root",FileDialog::open_folder());}
+                    section(ui,tr("索引磁盘与目录"),|ui|{
+                        if ui.button(tr("添加本机目录")).primary().small().disabled(s.read_only).clicked(){ui.show_file_dialog("file-root",FileDialog::open_folder());}
                     },|ui|{
                         if let Some(path)=self.pending.clone() {
                             ui.column().w_fill().p(14).gap(8).children(|ui|{
@@ -171,9 +179,17 @@ impl Editor {
                             });
                         }
                         if f.roots.is_empty() && self.pending.is_none() {
-                            ui.column().w_fill().min_h(99).p(16).center().children(|ui|{ui.text(tr("未添加目录，当前没有文件访问范围。")).text_size(12).muted();});
+                            ui.row().w_fill().min_h(56).px(16).py(12).items_center().children(|ui|{
+                                ui.text(tr("未添加目录，当前没有文件访问范围。")).w_fill().text_size(12).muted();
+                                if ui.button(tr("开启全盘扫描")).primary().small().disabled(s.read_only).clicked(){
+                                    event=Some(SettingEvent::IndexAllDrives);
+                                }
+                            });
                         }
-                        for root in &f.roots {
+                        for (idx, root) in f.roots.iter().enumerate() {
+                            if idx > 0 {
+                                divider(ui);
+                            }
                             let info=s.files.coverage.iter().find(|c|c.root.identity==root.identity);
                             let status=if let Some(c)=info{
                                 if c.phase == Phase::CatchingUp {
@@ -203,18 +219,21 @@ impl Editor {
                     });
 
                     section(ui,tr("排除目录与规则"),|ui|{
-                        if ui.button(tr("添加排除项")).outline().disabled(f.roots.is_empty() || s.read_only).clicked(){
+                        if ui.button(tr("添加排除项")).outline().small().disabled(f.roots.is_empty() || s.read_only).clicked(){
                             ui.show_file_dialog("file-exclude",FileDialog::open_folder());
                         }
                     },|ui|{
                         let mut remove=None;
                         for (i,path) in f.excluded.iter().enumerate(){
+                            if i > 0 {
+                                divider(ui);
+                            }
                             row(ui,&path.display().to_string(),tr("不索引此目录及其子目录"),|ui|{
                                 if ui.button(tr("移除排除")).outline().disabled(s.read_only).clicked(){remove=Some(i);}
                             });
                         }
                         if let Some(i)=remove {f.excluded.remove(i);}
-                        if f.excluded.is_empty() {ui.column().p(14).children(|ui|{ui.text(tr("仅可选择已授权目录内的子目录。")).text_size(12).muted();});}
+                        if f.excluded.is_empty() {ui.column().w_fill().min_h(56).px(16).py(12).center().children(|ui|{ui.text(tr("仅可选择已授权目录内的子目录。")).text_size(12).muted();});}
                     });
                     section(ui,tr("变更历史与覆盖缺口"),|_|{},|ui|{
                         toggle(ui,tr("保留文件变更历史"),tr("本机保留至多 7 天、4096 条。隐私模式下停止记录。"),&mut f.history);

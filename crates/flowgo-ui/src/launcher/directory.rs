@@ -1,5 +1,5 @@
 //! Scoped launcher results share keyboard navigation with the ordinary list.
-use super::{Color, Destination, Icon, Response, Results, Target, Ui};
+use super::{Destination, Icon, Response, Results, Target, Ui};
 use crate::language::{self, tr};
 use flowgo_core::index::Root;
 
@@ -29,7 +29,7 @@ fn tag(ui: &mut Ui<'_>, label: &str) {
             ui.text(label)
                 .text_size(11)
                 .font_semibold()
-                .text_color(t.accent)
+                .text_color(crate::accent_text(t))
                 .truncate();
         });
 }
@@ -75,12 +75,12 @@ impl Directory {
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_ascii_uppercase();
-        let (abbr, kind, color) = match ext.as_str() {
-            _ if folder => ("DIR", tr("文件夹").into(), 0xa4530c),
-            "DOCX" | "DOC" => ("DOC", tr("Word 文档").into(), 0x28579a),
-            "PDF" => ("PDF", tr("PDF 文档").into(), 0xb62718),
-            "" => ("", tr("文件").into(), 0x36675a),
-            _ => (ext.as_str(), language::extension(&ext), 0x36675a),
+        let kind = match ext.as_str() {
+            _ if folder => tr("文件夹").into(),
+            "DOCX" | "DOC" => tr("Word 文档").into(),
+            "PDF" => tr("PDF 文档").into(),
+            "" => tr("文件").into(),
+            _ => language::extension(&ext),
         };
         ui.row()
             .h(52)
@@ -96,33 +96,7 @@ impl Directory {
             })
             .children_with_response(|ui| {
                 ui.with_theme(t, |ui| {
-                    let badge_bg = if open || crate::contrast::active(t) {
-                        t.accent
-                    } else {
-                        Color::hex(color)
-                    };
-                    let badge_fg = if open || crate::contrast::active(t) {
-                        t.accent_foreground
-                    } else {
-                        crate::contrast::readable(badge_bg, Color::hex(0xffffff))
-                    };
-                    ui.column()
-                        .size(30, 30)
-                        .rounded(8)
-                        .center()
-                        .bg(badge_bg)
-                        .children(|ui| {
-                            if open {
-                                ui.icon(Icon::Folder).size(17).text_color(badge_fg);
-                            } else if abbr.is_empty() {
-                                ui.icon(Icon::FileText).size(16).text_color(badge_fg);
-                            } else {
-                                ui.text(abbr.chars().take(3).collect::<String>())
-                                    .text_size(11)
-                                    .font_bold()
-                                    .text_color(badge_fg);
-                            }
-                        });
+                    crate::native_icons::destination(ui, &item.destination, 32);
                     ui.column().w_fill().gap(2).children(|ui| {
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
                             ui.text(&item.title)

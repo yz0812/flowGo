@@ -80,7 +80,9 @@ fn conflict(p: &Preferences, id: &str) -> Option<(String, String)> {
         .find(|a| !p.aliases.contains_key(a))?;
     Some((name.to_owned(), alternate))
 }
-pub(super) use crate::app_initials as badge;
+pub(super) fn badge(ui: &mut Ui<'_>, app: &Application, size: i32) {
+    crate::native_icons::application(ui, Some(&app.target.destination), size);
+}
 pub(super) fn card(ui: &mut Ui<'_>, name: &str, body: impl FnOnce(&mut Ui<'_>)) {
     let t = ui.theme();
     ui.column()
@@ -285,6 +287,15 @@ impl Manager {
                     .row_key(|i| &rows[i].target.id)
                     .show(|ui, i| {
                         let app = rows[i];
+                        for j in [i.wrapping_sub(1), i + 1] {
+                            if let Some(next) = rows.get(j) {
+                                crate::native_icons::prefetch(
+                                    ui,
+                                    &next.target.destination,
+                                    if self.reviewing { 30 } else { 34 },
+                                );
+                            }
+                        }
                         let active = self.selected == app.target.id;
                         let (_, r) = ui
                             .row()
@@ -302,7 +313,7 @@ impl Manager {
                                     return;
                                 }
                                 let display_name = app.display(p);
-                                badge(ui, display_name.as_ref(), 34);
+                                badge(ui, app, 34);
                                 ui.column().w_fill().gap(2).children(|ui| {
                                     ui.text(display_name.as_ref())
                                         .font_semibold()
@@ -370,7 +381,7 @@ impl Manager {
         let package = matches!(app.target.destination, Destination::Packaged(_));
         ui.row().w_fill().gap(10).items_center().children(|ui| {
             let display_name = app.display(p);
-            badge(ui, display_name.as_ref(), 42);
+            badge(ui, app, 42);
             ui.column().w_fill().gap(3).children(|ui| {
                 ui.text(display_name.as_ref())
                     .text_size(17)
@@ -433,7 +444,7 @@ impl Manager {
             let text = language::display_match(rule);
             ui.text(&text)
                 .text_size(12)
-                .text_color(t.accent)
+                .text_color(crate::accent_text(t))
                 .w_fill()
                 .truncate()
                 .tooltip(&text);

@@ -136,7 +136,7 @@ impl Pane {
                                 let s = line.trim_start();
                                 let label = ui.text(line).mono().text_size(12).w_fill();
                                 if ext == "md" && s.starts_with('#') {
-                                    label.font_semibold().text_color(t.accent);
+                                    label.font_semibold().text_color(crate::accent_text(t));
                                 } else if s.starts_with("//") || s.starts_with('#') {
                                     label.muted();
                                 } else if [
@@ -153,7 +153,7 @@ impl Pane {
                                 .iter()
                                 .any(|p| s.starts_with(p))
                                 {
-                                    label.text_color(t.accent);
+                                    label.text_color(crate::accent_text(t));
                                 }
                             }
                             return;
@@ -379,7 +379,11 @@ fn application(ui: &mut Ui<'_>, item: &Target, p: &Preferences, apps: &[Applicat
         .map_or(&item.id, |v| &v.application);
     let app = apps.iter().find(|a| a.target.id == *id);
     ui.row().w_fill().gap(12).items_center().children(|ui| {
-        crate::app_initials(ui, &item.title, 42);
+        crate::native_icons::application(
+            ui,
+            Some(&app.map_or(item, |a| &a.target).destination),
+            42,
+        );
         ui.column().w_fill().gap(3).children(|ui| {
             ui.text(&item.title)
                 .font_bold()

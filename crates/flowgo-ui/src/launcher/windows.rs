@@ -21,7 +21,7 @@ pub struct WindowRow {
 
 pub(super) struct Picker {
     name: String,
-    badge: String,
+    program: Option<super::Destination>,
     rows: Vec<WindowRow>,
     allow_new: bool,
     selection: Option<usize>,
@@ -34,6 +34,7 @@ pub(super) struct Picker {
 impl Launcher {
     pub fn open_picker(
         &mut self,
+        program: Option<std::path::PathBuf>,
         name: String,
         rows: Vec<WindowRow>,
         allow_new: bool,
@@ -43,20 +44,9 @@ impl Launcher {
         self.notice = None;
         self.preview = Default::default();
         let filter = self.picker.take().map_or_else(String::new, |v| v.filter);
-        let badge = name
-            .split_whitespace()
-            .find(|s| s.is_ascii())
-            .map(|word| {
-                word.chars()
-                    .filter(|c| c.is_ascii_uppercase())
-                    .take(2)
-                    .collect::<String>()
-            })
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| name.chars().take(1).collect());
         self.picker = Some(Picker {
             name,
-            badge,
+            program: program.map(super::Destination::Program),
             rows,
             allow_new,
             selection,
@@ -176,7 +166,7 @@ impl Picker {
                         tag(
                             ui,
                             &language::window_count(self.rows.len()),
-                            t.accent,
+                            crate::accent_text(t),
                             t.secondary,
                         );
                         ui.spacer();
@@ -311,14 +301,14 @@ impl Picker {
                     .bg(t.surface)
                     .rounded_b(13)
                     .children(|ui| {
-                        ui.icon(if private { Icon::Shield } else { Icon::Zap })
-                            .size(16)
-                            .text_color(t.accent);
+                        crate::logo(ui, 18, private);
                         ui.text("flowGo").font_semibold().text_size(13);
                         ui.spacer();
                         if locked {
                             ui.text(tr("Enter 不用于确认关闭")).text_size(12).muted();
-                            ui.text(tr("取消确认")).text_size(12).text_color(t.accent);
+                            ui.text(tr("取消确认"))
+                                .text_size(12)
+                                .text_color(crate::accent_text(t));
                         } else {
                             ui.text(tr("切换")).text_size(12).muted();
                             keycap(ui, "Enter");
@@ -367,7 +357,7 @@ impl Picker {
         let edge = if confirm {
             t.danger
         } else if active {
-            t.accent
+            crate::accent_text(t)
         } else {
             t.border
         };
@@ -387,22 +377,7 @@ impl Picker {
             .items_center()
             .gap(8)
             .children_with_response(|ui| {
-                ui.row()
-                    .w(34)
-                    .h(34)
-                    .rounded(8)
-                    .center()
-                    .bg(if locked && !confirm {
-                        t.muted_foreground
-                    } else {
-                        t.accent
-                    })
-                    .children(|ui| {
-                        ui.text(&self.badge)
-                            .text_color(t.accent_foreground)
-                            .text_size(13)
-                            .font_bold();
-                    });
+                crate::native_icons::application(ui, self.program.as_ref(), 34);
                 ui.column().w_fill().gap(4).children(|ui| {
                     ui.row().w_fill().items_center().gap(7).children(|ui| {
                         ui.text(title)
@@ -415,7 +390,7 @@ impl Picker {
                         }
                         if !confirm {
                             if row.profile.is_some() {
-                                tag(ui, tr("已核实配置"), t.accent, t.secondary);
+                                tag(ui, tr("已核实配置"), crate::accent_text(t), t.secondary);
                             } else {
                                 tag(ui, tr("配置归属待确认"), amber, wash);
                             }

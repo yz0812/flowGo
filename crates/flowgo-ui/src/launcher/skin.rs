@@ -23,12 +23,14 @@ pub const ICON_SLOTS: &[(Glyph, &str)] = &[
 pub(super) struct Skin<'a> {
     pub style: &'a LauncherStyle,
     icons: Option<&'a IconPack>,
+    pub native: Option<&'a WindowIcons>,
 }
 impl<'a> Skin<'a> {
-    pub fn new(p: &'a Preferences, icons: &'a IconPack) -> Self {
+    pub fn new(p: &'a Preferences, icons: &'a IconPack, native: &'a WindowIcons) -> Self {
         Self {
             style: &p.layout.style,
             icons: (!p.private).then_some(icons),
+            native: Some(native),
         }
     }
     pub fn icon(self, glyph: Glyph, theme: cpui::Theme) -> Option<&'a cpui::Bitmap> {
@@ -52,6 +54,7 @@ pub fn theme_preview(ui: &mut Ui<'_>, layout: &HomeLayout, icons: &IconPack, the
     let skin = Skin {
         style: &layout.style,
         icons: Some(icons),
+        native: None,
     };
     let quiet = Target::new(
         "preview:doc",

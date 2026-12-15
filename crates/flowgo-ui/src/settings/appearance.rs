@@ -69,7 +69,14 @@ impl Editor {
                     .h(68)
                     .rounded(9)
                     .bg(if on { t.secondary } else { t.background })
-                    .border(1, if on { t.accent } else { t.border })
+                    .border(
+                        1,
+                        if on {
+                            crate::contrast::selected_border(t)
+                        } else {
+                            t.border
+                        },
+                    )
                     .hover(|s| s.border(1, t.ring))
                     .focus_within(|s| s.border(2, t.ring))
                     .center()
@@ -81,9 +88,13 @@ impl Editor {
                             .center()
                             .children(|ui| {
                                 if on {
-                                    ui.icon(Icon::Check)
-                                        .size(16)
-                                        .text_color(readable(dot, Color::hex(0xffffff)));
+                                    ui.icon(Icon::Check).size(16).text_color(
+                                        if !active(t) && dot == Color::hex(crate::GREEN) {
+                                            Color::hex(0xffffff)
+                                        } else {
+                                            readable(dot, Color::hex(0xffffff))
+                                        },
+                                    );
                                 }
                             });
                         let label = if narrow && source == Accent::Windows {
@@ -91,15 +102,23 @@ impl Editor {
                         } else {
                             name
                         };
-                        ui.button(label)
-                            .small()
-                            .ghost()
-                            .aria_label(if on {
-                                language::selected(name)
-                            } else {
-                                name.to_owned()
-                            })
-                            .clicked()
+                        ui.with_theme(
+                            cpui::Theme {
+                                muted: t.muted.alpha(0.),
+                                ..t
+                            },
+                            |ui| {
+                                ui.button(label)
+                                    .small()
+                                    .ghost()
+                                    .aria_label(if on {
+                                        language::selected(name)
+                                    } else {
+                                        name.to_owned()
+                                    })
+                                    .clicked()
+                            },
+                        )
                     });
                 if clicked || response.clicked() {
                     self.choose(source, windows);
@@ -184,7 +203,7 @@ fn preview(ui: &mut Ui<'_>) {
             .gap(8)
             .bg(t.background)
             .rounded(8)
-            .border(1, t.ring)
+            .border(1, crate::contrast::selected_border(t))
             .children(|ui| {
                 ui.icon(Icon::Search).size(16).text_color(t.accent);
                 ui.text(tr("文稿")).text_size(14);
@@ -199,7 +218,7 @@ fn preview(ui: &mut Ui<'_>) {
             .gap(12)
             .rounded(8)
             .bg(row.secondary)
-            .border(1, t.accent)
+            .border(1, crate::contrast::selected_border(t))
             .children(|ui| {
                 ui.column()
                     .size(3, 32)
@@ -211,7 +230,7 @@ fn preview(ui: &mut Ui<'_>) {
                     ui.text(tr("文稿编辑器"))
                         .text_size(14)
                         .font_semibold()
-                        .text_color(row.accent);
+                        .text_color(crate::accent_text(row));
                     ui.text(r"C:\Program Files\FlowDocs\DocEditor.exe")
                         .text_size(12)
                         .text_color(row.muted_foreground)
@@ -230,13 +249,15 @@ fn preview(ui: &mut Ui<'_>) {
                             .text_color(t.accent_foreground);
                     });
             });
+        let (danger_bg, danger_edge) = crate::contrast::danger_surface(t);
         ui.row()
             .w_fill()
             .h(32)
             .items_center()
             .px(10)
             .rounded(7)
-            .border(1, t.danger)
+            .bg(danger_bg)
+            .border(1, danger_edge)
             .children(|ui| {
                 ui.text(tr("错误示例　无法访问目标路径，请检查本机权限。"))
                     .text_color(t.danger)
@@ -318,11 +339,18 @@ impl Settings {
                                         .items_center()
                                         .rounded(8)
                                         .bg(if on { t.secondary } else { t.background })
-                                        .border(1, if on { t.accent } else { t.border })
+                                        .border(
+                                            1,
+                                            if on {
+                                                crate::contrast::selected_border(t)
+                                            } else {
+                                                t.border
+                                            },
+                                        )
                                         .focus_within(|s| s.border(2, t.ring))
                                         .children_with_response(|ui| {
                                             ui.text(name).text_size(13).text_color(if on {
-                                                t.accent
+                                                crate::accent_text(t)
                                             } else {
                                                 t.foreground
                                             });
@@ -365,7 +393,9 @@ impl Settings {
                             .truncate()
                             .tooltip(err);
                     } else if self.saved {
-                        ui.text(tr("已保存")).text_size(12).text_color(t.accent);
+                        ui.text(tr("已保存"))
+                            .text_size(12)
+                            .text_color(crate::accent_text(t));
                     } else {
                         ui.text(tr("多窗口同步预览，离开此页将取消更改。"))
                             .text_size(12)

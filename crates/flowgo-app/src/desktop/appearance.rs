@@ -130,6 +130,7 @@ impl Desktop {
             }
         }
         Options::new(language::tr(title))
+            .icon(flowgo_ui::app_icon())
             .fonts(fonts)
             .locale(language::locale())
             .size(w, h)

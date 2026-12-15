@@ -207,7 +207,7 @@ pub(super) fn suggestion(
                 } else {
                     tr("本地建议 · 离线转换")
                 })
-                .text_color(t.accent)
+                .text_color(crate::accent_text(t))
                 .text_size(12)
                 .font_semibold();
                 ui.text(&item.title)

@@ -163,7 +163,7 @@ impl Guide {
                                                             .font_bold()
                                                             .mono()
                                                             .text_color(if i == 1 {
-                                                                t.accent
+                                                                crate::accent_text(t)
                                                             } else {
                                                                 t.foreground
                                                             });
@@ -219,7 +219,8 @@ impl Guide {
                                                 tr("不会自动上传使用记录或开启外部服务"),
                                                 60,
                                                 |ui| {
-                                                    ui.text(tr("仅本地")).text_color(t.accent);
+                                                    ui.text(tr("仅本地"))
+                                                        .text_color(crate::accent_text(t));
                                                 },
                                             );
                                             divider(ui);

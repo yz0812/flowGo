@@ -662,10 +662,7 @@ impl Studio {
                 .gap(9)
                 .bg(t.surface)
                 .children(|ui| {
-                    ui.text("flowGo")
-                        .font_bold()
-                        .text_color(t.accent)
-                        .text_size(20);
+                    flowgo_ui::settings::brand(ui, "flowGo", 28);
                     for page in PAGES {
                         let b = ui.button(page.name()).w_fill();
                         if (if self.page == page {
@@ -710,7 +707,7 @@ impl Studio {
                 if !self.notice.is_empty() {
                     ui.text(&self.notice)
                         .w_fill()
-                        .text_color(t.accent)
+                        .text_color(flowgo_ui::accent_text(t))
                         .text_size(13);
                 }
                 ui.scroll().fill().gap(12).children(|ui| {
@@ -782,7 +779,9 @@ impl Desktop {
         self.present(
             app,
             window(),
-            self.window("flowGo", 1020, 740).min_size(790, 530),
+            self.window("flowGo", 1020, 740)
+                .min_size(790, 530)
+                .decorations(false),
         );
     }
 }

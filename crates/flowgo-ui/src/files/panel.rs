@@ -86,7 +86,7 @@ pub(super) fn panel(
     if !inline {
         ui.row().w_fill().h(34).bg(t.muted).center().children(|ui| {
             ui.text(tr("仅在本机读取 · 不载入外部资源"))
-                .text_color(t.accent)
+                .text_color(crate::accent_text(t))
                 .text_size(12);
         });
     }

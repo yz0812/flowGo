@@ -89,7 +89,7 @@ fn metrics(ui: &mut Ui<'_>, items: &[(&str, String)]) {
                     ui.text(value)
                         .mono()
                         .font_bold()
-                        .text_color(t.accent)
+                        .text_color(crate::accent_text(t))
                         .text_size(16)
                         .w_fill()
                         .truncate();
@@ -146,7 +146,9 @@ fn tools(ui: &mut Ui<'_>, stats: Option<&Stats>) {
                                         || labels[i].to_owned(),
                                         |s| language::tool_calls(s.by_tool[i]),
                                     );
-                                    ui.text(label).text_size(11).text_color(t.accent);
+                                    ui.text(label)
+                                        .text_size(11)
+                                        .text_color(crate::accent_text(t));
                                 });
                         }
                     });
@@ -228,7 +230,7 @@ impl Editor {
                         })
                         .text_size(12)
                         .text_color(if running {
-                            t.accent
+                            crate::accent_text(t)
                         } else {
                             t.muted_foreground
                         });
