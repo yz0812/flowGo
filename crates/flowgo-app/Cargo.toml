@@ -7,6 +7,7 @@ publish.workspace = true
 
 [features]
 installer-fixture = []
+mcp-fixture = []
 
 [dependencies]
 chrono = "0.4"

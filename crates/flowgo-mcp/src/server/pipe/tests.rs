@@ -267,3 +267,29 @@ fn concurrent_reviews_stop_on_revoke_or_root_removal() {
         );
     }
 }
+
+#[test]
+fn cancellation_sent_with_a_queued_settings_write_prevents_commit() {
+    let f = Fixture::new();
+    let (_, key) = f.registry.create(Grant::software("agent".into())).unwrap();
+    let (tx, rx) = mpsc::channel();
+    f.registry.on_desktop(move |req| tx.send(req).unwrap());
+    let _server = Server::start(&f.registry, None, Some(&f.base)).unwrap();
+    let mut relay = connect(&f.base, &key).unwrap();
+    let init =
+        json!({"id":1,"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":VERSION}});
+    assert!(exchange(&mut relay, &init)["result"].is_object());
+    let write = json!({"id":"settings","jsonrpc":"2.0","method":"tools/call",
+        "params":{"name":"update_settings","arguments":{"version":1,"appearance":"Dark"}}});
+    let cancel = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"settings"}});
+    relay
+        .send(format!("{write}\n{cancel}").as_bytes(), || true)
+        .unwrap();
+    let bytes = relay.wait(MAX_REPLY, || true).unwrap();
+    let reply: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(reply["id"], "settings");
+    assert_eq!(reply["error"]["code"], -32800);
+    for queued in rx.try_iter() {
+        assert!(queued.claim_commit().is_err());
+    }
+}

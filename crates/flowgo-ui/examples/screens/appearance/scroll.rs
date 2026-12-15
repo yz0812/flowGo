@@ -186,6 +186,7 @@ fn authorization_tool_columns_align_and_tab_keeps_the_focused_checkbox_visible()
             assert_eq!(back.0, Role::Button);
             let before_tools = [
                 Role::TextInput,
+                Role::RadioButton,
                 Role::Switch,
                 Role::Switch,
                 Role::Switch,
@@ -255,6 +256,7 @@ fn authorization_tabs_through_long_root_list_and_changed_permissions_without_iss
     let back = press(tab, "");
     assert_eq!(press(tab, ""), tr("客户端名称"));
     press(None, "Fixture");
+    assert_eq!(press(tab, ""), tr("文件搜索"));
     for root in &p.files.roots {
         assert_eq!(press(tab, ""), root.path.to_string_lossy());
     }
@@ -273,4 +275,64 @@ fn authorization_tabs_through_long_root_list_and_changed_permissions_without_iss
     assert_eq!(press(tab, ""), tr("生成一次凭据"));
     assert_eq!(press(tab, ""), back);
     assert_eq!(view.settings.draft.files, p.files);
+}
+
+#[test]
+fn software_grant_reaches_every_permission_without_a_folder() {
+    use cpui::Key;
+    use flowgo_ui::language::tr;
+    for (width, height, scale) in [(780., 500., 1.), (1000., 720., 1.5)] {
+        let mut view = app_page(&Preferences::default(), "mcp-auth");
+        let mut surface = Offscreen::new(width, height, scale).unwrap();
+        let mut ctx = Context::new(palette(false));
+        ctx.set_locale(flowgo_ui::language::locale());
+        for _ in 0..4 {
+            ctx.frame(&mut surface, &mut view);
+        }
+        let mut press = |key: Option<Key>, text: &str| {
+            if let Some(k) = key {
+                ctx.input.push_key(k);
+            }
+            ctx.input.text.push_str(text);
+            for _ in 0..4 {
+                ctx.frame(&mut surface, &mut view);
+            }
+            let tree = ctx.accessibility();
+            let node = &tree
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == tree.focus)
+                .unwrap()
+                .1;
+            let rect = node.bounds().unwrap();
+            assert!(rect.x0 >= 0. && rect.x1 <= f64::from(width));
+            if node.role() != cpui::accesskit::Role::Button {
+                assert!(
+                    rect.y0 >= 73. && rect.y1 <= f64::from(height) - 61.,
+                    "{:?} {rect:?}",
+                    node.label()
+                );
+            }
+            node.label().unwrap().to_owned()
+        };
+        let tab = Some(Key::Tab);
+        let back = press(tab, "");
+        assert_eq!(press(tab, ""), tr("客户端名称"));
+        press(None, "Agent");
+        assert_eq!(press(tab, ""), tr("文件搜索"));
+        assert_eq!(press(Some(Key::Right), ""), tr("软件管理"));
+        for label in [
+            "读取设置",
+            "修改设置",
+            "查看应用与普通别名",
+            "改名、隐藏和恢复",
+            "管理普通别名",
+            "查看收藏",
+            "增删和排序收藏",
+            "生成一次凭据",
+        ] {
+            assert_eq!(press(tab, ""), tr(label));
+        }
+        assert_eq!(press(tab, ""), back);
+    }
 }

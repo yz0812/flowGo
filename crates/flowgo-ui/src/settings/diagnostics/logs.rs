@@ -7,7 +7,7 @@ const MODULES: [(Option<Module>, &str); 8] = [
     (Some(Module::Provider), "应用来源"),
     (Some(Module::Action), "操作"),
     (Some(Module::Index), "文件索引"),
-    (Some(Module::Mcp), "只读 MCP"),
+    (Some(Module::Mcp), "MCP"),
     (Some(Module::Search), "搜索"),
 ];
 const LEVELS: [(Option<Level>, &str); 5] = [

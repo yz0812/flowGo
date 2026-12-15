@@ -9,6 +9,7 @@ mod display_profile;
 mod favorites;
 mod files;
 mod hotkey;
+mod management;
 mod portable;
 mod quick;
 mod recovery;
@@ -91,6 +92,7 @@ enum Message {
     Update(Ticket, Box<update::Answer>),
     Display(Ticket, io::Result<display_profile::ResultPage>),
     McpReview,
+    McpRequest(Box<flowgo_mcp::DesktopRequest>),
     Bookmarks(Ticket, bookmarks::Loaded),
     Clipboard(Ticket, clipboard::Answer),
     ManageFavorites(Option<String>),
@@ -177,6 +179,7 @@ pub struct Desktop {
     file_ops: FileOps,
     files: FileView,
     mcp: flowgo_mcp::Registry,
+    mcp_version: u32,
     server: Option<flowgo_mcp::Server>,
     index_error: Option<ServiceWarning>,
     index_paused: bool,
@@ -285,6 +288,7 @@ impl Desktop {
             studio: studio::Studio::load(&root, read_only),
             tabs: Default::default(),
             mcp: flowgo_mcp::Registry::new(root.clone()),
+            mcp_version: 1,
             server: None,
             index_error: None,
             root,
@@ -637,6 +641,9 @@ impl Desktop {
             wake: app.waker(),
         };
         self.port = Some(port.clone());
+        let desktop = port.clone();
+        self.mcp
+            .on_desktop(move |req| desktop.send(Message::McpRequest(Box::new(req))));
         let review = port.clone();
         self.mcp.on_review(move || review.send(Message::McpReview));
         self.inbox = Some(rx);
@@ -1055,6 +1062,9 @@ impl Desktop {
                     );
                 }
             }
+        }
+        if self.prefs != next {
+            self.mcp_version = self.mcp_version.wrapping_add(1);
         }
         self.prefs = next;
         if mode_changed || index_changed {
@@ -2300,6 +2310,11 @@ impl App for Desktop {
         }
         while let Some(msg) = self.inbox.as_ref().and_then(|rx| rx.try_recv().ok()) {
             match msg {
+                Message::McpRequest(request) => {
+                    let open = app.windows().contains(&settings_window());
+                    let answer = self.manage(&request, open);
+                    request.reply(answer);
+                }
                 Message::McpReview if self.server.is_some() && self.mcp.pending().is_some() => {
                     self.settings.open_mcp(flowgo_ui::settings::McpPage::Manage);
                     self.open_settings(app);

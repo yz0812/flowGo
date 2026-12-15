@@ -2,10 +2,16 @@ use super::*;
 use serde_json::json;
 
 fn configuration(client: usize, stdio: bool, url: &str) -> String {
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.into_os_string().into_string().ok())
+        .unwrap_or_else(|| "flowgo.exe".to_owned());
     if client == 1 {
         let body = if stdio {
-            "command = \"flowgo.exe\"\nargs = [\"--mcp-stdio\"]\nenv_vars = [\"FLOWGO_MCP_TOKEN\"]"
-                .to_string()
+            format!(
+                "command = {}\nargs = [\"--mcp-stdio\"]\nenv_vars = [\"FLOWGO_MCP_TOKEN\"]",
+                json!(exe)
+            )
         } else {
             format!("url = \"{url}\"\nbearer_token_env_var = \"FLOWGO_MCP_TOKEN\"")
         };
@@ -17,7 +23,7 @@ fn configuration(client: usize, stdio: bool, url: &str) -> String {
         _ => "<PLACEHOLDER_TOKEN>",
     };
     let mut spec = if stdio {
-        json!({"command":"flowgo.exe","args":["--mcp-stdio"],"env":{"FLOWGO_MCP_TOKEN":placeholder}})
+        json!({"command":exe,"args":["--mcp-stdio"],"env":{"FLOWGO_MCP_TOKEN":placeholder}})
     } else {
         json!({"url":url,"headers":{"Authorization":format!("Bearer {placeholder}")}})
     };
@@ -103,9 +109,9 @@ impl Editor {
                     .gap(10)
                     .children(|ui| {
                         let hint = if self.template == 0 {
-                            tr("替换凭据占位符。stdio 请指定当前程序的完整路径。")
+                            tr("替换凭据占位符，配置仅在本机使用。")
                         } else {
-                            tr("在客户端环境设置 FLOWGO_MCP_TOKEN。stdio 请指定当前程序路径。")
+                            tr("在客户端环境设置 FLOWGO_MCP_TOKEN。")
                         };
                         ui.text(hint).w_fill().text_size(12).muted().line_clamp(3);
                         if ui
@@ -210,6 +216,9 @@ fn templates_are_parseable_and_do_not_embed_credentials() {
             let text = configuration(client, pipe, "http://127.0.0.1:8286/mcp");
             assert!(!text.contains("fg_"));
             assert_eq!(text.contains("--mcp-stdio"), pipe);
+            if pipe {
+                assert!(text.contains(&json!(std::env::current_exe().unwrap()).to_string()));
+            }
             if client != 1 {
                 assert!(serde_json::from_str::<serde_json::Value>(&text).is_ok());
             }

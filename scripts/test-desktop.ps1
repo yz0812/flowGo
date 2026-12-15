@@ -171,6 +171,14 @@ public static class FlowSmoke {
 [void][FlowSmoke]::SetThreadDpiAwarenessContext(-4)
 $profileDir=if($SizeProfile){$SizeProfile}elseif($Release){'release'}else{'debug'}
 $exe=(Resolve-Path "target/$profileDir/flowgo.exe").Path
+if($Mcp){
+    # Test with one granted project. A regular build refreshes all fixed drives on enable.
+    $buildArgs=@('build','--locked','-p','flowgo-app','--bin','flowgo','--features','mcp-fixture','--target-dir','target/mcp-fixture')
+    if($Release){$buildArgs+='--release'}
+    cargo @buildArgs
+    if($LASTEXITCODE -ne 0){throw 'MCP fixture build failed'}
+    $exe=(Resolve-Path "target/mcp-fixture/$profileDir/flowgo.exe").Path
+}
 if($TravelFixture){
     if(!$Release -or $PSBoundParameters.Count -ne 2){throw 'use TravelFixture with Release only'}
     $sandbox=(Resolve-Path -LiteralPath $TravelFixture).Path

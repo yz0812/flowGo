@@ -37,7 +37,6 @@ pub(super) fn section(
             .border(1, t.border)
             .bg(t.surface)
             .p(1)
-            .overflow_hidden()
             .children(body);
     });
 }

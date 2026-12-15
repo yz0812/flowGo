@@ -36,6 +36,61 @@ function Wait-FlowResult([scriptblock]$condition){
         Start-Sleep -Milliseconds 90
     }
 }
+function Test-FlowAgentSettings($settings,$info,$endpoint){
+    Invoke-FlowButton $settings '创建授权'
+    Set-FlowControl $settings '客户端名称' 'agent-fixture'
+    Set-FlowControl $settings '软件管理'
+    Invoke-FlowButton $settings '生成一次凭据'
+    $key=Get-FlowControls $settings | ForEach-Object { $_.Current.Name } | Where-Object { $_ -cmatch '^fg_[0-9a-f]{64}$' } | Select-Object -First 1
+    if(!$key){throw 'software grant without folders failed'}
+    Invoke-FlowButton $settings '立即隐藏'
+    $headers=@{Authorization="Bearer $key";'MCP-Protocol-Version'='2025-11-25'}
+    $get=@{jsonrpc='2.0';id=71;method='tools/call';params=@{name='get_settings';arguments=@{}}}
+    $initial=Invoke-RestMethod -Method Post -Uri $endpoint -ContentType 'application/json' -Headers $headers -Body ($get|ConvertTo-Json -Depth 6 -Compress) -NoProxy -TimeoutSec 5
+    $v=$initial.result.structuredContent.version
+    if(!$v){throw 'HTTP settings unavailable'}
+    $info.Environment['FLOWGO_MCP_TOKEN']=$key
+    $client=[System.Diagnostics.Process]::Start($info)
+    try{
+        $init=Invoke-FlowRpc $client @{jsonrpc='2.0';id=1;method='initialize';params=@{protocolVersion='2025-11-25'}}
+        $list=(Invoke-FlowRpc $client @{jsonrpc='2.0';id=72;method='tools/list'}).result.tools
+        if($list.Count -ne 7 -or 'read_file' -in $list.name -or 'update_settings' -notin $list.name){throw 'software tool scope mismatch'}
+        $change=@{jsonrpc='2.0';id=73;method='tools/call';params=@{name='update_settings';arguments=@{version=$v;columns=5;dry_run=$true}}}
+        $preview=(Invoke-FlowRpc $client $change).result.structuredContent
+        if($preview.applied -ne $false -or $preview.version -ne $v){throw 'preview changed settings'}
+        $change.params.arguments.dry_run=$false
+        $result=(Invoke-FlowRpc $client $change).result.structuredContent
+        if(!$result.applied -or $result.version -eq $v){throw "direct edit failed $($result.code)"}
+        $current=(Invoke-FlowRpc $client $get).result.structuredContent
+        if($current.settings.columns -ne 5){throw 'edit was not visible'}
+        $change.params.arguments=@{version=$current.version;windows=$true;columns=6}
+        $client.StandardInput.WriteLine(($change|ConvertTo-Json -Compress -Depth 8))
+        $client.StandardInput.Flush()
+        Wait-FlowResult { Get-FlowControls $settings | Where-Object { $_.Current.Name -eq '仅允许本次变更' } }
+        Invoke-FlowButton $settings '拒绝'
+        $answer=$client.StandardOutput.ReadLineAsync()
+        if(!$answer.Wait(4500) -or ($answer.Result|ConvertFrom-Json).result.structuredContent.code -ne 'REVIEW_DENIED'){throw 'sensitive edit denial failed'}
+        if((Invoke-FlowRpc $client $get).result.structuredContent.settings.columns -ne 5){throw 'rejected batch changed settings'}
+        $change.id=74
+        $client.StandardInput.WriteLine(($change|ConvertTo-Json -Compress -Depth 8))
+        $client.StandardInput.Flush()
+        Wait-FlowResult { Get-FlowControls $settings | Where-Object { $_.Current.Name -eq '仅允许本次变更' } }
+        Invoke-FlowButton $settings '允许本次'
+        $answer=$client.StandardOutput.ReadLineAsync()
+        if(!$answer.Wait(4500) -or !($answer.Result|ConvertFrom-Json).result.structuredContent.applied){throw 'sensitive edit approval failed'}
+        $stored=(Get-Content -Raw -LiteralPath "$root/flowGo/config/settings.json"|ConvertFrom-Json).preferences
+        if(!$stored.search.windows){throw 'approved edit not persisted'}
+        $conflict=(Invoke-FlowRpc $client $change).result.structuredContent
+        if($conflict.code -ne 'VERSION_CONFLICT'){throw 'stale edit was accepted'}
+        Invoke-FlowButton $settings '撤权'
+        Invoke-FlowButton $settings '确认'
+        if(!$client.WaitForExit(4500)){throw 'agent session still active'}
+        Write-Output 'MCP folder-free agent, preview, direct edit, denial, approval, persistence and conflict passed'
+    }finally{
+        if(!$client.HasExited){$client.Kill()}
+        $client.Dispose()
+    }
+}
 function Test-FlowTemplatePreview([IntPtr]$settings,[string]$endpoint,[string]$fixtureKey){
     # Inspect the preview through the isolated window. Never touch the clipboard.
     foreach($transport in 'HTTP 回环模板','stdio 管道模板'){
@@ -93,10 +148,10 @@ function Test-FlowMcp([IntPtr]$settings){
             $stored.scope.history -and $stored.view.coverage[0].phase -eq 'Ready'
         }
     }
-    Invoke-FlowButton $settings '只读 MCP 服务'
+    Invoke-FlowButton $settings 'MCP'
     Set-FlowControl $settings '本机端口' "$port"
     Set-FlowControl $settings '两者'
-    Invoke-FlowButton $settings '启动只读服务'
+    Invoke-FlowButton $settings '启动服务'
     if(!(Get-FlowControls $settings | Where-Object { $_.Current.Name -eq '停止服务' })){throw 'server did not start'}
     Invoke-FlowButton $settings '创建授权'
     Set-FlowControl $settings '客户端名称' 'fixture'
@@ -199,6 +254,7 @@ function Test-FlowMcp([IntPtr]$settings){
         if(!$relay.WaitForExit(4500)){throw 'relay left running after revocation'}
         $denied=Invoke-WebRequest -Method Post -Uri $endpoint -ContentType 'application/json' -Headers $headers -Body $data -NoProxy -TimeoutSec 5 -SkipHttpErrorCheck
         if($denied.StatusCode -ne 401){throw 'old client survived revocation'}
+        Test-FlowAgentSettings $settings $info $endpoint
         Invoke-FlowButton $settings '常规'
         Invoke-FlowButton $settings '彻底退出 flowGo'
         if(!$app.WaitForExit(4500) -or $app.ExitCode -ne 0){throw 'shutdown failed'}

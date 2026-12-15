@@ -88,6 +88,16 @@ struct Protection {
 }
 
 fn refresh_index_drives(root: &Path, prefs: &mut Preferences) {
+    // UI Automation uses a synthetic, pre-authorized project. Never widen
+    // this fixture to the test machine's real volumes.
+    #[cfg(feature = "mcp-fixture")]
+    if let Some(base) = env::var_os("FLOWGO_FIXTURE").map(PathBuf::from)
+        && root == base.join("flowGo")
+        && prefs.files.roots.len() == 1
+        && prefs.files.roots[0].path == base.join("Project")
+    {
+        return;
+    }
     let files = &mut prefs.files;
     let mut drives = flowgo_files::fixed_drive_index(root).roots;
     // Keep exclusions for temporarily offline drives until they return.

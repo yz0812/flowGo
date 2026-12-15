@@ -83,9 +83,9 @@ const PAGES: [(&str, &str, &str); 11] = [
         "索引范围 暂停 排除项 变更历史 index",
     ),
     (
-        "只读 MCP 服务",
+        "MCP",
         "连接本机客户端与管理授权",
-        "mcp http stdio 授权 客户端 端口 凭据 只读服务",
+        "mcp http stdio 授权 客户端 端口 凭据 agent 软件管理 设置权限",
     ),
     (
         "搜索结果",
@@ -343,6 +343,21 @@ fn find_page(term: &str) -> Option<usize> {
     })
 }
 impl Settings {
+    /// A remote commit would replace the draft or navigate away for approval.
+    pub fn editing_preferences(&self, prefs: &Preferences) -> bool {
+        self.draft != *prefs
+            || self.look.is_some()
+            || self.favorites.is_some()
+            || self.manager.bindings.is_some()
+            || self.manager.grouping.is_some()
+            || self.manager.profiles.is_some()
+            || self.manager.filters.is_some()
+            || self.repair.is_some()
+            || self.confirm.is_some()
+            || self.page == 5
+            || (self.page == 7 && self.mcp.page == McpPage::Authorization)
+            || !self.alias.is_empty()
+    }
     pub fn for_prefs(p: &Preferences) -> Self {
         Self {
             draft: p.clone(),

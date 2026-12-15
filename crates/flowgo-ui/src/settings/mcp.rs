@@ -2,7 +2,7 @@
 use super::{Key, SettingEvent, Settings, Status, Ui, divider, index::section};
 use crate::language::{self, tr};
 use flowgo_core::index::IndexSettings;
-use flowgo_mcp::{Client, Global, Grant, NAMES, Registry, Stats, VERSION};
+use flowgo_mcp::{Client, Global, Grant, MANAGEMENT, NAMES, Registry, Stats, VERSION};
 use std::time::{Duration, Instant};
 mod auth;
 mod diagnostics;
@@ -33,7 +33,15 @@ enum Confirm {
     Rotate(Client),
 }
 
+#[derive(Default, PartialEq, Eq, Clone, Copy)]
+enum Preset {
+    #[default]
+    Files,
+    Software,
+    Custom,
+}
 pub(super) struct Editor {
+    preset: Preset,
     pub page: McpPage,
     mode: Transport,
     port: String,
@@ -51,6 +59,7 @@ impl Default for Editor {
             mode: Transport::Http,
             port: "8286".into(),
             grant: Grant::default(),
+            preset: Preset::Files,
             notice: String::new(),
             key: None,
             confirm: None,
@@ -112,7 +121,7 @@ fn tools(ui: &mut Ui<'_>, stats: Option<&Stats>) {
     ];
     section(
         ui,
-        tr("八项只读工具"),
+        tr("工具与权限"),
         |ui| {
             ui.text(if stats.is_some() {
                 tr("本次会话调用次数")
@@ -124,9 +133,15 @@ fn tools(ui: &mut Ui<'_>, stats: Option<&Stats>) {
         },
         |ui| {
             ui.column().w_fill().p(12).gap(7).children(|ui| {
-                for pair in (0..8).step_by(2) {
+                let names: Vec<_> = NAMES
+                    .iter()
+                    .chain(&flowgo_mcp::EXTRA)
+                    .chain(&MANAGEMENT)
+                    .copied()
+                    .collect();
+                for pair in (0..names.len()).step_by(2) {
                     ui.row().w_fill().gap(10).children(|ui| {
-                        for i in pair..pair + 2 {
+                        for (i, &name) in names.iter().enumerate().skip(pair).take(2) {
                             ui.row()
                                 .w_fill()
                                 .px(10)
@@ -136,15 +151,36 @@ fn tools(ui: &mut Ui<'_>, stats: Option<&Stats>) {
                                 .border(1, t.border)
                                 .items_center()
                                 .children(|ui| {
-                                    ui.text(NAMES[i])
+                                    ui.text(name)
                                         .mono()
                                         .text_size(12)
                                         .w_fill()
                                         .truncate()
-                                        .tooltip(NAMES[i]);
+                                        .tooltip(flowgo_mcp::description(name));
                                     let label = stats.map_or_else(
-                                        || labels[i].to_owned(),
-                                        |s| language::tool_calls(s.by_tool[i]),
+                                        || {
+                                            labels
+                                                .get(i)
+                                                .copied()
+                                                .unwrap_or_else(|| match name {
+                                                    "update_settings" | "set_app_display"
+                                                    | "set_app_alias" | "set_favorite" => {
+                                                        tr("修改设置")
+                                                    }
+                                                    _ => tr("按客户端单独授权"),
+                                                })
+                                                .to_owned()
+                                        },
+                                        |s| {
+                                            language::tool_calls(
+                                                *s.by_tool
+                                                    .iter()
+                                                    .chain(&s.by_extra)
+                                                    .chain(&s.by_management)
+                                                    .nth(i)
+                                                    .unwrap(),
+                                            )
+                                        },
                                     );
                                     ui.text(label)
                                         .text_size(11)
@@ -162,6 +198,7 @@ impl Editor {
     pub fn reset(&mut self) {
         self.page = McpPage::Manage;
         self.grant = Grant::default();
+        self.preset = Preset::Files;
         self.key = None;
         self.confirm = None;
         self.notice.clear();
@@ -204,14 +241,14 @@ impl Editor {
                         ui.text(if diagnostic {
                             tr("MCP 本机连接与诊断")
                         } else {
-                            tr("只读 MCP 服务")
+                            tr("MCP")
                         })
                         .font_bold()
                         .text_size(20);
                         ui.text(if diagnostic {
                             tr("复制配置模板，查看工具状态与脱敏统计")
                         } else {
-                            tr("仅限本机和已授权目录。停服或退出时撤销全部授权。")
+                            tr("仅限本机客户端。停服或退出时撤销全部授权。")
                         })
                         .text_size(12)
                         .muted()
@@ -239,7 +276,7 @@ impl Editor {
                                 self.confirm = Some(Confirm::Stop);
                             }
                         } else if ui
-                            .button(tr("启动只读服务"))
+                            .button(tr("启动服务"))
                             .primary()
                             .disabled(s.read_only)
                             .clicked()
@@ -284,11 +321,17 @@ impl Editor {
         metrics(
             ui,
             &[
-                (tr("本次只读调用"), stats.calls.to_string()),
+                (tr("本次调用"), stats.calls.to_string()),
                 (tr("策略拒绝次数"), stats.denied.to_string()),
                 (tr("已授权客户端"), clients.len().to_string()),
             ],
         );
+        if let Some((code, op)) = stats.last_failure {
+            ui.text(language::client_failure(code, &op.id()))
+                .text_size(12)
+                .w_fill()
+                .muted();
+        }
         let mut diagnostics = false;
         section(
             ui,
@@ -396,12 +439,10 @@ impl Editor {
             |ui| {
                 if clients.is_empty() {
                     ui.column().p(16).children(|ui| {
-                        ui.text(tr(
-                            "还没有授权客户端。选定目录和工具后可生成本次会话的凭据。",
-                        ))
-                        .text_size(12)
-                        .muted()
-                        .w_fill();
+                        ui.text(tr("创建授权后，客户端可在本次会话内使用选定的工具。"))
+                            .text_size(12)
+                            .muted()
+                            .w_fill();
                     });
                 }
                 for (i, (id, g)) in clients.iter().enumerate() {
@@ -424,13 +465,25 @@ impl Editor {
                     if g.extra[8] {
                         rights.push("search_bookmarks")
                     }
+                    if g.management[0] {
+                        rights.push(tr("读取设置"));
+                    }
+                    if g.management[1] {
+                        rights.push(tr("修改设置"));
+                    }
+                    if g.management[2..].iter().any(|enabled| *enabled) {
+                        rights.push(tr("应用和收藏"));
+                    }
                     let global = match g.global {
                         Global::Deny => tr("拒绝"),
                         Global::Ask => tr("逐次审核"),
                         Global::Allow => tr("允许"),
                     };
-                    let hint =
-                        language::client_rights(g.roots.len(), &rights.join(tr("、")), global);
+                    let hint = if g.roots.is_empty() {
+                        rights.join(tr("、"))
+                    } else {
+                        language::client_rights(g.roots.len(), &rights.join(tr("、")), global)
+                    };
                     row(
                         ui,
                         &format!("{}   ·   {}", g.name, id.label()),
@@ -447,6 +500,7 @@ impl Editor {
                                     &NAMES
                                         .iter()
                                         .chain(&flowgo_mcp::EXTRA)
+                                        .chain(&MANAGEMENT)
                                         .copied()
                                         .filter(|n| g.enabled(n))
                                         .collect::<Vec<_>>()

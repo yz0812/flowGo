@@ -138,16 +138,13 @@ pub(super) fn serve(host: &Host, file: File) -> io::Result<()> {
         };
         session.jobs.retain(|j| !j.is_finished());
         if value["method"] == "tools/call" && initialized && session.jobs.len() < 4 {
-            let registry = host.registry.clone();
-            let prefix = session.prefix.clone();
+            let execute = host.registry.prepare_rpc(client, &session.prefix, &value);
             let tx = tx.clone();
             session.jobs.push(
                 thread::Builder::new()
                     .name("mcp-call".into())
                     .spawn(move || {
-                        if let Some(reply) = registry.dispatch(client, &prefix, &value) {
-                            let _ = tx.try_send(reply);
-                        }
+                        let _ = tx.try_send(execute());
                     })?,
             );
         } else {
@@ -163,7 +160,7 @@ pub(super) fn serve(host: &Host, file: File) -> io::Result<()> {
                 if init {
                     initialized = result.get("result").is_some();
                 }
-                if result["id"].is_null() && value["id"].is_number() {
+                if result["id"].is_null() && (value["id"].is_number() || value["id"].is_string()) {
                     result["id"] = value["id"].clone();
                 }
                 pipe.send(result.to_string().as_bytes(), active)?;

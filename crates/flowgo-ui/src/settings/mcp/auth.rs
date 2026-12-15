@@ -46,19 +46,31 @@ impl Editor {
             .bg(t.secondary)
             .border(1, t.border)
             .children(|ui| {
-                ui.text(language::client_request(&pending.client, left))
-                    .font_semibold()
-                    .w_fill()
-                    .text_size(13);
+                let write = !pending.changes.is_empty();
+                ui.text(if write {
+                    language::client_change(&pending.client, left)
+                } else {
+                    language::client_request(&pending.client, left)
+                })
+                .font_semibold()
+                .w_fill()
+                .text_size(13);
                 ui.text(&pending.pattern).mono().w_fill().text_size(13);
+                for line in &pending.changes {
+                    ui.text(line).mono().text_size(12).w_fill().tooltip(line);
+                }
                 for path in &pending.roots {
                     ui.text(path.display()).text_size(12).w_fill();
                 }
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    ui.text(tr("仅允许这一次名称查询"))
-                        .muted()
-                        .text_size(12)
-                        .w_fill();
+                    ui.text(if write {
+                        tr("仅允许本次变更")
+                    } else {
+                        tr("仅允许这一次名称查询")
+                    })
+                    .muted()
+                    .text_size(12)
+                    .w_fill();
                     let action = ui.button(tr("拒绝")).outline().response();
                     stop(action);
                     if action.clicked() {
@@ -102,7 +114,7 @@ impl Editor {
                 .items_center()
                 .children(|ui| {
                     super::super::brand(ui, tr("客户端授权"), 30);
-                    ui.text(tr("仅限所选目录 · 本机只读"))
+                    ui.text(tr("本机连接 · 仅本次会话有效"))
                         .w_fill()
                         .muted()
                         .text_size(12);
@@ -175,15 +187,13 @@ impl Editor {
                 .items_center()
                 .children(|ui| {
                     let grant = &self.grant;
-                    let incomplete = grant.name.trim().is_empty()
-                        || grant.roots.is_empty()
-                        || !grant.tools.iter().chain(&grant.extra).any(|t| *t);
+                    let incomplete = !grant.complete();
                     let hint = if !self.notice.is_empty() {
                         &self.notice
-                    } else if index.roots.is_empty() {
+                    } else if grant.needs_folder() && index.roots.is_empty() {
                         tr("未发现可授权的本机固定磁盘。")
                     } else if incomplete {
-                        tr("请输入客户端名称，至少选择一个目录和一项工具。")
+                        tr("请填写客户端名称并选择工具。文件查询还需选择目录。")
                     } else {
                         tr("本次会话有效。凭据仅显示一次，复制后立即隐藏。")
                     };
@@ -212,13 +222,21 @@ impl Editor {
     fn form(&mut self, ui: &mut Ui<'_>, index: &IndexSettings, stop: &mut impl FnMut(Response)) {
         let g = &mut self.grant;
         g.roots.retain(|r| index.roots.contains(r));
+        let write = [1, 3, 4, 6].iter().any(|&i| g.management[i]);
         section(
             ui,
             tr("新建客户端授权"),
             |ui| {
-                ui.text(tr("不开放写入")).text_size(12).muted();
+                ui.text(if write {
+                    tr("已授权设置写入")
+                } else {
+                    tr("默认关闭设置写入")
+                })
+                .text_size(12)
+                .muted();
             },
             |ui| {
+                let previous = self.preset;
                 row(
                     ui,
                     tr("客户端名称"),
@@ -226,14 +244,45 @@ impl Editor {
                     |ui| {
                         stop(
                             ui.text_input(&mut g.name)
-                                .w(240)
+                                .w(180)
                                 .max_length(48)
                                 .placeholder(tr("输入名称"))
                                 .aria_label(tr("客户端名称"))
                                 .response(),
                         );
+                        ui.segmented(&mut self.preset)
+                            .small()
+                            .aria_label(tr("授权预设"))
+                            .children(|group| {
+                                for (value, label) in [
+                                    (Preset::Files, "文件搜索"),
+                                    (Preset::Software, "软件管理"),
+                                    (Preset::Custom, "自定义"),
+                                ] {
+                                    let item = group.item(value, tr(label)).response();
+                                    if previous == value {
+                                        stop(item);
+                                    }
+                                }
+                            });
                     },
                 );
+                if self.preset != previous {
+                    self.notice.clear();
+                    match self.preset {
+                        Preset::Files => {
+                            *g = Grant {
+                                name: g.name.clone(),
+                                ..Grant::default()
+                            }
+                        }
+                        Preset::Software => *g = Grant::software(g.name.clone()),
+                        Preset::Custom => (),
+                    }
+                }
+                if self.preset == Preset::Software {
+                    return;
+                }
                 divider(ui);
                 if index.roots.is_empty() {
                     row(ui, tr("选择已索引的目录"), tr("还没有可授权的目录"), |_| {});
@@ -304,6 +353,12 @@ impl Editor {
                 );
             },
         );
+        if self.preset != Preset::Files {
+            management_permissions(ui, g, stop);
+        }
+        if self.preset == Preset::Software {
+            return;
+        }
         if !g.names {
             g.global = Global::Deny;
         }
@@ -355,6 +410,59 @@ impl Editor {
                     tool_rows(ui, &mut g.extra, permissions, flowgo_mcp::EXTRA, stop);
                     tool_rows(ui, &mut g.tools, allowed, NAMES, stop);
                 });
+            },
+        );
+    }
+}
+
+fn management_permissions(ui: &mut Ui<'_>, g: &mut Grant, stop: &mut impl FnMut(Response)) {
+    let labels = [
+        "读取设置",
+        "修改设置",
+        "查看应用与普通别名",
+        "改名、隐藏和恢复",
+        "管理普通别名",
+        "查看收藏",
+        "增删和排序收藏",
+    ];
+    for (heading, range) in [("软件设置", 0..2), ("应用和收藏", 2..7)] {
+        section(
+            ui,
+            tr(heading),
+            |_| {},
+            |ui| {
+                if range.start == 0 {
+                    ui.column().w_fill().px(16).pt(8).children(|ui| {
+                        ui.text(tr(
+                            "无需授权文件目录。系统设置、使用历史、窗口检索和别名变更需逐次确认。",
+                        ))
+                        .text_size(12)
+                        .muted()
+                        .w_fill();
+                    });
+                }
+                for i in range {
+                    let label = tr(labels[i]);
+                    let enabled = match i {
+                        1 => g.management[0],
+                        3 | 4 => g.management[2],
+                        6 => g.management[2] && g.management[5],
+                        _ => true,
+                    };
+                    if !enabled {
+                        g.management[i] = false;
+                    }
+                    row(ui, label, MANAGEMENT[i], |ui| {
+                        let toggle = ui
+                            .switch(&mut g.management[i], "")
+                            .aria_label(label)
+                            .disabled(!enabled)
+                            .response();
+                        if enabled {
+                            stop(toggle);
+                        }
+                    });
+                }
             },
         );
     }

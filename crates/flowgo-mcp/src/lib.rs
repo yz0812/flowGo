@@ -1,8 +1,11 @@
-//! Desktop-owned, read-only tools. No action, launch or settings-write API.
+//! Desktop-owned query tools and explicitly authorized preference edits.
 #![forbid(unsafe_code)]
 
 mod execute;
+mod management;
 mod policy;
+pub use management::{MANAGEMENT, description, settings_schema};
+pub use policy::{DesktopReply, DesktopRequest};
 mod server;
 mod wire;
 pub use execute::Output;
@@ -38,6 +41,50 @@ pub const EXTRA: [&str; 10] = [
 fn all_tools() -> Vec<Value> {
     let mut v = tools();
     v.extend(execute::extra::schemas());
+    v.extend(management::schemas());
+    for t in &mut v {
+        let name = t["name"].as_str().unwrap().to_owned();
+        t["description"] = json!(description(&name));
+        for (key, property) in t["inputSchema"]["properties"].as_object_mut().unwrap() {
+            if property.get("description").is_some() {
+                continue;
+            }
+            let help = match key.as_str() {
+                "folder" => "Absolute folder within an authorized root.",
+                "path" => "Absolute path within an authorized root.",
+                "pattern" if name == "grep" => {
+                    "Regular expression for the content of matching text files."
+                }
+                "pattern" => "Name pattern or file query, e.g. ext:rs or *.md.",
+                "query" => "Text to search for, at least two characters.",
+                "filter" => "Candidate file filter, e.g. ext:rs;toml.",
+                "offset" => "Zero-based number of entries to skip.",
+                "max_results" => "Maximum rows to return on this page.",
+                "exclude" => "One or more excluded name patterns.",
+                "timeout_ms" => "Time limit in milliseconds, including any approval wait.",
+                "start_line" => "First line, starting at 1. Do not combine with tail_lines.",
+                "tail_lines" => "Read the final lines instead of starting at start_line.",
+                "max_depth" => "Maximum traversal depth relative to the folder.",
+                "since" | "until" => "Timestamp in RFC 3339 format.",
+                "no_history" => {
+                    "Stop recording usage and hide history. Changing this requires confirmation."
+                }
+                "windows" => "Include open windows in search. Requires desktop confirmation.",
+                "window_scope" => "Search windows of included apps or the current user's apps.",
+                "autostart" => "Start flowGo at sign-in. Requires desktop confirmation.",
+                "shortcut" => "Global shortcut for showing flowGo. Requires desktop confirmation.",
+                "columns" => "Number of columns in the home grid.",
+                "recent" => "Maximum recent items on the home screen.",
+                "frequent" => "Show frequently used apps on the home screen.",
+                "hidden" => "Set true to hide or false to restore a manually hidden app.",
+                "alias" => {
+                    "Unique ordinary alias. No spaces, reserved prefixes or quick execution."
+                }
+                _ => continue,
+            };
+            property["description"] = json!(help);
+        }
+    }
     v
 }
 pub const VERSION: &str = "2025-11-25";
@@ -57,6 +104,7 @@ pub enum Access {
     Content,
     History,
     Diagnostics,
+    Management,
 }
 
 /// Minimum grant only. Content predicates require an additional check on
@@ -72,6 +120,7 @@ pub fn access(name: &str) -> Option<Access> {
         "search_apps" | "search_bookmarks" => Access::Diagnostics,
         "find_duplicates" | "search_documents" | "read_file" | "grep" => Access::Content,
         "server_diagnostics" => Access::Diagnostics,
+        _ if MANAGEMENT.contains(&name) => Access::Management,
         _ => return None,
     })
 }
@@ -188,5 +237,29 @@ mod tests {
                 assert!(tool["inputSchema"]["properties"].get(key).is_some());
             }
         }
+    }
+}
+
+#[test]
+fn all_query_and_management_tools_have_consistent_metadata() {
+    let all = all_tools();
+    assert_eq!(all.len(), 25);
+    for (tool, &name) in all
+        .iter()
+        .zip(NAMES.iter().chain(&EXTRA).chain(&MANAGEMENT))
+    {
+        assert_eq!(tool["name"], name);
+        assert!(access(name).is_some());
+        assert!(!tool["description"].as_str().unwrap().is_empty());
+        let write = matches!(
+            name,
+            "update_settings" | "set_app_display" | "set_app_alias" | "set_favorite"
+        );
+        assert_eq!(tool["annotations"]["readOnlyHint"], !write);
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        assert_eq!(
+            tool["inputSchema"]["properties"].get("dry_run").is_some(),
+            write
+        );
     }
 }

@@ -138,7 +138,6 @@ pub(super) fn section(ui: &mut Ui<'_>, title: &str, hint: &str, body: impl FnOnc
             .bg(t.surface)
             .border(1, t.border)
             .p(1)
-            .overflow_hidden()
             .children(body);
     });
 }

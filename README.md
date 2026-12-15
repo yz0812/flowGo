@@ -1,6 +1,6 @@
 # <img src="crates/flowgo-app/assets/flowgo.png" width="40" alt=""> flowGo
 
-flowGo 是用 Rust 和 CPUI 构建的 Windows 原生启动器。它能搜索和启动应用、按授权目录检索文件，还能为本机客户端提供八个基础只读 MCP 工具和十个按客户端单独授权的扩展查询工具。新配置默认索引本机固定磁盘，MCP 服务默认关闭。运行时无需安装 Everything。
+flowGo 是用 Rust 和 CPUI 构建的 Windows 原生启动器。它能搜索和启动应用、按授权目录检索文件，还能通过 MCP 为本机 Agent 提供 18 个查询工具和 7 个设置与应用管理工具。新配置默认索引本机固定磁盘，MCP 服务默认关闭。运行时无需安装 Everything。
 
 ## 运行
 
@@ -172,7 +172,13 @@ cargo build --release --locked --bin flowgo
 
 ## 授权本机客户端
 
-在「设置 → 只读 MCP 服务」选择 HTTP 回环、stdio 管道或两者，创建客户端，勾选目录、权限与具体工具，生成会话凭据并保管好。手动启动服务，进入「运行配置诊断」选择所需模板。复制模板不会写入客户端配置。
+在「设置 → MCP」选择 HTTP 回环、stdio 管道或两者，手动启动服务，点击「创建授权」。输入客户端名称后选择授权预设。
+
+- **文件搜索**默认只允许指定目录内的名称查询及服务诊断。正文、历史、全局搜索和其他工具可按需开启。
+- **软件管理**允许 Agent 读取和修改常用偏好、管理应用显示、普通别名和收藏。可单独关闭不需要的权限。无需授权文件目录或开启索引。
+- **自定义**可组合上述权限。生成一次凭据前请核对已选工具。
+
+在「运行配置诊断」复制通用、Codex、Claude Code 或 Cursor 模板，按模板设置会话凭据。复制不会改动客户端配置。可对已授权的 Agent 说“把 flowGo 改成深色模式，首页改成极简布局”或“把 VS Code 加入收藏并移到第一位”。更改开机启动、唤醒快捷键、使用历史、窗口检索或普通别名时，请在 flowGo 核对变更并确认。
 
 授权仅在当前桌面会话生效。轮换会让旧凭据失效，撤权会取消正在执行的请求。停止服务或彻底退出会清除全部授权。请参阅 [MCP 接入和兼容范围](crates/flowgo-mcp/README.md)。
 
@@ -190,7 +196,7 @@ cargo run --locked -p flowgo-ui --example screens -- --language
 ./scripts/test-language-catalog.ps1
 ```
 
-在交互式 Windows 桌面上使用 PowerShell 7.4 及以上版本，构建发布版后可依次运行以下脚本。脚本在 `target` 下创建独立测试配置和样本，借助 UI Automation 操作测试窗口。MCP 场景使用短期回环端口。省略 `-Release` 可测试已构建的调试版。
+在交互式 Windows 桌面上使用 PowerShell 7.4 及以上版本，构建发布版后可依次运行以下脚本。脚本在 `target` 下创建独立测试配置和样本，借助 UI Automation 操作测试窗口。MCP 场景使用短期回环端口，脚本在 `target/mcp-fixture` 单独编译测试程序，将索引限定在临时项目目录。省略 `-Release` 可测试已构建的调试版。
 
 ```powershell
 ./scripts/test-desktop.ps1 -Release

@@ -1,5 +1,7 @@
 //! Session-only grants. The UI owns the registry and explicitly supplies each snapshot.
-use crate::{Access, NAMES, Result, access};
+use crate::{Access, MANAGEMENT, NAMES, Result, access};
+mod desktop;
+pub use desktop::{DesktopReply, DesktopRequest};
 use flowgo_core::diagnostics::{Code, Diagnostics, Event, Level, Module, Operation, Stage};
 use flowgo_core::{
     Generation, Ticket,
@@ -35,6 +37,7 @@ pub struct Grant {
     pub global: Global,
     pub tools: [bool; 8],
     pub extra: [bool; 10],
+    pub management: [bool; 7],
 }
 impl Default for Grant {
     fn default() -> Self {
@@ -46,11 +49,41 @@ impl Default for Grant {
             history: false,
             global: Global::Deny,
             extra: [false; 10],
+            management: [false; 7],
             tools: [true, true, true, false, false, false, false, true],
         }
     }
 }
 impl Grant {
+    pub fn software(name: String) -> Self {
+        Self {
+            name,
+            names: false,
+            tools: [false; 8],
+            management: [true; 7],
+            ..Self::default()
+        }
+    }
+    pub fn needs_folder(&self) -> bool {
+        NAMES
+            .iter()
+            .chain(&crate::EXTRA)
+            .any(|name| self.enabled(name) && !matches!(access(name), Some(Access::Diagnostics)))
+    }
+    pub fn complete(&self) -> bool {
+        let [read, update, apps, display, alias, favorites, edit] = self.management;
+        !self.name.trim().is_empty()
+            && self
+                .tools
+                .iter()
+                .chain(&self.extra)
+                .chain(&self.management)
+                .any(|v| *v)
+            && (!self.needs_folder() || !self.roots.is_empty())
+            && (!update || read)
+            && (!(display || alias) || apps)
+            && (!edit || (apps && favorites))
+    }
     pub fn enabled(&self, tool: &str) -> bool {
         NAMES
             .iter()
@@ -60,6 +93,10 @@ impl Grant {
                 .iter()
                 .position(|n| *n == tool)
                 .is_some_and(|i| self.extra[i])
+            || MANAGEMENT
+                .iter()
+                .position(|n| *n == tool)
+                .is_some_and(|i| self.management[i])
     }
     fn permits(&self, tool: &str, body: bool) -> Result<()> {
         let category = access(tool).ok_or("UNKNOWN_TOOL")?;
@@ -113,6 +150,8 @@ pub struct Stats {
     pub last_failure: Option<(&'static str, Operation)>,
     pub by_tool: [u64; 8],
     pub by_extra: [u64; 10],
+    pub by_management: [u64; 7],
+    pub last_tool: Option<&'static str>,
     elapsed: u64,
     recent: VecDeque<u64>,
 }
@@ -128,6 +167,12 @@ impl Stats {
             .unwrap_or(0)
     }
     fn record(&mut self, tool: &str, error: Option<&'static str>, bytes: usize, ms: u64) {
+        self.last_tool = NAMES
+            .iter()
+            .chain(&crate::EXTRA)
+            .chain(&MANAGEMENT)
+            .copied()
+            .find(|n| *n == tool);
         self.calls += 1;
         self.succeeded += u64::from(error.is_none());
         if let Some(e) = error {
@@ -145,6 +190,8 @@ impl Stats {
             self.by_tool[i] += 1;
         } else if let Some(i) = crate::EXTRA.iter().position(|n| *n == tool) {
             self.by_extra[i] += 1;
+        } else if let Some(i) = MANAGEMENT.iter().position(|n| *n == tool) {
+            self.by_management[i] += 1;
         }
         self.bytes += bytes as u64;
         self.elapsed += ms;
@@ -159,6 +206,7 @@ pub struct Review {
     pub id: Uuid,
     pub client: String,
     pub pattern: String,
+    pub changes: Vec<String>,
     pub roots: Vec<PathBuf>,
     pub until: Instant,
 }
@@ -167,6 +215,8 @@ struct Pending {
     response: mpsc::SyncSender<bool>,
 }
 struct Task {
+    tool: String,
+    committing: bool,
     generation: Generation,
     content: bool,
     review: Option<Pending>,
@@ -175,6 +225,7 @@ struct Task {
 struct State {
     titles: [Arc<Vec<String>>; 2],
     diagnostics: Option<Arc<dyn Diagnostics>>,
+    desktop: Option<desktop::Handler>,
     review_waker: Option<Arc<dyn Fn() + Send + Sync>>,
     accounts: BTreeMap<Client, Account>,
     running: BTreeMap<(Client, String), Task>,
@@ -300,7 +351,7 @@ impl Registry {
         let idx = usize::from(bookmarks);
         if *s.titles[idx] != rows {
             for ((id, _), task) in &s.running {
-                if s.accounts.get(id).is_some_and(|a| a.grant.extra[7 + idx]) {
+                if task.tool == crate::EXTRA[7 + idx] && s.accounts.contains_key(id) {
                     task.generation.cancel()
                 }
             }
@@ -315,9 +366,17 @@ impl Registry {
             IndexSettings::default()
         };
         if s.index != next {
-            s.cancel(None);
             s.accounts
                 .retain(|_, a| a.grant.roots.iter().all(|r| next.roots.contains(r)));
+            let State {
+                running, accounts, ..
+            } = &mut *s;
+            for ((client, _), task) in running {
+                if !MANAGEMENT.contains(&task.tool.as_str()) || !accounts.contains_key(client) {
+                    task.generation.cancel();
+                    task.review = None;
+                }
+            }
             s.index = next;
         }
         s.view = if s.index.enabled {
@@ -333,15 +392,13 @@ impl Registry {
     pub fn create(&self, mut grant: Grant) -> Result<(Client, String)> {
         grant.name = grant.name.trim().to_owned();
         let mut s = self.lock();
-        if grant.name.is_empty()
+        if !grant.complete()
             || grant.name.chars().count() > 48
             || grant.name.chars().any(char::is_control)
             || s.accounts.len() >= 32
             || s.accounts
                 .values()
                 .any(|a| a.grant.name.eq_ignore_ascii_case(&grant.name))
-            || !grant.tools.iter().chain(&grant.extra).any(|v| *v)
-            || grant.roots.is_empty()
             || grant.roots.iter().enumerate().any(|(i, r)| {
                 !s.index.roots.contains(r)
                     || grant.roots[..i].contains(r)
@@ -460,6 +517,8 @@ impl Registry {
         s.running.insert(
             key.clone(),
             Task {
+                tool: tool.into(),
+                committing: false,
                 generation,
                 content,
                 review: None,
@@ -518,12 +577,20 @@ impl Call {
             Global::Deny => return Err("GLOBAL_SEARCH_DISABLED"),
             Global::Ask => (),
         }
+        self.review(pattern, Vec::new())
+    }
+    fn review(&self, pattern: &str, changes: Vec<String>) -> Result<()> {
         let until = self.end.min(Instant::now() + Duration::from_secs(30));
         let info = Review {
             id: Uuid::new_v4(),
             client: self.grant.name.clone(),
             pattern: pattern.into(),
-            roots: self.grant.roots.iter().map(|r| r.path.clone()).collect(),
+            roots: if changes.is_empty() {
+                self.grant.roots.iter().map(|r| r.path.clone()).collect()
+            } else {
+                vec![]
+            },
+            changes,
             until,
         };
         let (response, rx) = mpsc::sync_channel(1);
@@ -595,7 +662,11 @@ impl Call {
     }
     pub fn finish(mut self, error: Option<&'static str>, bytes: usize) -> Result<()> {
         let mut s = self.registry.lock();
-        let status = self.status();
+        let status = if s.running.get(&self.key).is_some_and(|t| t.committing) {
+            Ok(())
+        } else {
+            self.status()
+        };
         s.record(
             self.key.0,
             &self.tool,
@@ -610,7 +681,9 @@ impl Call {
 impl Drop for Call {
     fn drop(&mut self) {
         let mut s = self.registry.lock();
-        s.running.remove(&self.key);
+        if let Some(task) = s.running.remove(&self.key) {
+            task.generation.cancel();
+        }
         if !self.recorded {
             s.record(
                 self.key.0,

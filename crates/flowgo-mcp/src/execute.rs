@@ -83,6 +83,9 @@ fn normalize(name: &str, args: &Value) -> Result<Value> {
             Some("boolean") => value.is_boolean(),
             Some("string") => value.as_str().is_some_and(|s| {
                 valid_text(s)
+                    && property["maxLength"]
+                        .as_u64()
+                        .is_none_or(|n| s.chars().count() <= n as usize)
                     && s.trim().chars().count() >= num(property, "minLength")
                     && property["enum"]
                         .as_array()
@@ -119,6 +122,16 @@ fn pattern(text: &str, insensitive: bool) -> Result<Regex> {
 
 impl Registry {
     pub fn call(&self, id: Client, request: &str, tool: &str, arguments: &Value) -> Result<Output> {
+        self.prepare(id, request, tool, arguments)?()
+    }
+
+    pub(crate) fn prepare(
+        &self,
+        id: Client,
+        request: &str,
+        tool: &str,
+        arguments: &Value,
+    ) -> Result<impl FnOnce() -> Result<Output> + use<>> {
         let a = normalize(tool, arguments)?;
         let content = tool != "grep" && body(string(&a, "pattern"));
         if terms(&a["exclude"]).any(body) || body(string(&a, "filter")) {
@@ -129,21 +142,31 @@ impl Registry {
             request,
             tool,
             content,
-            a["timeout_ms"].as_u64().unwrap_or(10000),
+            if crate::MANAGEMENT.contains(&tool) {
+                35_000
+            } else {
+                a["timeout_ms"].as_u64().unwrap_or(10000)
+            },
         )?;
-        let out = job.execute(tool, &a, content);
-        let bytes = out
-            .as_ref()
-            .map(|v| v.data.to_string().len() + v.body.as_ref().map_or(0, String::len))
-            .unwrap_or(0);
-        job.finish(out.as_ref().err().copied(), bytes)?;
-        out
+        let name = tool.to_owned();
+        Ok(move || {
+            let out = job.execute(&name, &a, content);
+            let bytes = out
+                .as_ref()
+                .map(|v| v.data.to_string().len() + v.body.as_ref().map_or(0, String::len))
+                .unwrap_or(0);
+            job.finish(out.as_ref().err().copied(), bytes)?;
+            out
+        })
     }
 }
 
 impl Call {
     fn execute(&self, tool: &str, a: &Value, content: bool) -> Result<Output> {
         self.status()?;
+        if crate::MANAGEMENT.contains(&tool) {
+            return self.manage(a);
+        }
         if crate::EXTRA.contains(&tool) {
             return self.extra(tool, a);
         }
@@ -162,7 +185,7 @@ impl Call {
                 "index":index,"roots_ready":self.coverage_count(),"history":self.index.history && self.grant.history,
                 "global_search":match self.grant.global {Global::Allow=>"allow",Global::Ask=>"ask",Global::Deny=>"deny"},
                 "calls":stats.calls,"succeeded":stats.succeeded,"denied":stats.denied,"last_error":stats.last_error,
-                "average_ms":stats.average_ms(),"p95_ms":stats.p95_ms(),"bytes":stats.bytes,"by_tool":stats.by_tool,"additional_calls":stats.by_extra}).into());
+                "average_ms":stats.average_ms(),"p95_ms":stats.p95_ms(),"bytes":stats.bytes,"by_tool":stats.by_tool,"additional_calls":stats.by_extra,"management_calls":stats.by_management,"last_tool":stats.last_tool}).into());
         }
         if tool == "read_file" {
             return self.read(a);

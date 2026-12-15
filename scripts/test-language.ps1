@@ -164,11 +164,11 @@ Assert-FlowPreview $settings $en 'Enabled sources' $true
 Assert-FlowPreview $settings $en 'Rescan' $true
 Save-FlowWindow $settings 'source-status-en'
 if((Get-FileHash -LiteralPath $settingsFile).Hash -ne $beforeSources -or (Test-Path "$root/started.txt")){throw 'Source preview changed settings or launched a program'}
-Invoke-FlowButton $settings 'Read-only MCP'
+Invoke-FlowButton $settings 'MCP'
 $beforeMcp=(Get-FileHash -LiteralPath $settingsFile).Hash
 Invoke-FlowButton $settings 'Grant access'
 Assert-FlowPreview $settings $en 'New client access' $true
-Assert-FlowPreview $settings $en 'No write access' $true
+Assert-FlowPreview $settings $en 'Settings changes off by default' $true
 Set-FlowValue $settings 'Client name' '本机测试'
 Invoke-FlowButton $settings 'Back'
 Invoke-FlowButton $settings 'Diagnostics'
