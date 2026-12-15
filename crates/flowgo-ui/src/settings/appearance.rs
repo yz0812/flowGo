@@ -249,20 +249,6 @@ fn preview(ui: &mut Ui<'_>) {
                             .text_color(t.accent_foreground);
                     });
             });
-        let (danger_bg, danger_edge) = crate::contrast::danger_surface(t);
-        ui.row()
-            .w_fill()
-            .h(32)
-            .items_center()
-            .px(10)
-            .rounded(7)
-            .bg(danger_bg)
-            .border(1, danger_edge)
-            .children(|ui| {
-                ui.text(tr("错误示例　无法访问目标路径，请检查本机权限。"))
-                    .text_color(t.danger)
-                    .text_size(12);
-            });
     });
 }
 

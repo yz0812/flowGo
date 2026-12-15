@@ -181,7 +181,7 @@ impl Editor {
                     let hint = if !self.notice.is_empty() {
                         &self.notice
                     } else if index.roots.is_empty() {
-                        tr("请先到「文件索引」添加可授权的目录。")
+                        tr("未发现可授权的本机固定磁盘。")
                     } else if incomplete {
                         tr("请输入客户端名称，至少选择一个目录和一项工具。")
                     } else {

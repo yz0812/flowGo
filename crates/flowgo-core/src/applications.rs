@@ -268,6 +268,10 @@ impl Application {
     pub fn launch_target(&self, p: &Preferences) -> Target {
         let mut target = self.target.clone();
         target.configurable = self.can_configure(p);
+        target.app_source = target
+            .destination
+            .path()
+            .and_then(|path| self.sources.iter().find(|s| s.path == path).map(|s| s.kind));
         let title = self.display(p);
         if title != target.title {
             target.keywords.push(' ');

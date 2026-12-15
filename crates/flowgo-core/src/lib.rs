@@ -458,6 +458,9 @@ pub struct Target {
     pub glyph: Glyph,
     /// This entry was verified as a direct executable in an enabled PATH directory.
     pub path_command: bool,
+    pub app_source: Option<applications::SourceKind>,
+    /// Search hint for a verified plain shortcut. Never used to launch a program.
+    pub shortcut_program: Option<PathBuf>,
     /// Display hint only. Launch still requires a fresh owner and identity check.
     pub configurable: bool,
     /// Display name of the owner for a launch profile, never used as its identity.
@@ -479,11 +482,20 @@ impl Target {
             title: title.into(),
             glyph,
             path_command: false,
+            app_source: None,
+            shortcut_program: None,
             configurable: false,
             profile_owner: None,
             folder_weight: Default::default(),
             destination,
             keywords: keywords.into(),
+        }
+    }
+    pub fn search_program(&self) -> Option<&std::path::Path> {
+        match &self.destination {
+            Destination::Program(path) => Some(path),
+            Destination::Link(_) => self.shortcut_program.as_deref(),
+            _ => None,
         }
     }
     pub fn persistent(&self) -> bool {

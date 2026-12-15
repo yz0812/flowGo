@@ -862,15 +862,6 @@ impl Desktop {
             });
         }
     }
-    fn add_file_root(&mut self, path: PathBuf, alias: String) -> Result<(), String> {
-        let mut next = self.prefs.clone();
-        let root =
-            flowgo_files::authorize(&path, &alias, &next.files, &self.root).map_err(|_| {
-                tr("请选择未被索引覆盖的本机固定磁盘或目录，并核对别名和读取权限。").to_string()
-            })?;
-        next.files.roots.push(root);
-        self.commit(next)
-    }
     fn exclude_directory(&mut self, path: PathBuf) -> Result<(), String> {
         let mut next = self.prefs.clone();
         if next.files.excludes(&path)
@@ -889,6 +880,9 @@ impl Desktop {
         self.commit_settings(next, false)
     }
     fn commit_settings(&mut self, mut next: Preferences, binding: bool) -> Result<(), String> {
+        if next.files.enabled && !self.prefs.files.enabled && !self.read_only {
+            crate::refresh_index_drives(&self.root, &mut next);
+        }
         self.prepare_grants(&mut next, binding)?;
         if self.read_only {
             return Err(tr("当前处于只读安全模式，未更改配置。").into());
@@ -1926,20 +1920,6 @@ impl Desktop {
                 self.server = None;
                 self.settings
                     .mcp_notice(tr("服务已停止，全部会话授权已撤销。").into());
-            }
-            Some(SettingEvent::IndexAllDrives) => {
-                if self.prefs.files.roots.is_empty() {
-                    let mut next = self.prefs.clone();
-                    next.files.roots = flowgo_files::fixed_drive_index(&self.root).roots;
-                    next.files.use_journal = true;
-                    next.files.enabled = true;
-                    self.settings.error = self.commit(next).err();
-                    self.settings.saved = self.settings.error.is_none();
-                }
-            }
-            Some(SettingEvent::IndexRoot(path, alias)) => {
-                self.settings.error = self.add_file_root(path, alias).err();
-                self.settings.saved = self.settings.error.is_none();
             }
             Some(SettingEvent::IndexExclude(path)) => {
                 self.settings.error = self.exclude_directory(path).err();

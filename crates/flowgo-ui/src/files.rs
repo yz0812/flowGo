@@ -856,12 +856,12 @@ impl Browser {
                             let (title, help) = if !p.files.enabled {
                                 (
                                     tr("文件索引未启用"),
-                                    tr("启用并添加目录后，即可使用条件筛选和表格检索。").into(),
+                                    tr("启用文件索引后，即可使用条件筛选和表格检索。").into(),
                                 )
                             } else if !enabled {
                                 (
-                                    tr("还没有添加目录"),
-                                    tr("请选择需要建立索引的本机目录。").into(),
+                                    tr("没有可用的索引磁盘"),
+                                    tr("请检查本机固定磁盘是否可读。").into(),
                                 )
                             } else {
                                 match &self.result {

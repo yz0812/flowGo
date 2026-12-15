@@ -117,7 +117,7 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn new_profile_indexes_fixed_drives_and_respects_saved_opt_out() -> io::Result<()> {
+    fn refreshes_index_drives_and_respects_saved_opt_out() -> io::Result<()> {
         let root = std::env::temp_dir().join(Operation::begin().id());
         fs::create_dir_all(&root)?;
         let store = Store::new(&root);
@@ -135,6 +135,23 @@ mod tests {
                         .to_ascii_lowercase()
                         .to_string()
         }));
+        let drives = prefs.files.roots.clone();
+        prefs.files.roots.clear();
+        store.save(&prefs)?;
+        assert_eq!(load(false).files.roots, drives);
+
+        let folder = root.join("legacy");
+        fs::create_dir_all(&folder)?;
+        let old = flowgo_files::authorize(&folder, "legacy", &prefs.files, &folder.join("private"))?;
+        prefs.files.roots.push(old);
+        prefs.files.excluded.push(folder.join("excluded"));
+        prefs.files.use_journal = false;
+        store.save(&prefs)?;
+        let migrated = load(false).files;
+        assert_eq!(migrated.roots, drives);
+        assert_eq!(migrated.excluded, prefs.files.excluded);
+        assert!(migrated.valid() && !migrated.use_journal);
+        prefs.files.excluded.clear();
         prefs.files.enabled = false;
         prefs.files.roots.clear();
         store.save(&prefs)?;

@@ -552,7 +552,7 @@ impl Settings {
                             tr("只从已授权的文件索引发现便携应用，不扩大索引范围").into(),
                         )
                     } else if indexed && waiting {
-                        ("等待授权", tr("请在文件索引中添加并启用本机目录").into())
+                        ("等待授权", tr("请启用文件索引并检查磁盘是否可读").into())
                     } else if indexed && (s.paused || s.read_only) {
                         (
                             "已暂停",

@@ -491,7 +491,7 @@ impl Launcher {
             h += 66;
         }
         if tiles > 0 {
-            h += 124;
+            h += 112;
         } else if home && p.home != Home::Minimal {
             h += 44;
         }
@@ -1225,7 +1225,7 @@ impl Launcher {
                                     let start = self.page * columns;
                                     ui.stack()
                                         .w_fill()
-                                        .h(88)
+                                        .h(76)
                                         .rounded(10)
                                         .overflow_hidden()
                                         .children(|ui| {
@@ -1233,12 +1233,12 @@ impl Launcher {
                                                 && !crate::contrast::active(theme)
                                                 && let Some(image) = &self.wallpaper
                                             {
-                                                ui.image(image).w(cpui::Sizing::FILL).h(88);
+                                                ui.image(image).w(cpui::Sizing::FILL).h(76);
                                             }
                                             ui.grid_cols(columns as _)
                                                 .w_fill()
                                                 .gap(8)
-                                                .h(88)
+                                                .h(76)
                                                 .children(|ui| {
                                                     for i in start..(start + columns).min(tiles) {
                                                         let item = &self.results.items[i];

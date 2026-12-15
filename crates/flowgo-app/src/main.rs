@@ -87,6 +87,33 @@ struct Protection {
     load_operation: Option<String>,
 }
 
+fn refresh_index_drives(root: &Path, prefs: &mut Preferences) {
+    let files = &mut prefs.files;
+    let mut drives = flowgo_files::fixed_drive_index(root).roots;
+    // Keep exclusions for temporarily offline drives until they return.
+    for old in &files.roots {
+        if !drives
+            .iter()
+            .any(|r| flowgo_core::index::covered(&old.path, &r.path))
+            && files
+                .excluded
+                .iter()
+                .any(|p| flowgo_core::index::covered(p, &old.path))
+            && !drives
+                .iter()
+                .any(|r| r.alias.eq_ignore_ascii_case(&old.alias) || r.identity == old.identity)
+        {
+            drives.push(old.clone());
+        }
+    }
+    files.excluded.retain(|p| {
+        drives
+            .iter()
+            .any(|r| flowgo_core::index::covered(p, &r.path))
+    });
+    files.roots = drives;
+}
+
 fn load_preferences(
     root: &Path,
     store: &Store,
@@ -103,10 +130,19 @@ fn load_preferences(
         );
     }
     match store.load_or_else(|| Preferences {
-        files: flowgo_files::fixed_drive_index(root),
+        files: flowgo_core::index::IndexSettings {
+            enabled: true,
+            use_journal: true,
+            ..Default::default()
+        },
         ..Default::default()
     }) {
-        Ok(p) => (p, None),
+        Ok(mut p) => {
+            if p.files.enabled {
+                refresh_index_drives(root, &mut p);
+            }
+            (p, None)
+        }
         Err(e) => {
             let mode = match e.kind() {
                 io::ErrorKind::InvalidData => Mode::Corrupt,

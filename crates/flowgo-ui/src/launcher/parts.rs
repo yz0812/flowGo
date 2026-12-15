@@ -82,7 +82,7 @@ pub(super) fn heading(ui: &mut Ui<'_>, label: &str) {
 fn badge(ui: &mut Ui<'_>, item: &Target, small: bool, skin: Skin<'_>) {
     let t = ui.theme();
     let glyph = item.glyph;
-    let side = if small { 32 } else { 40 };
+    let side = if small { 24 } else { 28 };
     if let Some(windows) = skin.native {
         let dest = windows.get(&item.id).unwrap_or(&item.destination);
         if crate::native_icons::destination(ui, dest, side) {
@@ -120,7 +120,6 @@ fn badge(ui: &mut Ui<'_>, item: &Target, small: bool, skin: Skin<'_>) {
         Glyph::Application => (Icon::Modules, 0x06ad56, 0xffffff),
         Glyph::Search | Glyph::Globe => (Icon::Globe, 0xf0faf4, 0x047236),
     };
-    let size = if small { 32 } else { 40 };
     let (icon, bg, fg) = if item.destination == Destination::Bookmark {
         (Icon::Bookmark, t.secondary, t.accent)
     } else if item.id.starts_with("temporary:tab:") {
@@ -140,14 +139,14 @@ fn badge(ui: &mut Ui<'_>, item: &Target, small: bool, skin: Skin<'_>) {
         (bg, fg)
     };
     ui.column()
-        .size(size, size)
+        .size(side, side)
         .when(crate::contrast::active(t), |c| c.border(1, t.border))
         .center()
-        .rounded(if small { 8 } else { 12 })
+        .rounded(if small { 6 } else { 8 })
         .bg(bg)
         .children(|ui| {
             ui.icon(icon)
-                .size(if small { 18 } else { 22 })
+                .size(if small { 14 } else { 16 })
                 .text_color(fg);
         });
 }
@@ -162,7 +161,7 @@ pub(super) fn tile(
     let t = crate::contrast::selected(ui.theme(), active);
     ui.column()
         .w_fill()
-        .h(88)
+        .h(76)
         .rounded(skin.style.radius)
         .gap(6)
         .center()
@@ -177,7 +176,7 @@ pub(super) fn tile(
                     && !crate::contrast::active(t)
                     && skin.icon(item.glyph, t).is_none()
                 {
-                    ui.text(symbol.to_string()).text_size(26);
+                    ui.text(symbol.to_string()).text_size(22);
                 } else {
                     badge(ui, item, false, skin);
                 }
@@ -269,6 +268,47 @@ pub(super) struct RowState<'a> {
     pub choosing: bool,
     pub quick: Option<&'a str>,
 }
+fn app_source_label(item: &Target) -> Option<&'static str> {
+    use flowgo_core::applications::SourceKind as K;
+    if item.profile_owner.is_some() {
+        return None;
+    }
+    match (&item.destination, item.app_source) {
+        (Destination::Link(_), Some(K::Shortcuts | K::Pinned)) => Some("系统快捷方式"),
+        (Destination::Link(_), _) => Some("快捷方式"),
+        (Destination::Program(_), _) if item.path_command && item.glyph == Glyph::Terminal => {
+            Some("命令")
+        }
+        (
+            Destination::Program(_),
+            Some(K::ProgramFiles | K::UserPrograms | K::Folder | K::Indexed),
+        ) => Some("应用文件夹"),
+        (Destination::Program(_), Some(K::Legacy)) => None,
+        (Destination::Program(_), Some(kind)) => Some(kind.label()),
+        _ => None,
+    }
+}
+
+#[test]
+fn search_labels_follow_the_selected_entry() {
+    use flowgo_core::applications::SourceKind as K;
+    let mut item = Target::new(
+        "mica",
+        "Mica",
+        Glyph::Application,
+        Destination::Link("Mica.lnk".into()),
+        "",
+    );
+    item.app_source = Some(K::Shortcuts);
+    assert_eq!(app_source_label(&item), Some("系统快捷方式"));
+    item.app_source = Some(K::Folder);
+    assert_eq!(app_source_label(&item), Some("快捷方式"));
+    item.destination = Destination::Program("Mica.exe".into());
+    assert_eq!(app_source_label(&item), Some("应用文件夹"));
+    item.app_source = Some(K::Registered);
+    assert_eq!(app_source_label(&item), Some("安装记录"));
+}
+
 pub(super) fn result_row(
     ui: &mut Ui<'_>,
     item: &Target,
@@ -385,6 +425,7 @@ pub(super) fn result_row(
                     return;
                 }
                 let path = item.destination.path().filter(|_| search);
+                let source = app_source_label(item);
                 ui.row()
                     .w_fill()
                     .items_center()
@@ -407,6 +448,9 @@ pub(super) fn result_row(
                                 .truncate()
                                 .tooltip(&label);
                         } else if let Some(path) = path {
+                            if best && let Some(label) = source {
+                                ui.text(tr(label)).text_size(12).muted();
+                            }
                             path_line(ui, path, skin.path());
                         }
                     });
@@ -442,6 +486,8 @@ pub(super) fn result_row(
                 } else {
                     ui.text(if item.profile_owner.is_some() {
                         tr("启动配置")
+                    } else if search && let Some(label) = source {
+                        tr(label)
                     } else if item.path_command && item.glyph == Glyph::Terminal {
                         tr("命令")
                     } else {

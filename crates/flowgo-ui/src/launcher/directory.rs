@@ -96,7 +96,7 @@ impl Directory {
             })
             .children_with_response(|ui| {
                 ui.with_theme(t, |ui| {
-                    crate::native_icons::destination(ui, &item.destination, 32);
+                    crate::native_icons::destination(ui, &item.destination, 24);
                     ui.column().w_fill().gap(2).children(|ui| {
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
                             ui.text(&item.title)
@@ -148,7 +148,7 @@ pub(super) fn problem(ui: &mut Ui<'_>, message: &str) -> bool {
                         .w_fill()
                         .truncate()
                         .tooltip(message);
-                    ui.text(tr("请在文件索引设置中核对目录别名。"))
+                    ui.text(tr("请使用盘符别名，例如 @c。"))
                         .text_size(12)
                         .w_fill();
                 });

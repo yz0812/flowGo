@@ -67,6 +67,14 @@ fn plain(path: &Path, dir: bool) -> bool {
             .is_ok_and(|m| m.is_dir() == dir && m.file_attributes() & 0x400 == 0)
 }
 
+fn plain_shortcut(link: &LinkInfo) -> bool {
+    !link.elevated
+        && link.show == 1
+        && link.arguments.is_empty()
+        && (link.working_dir.as_os_str().is_empty()
+            || link.program.parent() == Some(link.working_dir.as_path()))
+}
+
 fn profile(id: &str, link: &LinkInfo) -> String {
     if !link.elevated
         && link.show == 1
@@ -95,6 +103,7 @@ pub(super) fn candidate(path: &Path, manual: bool, metadata: bool) -> Option<App
         return None;
     }
     let mut id = file_identity(path).ok()?;
+    let mut shortcut_program = None;
     let mut program_id = Some(id.clone());
     let mut program = path.to_owned();
     let mut arguments = String::new();
@@ -123,6 +132,9 @@ pub(super) fn candidate(path: &Path, manual: bool, metadata: bool) -> Option<App
             {
                 let identity = file_identity(target).ok()?;
                 id = profile(&identity, &link);
+                if plain_shortcut(&link) {
+                    shortcut_program = Some(target.clone());
+                }
                 program_id = Some(identity);
                 if !link.working_dir.as_os_str().is_empty() && !plain(&link.working_dir, true) {
                     health = Health::Unavailable;
@@ -153,6 +165,8 @@ pub(super) fn candidate(path: &Path, manual: bool, metadata: bool) -> Option<App
         Default::default()
     };
     let keywords = format!("{keywords} {} {}", info.product, info.company);
+    let mut target = Target::new(id, title, G::Application, dest, keywords);
+    target.shortcut_program = shortcut_program;
     Some(Application {
         metadata: AppMetadata {
             product: info.product,
@@ -161,7 +175,7 @@ pub(super) fn candidate(path: &Path, manual: bool, metadata: bool) -> Option<App
             reason: "已手动指定并核对文件身份",
             first_seen: flowgo_core::now(),
         },
-        target: Target::new(id, title, G::Application, dest, keywords),
+        target,
         program_id,
         program,
         arguments,
@@ -612,6 +626,9 @@ fn combine(watches: &[Watch], p: &Preferences) -> Batch {
                         item.target.title.clone_from(&app.target.title);
                     }
                     item.target.destination = app.target.destination.clone();
+                    item.target
+                        .shortcut_program
+                        .clone_from(&app.target.shortcut_program);
                     item.target.glyph = app.target.glyph;
                     item.health = app.health;
                     item.program = app.program.clone();
@@ -896,6 +913,31 @@ mod tests {
         assert!(!a.target.id.contains("abcdefghijklm"));
         a.target.destination = b.target.destination;
         assert!(verify(&a.target).is_err());
+    }
+
+    #[test]
+    fn only_plain_shortcuts_share_search_results_with_the_executable() {
+        let mut link = LinkInfo {
+            program: r"F:\Apps\Weixin\Weixin.exe".into(),
+            working_dir: r"F:\Apps\Weixin".into(),
+            arguments: String::new(),
+            show: 1,
+            elevated: false,
+        };
+        assert!(plain_shortcut(&link));
+        assert_ne!(profile("app:123", &link), "app:123");
+        link.working_dir = r"F:\Other".into();
+        assert!(!plain_shortcut(&link));
+        link.working_dir.clear();
+        assert!(plain_shortcut(&link));
+        link.elevated = true;
+        assert!(!plain_shortcut(&link));
+        link.elevated = false;
+        link.show = 3;
+        assert!(!plain_shortcut(&link));
+        link.show = 1;
+        link.arguments = "--profile".into();
+        assert!(!plain_shortcut(&link));
     }
 
     #[test]

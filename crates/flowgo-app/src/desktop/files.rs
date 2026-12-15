@@ -146,7 +146,7 @@ pub(super) fn loading(p: &Preferences, input: &str) -> Results {
     let warning = if !p.files.enabled {
         tr("文件索引已关闭")
     } else if p.files.roots.is_empty() {
-        tr("尚未添加文件索引目录")
+        tr("未发现可读的本机固定磁盘")
     } else {
         tr("正在检索本机文件…")
     };

@@ -189,9 +189,9 @@ fn distinct<'a>(prefs: &'a Preferences) -> impl FnMut(&&'a Target) -> bool {
         if prefs.launch_profiles.contains_key(&t.id) {
             return true;
         }
-        if let D::Program(path) = &t.destination {
+        if let Some(path) = t.search_program() {
             let args = prefs.arguments.get(&t.id).map_or(&[][..], Vec::as_slice);
-            programs.insert((path.as_path(), args))
+            programs.insert((path, args))
         } else {
             true
         }
@@ -215,8 +215,8 @@ impl Catalog {
         let mut programs = HashMap::new();
         let mut shared = vec![false; catalog.entries.len()];
         for (i, record) in catalog.entries.iter().enumerate() {
-            if let D::Program(path) = &record.target.destination
-                && let Some(previous) = programs.insert(path.as_path(), i)
+            if let Some(path) = record.target.search_program()
+                && let Some(previous) = programs.insert(path, i)
             {
                 shared[previous] = true;
                 shared[i] = true;
@@ -751,6 +751,39 @@ mod tests {
             assert!(c.query(q, &p, 0).items.is_empty());
         }
     }
+    #[test]
+    fn weixin_shortcut_and_program_share_one_search_result() {
+        let exe = std::path::PathBuf::from(r"F:\Apps\Weixin\Weixin.exe");
+        let mut link = Target::new(
+            "link",
+            "微信",
+            Glyph::Application,
+            D::Link(r"C:\Start\微信.lnk".into()),
+            "wx",
+        );
+        link.shortcut_program = Some(exe.clone());
+        let program = Target::new(
+            "exe",
+            "Weixin",
+            Glyph::Application,
+            D::Program(exe.clone()),
+            "wx 微信",
+        );
+        let catalog = Catalog::new([program, link]);
+        let mut p = Preferences::default();
+        for q in ["wx", "app wx", "微信"] {
+            let hits = catalog.query(q, &p, 0).items;
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].id, "link");
+            assert!(mixed::equivalents(&hits, &p).contains(&exe));
+        }
+        assert_eq!(catalog.query("weixin", &p, 0).items[0].id, "exe");
+        p.aliases.insert("wx".into(), vec!["exe".into()]);
+        assert_eq!(catalog.query("wx", &p, 0).items[0].id, "exe");
+        p.arguments.insert("exe".into(), vec!["--other".into()]);
+        assert_eq!(catalog.query("wx", &p, 0).items.len(), 2);
+    }
+
     #[test]
     fn path_commands_are_scoped_and_results_preserve_distinct_arguments() {
         let make = |id, dest| Target::new(id, "demo", Glyph::Application, dest, "");

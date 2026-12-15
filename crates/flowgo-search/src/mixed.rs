@@ -43,7 +43,17 @@ pub fn equivalents(local: &[Target], prefs: &Preferences) -> HashSet<PathBuf> {
                     D::Program(_) | D::Link(_) | D::Document(_) | D::Folder(_)
                 )
         })
-        .filter_map(|t| t.destination.path().map(PathBuf::from))
+        .flat_map(|t| {
+            let shortcut = match t.destination {
+                D::Link(_) => t.search_program(),
+                _ => None,
+            };
+            t.destination
+                .path()
+                .into_iter()
+                .chain(shortcut)
+                .map(PathBuf::from)
+        })
         .collect()
 }
 

@@ -117,8 +117,6 @@ pub enum SettingEvent {
         stdio: bool,
     },
     McpStop,
-    IndexAllDrives,
-    IndexRoot(PathBuf, String),
     IndexExclude(PathBuf),
     IndexRun(bool),
     LocateApp(PathBuf),
