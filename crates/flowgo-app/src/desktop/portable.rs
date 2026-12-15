@@ -170,6 +170,15 @@ impl Indexed {
 }
 
 impl Desktop {
+    fn rebuild_indexed_catalog(&mut self) {
+        if self.active && self.has_mixed_query() {
+            // Apply discoveries to the next query without restarting active workers.
+            self.rebuild_catalog(now());
+        } else {
+            self.rebuild();
+        }
+    }
+
     pub(super) fn refresh_indexed_apps(&mut self, reset: bool) {
         let ticket = self.indexed.generation.begin();
         let active = !self.read_only && !self.index_paused && enabled(&self.prefs);
@@ -179,7 +188,11 @@ impl Desktop {
         self.indexed.busy = false;
         if self.reports.iter().any(|r| r.kind == SourceKind::Indexed) {
             Indexed::detach(&mut self.applications, &mut self.reports);
-            self.rebuild();
+            if reset {
+                self.rebuild();
+            } else {
+                self.rebuild_indexed_catalog();
+            }
         }
         if !active || self.files.coverage.is_empty() {
             return;
@@ -222,7 +235,7 @@ impl Desktop {
         Indexed::detach(&mut self.applications, &mut self.reports);
         self.indexed
             .attach(&mut self.applications, &mut self.reports);
-        self.rebuild();
+        self.rebuild_indexed_catalog();
     }
 
     pub(super) fn check_app_source(&self, item: &Target) -> Result<(), String> {

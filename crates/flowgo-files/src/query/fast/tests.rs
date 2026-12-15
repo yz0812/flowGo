@@ -63,6 +63,28 @@ fn sample() -> FileView {
         .clone()
 }
 
+#[test]
+fn suggestions_match_uncached_unicode_ranking_and_exclusions() {
+    let view = sample();
+    let plain = view.for_policy();
+    let ticket = Generation::default().begin();
+    let excluded = [view.coverage[0].root.path.join(r"组0000\Main.RS")]
+        .into_iter()
+        .collect();
+    for term in ["ＭＡＩＮ", "中eng", "资料 é"] {
+        let query = |v: &FileView| {
+            v.suggest(term, &excluded, &ticket, std::time::Duration::from_secs(30))
+                .unwrap()
+        };
+        let expected = query(&plain);
+        let actual = query(&view);
+        assert!(!actual.partial && !expected.partial);
+        assert!(actual.total > 0);
+        assert_eq!(actual.total, expected.total);
+        assert_eq!(actual.items, expected.items);
+    }
+}
+
 fn request(term: &str) -> Request {
     Request {
         input: term.into(),

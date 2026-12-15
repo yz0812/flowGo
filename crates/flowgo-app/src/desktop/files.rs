@@ -351,7 +351,7 @@ impl Desktop {
             ) {
                 self.refresh(!reset);
             } else if !reset {
-                self.update_suggestions();
+                self.update_suggestions(false);
             }
         }
     }

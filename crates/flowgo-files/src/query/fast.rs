@@ -122,7 +122,54 @@ impl std::fmt::Debug for Names {
     }
 }
 
+pub(super) struct Candidate<'a> {
+    pub name: &'a str,
+    source: NameSource<'a>,
+}
+
+enum NameSource<'a> {
+    Indexed(&'a Block, usize),
+    Direct(&'a PathBuf, &'a Entry),
+}
+
+impl<'a> Candidate<'a> {
+    pub fn resolve(self, row: &'a Coverage) -> Option<(&'a PathBuf, &'a Entry)> {
+        match self.source {
+            NameSource::Indexed(block, i) => block.entry(&row.entries, i),
+            NameSource::Direct(path, entry) => Some((path, entry)),
+        }
+    }
+}
+
 impl FileView {
+    // Resolve the path only after a name matches. Never wait for a cold builder.
+    pub(super) fn suggestion_names<'a>(
+        &'a self,
+        row: &'a Coverage,
+    ) -> Box<dyn Iterator<Item = Candidate<'a>> + 'a> {
+        let part = self
+            .names
+            .0
+            .cell
+            .get()
+            .and_then(|ready| ready.parts.iter().find(|p| p.current(row)));
+        if let Some(part) = part {
+            Box::new(part.blocks.iter().flat_map(|block| {
+                (0..block.len()).map(move |i| Candidate {
+                    name: block.name(i),
+                    source: NameSource::Indexed(block, i),
+                })
+            }))
+        } else {
+            Box::new(row.entries.iter().filter_map(|(path, entry)| {
+                Some(Candidate {
+                    name: path.file_name()?.to_str()?,
+                    source: NameSource::Direct(path, entry),
+                })
+            }))
+        }
+    }
+
     /// Fill the volatile name columns of this snapshot. Readers can continue
     /// using the ordinary search while the index is being prepared.
     pub fn prepare_names(&self, ticket: &Ticket) {

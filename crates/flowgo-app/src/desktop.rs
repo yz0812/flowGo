@@ -450,6 +450,10 @@ impl Desktop {
         }
     }
     fn rebuild_at(&mut self, stamp: u64) {
+        self.rebuild_catalog(stamp);
+        self.refresh(true);
+    }
+    fn rebuild_catalog(&mut self, stamp: u64) {
         self.next_expiry = self.prefs.display_rules.next_expiry(stamp);
         self.settings.invalidate_rule_preview();
         self.settings.validate_measurement(&self.applications);
@@ -522,7 +526,6 @@ impl Desktop {
                     .collect()
             },
         );
-        self.refresh(true);
     }
     fn refresh(&mut self, preserve: bool) {
         // Refreshing application sources must not silently move a path selection.

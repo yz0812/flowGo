@@ -85,6 +85,9 @@ impl Block {
             + self.anchors.capacity() * size_of::<PathBuf>()
             + self.anchors.iter().map(|p| p.capacity()).sum::<usize>()
     }
+    pub(super) fn len(&self) -> usize {
+        self.indices.len()
+    }
     pub(super) fn name(&self, i: usize) -> &str {
         self.names.get(i)
     }

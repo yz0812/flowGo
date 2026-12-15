@@ -1,19 +1,21 @@
 //! Each source has one running task and at most one replaceable pending query.
 //! Editing, changing scopes and hiding invalidate both generations. Index
-//! updates restart only the name lookup, preserving live window selections.
+//! updates only prune stale hits or fill in newly ready roots.
 use super::*;
 use flowgo_core::search::WindowScope;
+use flowgo_files::Phase;
 use flowgo_platform::windows::tasks::{SearchWindow, searchable_windows};
 use flowgo_search::mixed::{equivalents, matching_windows, merge};
 use flowgo_ui::language::tr;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 pub(in crate::desktop) enum Supplement {
     Files(Result<Page, Error>),
+    Prune,
     Bookmarks(Vec<Target>, bool),
     Windows(io::Result<(Vec<SearchWindow>, bool)>),
 }
@@ -73,13 +75,15 @@ impl Worker {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Scope {
+    #[default]
     Mixed,
     Windows,
     Bookmarks,
 }
 
+#[derive(Default)]
 struct Query {
     term: String,
     scope: Scope,
@@ -90,7 +94,7 @@ struct Query {
     windows: Vec<(Target, SearchWindow)>,
     waiting_files: bool,
     waiting_windows: bool,
-    file_partial: bool,
+    ready_roots: BTreeSet<String>,
     window_partial: bool,
     file_error: Option<&'static str>,
     window_error: Option<&'static str>,
@@ -107,8 +111,8 @@ impl Query {
                 .file_error
                 .or(self.window_error)
                 .or(self.bookmark_note)
-                .unwrap_or(if self.file_partial || self.window_partial {
-                    tr("部分来源未完成")
+                .unwrap_or(if self.window_partial {
+                    tr("窗口检索未完成")
                 } else if self.scope == Scope::Bookmarks {
                     tr("书签范围 · 已隐藏网址参数")
                 } else if self.scope == Scope::Windows {
@@ -118,6 +122,50 @@ impl Query {
                 }),
         }
     }
+}
+
+fn current_hit(view: &FileView, hit: &Hit) -> bool {
+    view.coverage.iter().any(|row| {
+        row.visible()
+            && row.root.identity == hit.root
+            && hit
+                .path
+                .strip_prefix(&row.root.path)
+                .ok()
+                .and_then(|rel| row.entries.get(rel))
+                == Some(&hit.entry)
+    })
+}
+
+fn file_note(view: &FileView, partial: bool) -> Option<&'static str> {
+    if view
+        .coverage
+        .iter()
+        .any(|r| matches!(r.phase, Phase::Failed | Phase::Offline))
+    {
+        Some(tr("部分文件来源不可用"))
+    } else if view.coverage.iter().any(|r| {
+        matches!(
+            r.phase,
+            Phase::Waiting | Phase::Building | Phase::CatchingUp
+        )
+    }) {
+        Some(tr("文件索引构建中"))
+    } else if view.coverage.iter().any(|r| r.phase == Phase::Paused) {
+        Some(tr("文件索引已暂停"))
+    } else {
+        partial.then(|| tr("文件检索超时，仅显示部分结果"))
+    }
+}
+
+fn newly_ready(view: &FileView, seen: &mut BTreeSet<String>) -> bool {
+    let before = seen.len();
+    for row in &view.coverage {
+        if row.visible() && row.phase == Phase::Ready && !seen.contains(&row.root.identity) {
+            seen.insert(row.root.identity.clone());
+        }
+    }
+    seen.len() != before
 }
 
 #[derive(Default)]
@@ -219,17 +267,8 @@ impl Desktop {
         let mut q = Query {
             term: term.to_owned(),
             scope,
-            bookmarks: vec![],
-            waiting_bookmarks: false,
-            bookmark_note: None,
             local: self.launcher.results.items.clone(),
-            windows: vec![],
-            waiting_files: false,
-            waiting_windows: false,
-            file_partial: false,
-            window_partial: false,
-            file_error: None,
-            window_error: None,
+            ..Default::default()
         };
         if find_bookmarks {
             let catalogs = self.bookmarks.catalogs();
@@ -276,28 +315,47 @@ impl Desktop {
         self.launcher.results.source = Some(q.status());
         self.file_ops.mixed.query = Some(q);
         if find_files {
-            self.update_suggestions();
+            self.update_suggestions(true);
         }
     }
 
-    pub(super) fn update_suggestions(&mut self) {
+    pub(in crate::desktop) fn has_mixed_query(&self) -> bool {
+        self.file_ops
+            .mixed
+            .query
+            .as_ref()
+            .is_some_and(|q| q.scope == Scope::Mixed)
+    }
+
+    pub(super) fn update_suggestions(&mut self, initial: bool) {
         if !self.can_search() || !self.prefs.search.files {
             return;
+        }
+        if !initial
+            && self.has_mixed_query()
+            && self
+                .file_ops
+                .quick
+                .as_ref()
+                .is_some_and(|p| p.items.iter().any(|h| !current_hit(&self.files, h)))
+        {
+            self.supplement(Supplement::Prune);
         }
         let mixed = &mut self.file_ops.mixed;
         let Some(q) = mixed.query.as_mut().filter(|q| q.scope == Scope::Mixed) else {
             return;
         };
+        if !newly_ready(&self.files, &mut q.ready_roots) && !initial {
+            return;
+        }
         let Some(port) = self.port.clone() else {
             return;
         };
         let view = self.files.clone();
         let covered = equivalents(&q.local, &self.prefs);
         let search = q.term.clone();
-        q.file_partial = false;
-        q.file_error = None;
         let ticket = mixed.file_generation.begin();
-        q.waiting_files = mixed
+        let submitted = mixed
             .files
             .submit(port, ticket, move |ticket| {
                 Supplement::Files(view.suggest(
@@ -308,8 +366,11 @@ impl Desktop {
                 ))
             })
             .is_ok();
-        if !q.waiting_files {
+        if !submitted {
+            q.waiting_files = false;
             q.file_error = Some(tr("文件来源不可用"));
+        } else if initial {
+            q.waiting_files = true;
         }
         self.launcher.results.source = Some(q.status());
     }
@@ -322,20 +383,29 @@ impl Desktop {
             return;
         }
         match reply {
-            Supplement::Files(page) => {
-                q.waiting_files = false;
+            Supplement::Files(_) | Supplement::Prune => {
                 let prior_page = self.file_ops.quick.take();
-                match page {
-                    Ok(page)
-                        if self.prefs.search.files
-                            && self.can_search()
-                            && page.revision == self.files.revision =>
-                    {
-                        q.file_partial = page.partial;
-                        self.file_ops.quick = Some(page);
+                if let Supplement::Files(page) = reply {
+                    q.waiting_files = false;
+                    match page {
+                        Ok(page) if self.prefs.search.files && self.can_search() => {
+                            q.file_error = file_note(&self.files, page.partial);
+                            self.file_ops.quick = Some(page);
+                        }
+                        Err(Error::Unavailable) => {
+                            q.file_error =
+                                file_note(&self.files, false).or(Some(tr("文件索引尚未就绪")));
+                        }
+                        _ => q.file_error = Some(tr("文件检索未完成")),
                     }
-                    Err(Error::Unavailable) => q.file_error = Some(tr("文件索引尚未就绪")),
-                    _ => q.file_error = Some(tr("文件检索未完成")),
+                }
+                if self.file_ops.quick.is_none() && self.prefs.search.files && self.can_search() {
+                    self.file_ops.quick.clone_from(&prior_page);
+                }
+                // An unrelated index revision can land while a query is running.
+                // Validate each bounded hit against the current authorized snapshot.
+                if let Some(page) = &mut self.file_ops.quick {
+                    page.items.retain(|hit| current_hit(&self.files, hit));
                 }
                 if let Some(prior) = prior_page {
                     let changed = |index: usize| {
@@ -472,5 +542,124 @@ impl Desktop {
             .map_err(|_| tr("窗口已变化或系统拒绝切换，请核对窗口。"))?;
         self.sessions.remember(hit.window.key);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flowgo_files::{Coverage, Entry, Snapshot};
+
+    fn indexed() -> Coverage {
+        let mut entries = Snapshot::new();
+        entries.insert(
+            "cmd.exe".into(),
+            Entry {
+                number: None,
+                directory: false,
+                size: 1,
+                attributes: 0,
+                created: None,
+                modified: None,
+            },
+        );
+        Coverage {
+            root: Root {
+                path: r"C:\work".into(),
+                identity: "dir:work".into(),
+                alias: "work".into(),
+            },
+            phase: Phase::Ready,
+            verified: true,
+            watching: true,
+            updated: 1,
+            visited: 1,
+            entries: Arc::new(entries),
+        }
+    }
+
+    #[test]
+    fn each_root_only_triggers_one_silent_fill_per_query() {
+        let mut view = FileView::default();
+        let mut seen = BTreeSet::new();
+        view.coverage.push(indexed());
+        view.coverage[0].phase = Phase::Building;
+        assert!(!newly_ready(&view, &mut seen));
+        assert_eq!(file_note(&view, true), Some(tr("文件索引构建中")));
+        view.coverage[0].phase = Phase::Ready;
+        assert!(newly_ready(&view, &mut seen));
+        assert_eq!(
+            file_note(&view, true),
+            Some(tr("文件检索超时，仅显示部分结果"))
+        );
+        for phase in [
+            Phase::Ready,
+            Phase::Building,
+            Phase::Ready,
+            Phase::Offline,
+            Phase::Ready,
+        ] {
+            view.revision += 1;
+            view.coverage[0].phase = phase;
+            assert!(!newly_ready(&view, &mut seen));
+        }
+        assert!(newly_ready(&view, &mut BTreeSet::new()));
+    }
+
+    #[test]
+    fn cmd_survives_revision_changes_but_not_file_removal() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(Operation::begin().id());
+        std::fs::create_dir(&dir)?;
+        let mut desktop = Desktop::new(
+            dir.clone(),
+            Log::open(dir.join("logs")),
+            Store::new(&dir),
+            Preferences::default(),
+            None,
+            None,
+        );
+        desktop.active = true;
+        desktop.prefs.files.enabled = true;
+        desktop.prefs.search.files = true;
+        desktop.files.coverage.push(indexed());
+        desktop
+            .prefs
+            .files
+            .roots
+            .push(desktop.files.coverage[0].root.clone());
+        desktop.launcher.prefill("cmd".into());
+        let mut q = Query {
+            term: "cmd".into(),
+            waiting_files: true,
+            ..Default::default()
+        };
+        newly_ready(&desktop.files, &mut q.ready_roots);
+        desktop.file_ops.mixed.query = Some(q);
+        let page = desktop
+            .files
+            .suggest(
+                "cmd",
+                &Default::default(),
+                &Generation::default().begin(),
+                Duration::from_secs(1),
+            )
+            .unwrap();
+        desktop.files.revision += 1;
+        desktop.supplement(Supplement::Files(Ok(page)));
+        assert_eq!(desktop.launcher.results.items[0].title, "cmd.exe");
+        let status = desktop.launcher.results.source;
+        assert_eq!(status, Some(tr("普通搜索就绪")));
+        for _ in 0..10 {
+            desktop.files.revision += 1;
+            desktop.reload_files(false);
+            assert_eq!(desktop.launcher.results.source, status);
+            assert_eq!(desktop.launcher.results.items[0].title, "cmd.exe");
+        }
+        desktop.files.coverage[0].entries = Arc::default();
+        desktop.reload_files(false);
+        assert!(desktop.launcher.results.items.is_empty());
+        assert!(desktop.file_ops.quick.as_ref().unwrap().items.is_empty());
+        drop(desktop);
+        std::fs::remove_dir_all(dir)
     }
 }

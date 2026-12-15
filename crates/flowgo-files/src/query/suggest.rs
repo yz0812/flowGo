@@ -32,7 +32,8 @@ impl FileView {
                 continue;
             }
             ready = true;
-            for (i, (path, entry)) in scope.entries.iter().enumerate() {
+            let mut ascii = String::new();
+            for (i, candidate) in self.suggestion_names(scope).enumerate() {
                 if i % 128 == 0 {
                     if !ticket.current() {
                         return Err(Error::Cancelled);
@@ -42,13 +43,23 @@ impl FileView {
                         break 'roots;
                     }
                 }
-                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                    continue;
+                let name = candidate.name;
+                let unicode;
+                let lower = if name.is_ascii() {
+                    ascii.clear();
+                    ascii.push_str(name);
+                    ascii.make_ascii_lowercase();
+                    ascii.as_str()
+                } else {
+                    unicode = normalize(name);
+                    unicode.as_str()
                 };
-                let lower = normalize(name);
                 if !words.iter().all(|word| lower.contains(word)) {
                     continue;
                 }
+                let Some((path, entry)) = candidate.resolve(scope) else {
+                    continue;
+                };
                 let full = scope.root.path.join(path);
                 if covered.contains(&full) {
                     continue;
@@ -63,7 +74,7 @@ impl FileView {
                 } else {
                     3
                 };
-                let key = (rank, lower, full);
+                let key = (rank, lower.to_owned(), full);
                 let at = best.partition_point(|(other, _, _)| other < &key);
                 if at < LIMIT {
                     best.insert(at, (key, &scope.root.identity, entry));
