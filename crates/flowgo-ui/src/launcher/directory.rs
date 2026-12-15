@@ -139,12 +139,7 @@ impl Directory {
                         } else {
                             path.and_then(|p| p.parent())
                         } {
-                            ui.text(dir.display())
-                                .text_size(12)
-                                .muted()
-                                .w_fill()
-                                .truncate()
-                                .tooltip(dir.display());
+                            super::path_line(ui, dir, cpui::FontKind::Ui);
                         }
                     });
                     ui.text(&kind).text_size(12).muted().truncate();

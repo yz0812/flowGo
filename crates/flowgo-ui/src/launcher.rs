@@ -1677,5 +1677,7 @@ impl Keys {
 }
 
 mod parts;
+mod path_line;
+use path_line::path_line;
 mod profiles;
 use parts::*;

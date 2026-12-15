@@ -285,18 +285,23 @@ impl Settings {
         let mut event = None;
         ui.column().fill().children(|ui| {
             ui.column().w_fill().px(24).py(11).gap(3).children(|ui| {
-                ui.text(tr("设置中心 · 外观")).text_size(12).muted();
+                let caption = if active(t) {
+                    tr("Windows 高对比度已开启，关闭后恢复以下选择。")
+                } else {
+                    tr("设置中心 · 外观")
+                };
+                ui.text(caption)
+                    .text_size(12)
+                    .muted()
+                    .w_fill()
+                    .truncate()
+                    .tooltip(caption);
                 ui.text(tr("外观")).text_size(20).font_bold();
             });
             divider(ui);
             ui.key("appearance", |ui| {
                 ui.scroll().fill().children(|ui| {
                     ui.column().w_fill().px(24).py(16).gap(14).children(|ui| {
-                        if active(t) {
-                            ui.text(tr("Windows 高对比度已开启，关闭后恢复以下选择。"))
-                                .text_size(13)
-                                .w_fill();
-                        }
                         group(ui, tr("显示模式"), |ui| {
                             ui.row().w_fill().p(10).gap(8).children(|ui| {
                                 for (mode, name) in [

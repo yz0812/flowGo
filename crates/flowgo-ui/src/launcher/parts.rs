@@ -356,13 +356,7 @@ pub(super) fn result_row(
                         if active
                             && let Some(parent) = item.destination.path().and_then(|p| p.parent())
                         {
-                            ui.text(parent.display())
-                                .font(skin.path())
-                                .text_size(12)
-                                .muted()
-                                .truncate()
-                                .w_fill()
-                                .tooltip(parent.display());
+                            path_line(ui, parent, skin.path());
                         }
                     });
                     let kind = item
@@ -404,13 +398,7 @@ pub(super) fn result_row(
                                 .truncate()
                                 .tooltip(&label);
                         } else if let Some(path) = path {
-                            ui.text(path.display())
-                                .font(skin.path())
-                                .text_size(12)
-                                .muted()
-                                .w_fill()
-                                .truncate()
-                                .tooltip(path.display());
+                            path_line(ui, path, skin.path());
                         }
                     });
                 if choosing {

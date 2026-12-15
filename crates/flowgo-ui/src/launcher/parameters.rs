@@ -122,16 +122,28 @@ impl Launcher {
         theme.font_size = input_size.clamp(16, 21) as f32;
         let input = ui.key("launcher-text", |ui| {
             ui.with_theme(theme, |ui| {
-                ui.text_input(value)
-                    .placeholder(label)
-                    .aria_label(label)
+                // Keep the editable area and caret fixed when system contrast changes.
+                ui.row()
                     .w_fill()
-                    .large()
-                    .when(!crate::contrast::active(theme), |input| input.unframed())
-                    .when(self.menu.is_some(), |input| input.read_only())
-                    .autofocus()
-                    .max_length(1024usize.saturating_sub(offset))
-                    .response()
+                    .h(40)
+                    .items_center()
+                    .when(crate::contrast::active(theme), |r| {
+                        r.rounded(6)
+                            .border(1, theme.border)
+                            .focus_within(|s| s.ring(2, theme.ring))
+                    })
+                    .children(|ui| {
+                        ui.text_input(value)
+                            .placeholder(label)
+                            .aria_label(label)
+                            .w_fill()
+                            .large()
+                            .unframed()
+                            .when(self.menu.is_some(), |input| input.read_only())
+                            .autofocus()
+                            .max_length(1024usize.saturating_sub(offset))
+                            .response()
+                    })
             })
         });
         if self.focus && self.menu.is_none() {

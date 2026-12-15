@@ -117,7 +117,6 @@ fn high_contrast_cell(ui: &mut Ui<'_>, selected: bool, draw: impl FnOnce(&mut Ui
     ui.row()
         .fill()
         .items_center()
-        .px(3)
         .when(selected, |r| r.bg(t.secondary))
         .when(!selected, |r| {
             r.hover(|style| style.border(1, t.foreground))
