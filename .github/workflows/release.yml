@@ -64,9 +64,12 @@ jobs:
           $zip = "dist/flowGo-$env:VERSION-windows-x64-portable.zip"
           Copy-Item $archive $zip
           Copy-Item target/release/flowgo.exe "dist/flowgo-$env:VERSION-windows-x64.exe"
-          Get-ChildItem dist | ForEach-Object {
+          # Collect the list first so the sums file is not hashed while it is being written.
+          $files = @(Get-ChildItem dist -File)
+          $sums = $files | ForEach-Object {
               "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
-          } | Out-File -Encoding ascii dist/SHA256SUMS.txt
+          }
+          $sums | Out-File -Encoding ascii dist/SHA256SUMS.txt
           Get-Content dist/SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v4
