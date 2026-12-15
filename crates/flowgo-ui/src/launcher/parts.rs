@@ -268,13 +268,20 @@ pub(super) struct RowState<'a> {
     pub choosing: bool,
     pub quick: Option<&'a str>,
 }
+
+fn is_system_shortcut(item: &Target) -> bool {
+    use flowgo_core::applications::SourceKind as K;
+    matches!(item.destination, Destination::Link(_))
+        && matches!(item.app_source, Some(K::Shortcuts | K::Pinned))
+}
+
 fn app_source_label(item: &Target) -> Option<&'static str> {
     use flowgo_core::applications::SourceKind as K;
     if item.profile_owner.is_some() {
         return None;
     }
     match (&item.destination, item.app_source) {
-        (Destination::Link(_), Some(K::Shortcuts | K::Pinned)) => Some("系统快捷方式"),
+        _ if is_system_shortcut(item) => Some("系统快捷方式"),
         (Destination::Link(_), _) => Some("快捷方式"),
         (Destination::Program(_), _) if item.path_command && item.glyph == Glyph::Terminal => {
             Some("命令")
@@ -299,9 +306,13 @@ fn search_labels_follow_the_selected_entry() {
         Destination::Link("Mica.lnk".into()),
         "",
     );
-    item.app_source = Some(K::Shortcuts);
-    assert_eq!(app_source_label(&item), Some("系统快捷方式"));
+    for source in [K::Shortcuts, K::Pinned] {
+        item.app_source = Some(source);
+        assert!(is_system_shortcut(&item));
+        assert_eq!(app_source_label(&item), Some("系统快捷方式"));
+    }
     item.app_source = Some(K::Folder);
+    assert!(!is_system_shortcut(&item));
     assert_eq!(app_source_label(&item), Some("快捷方式"));
     item.destination = Destination::Program("Mica.exe".into());
     assert_eq!(app_source_label(&item), Some("应用文件夹"));
@@ -451,7 +462,9 @@ pub(super) fn result_row(
                             if best && let Some(label) = source {
                                 ui.text(tr(label)).text_size(12).muted();
                             }
-                            path_line(ui, path, skin.path());
+                            if !is_system_shortcut(item) {
+                                path_line(ui, path, skin.path());
+                            }
                         }
                     });
                 if choosing {
