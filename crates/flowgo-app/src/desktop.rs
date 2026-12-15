@@ -190,20 +190,23 @@ fn view(
     read_only: bool,
     category: &flowgo_core::favorites::Filter,
 ) -> Results {
-    if let Route::Tabs(term) = route(q, p) {
-        if p.private || read_only {
+    match route(q, p) {
+        Route::Path(_) => {
+            return Results {
+                source: Some(tr("正在检索本机文件…")),
+                ..Default::default()
+            };
+        }
+        Route::Tabs(_) if p.private || read_only => {
             return Results {
                 warning: Some(tr("标签页连接已暂停").into()),
                 ..Default::default()
             };
         }
-        return tabs.results(term);
-    }
-    if let Route::Clipboard(term) = route(q, p) {
-        return clips.results(term, p, read_only);
-    }
-    if matches!(route(q, p), Route::File(_)) {
-        return files::loading(p, q);
+        Route::Tabs(term) => return tabs.results(term),
+        Route::Clipboard(term) => return clips.results(term, p, read_only),
+        Route::File(_) => return files::loading(p, q),
+        _ => {}
     }
     let m = if q.is_empty() {
         catalog.home_in(p, now(), category)
@@ -388,7 +391,7 @@ impl Desktop {
                 kind: flowgo_core::applications::SourceKind::System,
                 entries: builtin()
                     .iter()
-                    .filter(|t| matches!(t.destination, flowgo_core::Destination::Program(_)))
+                    .filter(|t| flowgo_providers::is_system_builtin(t))
                     .count(),
                 elapsed: Some(start.elapsed()),
                 refreshed: now(),
@@ -441,10 +444,7 @@ impl Desktop {
         }
         let all: Vec<_> = builtin()
             .into_iter()
-            .filter(|t| {
-                self.prefs.source_options.system
-                    || !matches!(t.destination, flowgo_core::Destination::Program(_))
-            })
+            .filter(|t| self.prefs.source_options.system || !flowgo_providers::is_system_builtin(t))
             .chain(
                 self.prefs
                     .source_options
@@ -497,6 +497,10 @@ impl Desktop {
         self.refresh(true);
     }
     fn refresh(&mut self, preserve: bool) {
+        // Refreshing application sources must not silently move a path selection.
+        if preserve && self.active && self.has_current_path() {
+            return;
+        }
         self.file_ops.previous = self
             .launcher
             .results
@@ -1107,6 +1111,12 @@ impl Desktop {
         action: Action,
         manual: Option<(String, bool)>,
     ) -> Result<(), String> {
+        if item.id.starts_with("temporary:path:") {
+            if manual.is_some() {
+                return Err(tr("目标已变化，请重新选择。").into());
+            }
+            return self.path_action(ui, item, action);
+        }
         if action == Action::EditFavorite && manual.is_none() {
             if !item.persistent()
                 || !self.prefs.favorite(&item.id)
@@ -1122,6 +1132,29 @@ impl Desktop {
                 return Err(tr("剪贴板记录不能作为启动参数执行。").into());
             }
             return self.clip_entry(ui, item, clipboard::OperationKind::Act(action));
+        }
+        if let Destination::SystemAction(id) = item.destination
+            && action == Action::Open
+        {
+            if !self.active
+                || !self.prefs.source_options.system
+                || self.catalog.get(&item.id) != Some(item)
+                || manual.is_some()
+                || self.launcher.query.contains(" -- ")
+            {
+                return Err(tr("系统操作不可用，请重新选择。").into());
+            }
+            let owner = handle(ui).ok_or(tr("系统操作不可用，请重新选择。"))?;
+            self.launcher.close_menu();
+            match windows::system_actions::execute(id, owner.get(), flowgo_ui::language::english())
+            {
+                Ok(Some(value)) => ui.copy_text(value),
+                Ok(None) => (),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => return Ok(()),
+                Err(e) => return Err(format!("{} · {e}", tr("系统操作失败"))),
+            }
+            self.finish_open(ui, item, true);
+            return Ok(());
         }
         if item.destination == Destination::Bookmark {
             if manual.is_some() {
@@ -2401,6 +2434,68 @@ impl Drop for Desktop {
 mod tests {
     use super::*;
     use std::fs;
+    #[test]
+    fn windows_settings_are_searchable_with_default_sources() {
+        let prefs = Preferences::default();
+        let catalog = Catalog::new(builtin());
+        for (query, page) in [
+            ("输入法", "keyboard-advanced"),
+            ("默认输入法", "keyboard-advanced"),
+            ("srf", "keyboard-advanced"),
+            ("添加输入法", "regionlanguage"),
+            ("时间", "dateandtime"),
+            ("时区", "dateandtime"),
+            ("shijian", "dateandtime"),
+            ("set 时间", "dateandtime"),
+            ("系统设置", ""),
+            ("蓝牙", "bluetooth"),
+            ("调时间", "dateandtime"),
+            ("改壁纸", "personalization-background"),
+            ("连蓝牙", "bluetooth"),
+            ("调亮度", "display"),
+            ("更改分辨率", "display"),
+            ("卸载软件", "appsfeatures"),
+            ("电脑配置", "about"),
+            ("网络代理", "network-proxy"),
+        ] {
+            let results = catalog.query(query, &prefs, now());
+            assert_eq!(
+                results.items[0].id,
+                format!("ms-settings:{page}"),
+                "{query}"
+            );
+        }
+        assert_eq!(catalog.query("设置", &prefs, now()).items[0].id, "settings");
+    }
+
+    #[test]
+    fn shell_folders_and_manual_actions_are_system_results() {
+        let prefs = Preferences::default();
+        let catalog = Catalog::new(builtin());
+        for (query, id) in [
+            ("我的电脑", "system:this-pc"),
+            ("回收站", "system:recycle-bin"),
+            ("清空回收站", "system:action:empty-bin"),
+            ("重启", "system:action:restart"),
+            ("重启资源管理器", "system:action:restart-explorer"),
+            ("取消静音", "system:action:unmute"),
+            ("本机ip", "system:action:ip"),
+            ("关机", "system:action:shutdown"),
+            ("静音", "system:action:mute"),
+            ("睡眠", "system:action:sleep"),
+            ("休眠", "system:action:hibernate"),
+            ("显示桌面", "system:action:desktop"),
+            ("注销", "system:action:logoff"),
+            ("关闭屏幕", "system:action:monitor-off"),
+            ("锁定电脑", "system:action:lock"),
+            ("电脑名称", "system:action:hostname"),
+        ] {
+            let result = catalog.query(query, &prefs, now());
+            assert_eq!(result.items[0].id, id, "{query}");
+            assert!(flowgo_providers::is_system_builtin(&result.items[0]));
+        }
+    }
+
     #[test]
     fn profile_catalog_and_dispatch_recheck_current_owner_and_scope() -> io::Result<()> {
         use flowgo_core::applications::SourceKind;

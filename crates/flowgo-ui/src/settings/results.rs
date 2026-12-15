@@ -31,6 +31,17 @@ pub(super) fn show(ui: &mut Ui<'_>, draft: &mut Preferences) {
             &mut p.files,
         );
         divider(ui);
+        toggle(
+            ui,
+            tr("智能排序"),
+            if draft.private || draft.layout.no_history {
+                tr("当前不使用本机启动历史。")
+            } else {
+                tr("匹配程度相同时，优先显示近期常用的应用、目录和设置。")
+            },
+            &mut p.smart_ranking,
+        );
+        divider(ui);
         row(
             ui,
             tr("结果排列"),

@@ -17,9 +17,14 @@ pub(in crate::desktop) enum Supplement {
     Bookmarks(Vec<Target>, bool),
     Windows(io::Result<(Vec<SearchWindow>, bool)>),
 }
+impl From<Supplement> for Answer {
+    fn from(reply: Supplement) -> Self {
+        Self::Supplement(Box::new(reply))
+    }
+}
 type Work = Box<dyn FnOnce() + Send>;
 #[derive(Default)]
-struct Worker {
+pub(super) struct Worker {
     job: Arc<Mutex<Option<Work>>>,
     wake: Option<SyncSender<()>>,
 }
@@ -27,11 +32,11 @@ impl Worker {
     fn clear(&self) {
         self.job.lock().unwrap().take();
     }
-    fn submit(
+    pub(super) fn submit<R: Into<Answer>>(
         &mut self,
         port: Port,
         ticket: Ticket,
-        work: impl FnOnce(&Ticket) -> Supplement + Send + 'static,
+        work: impl FnOnce(&Ticket) -> R + Send + 'static,
     ) -> io::Result<()> {
         if self.wake.is_none() {
             let job = self.job.clone();
@@ -53,12 +58,7 @@ impl Worker {
                 return;
             }
             let result = work(&ticket);
-            if ticket.current()
-                && port
-                    .tx
-                    .send(Message::File(ticket, Answer::Supplement(Box::new(result))))
-                    .is_ok()
-            {
+            if ticket.current() && port.tx.send(Message::File(ticket, result.into())).is_ok() {
                 port.wake.wake();
             }
         }));
@@ -122,7 +122,7 @@ impl Query {
 
 #[derive(Default)]
 pub(super) struct Mixed {
-    files: Worker,
+    pub(super) files: Worker,
     file_generation: Generation,
     windows: Worker,
     bookmarks: Worker,

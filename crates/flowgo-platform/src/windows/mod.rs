@@ -27,6 +27,7 @@ pub use recognition::{PdfOcr, ocr, ocr_pdf_pages, ocr_table, pdf_preview};
 mod shell;
 mod shortcut;
 mod startup;
+pub mod system_actions;
 pub mod tasks;
 mod tray;
 mod update_signature;
@@ -47,7 +48,7 @@ pub use packages::{
 };
 pub use pipe::{LocalListener, connect_local, local_pipe_ready, require_unelevated};
 pub use protect::{protect_local, unprotect_local};
-pub use registrations::{Registrations, distributions, registered_programs};
+pub use registrations::{Registrations, SettingsSupport, distributions, registered_programs};
 pub use running::running_programs;
 pub use shell::*;
 pub use shortcut::{LinkInfo, read_link};

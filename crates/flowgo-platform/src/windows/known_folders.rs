@@ -3,12 +3,18 @@ use windows::Win32::{
     System::Com::CoTaskMemFree,
     UI::Shell::{
         FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData,
-        FOLDERID_Programs, FOLDERID_RoamingAppData, FOLDERID_System, KF_FLAG_DONT_VERIFY,
-        SHGetKnownFolderPath,
+        FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Programs,
+        FOLDERID_RoamingAppData, FOLDERID_Startup, FOLDERID_System, FOLDERID_Videos,
+        KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
     },
 };
 
 pub enum KnownFolder {
+    Pictures,
+    Videos,
+    Music,
+    Startup,
+    Profile,
     Desktop,
     Documents,
     Downloads,
@@ -21,6 +27,11 @@ pub enum KnownFolder {
 pub fn known_folder(folder: KnownFolder) -> Option<String> {
     let _apartment = super::shortcut::apartment().ok()?;
     let id = match folder {
+        KnownFolder::Pictures => FOLDERID_Pictures,
+        KnownFolder::Videos => FOLDERID_Videos,
+        KnownFolder::Music => FOLDERID_Music,
+        KnownFolder::Startup => FOLDERID_Startup,
+        KnownFolder::Profile => FOLDERID_Profile,
         KnownFolder::Desktop => FOLDERID_Desktop,
         KnownFolder::Documents => FOLDERID_Documents,
         KnownFolder::Downloads => FOLDERID_Downloads,

@@ -2,6 +2,7 @@
 use crate::browse::{self, Location, Navigation};
 use crate::language::{self, tr};
 use cpui::{Color, IconName as Icon, Key, Place, Response, Shortcut, Ui};
+use flowgo_core::search::path_input;
 use flowgo_core::{Destination, Glyph, Home, Preferences, Target};
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
@@ -105,6 +106,7 @@ pub struct Launcher {
     focus: bool,
     select_all: bool,
     cursor_end: bool,
+    pending_path_tab: bool,
     hidden: Option<Instant>,
     scroll: bool,
     pointer: Option<(f32, f32)>,
@@ -145,7 +147,64 @@ impl Launcher {
             .get(self.selection.clone()?)
             .filter(|s| !s.is_empty())
     }
+    fn tab(&mut self, reverse: bool) -> bool {
+        if reverse || self.filter != 0 || !path_input(&self.query) {
+            let step = if reverse { FILTERS.len() - 1 } else { 1 };
+            self.filter = (self.filter + step) % FILTERS.len();
+            self.focus = true;
+            return true;
+        }
+        if self.results.items.is_empty() {
+            // A fast Tab may reach the editor before the worker replies.
+            self.pending_path_tab = true;
+            return false;
+        }
+        // Row zero is the typed directory itself after a separator. Enter
+        // opens it, while Tab descends into its first child by default.
+        let index = if self.selected == 0
+            && !self.user_selected
+            && self.query.trim_end_matches('"').ends_with(['\\', '/'])
+            && self.results.items.len() > 1
+        {
+            1
+        } else {
+            self.selected
+        };
+        let Some(item) = self
+            .results
+            .items
+            .get(index)
+            .filter(|t| t.id.starts_with("temporary:path:"))
+        else {
+            return false;
+        };
+        let Some(path) = item.destination.path().and_then(|p| p.to_str()) else {
+            return false;
+        };
+        let mut next = path.to_owned();
+        if matches!(item.destination, Destination::Folder(_)) && !next.ends_with('\\') {
+            next.push('\\');
+        }
+        if next == self.query || next.chars().count() > 1024 {
+            return false;
+        }
+        self.query = next;
+        self.selection = None;
+        self.focus = true;
+        self.select_all = false;
+        self.cursor_end = true;
+        self.interrupt_quick();
+        true
+    }
+    /// The desktop checked the generation and query. Return true when a queued
+    /// Tab changed the input and the next directory needs a fresh lookup.
+    pub fn accept_path_results(&mut self, results: Results) -> bool {
+        let complete = self.pending_path_tab && !self.composing && !results.items.is_empty();
+        self.replace(results, false);
+        complete && self.tab(false)
+    }
     pub fn prefill(&mut self, q: String) {
+        self.pending_path_tab = false;
         self.tools = None;
         self.clear_clip_suggestion();
         self.location = None;
@@ -177,6 +236,7 @@ impl Launcher {
         self.set_results(results, preserve);
     }
     fn set_results(&mut self, results: Results, preserve: bool) {
+        self.pending_path_tab = false;
         self.preview.clear();
         if preserve {
             self.batch.retain(&self.results.items, &results.items);
@@ -316,6 +376,7 @@ impl Launcher {
         }
     }
     pub fn suspend(&mut self, at: Instant, restore: bool) {
+        self.pending_path_tab = false;
         self.interrupt_quick();
         self.picker = None;
         self.clear_clip_suggestion();
@@ -368,6 +429,7 @@ impl Launcher {
         self.selection = None;
         self.hidden = Some(at);
         if !restore
+            || path_input(&self.query)
             || self.query.contains(" -- ")
             || self.query.trim_start().starts_with(['>', '?', '=', ':'])
             || self.query.contains("://")
@@ -616,6 +678,7 @@ impl Launcher {
         let menu_at_start = self.menu.is_some();
         let can_select = !menu_at_start
             && self.parameter_input(p).is_none()
+            && !(self.filter == 0 && self.location.is_none() && path_input(&self.query))
             && !self.results.require_choice
             && !self.results.items.is_empty()
             && !self.home();
@@ -672,15 +735,7 @@ impl Launcher {
                 && self.parameter_input(p).is_none()
                 && ui.take_key(Key::Tab)
             {
-                self.filter = (self.filter
-                    + if ui.input().shift {
-                        FILTERS.len() - 1
-                    } else {
-                        1
-                    })
-                    % FILTERS.len();
-                self.focus = true;
-                changed = true;
+                changed = self.tab(ui.input().shift);
             }
             if !menu_at_start
                 && let Some(header) = self.parameter_header(p)
@@ -1681,3 +1736,86 @@ mod path_line;
 use path_line::path_line;
 mod profiles;
 use parts::*;
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    fn folder(path: &str) -> Target {
+        Target::new(
+            "temporary:path:dir",
+            path,
+            Glyph::Folder,
+            Destination::Folder(path.into()),
+            "",
+        )
+    }
+
+    #[test]
+    fn tab_completes_one_level_or_the_selected_file_and_keeps_the_caret_at_the_end() {
+        let mut launcher = Launcher::default();
+        launcher.prefill(r"%USERPROFILE%\Do".into());
+        launcher.results.items = vec![folder(r"C:\Users\me\Documents")];
+        assert!(launcher.tab(false));
+        assert_eq!(launcher.query, r"C:\Users\me\Documents\");
+        assert!(launcher.cursor_end && launcher.focus && !launcher.select_all);
+        launcher
+            .results
+            .items
+            .push(folder(r"C:\Users\me\Documents\项目 甲"));
+        launcher.results.items.push(Target::new(
+            "temporary:path:file",
+            "notes.txt",
+            Glyph::File,
+            Destination::Document(r"C:\Users\me\Documents\notes.txt".into()),
+            "",
+        ));
+        assert!(launcher.tab(false));
+        assert_eq!(launcher.query, r"C:\Users\me\Documents\项目 甲\");
+        launcher.query = r"C:\Users\me\Documents\".into();
+        launcher.selected = 2;
+        assert!(launcher.tab(false));
+        assert_eq!(launcher.query, r"C:\Users\me\Documents\notes.txt");
+        assert_eq!(launcher.filter, 0);
+    }
+
+    #[test]
+    fn early_tab_is_consumed_once_and_cancelled_by_edits() {
+        let mut launcher = Launcher::default();
+        let results = || Results {
+            items: vec![folder(r"C:\Windows")],
+            ..Default::default()
+        };
+        launcher.prefill("C:/Win".into());
+        assert!(!launcher.tab(false));
+        assert!(launcher.accept_path_results(results()));
+        assert_eq!(launcher.query, r"C:\Windows\");
+        assert!(!launcher.accept_path_results(results()));
+        launcher.replace(Results::default(), false);
+        assert!(!launcher.tab(false));
+        launcher.query = "C:/Wind".into();
+        launcher.set_results(Results::default(), false);
+        assert!(!launcher.accept_path_results(results()));
+        assert_eq!(launcher.query, "C:/Wind");
+    }
+
+    #[test]
+    fn tab_never_uses_unrelated_results_or_changes_scope_while_loading_a_path() {
+        let mut launcher = Launcher::default();
+        launcher.prefill("shell:startup".into());
+        assert!(!launcher.tab(false));
+        let mut unrelated = folder(r"C:\other");
+        unrelated.id = "temporary:file:other".into();
+        launcher.results.items.push(unrelated);
+        assert!(!launcher.tab(false));
+        assert_eq!(launcher.filter, 0);
+        assert_eq!(launcher.query, "shell:startup");
+        launcher.suspend(Instant::now(), true);
+        assert!(launcher.query.is_empty());
+        launcher.prefill("普通搜索".into());
+        assert!(launcher.tab(false));
+        assert_eq!(launcher.effective_query(), "app 普通搜索");
+        assert!(launcher.tab(true));
+        assert_eq!(launcher.effective_query(), "普通搜索");
+    }
+}

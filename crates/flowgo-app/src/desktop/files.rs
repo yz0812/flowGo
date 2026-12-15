@@ -1,5 +1,6 @@
 use super::*;
 mod browse;
+mod direct;
 mod mixed;
 mod preview;
 use flowgo_core::index::{DirectoryQuery, Root};
@@ -18,6 +19,7 @@ pub(super) fn file_window() -> Window {
 pub(super) struct FileOps {
     pub browser: Browser,
     pub quick: Option<Page>,
+    direct: Option<direct::Reply>,
     mixed: mixed::Mixed,
     queue: Option<mpsc::Sender<Job>>,
     short: Generation,
@@ -34,6 +36,7 @@ enum Job {
     Directory(Ticket, Root),
 }
 pub(super) enum Answer {
+    Path(Box<direct::Reply>),
     Supplement(Box<mixed::Supplement>),
     Text(Result<Report, Error>),
     Page(bool, Result<Page, Error>, Request, SystemTime),
@@ -103,6 +106,7 @@ impl FileOps {
     pub(super) fn hide(&mut self) {
         self.short.cancel();
         self.mixed.clear();
+        self.direct = None;
         self.quick_reader.cancel();
         self.quick = None;
         self.previous = None;
@@ -213,23 +217,23 @@ impl Desktop {
             self.launcher.preview.clear();
             let ticket = ops.short.begin();
             ops.mixed.clear();
+            ops.direct = None;
             ops.quick = None;
             let input = self.launcher.effective_query();
-            let Some(mut request) = self
-                .launcher
-                .location
-                .as_ref()
-                .map(|loc| loc.request(&self.launcher.query))
-                .or_else(|| {
-                    if let Route::File(request) = route(&input, &self.prefs) {
-                        Some(request)
-                    } else {
-                        None
+            let mut request = if let Some(loc) = &self.launcher.location {
+                loc.request(&self.launcher.query)
+            } else {
+                match route(&input, &self.prefs) {
+                    Route::Path(text) => {
+                        self.query_path(ticket, text.to_owned());
+                        return;
                     }
-                })
-            else {
-                self.start_mixed(ticket);
-                return;
+                    Route::File(request) => request,
+                    _ => {
+                        self.start_mixed(ticket);
+                        return;
+                    }
+                }
             };
             match self.prefs.files.directory_query(&input) {
                 Some(DirectoryQuery::Unavailable(_)) => return,
@@ -272,6 +276,7 @@ impl Desktop {
     pub(super) fn file_answer(&mut self, reply: Answer) {
         let ops = &mut self.file_ops;
         match reply {
+            Answer::Path(reply) => self.accept_path(*reply),
             Answer::Supplement(reply) => self.supplement(*reply),
             Answer::Text(report) => ops.browser.accept_text(report),
             Answer::Directory(root, checked) => {

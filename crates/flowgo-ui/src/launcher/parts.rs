@@ -420,10 +420,16 @@ pub(super) fn result_row(
                     return;
                 }
                 if search && best {
-                    ui.text(tr("最佳匹配"))
-                        .text_size(12)
-                        .font_semibold()
-                        .text_color(t.accent);
+                    ui.text(tr(
+                        if matches!(item.destination, Destination::SystemAction(_)) {
+                            "系统操作"
+                        } else {
+                            "最佳匹配"
+                        },
+                    ))
+                    .text_size(12)
+                    .font_semibold()
+                    .text_color(t.accent);
                 } else {
                     ui.text(if item.profile_owner.is_some() {
                         tr("启动配置")
@@ -574,6 +580,8 @@ pub(super) fn action_menu(
             "切换标签页"
         } else if item.destination == Destination::Window {
             "切换窗口"
+        } else if matches!(item.destination, Destination::SystemAction(_)) {
+            "执行系统操作"
         } else if item.destination == Destination::Bookmark {
             "默认浏览器打开"
         } else if item.destination.is_clip() {

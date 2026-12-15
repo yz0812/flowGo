@@ -10,6 +10,8 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "UI_ViewManagement", "Storage_Streams",
     "Graphics_Imaging", "Media_Ocr", "Globalization", "Data_Pdf", "Foundation",
     "Win32_UI_Accessibility","Win32_UI_Shell_Common", "Win32_Graphics_Gdi", "Win32_System_Ole",
+    "Networking_Connectivity", "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com_StructuredStorage", "Win32_System_Variant",
 ] }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_HiDpi",
@@ -20,5 +22,6 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_Accessibility", "Win32_UI_Shell", "Win32_UI_Controls", "Win32_System_LibraryLoader", "Win32_System_DataExchange",
     "Win32_System_Registry", "Win32_Security_Credentials",
     "Win32_System_WindowsProgramming", "Win32_System_Pipes",
+    "Win32_System_Power", "Win32_System_RestartManager", "Win32_System_Shutdown", "Win32_System_SystemInformation",
     "Win32_System_Memory", "Win32_System_Ole", "Win32_Security_Cryptography", "Win32_System_SystemServices",
 ] }

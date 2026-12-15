@@ -410,6 +410,10 @@ pub enum Destination {
     },
     Tool,
     Settings,
+    WindowsSettings,
+    ThisPc,
+    RecycleBin,
+    SystemAction(&'static str),
     Program(PathBuf),
     Packaged(String),
     Link(PathBuf),
@@ -430,11 +434,13 @@ impl Destination {
     }
     pub fn label(&self) -> &'static str {
         match self {
+            Self::ThisPc | Self::RecycleBin => "文件夹",
+            Self::SystemAction(_) => "系统操作",
             Self::Window => "窗口",
             Self::Bookmark => "书签",
             Self::Clip { .. } => "剪贴板",
             Self::Tool => "本地工具",
-            Self::Settings => "设置",
+            Self::Settings | Self::WindowsSettings => "设置",
             Self::Program(_) | Self::Link(_) => "应用",
             Self::Packaged(_) => "打包应用",
             Self::Folder(_) => "文件夹",

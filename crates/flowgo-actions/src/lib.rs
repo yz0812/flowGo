@@ -128,7 +128,7 @@ fn plan(target: &Target, action: Action, params: &[String]) -> io::Result<Plan> 
                 Destination::Website(url) | Destination::Copy(url) | Destination::Packaged(url) => {
                     url.clone()
                 }
-                Destination::Settings => target.title.clone(),
+                Destination::Settings | Destination::WindowsSettings => target.title.clone(),
                 _ => d
                     .path()
                     .and_then(|p| p.to_str())
@@ -152,6 +152,13 @@ fn plan(target: &Target, action: Action, params: &[String]) -> io::Result<Plan> 
         return Err(invalid());
     }
     Ok(match d {
+        Destination::ThisPc => Plan::Shell("shell:MyComputerFolder".into()),
+        Destination::RecycleBin => Plan::Shell("shell:RecycleBinFolder".into()),
+        Destination::WindowsSettings => Plan::Shell(
+            flowgo_providers::windows_settings_uri(&target.id)
+                .ok_or_else(invalid)?
+                .into(),
+        ),
         Destination::Settings => Plan::Immediate(Outcome::Settings),
         Destination::Program(path)
             if path.is_absolute()
@@ -200,6 +207,51 @@ pub fn perform(target: &Target, action: Action, params: &[String]) -> io::Result
 mod tests {
     use super::*;
     use flowgo_core::Glyph;
+
+    #[test]
+    fn windows_settings_only_open_known_pages_without_arguments() {
+        let mut item = flowgo_providers::builtin()
+            .into_iter()
+            .find(|t| t.id == "ms-settings:dateandtime")
+            .unwrap();
+        assert_eq!(
+            plan(&item, Action::Open, &[]).unwrap(),
+            Plan::Shell("ms-settings:dateandtime".into())
+        );
+        assert!(plan(&item, Action::Open, &["extra".into()]).is_err());
+        item.id = "ms-settings:unknown".into();
+        assert!(plan(&item, Action::Open, &[]).is_err());
+    }
+
+    #[test]
+    fn system_actions_cannot_bypass_desktop_confirmation() {
+        let mut item = Target::new(
+            "system:action:shutdown",
+            "关机",
+            Glyph::Settings,
+            Destination::SystemAction("shutdown"),
+            "",
+        );
+        for action in [
+            Action::Open,
+            Action::Administrator,
+            Action::Locate,
+            Action::Copy,
+        ] {
+            assert!(plan(&item, action, &[]).is_err());
+        }
+        for (destination, uri) in [
+            (Destination::ThisPc, "shell:MyComputerFolder"),
+            (Destination::RecycleBin, "shell:RecycleBinFolder"),
+        ] {
+            item.destination = destination;
+            assert_eq!(
+                plan(&item, Action::Open, &[]).unwrap(),
+                Plan::Shell(uri.into())
+            );
+            assert!(plan(&item, Action::Open, &["extra".into()]).is_err());
+        }
+    }
 
     #[test]
     fn packages_accept_an_identity_only() {

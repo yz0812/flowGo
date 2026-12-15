@@ -1,6 +1,7 @@
 //! Application discovery is metadata-only; no candidate is executed while indexing.
 #![forbid(unsafe_code)]
 pub mod bookmarks;
+mod system;
 use flowgo_core::applications::{FolderRule, Scope, SourceKind as K};
 use flowgo_core::{Destination as D, Glyph as G, Preferences, Target, Ticket};
 use flowgo_platform::windows::file_identity;
@@ -10,12 +11,16 @@ use std::{
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
 };
+pub use system::is_system_builtin;
 
 fn known(name: &str) -> Option<PathBuf> {
     env::var_os(name)
         .map(PathBuf::from)
         .filter(|x| x.is_absolute())
 }
+
+mod windows_settings;
+pub use windows_settings::windows_settings_uri;
 
 /// Available before the background providers finish. Do not rely on PATH lookup.
 pub fn builtin() -> Vec<Target> {
@@ -76,6 +81,9 @@ pub fn builtin() -> Vec<Target> {
             }
         }
     }
+    targets.extend(windows_settings::entries().map(|&(id, title, keywords)| {
+        Target::new(id, title, G::Settings, D::WindowsSettings, keywords)
+    }));
     targets.push(Target::new(
         "settings",
         "设置",
@@ -83,18 +91,7 @@ pub fn builtin() -> Vec<Target> {
         D::Settings,
         "flowgo settings 偏好设置 hotkey kjqd 开机启动 快捷键 黑色",
     ));
-    if let Some(dir) = known("USERPROFILE")
-        .map(|d| d.join("Downloads"))
-        .filter(|x| x.is_dir())
-    {
-        targets.push(Target::new(
-            "downloads",
-            "下载",
-            G::Download,
-            D::Folder(dir),
-            "downloads",
-        ));
-    }
+    system::extend(&mut targets);
     targets
 }
 

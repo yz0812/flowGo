@@ -7,14 +7,24 @@ fn category(t: &Target) -> usize {
     match t.destination {
         D::Program(_) | D::Link(_) | D::Packaged(_) => 0,
         D::Window => 1,
-        D::Folder(_) => 2,
+        D::Folder(_) | D::ThisPc | D::RecycleBin => 2,
         D::Document(_) => 3,
-        D::Settings => 4,
+        D::Settings | D::WindowsSettings => 4,
         D::Bookmark => 5,
-        _ => 6,
+        D::SystemAction(_) => 6,
+        _ => 7,
     }
 }
-const LABELS: [&str; 7] = ["应用", "窗口", "文件夹", "文件", "设置", "书签", "其他"];
+const LABELS: [&str; 8] = [
+    "应用",
+    "窗口",
+    "文件夹",
+    "文件",
+    "设置",
+    "书签",
+    "系统操作",
+    "其他",
+];
 
 /// A profile, a PATH command or a launch with arguments is not equivalent to
 /// shell-opening the same file. Never deduplicate by display name or link stem.
@@ -138,12 +148,18 @@ pub fn merge(
                 || (prefs.app_names.contains_key(&item.id) && normalize(&item.title) == input)
             {
                 1
-            } else if prefs.favorite(&item.id) {
-                2
             } else {
                 let record = Record::new(item.clone());
-                let rank = score(&record, &words).unwrap_or(7);
-                3 + rank
+                let rank = score(&record, &words).unwrap_or(8);
+                if prefs.favorite(&item.id) && rank <= 4 {
+                    2
+                } else if source == 0 && rank <= 2 {
+                    // Exact local keywords (e.g. 时间) beat file-name prefixes.
+                    // Preserve the catalog's learned order inside each tier.
+                    3 + rank
+                } else {
+                    6 + rank
+                }
             };
             ranked.push(((band, source, index), item));
         }
@@ -194,6 +210,37 @@ mod tests {
 
     fn target(id: &str, name: &str, dest: D) -> Target {
         Target::new(id, name, Glyph::Application, dest, "")
+    }
+
+    #[test]
+    fn local_keywords_beat_many_file_prefixes_and_keep_personal_order() {
+        let mut prefs = Preferences::default();
+        prefs.record_success("b", 100);
+        let catalog = Catalog::new(["a", "b"].map(|id| {
+            Target::new(
+                id,
+                format!("日期 {id}"),
+                Glyph::Settings,
+                D::WindowsSettings,
+                "时间",
+            )
+        }));
+        let local = catalog.query("时间", &prefs, 100);
+        let files: Vec<_> = (0..100)
+            .map(|i| {
+                target(
+                    &format!("f{i}"),
+                    "时间表",
+                    D::Document(format!("{i}.txt").into()),
+                )
+            })
+            .collect();
+        for grouped in [true, false] {
+            prefs.search.grouped = grouped;
+            let results = merge("时间", &prefs, &local.items, &files, &[], &[]);
+            assert_eq!(results.items[0].id, "b");
+            assert_eq!(results.items[1].id, "a");
+        }
     }
 
     #[test]

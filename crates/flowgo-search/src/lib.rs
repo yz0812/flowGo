@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 mod math;
 pub mod mixed;
+mod ranking;
 mod tools;
 type Label = fn(&'static str) -> &'static str;
 use flowgo_core::search::normalize;
@@ -57,11 +58,24 @@ impl Record {
             })
             .collect();
         let mut keywords = normalize(&target.keywords);
+        if matches!(
+            target.destination,
+            D::Program(_) | D::Link(_) | D::Packaged(_)
+        ) {
+            keywords.push_str(ranking::app_terms(&title));
+        }
         if let D::Program(path) | D::Link(path) = &target.destination
             && let Some(name) = path.file_name().and_then(|n| n.to_str())
         {
             keywords.push(' ');
-            keywords.push_str(&normalize(name));
+            let filename = normalize(name);
+            keywords.push_str(&filename);
+            if let Some(stem) = filename.strip_suffix(".exe") {
+                let extra = ranking::app_terms(stem);
+                if !extra.is_empty() && !keywords.contains(extra) {
+                    keywords.push_str(extra);
+                }
+            }
         }
         Self {
             title,
@@ -77,11 +91,27 @@ impl Record {
         if self.title == term {
             return Some(0);
         }
-        if self.title.starts_with(term) {
+        if self.title.starts_with(term)
+            || self.full == py
+            || self.initials == term && term.len() >= 2
+        {
             return Some(1);
         }
         if self.keywords.split_whitespace().any(|w| w == term) {
             return Some(2);
+        }
+        if matches!(self.target.destination, D::WindowsSettings) {
+            for verb in [
+                "调整", "修改", "更改", "设置", "打开", "切换", "调", "改", "换", "连",
+            ] {
+                if let Some(noun) = term.strip_prefix(verb)
+                    && noun.chars().count() >= 2
+                    && (self.title.contains(noun)
+                        || self.keywords.split_whitespace().any(|k| k == noun))
+                {
+                    return Some(3);
+                }
+            }
         }
         if self.title.contains(term) {
             return Some(3);
@@ -89,20 +119,29 @@ impl Record {
         if self.full.contains(py) || self.initials.contains(py) || self.keywords.contains(term) {
             return Some(4);
         }
+        if matches!(self.target.destination, D::SystemAction(_)) {
+            return None;
+        }
         if term.len() >= 3 && term.is_ascii() {
             let mut seq = self.full.chars();
             if term.chars().all(|wanted| seq.by_ref().any(|c| c == wanted)) {
                 return Some(5);
             }
-            if term.len() >= 5
-                && ((self.full.is_ascii() && near(term.as_bytes(), self.full.as_bytes()))
-                    || self
-                        .tokens
-                        .iter()
-                        .any(|tok| tok.is_ascii() && near(term.as_bytes(), tok.as_bytes())))
-            {
-                return Some(6);
-            }
+        }
+        if py.is_ascii() && (4..=64).contains(&py.len()) {
+            return std::iter::once(&self.full)
+                .chain(&self.tokens)
+                .filter(|v| v.is_ascii() && v.len().abs_diff(py.len()) <= 1)
+                .filter_map(|v| {
+                    if ranking::adjacent_typo(py, v) {
+                        Some(6)
+                    } else if py.len() >= 5 && near(py.as_bytes(), v.as_bytes()) {
+                        Some(7)
+                    } else {
+                        None
+                    }
+                })
+                .min();
         }
         None
     }
@@ -318,6 +357,7 @@ impl Catalog {
             .map(|s| (s, romanize(s).0))
             .collect();
         let aliases = p.aliases.get(term);
+        let usage = ranking::usage(p, now);
         let mut hits = vec![];
         for record in &self.entries {
             let t = &record.target;
@@ -327,9 +367,9 @@ impl Catalog {
                     matches!(t.destination, D::Program(_) | D::Link(_) | D::Packaged(_))
                         && !(t.path_command && t.glyph == Glyph::Terminal)
                 }
-                "d" => matches!(t.destination, D::Folder(_)),
+                "d" => matches!(t.destination, D::Folder(_) | D::ThisPc | D::RecycleBin),
                 "f" => matches!(t.destination, D::Document(_)),
-                "set" => matches!(t.destination, D::Settings),
+                "set" => matches!(t.destination, D::Settings | D::WindowsSettings),
                 _ => true,
             } {
                 continue;
@@ -348,12 +388,13 @@ impl Catalog {
                 };
                 let fixed = p.favorites.iter().position(|s| s == &t.id);
                 (
-                    if fixed.is_some() { 1 } else { 2 },
+                    if fixed.is_some() && rank <= 4 { 1 } else { 2 },
                     rank as usize,
                     fixed.unwrap_or(usize::MAX),
                 )
             };
-            hits.push((score, record));
+            let affinity = usage.get(t.id.as_str()).copied().unwrap_or_default();
+            hits.push(((score, std::cmp::Reverse(affinity)), record));
         }
         hits.sort_unstable_by_key(|(score, record)| {
             let t = &record.target;
@@ -422,7 +463,7 @@ impl Catalog {
             .cloned()
             .collect();
         let tiles = if p.home == Home::Grid { items.len() } else { 0 };
-        if !p.private && *scope == flowgo_core::favorites::Filter::All {
+        if !p.private && !p.layout.no_history && *scope == flowgo_core::favorites::Filter::All {
             let mut recent: Vec<_> = p.history.iter().collect();
             if p.layout.frequent {
                 recent.sort_by_key(|h| std::cmp::Reverse(h.count))
@@ -910,6 +951,61 @@ mod tests {
             r.items[0].destination,
             D::Website("https://github.com/search?q=a%26b%20%2B".into())
         );
+    }
+
+    #[test]
+    fn usage_breaks_ties_but_decays_and_never_overrides_match_strength() {
+        let c =
+            Catalog::new(["Edit A", "Edit B", "Edit C", "Editing"].map(|name| {
+                Target::new(name, name, Glyph::Application, D::Program(name.into()), "")
+            }));
+        let mut p = Preferences::default();
+        let now = 40 * 86400;
+        let first = |term: &str, p: &Preferences| c.query(term, p, now).items[0].id.clone();
+        for _ in 0..16 {
+            p.record_success("Edit B", now - 27 * 86400);
+        }
+        p.record_success("Edit C", now - 600);
+        p.record_success("Edit C", now - 600);
+        p.record_success("Edit A", now);
+        assert_eq!(first("edit", &p), "Edit C");
+        assert_eq!(first("Edit B", &p), "Edit B");
+        p.private = true;
+        assert_eq!(first("edit", &p), "Edit A");
+        p.private = false;
+        p.layout.no_history = true;
+        assert_eq!(first("edit", &p), "Edit A");
+        p.layout.no_history = false;
+        p.search.smart_ranking = false;
+        assert_eq!(first("edit", &p), "Edit A");
+        p.search.smart_ranking = true;
+        assert_eq!(c.query("edit", &p, now + 31 * 86400).items[0].id, "Edit A");
+    }
+
+    #[test]
+    fn shorthand_and_typo_matching_only_promote_relevant_programs() {
+        let c = Catalog::new(
+            [
+                "WeChat",
+                "WeChat Uninstall",
+                "Google Chrome",
+                "Visual Studio Code",
+                "Edge",
+            ]
+            .map(|name| Target::new(name, name, Glyph::Application, D::Program(name.into()), "")),
+        );
+        let p = Preferences::default();
+        for (q, id) in [
+            ("wx", "WeChat"),
+            ("微信", "WeChat"),
+            ("vscode", "Visual Studio Code"),
+            ("谷歌浏览器", "Google Chrome"),
+            ("chorme", "Google Chrome"),
+            ("edgr", "Edge"),
+        ] {
+            assert_eq!(c.query(q, &p, 0).items[0].id, id, "{q}");
+        }
+        assert_eq!(c.query("wx", &p, 0).items.len(), 1);
     }
 
     #[test]

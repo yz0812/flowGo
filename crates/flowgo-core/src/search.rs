@@ -13,6 +13,7 @@ pub enum WindowScope {
 pub struct SearchOptions {
     pub files: bool,
     pub grouped: bool,
+    pub smart_ranking: bool,
     pub windows: bool,
     pub window_scope: WindowScope,
 }
@@ -21,6 +22,7 @@ impl Default for SearchOptions {
         Self {
             files: true,
             grouped: true,
+            smart_ranking: true,
             windows: false,
             window_scope: WindowScope::Included,
         }
@@ -58,6 +60,8 @@ impl Modules {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Route<'a> {
     Catalog,
+    /// Explicit desktop path. Never send it to the index or mixed search.
+    Path(&'a str),
     File(Request),
     Windows(&'a str),
     Bookmarks(&'a str),
@@ -66,10 +70,29 @@ pub enum Route<'a> {
     Mixed(&'a str),
 }
 
+/// Recognize intent only. Expansion and disk access belong to the desktop worker.
+/// Keep invalid paths in this scope too, including UNC and device namespaces.
+pub fn path_input(text: &str) -> bool {
+    let text = text.trim_start().trim_matches('"');
+    matches!(text.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
+        || text.starts_with('\\')
+        || text.starts_with("//")
+        || text.starts_with('%')
+        || text == "~"
+        || text.starts_with("~/")
+        || text.starts_with(r"~\")
+        || text
+            .get(..6)
+            .is_some_and(|s| s.eq_ignore_ascii_case("shell:"))
+}
+
 pub fn route<'a>(input: &'a str, prefs: &Preferences) -> Route<'a> {
     let text = input.trim_start();
     if let Some(request) = Request::shortcut(text) {
         return Route::File(request);
+    }
+    if path_input(text) {
+        return Route::Path(text);
     }
     if text.is_empty()
         || text.starts_with(['=', '?', '>', ':', '{', '['])
@@ -183,7 +206,6 @@ mod tests {
             "gh code",
             ">cmd",
             ":demo",
-            r"D:\work\foo",
             "s 系统",
         ] {
             assert_eq!(route(q, &p), Route::Catalog, "{q}");
@@ -211,5 +233,40 @@ mod tests {
         for q in ["w", "app", "f", "notes 项目", "工作", "foo bar"] {
             assert_eq!(route(q, &p), Route::Mixed(q));
         }
+    }
+
+    #[test]
+    fn direct_paths_do_not_fall_through_to_index_filters_or_mixed_search() {
+        let p = Preferences::default();
+        for input in [
+            r"D:\work\foo",
+            "c:/",
+            r#""D:\我的 文档""#,
+            "~",
+            "~/Desktop",
+            r"%temp%\abc",
+            "%USERPROFILE%",
+            "SHELL:startup",
+            r"shell:startup\",
+            r"\\host\share",
+            r"\\?\C:\",
+            r"C:\*.log",
+            "C:relative",
+            "//host/share",
+        ] {
+            assert_eq!(route(input, &p), Route::Path(input), "{input}");
+        }
+        for input in [
+            r"f C:\foo",
+            "d ~",
+            "es %temp%",
+            "@work shell:startup",
+            r"path:C:\",
+        ] {
+            assert!(matches!(route(input, &p), Route::File(_)), "{input}");
+        }
+        assert_eq!(route("~name", &p), Route::Mixed("~name"));
+        assert_eq!(route("=10%2", &p), Route::Catalog);
+        assert_eq!(route("w C:/", &p), Route::Windows("C:/"));
     }
 }
