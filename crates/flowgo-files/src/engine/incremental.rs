@@ -1,5 +1,5 @@
-//! Read the volume as a source of hints. Only ordinary directory enumeration
-//! under verified roots may add a name or metadata to the desktop snapshot.
+//! Resolve journal hints under verified parents. Whole drives can also use
+//! NTFS metadata to seed the baseline before replaying concurrent changes.
 use super::*;
 use flowgo_platform::windows::{
     JournalBatch, JournalWindow, history_number, protect_local, read_usn_journal, unprotect_local,
@@ -63,6 +63,7 @@ pub(super) struct Scan<'a> {
     pub scope: &'a IndexSettings,
     pub private: &'a Path,
     pub ticket: &'a Ticket,
+    pub volume: Option<&'a std::cell::RefCell<volume::Parents>>,
 }
 
 pub(super) struct Update {
@@ -78,7 +79,7 @@ struct ChangedChildren<'a> {
 }
 
 impl Scan<'_> {
-    fn excluded(&self, p: &Path) -> bool {
+    pub(super) fn excluded(&self, p: &Path) -> bool {
         covered(p, self.private) || self.scope.excludes(p)
     }
 
@@ -152,15 +153,32 @@ impl Scan<'_> {
         }
         // Capture the baseline BEFORE enumerating. A cursor sampled after the
         // walk would silently lose writes to already visited directories.
-        let entries = walk(
-            &self.root.path,
-            self.scope.history || first.is_some(),
-            |p| self.excluded(p),
-            |n| {
-                progress(Phase::Building, n);
-                self.ticket.current()
-            },
-        )?;
+        let mut report = |n| {
+            progress(Phase::Building, n);
+            self.ticket.current()
+        };
+        let entries = if self.root.path.parent().is_none() {
+            mft::scan(self.root, |p| self.excluded(p), &mut report).or_else(|e| {
+                if !self.ticket.current() {
+                    return Err(e);
+                }
+                walk(
+                    &self.root.path,
+                    // Volume replay needs only directory IDs. Avoid opening every
+                    // individual file on the unprivileged fallback path.
+                    self.scope.history,
+                    |p| self.excluded(p),
+                    report,
+                )
+            })?
+        } else {
+            walk(
+                &self.root.path,
+                self.scope.history || first.is_some(),
+                |p| self.excluded(p),
+                report,
+            )?
+        };
         if let Some(before) = first
             && let Ok(after) = query()
             && after.contains(before.id, before.end)
@@ -196,6 +214,11 @@ impl Scan<'_> {
     ) -> io::Result<Update> {
         if !window.contains(start.journal_id, start.next_usn) {
             return Err(io::ErrorKind::InvalidData.into());
+        }
+        if let Some(parents) = self.volume {
+            return parents
+                .borrow_mut()
+                .replay(self, previous, start, window, read, recheck);
         }
         let mut cursor = start.next_usn;
         let mut changes = JournalBatch {
@@ -398,11 +421,19 @@ impl Scan<'_> {
                 |p| self.excluded(p),
                 &mut |_| self.ticket.current(),
                 selected,
+                |_, _| true,
+                false,
             )?;
             for name in &names {
                 let path = parent.join(name);
                 if next.remove(&path).is_some_and(|e| e.directory) {
-                    next.retain(|p, _| !p.starts_with(&path));
+                    let old = next.clone();
+                    for (child, _) in old
+                        .range::<_, PathBuf>(&path..)
+                        .take_while(|(p, _)| p.starts_with(&path))
+                    {
+                        next.remove(child);
+                    }
                 }
             }
             next.extend(additions.into_iter().map(|(p, e)| (parent.join(p), e)));

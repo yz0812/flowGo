@@ -1931,6 +1931,7 @@ impl Desktop {
                 if self.prefs.files.roots.is_empty() {
                     let mut next = self.prefs.clone();
                     next.files.roots = flowgo_files::fixed_drive_index(&self.root).roots;
+                    next.files.use_journal = true;
                     next.files.enabled = true;
                     self.settings.error = self.commit(next).err();
                     self.settings.saved = self.settings.error.is_none();

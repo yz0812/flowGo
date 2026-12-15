@@ -105,7 +105,7 @@ impl Editor {
             ui.row().w_fill().min_h(78).px(26).items_center().gap(12).children(|ui|{
                 ui.column().w_fill().gap(3).children(|ui|{
                     ui.text(tr("文件索引设置")).font_bold().text_size(20);
-                    ui.text(tr("默认扫描本机固定磁盘，跳过无权访问的目录。可撤销整盘授权或排除子目录。")).text_size(12).muted().w_fill();
+                    ui.text(tr("默认索引本机固定磁盘。可用时读取 NTFS 主文件表，否则遍历可访问目录。")).text_size(12).muted().w_fill();
                 });
                 ui.text(label).text_size(12).muted();
                 ui.switch(&mut f.enabled,"").aria_label(tr("启用本机文件索引"));

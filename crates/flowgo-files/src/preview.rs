@@ -65,7 +65,7 @@ fn contents(scope: &Coverage, parent: &Path, ticket: &Ticket) -> io::Result<Dire
     let mut result = DirectoryPreview::default();
     let range = scope
         .entries
-        .range::<Path, _>((Excluded(parent), Unbounded));
+        .range::<_, Path>((Excluded(parent), Unbounded));
     for (i, (path, entry)) in range.enumerate() {
         check(ticket)?;
         if !path.starts_with(parent) {

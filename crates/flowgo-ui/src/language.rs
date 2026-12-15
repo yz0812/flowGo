@@ -1758,7 +1758,7 @@ catalog! {
     "部分范围不可用" => "Partial coverage",
     "已就绪" => "Ready",
     "文件索引设置" => "File Index",
-    "默认扫描本机固定磁盘，跳过无权访问的目录。可撤销整盘授权或排除子目录。" => "Local fixed drives are scanned by default. Inaccessible folders are skipped. Remove drives or exclude subfolders below.",
+    "默认索引本机固定磁盘。可用时读取 NTFS 主文件表，否则遍历可访问目录。" => "Indexes fixed drives by default. Uses the NTFS Master File Table when available, otherwise scans accessible folders.",
     "启用本机文件索引" => "Enable local file index",
     "索引缓存无法写入或清理，请检查可用空间和目录权限。" => "Cannot write or clear the cache. Check storage and permissions.",
     "只读模式下不能修改索引配置。" => "Index settings are locked in read-only mode.",

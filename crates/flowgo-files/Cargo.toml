@@ -5,6 +5,9 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+ntfs-reader = "=0.6.0"
+flate2 = "1"
+imbl = { version = "7.1", features = ["serde"] }
 flowgo-platform.workspace = true
 flowgo-core.workspace = true
 flowgo-storage.workspace = true

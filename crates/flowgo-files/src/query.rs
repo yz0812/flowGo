@@ -193,7 +193,7 @@ impl FileView {
             usable += 1;
             let parent = request.folder.as_ref().map(|v| v.relative.as_path());
             let start_path = parent.unwrap_or_else(|| Path::new(""));
-            for (path, entry) in range.entries.range::<Path, _>((
+            for (path, entry) in range.entries.range::<_, Path>((
                 std::ops::Bound::Excluded(start_path),
                 std::ops::Bound::Unbounded,
             )) {

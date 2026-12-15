@@ -23,6 +23,7 @@ fn incomplete_directory_rename_rebuilds_before_advancing_the_checkpoint() -> io:
         scope: &scope,
         private: &private,
         ticket: &ticket,
+        volume: None,
     };
     let full = || walk(&dir, true, |p| scan.excluded(p), |_| true);
     let before = full()?;
@@ -112,6 +113,7 @@ fn split_directory_moves_across_the_boundary_use_only_authorized_names() -> io::
         scope: &scope,
         private: &private,
         ticket: &ticket,
+        volume: None,
     };
     let full = || walk(&dir, true, |p| scan.excluded(p), |_| true);
     let mut previous = full()?;
@@ -195,6 +197,7 @@ fn split_moves_nested_rename_and_restart_match_an_independent_walk() -> io::Resu
         scope: &scope,
         private: &private,
         ticket: &ticket,
+        volume: None,
     };
     let full = || walk(&dir, true, |path| scan.excluded(path), |_| true);
     let before = full()?;
@@ -378,6 +381,7 @@ fn change_after_enumeration_is_replayed_and_cancellation_discards_all_pages() ->
         scope: &scope,
         private: &private,
         ticket: &ticket,
+        volume: None,
     };
     let initial = JournalWindow {
         id: 7,
@@ -492,6 +496,7 @@ fn forced_walk_marks_a_gap_if_the_journal_disappears_or_wraps() -> io::Result<()
         scope: &scope,
         private: &private,
         ticket: &ticket,
+        volume: None,
     };
     let saved = JournalCheckpoint {
         journal_id: 3,
@@ -558,6 +563,7 @@ fn replay_matches_a_walk_after_move_rename_exclusion_and_delete() -> io::Result<
         scope: &scope,
         private: &private,
         ticket: &ticket,
+        volume: None,
     };
     let complete = || walk(&dir, true, |p| scan.excluded(p), |_| true);
     let before = complete()?;

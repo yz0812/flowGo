@@ -125,7 +125,7 @@ mod tests {
         let load = |safe| crate::load_preferences(&root, &store, &log, safe).0;
         assert!(!load(true).files.enabled);
         let mut prefs = load(false);
-        assert!(prefs.files.enabled && prefs.files.valid());
+        assert!(prefs.files.enabled && prefs.files.use_journal && prefs.files.valid());
         let drive = root.ancestors().last().unwrap();
         assert!(prefs.files.roots.iter().any(|r| r.path == drive));
         assert!(prefs.files.roots.iter().all(|r| {

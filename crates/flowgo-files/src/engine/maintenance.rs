@@ -114,10 +114,7 @@ pub fn clear_offline_cache(root: &Path, prefs: &flowgo_core::Preferences) -> io:
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
-    if file.metadata()?.len() > CACHE_LIMIT {
-        return Err(io::ErrorKind::FileTooLarge.into());
-    }
-    let view = decode_cache(file, &prefs.files)?.ok_or(io::ErrorKind::InvalidData)?;
+    let view = read_cache_file(file, &prefs.files)?.ok_or(io::ErrorKind::InvalidData)?;
     if directory_identity(root)? != id {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
