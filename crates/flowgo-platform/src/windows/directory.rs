@@ -1,6 +1,6 @@
 //! Read-only change hints. A signal invalidates a tree, it is never a list of file names.
 use std::{
-    fs::OpenOptions,
+    fs::{File, OpenOptions},
     io,
     mem::size_of,
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
@@ -9,18 +9,21 @@ use std::{
     time::Duration,
 };
 use windows_sys::Win32::{
-    Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Foundation::{
+        ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+        WAIT_TIMEOUT,
+    },
     Storage::FileSystem::{
-        FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
-        FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SECURITY, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, FindCloseChangeNotification,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_DIR_NAME,
+        FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SECURITY,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FindCloseChangeNotification,
         FindFirstChangeNotificationW, FindNextChangeNotification,
     },
     System::{
         IO::DeviceIoControl,
         Ioctl::{
-            FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_USN_JOURNAL, READ_USN_JOURNAL_DATA_V0,
-            USN_JOURNAL_DATA_V0,
+            FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_UNPRIVILEGED_USN_JOURNAL, FSCTL_READ_USN_JOURNAL,
+            READ_USN_JOURNAL_DATA_V0, USN_JOURNAL_DATA_V0,
         },
         Threading::WaitForSingleObject,
     },
@@ -101,15 +104,43 @@ impl JournalWindow {
     }
 }
 
-/// Query an existing local volume journal. Never create a journal or request elevation.
-pub fn journal_window(drive: char) -> io::Result<JournalWindow> {
+// The unprivileged controls take a handle to the root directory. Opening
+// the raw volume for GENERIC_READ would require administrator rights.
+fn with_journal<T>(drive: char, operation: impl Fn(&File, u32) -> io::Result<T>) -> io::Result<T> {
     if !drive.is_ascii_alphabetic() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let volume = OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .open(format!(r"\\.\{drive}:"))?;
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    let root = OpenOptions::new()
+        .share_mode(share)
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(format!(r"{drive}:\"))?;
+    match operation(&root, FSCTL_READ_UNPRIVILEGED_USN_JOURNAL) {
+        // Only retry on older systems without this control. Preserve errors
+        // such as expired cursors, bad records and disabled journals.
+        Err(e)
+            if matches!(
+                e.raw_os_error().map(|code| code as u32),
+                Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED)
+            ) =>
+        {
+            let volume = OpenOptions::new()
+                .read(true)
+                .share_mode(share)
+                .open(format!(r"\\.\{drive}:"))?;
+            operation(&volume, FSCTL_READ_USN_JOURNAL)
+        }
+        result => result,
+    }
+}
+
+/// Query an existing local volume journal. Never create a journal or request elevation.
+pub fn journal_window(drive: char) -> io::Result<JournalWindow> {
+    with_journal(drive, |volume, _| query_window(volume))
+}
+
+fn query_window(volume: &File) -> io::Result<JournalWindow> {
     let mut info = USN_JOURNAL_DATA_V0::default();
     let mut bytes = 0u32;
     let size = size_of::<USN_JOURNAL_DATA_V0>() as u32;
@@ -154,6 +185,7 @@ pub struct JournalRecord {
     pub parent_ref: u64,
     pub reason: u32,
     pub attributes: u32,
+    /// Empty for unprivileged reads. Resolve changes by ID under authorized parents.
     pub file_name: String,
 }
 
@@ -241,13 +273,9 @@ pub fn read_usn_journal(
     start_usn: i64,
     max_records: usize,
 ) -> io::Result<JournalBatch> {
-    if !drive.is_ascii_alphabetic() || max_records == 0 {
+    if max_records == 0 {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let volume = OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .open(format!(r"\\.\{drive}:"))?;
     let query = READ_USN_JOURNAL_DATA_V0 {
         StartUsn: start_usn,
         ReasonMask: u32::MAX,
@@ -256,14 +284,23 @@ pub fn read_usn_journal(
         BytesToWaitFor: 0,
         UsnJournalID: journal_id,
     };
+    let batch = with_journal(drive, |volume, control| read_batch(volume, control, &query))?;
+    Ok(limit_batch(batch, max_records))
+}
+
+fn read_batch(
+    volume: &File,
+    control: u32,
+    query: &READ_USN_JOURNAL_DATA_V0,
+) -> io::Result<JournalBatch> {
     let mut buf = vec![0u8; 64 * 1024];
     let mut bytes = 0u32;
     // SAFETY: synchronous call on an open volume handle with valid input struct and writable buffer.
     let ok = unsafe {
         DeviceIoControl(
             volume.as_raw_handle(),
-            FSCTL_READ_USN_JOURNAL,
-            (&raw const query).cast(),
+            control,
+            std::ptr::from_ref(query).cast(),
             size_of::<READ_USN_JOURNAL_DATA_V0>() as u32,
             buf.as_mut_ptr().cast(),
             buf.len() as u32,
@@ -274,8 +311,7 @@ pub fn read_usn_journal(
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
-    let batch = parse_batch(&buf[..bytes as usize], true)?;
-    Ok(limit_batch(batch, max_records))
+    parse_batch(&buf[..bytes as usize], true)
 }
 
 fn limit_batch(mut batch: JournalBatch, max_records: usize) -> JournalBatch {

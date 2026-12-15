@@ -71,6 +71,12 @@ pub(super) struct Update {
     pub gap: bool,
 }
 
+#[derive(Default)]
+struct ChangedChildren<'a> {
+    names: BTreeSet<&'a str>,
+    unnamed: HashSet<u64>,
+}
+
 impl Scan<'_> {
     fn excluded(&self, p: &Path) -> bool {
         covered(p, self.private) || self.scope.excludes(p)
@@ -303,21 +309,26 @@ impl Scan<'_> {
             root_ref,
             entries: HashMap::new(),
         };
-        let mut changed = BTreeMap::<&Path, BTreeSet<&str>>::new();
+        let mut changed = BTreeMap::<&Path, ChangedChildren>::new();
         for rec in &batch.records {
             let parent = dirs
                 .get(&rec.parent_ref)
                 .ok_or(io::ErrorKind::InvalidData)?;
             // Both halves of a rename matter, including moves across the scope.
             // Hard-link changes have no unique parent. Prefer a full comparison.
-            if rec.file_name.is_empty()
+            if rec.file_ref == 0
                 || rec.file_name.contains(['/', '\\', ':', '\0'])
                 || rec.file_name.ends_with([' ', '.'])
                 || rec.reason & 0x00010000 != 0
             {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            changed.entry(parent).or_default().insert(&rec.file_name);
+            let children = changed.entry(parent).or_default();
+            if rec.file_name.is_empty() {
+                children.unnamed.insert(rec.file_ref);
+            } else {
+                children.names.insert(&rec.file_name);
+            }
             if rec.parent_ref != root_ref {
                 state
                     .entries
@@ -343,10 +354,14 @@ impl Scan<'_> {
                     .file_name()
                     .and_then(|n| n.to_str())
                     .ok_or(io::ErrorKind::InvalidData)?;
-                if !changed
-                    .get(parent)
-                    .is_some_and(|names| names.contains(name))
+                let children = changed.get_mut(parent).ok_or(io::ErrorKind::InvalidData)?;
+                if entry
+                    .number
+                    .is_some_and(|id| children.unnamed.contains(&id.get()))
                 {
+                    // Retire the previous path even when the file was deleted or moved.
+                    children.names.insert(name);
+                } else if !children.names.contains(name) {
                     // At least one indexed path with this identity would otherwise
                     // retain stale metadata or an entire moved subtree.
                     return Err(io::ErrorKind::InvalidData.into());
@@ -360,7 +375,7 @@ impl Scan<'_> {
         let mut next = previous.clone();
         // Process ancestors first. A renamed or removed subtree supersedes
         // records referring to its old children.
-        for (parent, names) in changed {
+        for (parent, ChangedChildren { names, unnamed }) in changed {
             if !parent.as_os_str().is_empty() && !next.get(parent).is_some_and(|e| e.directory) {
                 continue;
             }
@@ -370,9 +385,12 @@ impl Scan<'_> {
                 return Err(io::ErrorKind::Interrupted.into());
             }
             let selected = |path: &Path| {
-                path.file_name()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|s| names.contains(s))
+                // New names come only from directory enumeration. Unaffected
+                // siblings retain their subtrees and need no extra handle.
+                path.file_name().is_some_and(|name| {
+                    name.to_str().is_some_and(|s| names.contains(s))
+                        || (!unnamed.is_empty() && !previous.contains_key(&parent.join(name)))
+                })
             };
             let additions = crate::walk_matching(
                 &base,

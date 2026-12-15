@@ -60,11 +60,13 @@ fn page(buf: &[u8], parent: u64, expected: &Names, seen: &mut Names) -> io::Resu
     Ok(u64::from_le_bytes(*head))
 }
 
-fn enumerate(drive: char, parent: u64, low: i64, high: i64, expected: &Names) -> io::Result<Names> {
-    let volume = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .open(format!(r"\\.\{drive}:"))?;
+fn enumerate(
+    volume: &fs::File,
+    parent: u64,
+    low: i64,
+    high: i64,
+    expected: &Names,
+) -> io::Result<Names> {
     compare_pages(parent, expected, |cursor, buf| {
         let range = MFT_ENUM_DATA_V0 {
             StartFileReferenceNumber: cursor,
@@ -154,6 +156,19 @@ fn main() -> io::Result<()> {
             return Ok(());
         }
     };
+    // Reading the unprivileged journal does not grant raw MFT access.
+    let volume = match fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .open(format!(r"\\.\{drive}:"))
+    {
+        Ok(volume) => volume,
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            println!("mft=unavailable reason=PermissionDenied comparison=not_run");
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
     let root = target.join(format!("mft-probe-{}", std::process::id()));
     fs::create_dir(&root)?;
     let mut created = Vec::new();
@@ -178,7 +193,7 @@ fn main() -> io::Result<()> {
         }
         let before = process_memory()?;
         let timer = Instant::now();
-        let seen = enumerate(drive, parent, first.end, last.end, &expected)?;
+        let seen = enumerate(&volume, parent, first.end, last.end, &expected)?;
         let elapsed = timer.elapsed();
         if !journal_window(drive)?.contains(first.id, first.end)
             || directory_identity(&root)? != pin

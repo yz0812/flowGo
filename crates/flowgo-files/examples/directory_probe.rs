@@ -1,6 +1,6 @@
 //! Probe only a new, private fixture on the workspace volume.
 use flowgo_files::DirectoryIndex;
-use flowgo_platform::windows::{journal_window, process_memory};
+use flowgo_platform::windows::{journal_window, process_memory, read_usn_journal};
 use std::{
     fs, io,
     time::{Duration, Instant},
@@ -13,11 +13,13 @@ fn main() -> io::Result<()> {
         .chars()
         .next()
         .ok_or(io::ErrorKind::InvalidInput)?;
-    match journal_window(drive) {
-        Ok(log) => println!(
-            "journal readable, cursor valid={}",
-            log.contains(log.id, log.end)
-        ),
+    // Metadata alone does not establish permission to read the record stream.
+    match journal_window(drive).and_then(|log| {
+        let batch = read_usn_journal(drive, log.id, log.end, 1)?;
+        let current = journal_window(drive)?;
+        Ok(current.contains(log.id, log.end) && current.contains(log.id, batch.next_usn))
+    }) {
+        Ok(valid) => println!("journal readable, cursor valid={valid}"),
         Err(e) => println!(
             "journal unavailable ({:?}), using directory notifications",
             e.kind()

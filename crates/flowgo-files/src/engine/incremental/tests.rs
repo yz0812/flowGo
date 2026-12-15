@@ -279,6 +279,24 @@ fn split_moves_nested_rename_and_restart_match_an_independent_walk() -> io::Resu
         update.entries
     );
 
+    // The unprivileged Windows control omits names, including both
+    // halves of a rename. Reconcile the same changes without a full walk.
+    let unnamed = scan.refresh_from(
+        &before,
+        Some(cp),
+        false,
+        |phase, _| assert_eq!(phase, Phase::CatchingUp),
+        || Ok(window),
+        |id, cursor| {
+            let mut batch = page(id, cursor)?;
+            batch.records[0].file_name.clear();
+            Ok(batch)
+        },
+    )?;
+    assert_eq!(unnamed.entries, update.entries);
+    assert_eq!(unnamed.checkpoint, Some(end));
+    assert!(!unnamed.gap);
+
     let mut view = FileView::default();
     view.coverage.push(Coverage {
         root: root.clone(),
