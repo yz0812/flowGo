@@ -1,8 +1,9 @@
-# Run via test-desktop.ps1 -Release -Measure Resident, Startup, Display, Wake, Cycles or Input.
+# Run via test-desktop.ps1 -Release -Measure Resident, Startup, Display, Wake, Cycles, Input, InputProbe, InputOverlap or InputTrace.
 # Use a separate profile with just the built-in search targets and no history.
 if(!$Measure -or !$envTest -or !$root -or !$Release){throw 'use test-desktop.ps1 -Release -Measure <mode>'}
+. "$PSScriptRoot/performance-summary.ps1"
 $envTest.Remove('CPUI_TRACE')
-$interactive=$Measure -in @('Display','Wake','Cycles','Input')
+$interactive=$Measure -in @('Display','Wake','Cycles','Input','InputProbe','InputOverlap','InputTrace')
 if($interactive){
     . "$PSScriptRoot/test-interactive-performance.ps1"
     New-Item -ItemType Directory -Path "$root/Downloads" | Out-Null
@@ -29,6 +30,7 @@ function Get-FlowHostInfo {
         storage=[string]$disk.BusType; storage_bytes=$disk.Size
         filesystem=(Get-Volume -DriveLetter $drive).FileSystem
         battery_status=if($power){[string]$power.BatteryStatus}else{'not reported'}
+        build_profile=$profileDir
         binary_bytes=(Get-Item -LiteralPath $exe).Length
         sha256=(Get-FileHash -LiteralPath $exe).Hash
         mode='A'; clock_utc=[DateTime]::UtcNow.ToString('o')
@@ -96,7 +98,12 @@ function Measure-FlowFirstInput {
     $timer=[Diagnostics.Stopwatch]::StartNew()
     $creation=$app.StartTime.ToUniversalTime()
     $ready=$false
-    $foreground=$false
+    $visibleMs=$null
+    $inputDesktop="unknown"
+    $focusDesktop="unknown"
+    $anyForeground=$false
+    $foregroundMs=$null
+    $keyboardMs=$null
     $dpi=0
     $editMs=$null
     $focusMs=$null
@@ -104,13 +111,24 @@ function Measure-FlowFirstInput {
         if($app.HasExited){throw 'launcher exited while waiting for first input'}
         $h=[FlowSmoke]::Find($app.Id,'flowGo')
         if($h -ne 0){
+            if($null -eq $visibleMs){
+                $visibleMs=[math]::Round(([DateTime]::UtcNow-$creation).TotalMilliseconds,3)
+                $inputDesktop=[FlowSmoke]::InputDesktop($app.Id,$h)
+            }
+            $current=[FlowSmoke]::GetForegroundWindow()
+            if($current -ne [IntPtr]::Zero){$anyForeground=$true}
+            $foreground=$current -eq $h
+            if($foreground -and $null -eq $foregroundMs){$foregroundMs=[math]::Round(([DateTime]::UtcNow-$creation).TotalMilliseconds,3)}
             $dpi=[FlowSmoke]::GetDpiForWindow($h)
             $node=[System.Windows.Automation.AutomationElement]::FromHandle($h)
             $edit=$node.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$editCondition)
             if($edit -and $edit.Current.IsEnabled -and !$edit.Current.IsOffscreen){
                 if($null -eq $editMs){$editMs=[math]::Round(([DateTime]::UtcNow-$creation).TotalMilliseconds,3)}
-                $foreground=[FlowSmoke]::GetForegroundWindow() -eq $h
-                if($foreground -and $edit.Current.HasKeyboardFocus){
+                $keyboard=$edit.Current.HasKeyboardFocus
+                if($keyboard -and $null -eq $keyboardMs){$keyboardMs=[math]::Round(([DateTime]::UtcNow-$creation).TotalMilliseconds,3)}
+                if($foreground -and $keyboard -and [FlowSmoke]::GetForegroundWindow() -eq $h){
+                    $focusDesktop=[FlowSmoke]::InputDesktop($app.Id,$h)
+                    if($inputDesktop -ne 'active' -or $focusDesktop -ne 'active'){break}
                     $focusMs=[math]::Round(([DateTime]::UtcNow-$creation).TotalMilliseconds,3)
                     $ready=$true
                     break
@@ -119,7 +137,8 @@ function Measure-FlowFirstInput {
         }
         Start-Sleep -Milliseconds 3
     }
-    [ordered]@{focused=$ready; foreground=$foreground; dpi=$dpi; enabled_edit_ms=$editMs; focused_edit_ms=$focusMs}
+    [ordered]@{input_desktop=$inputDesktop; focus_desktop=$focusDesktop; any_foreground=$anyForeground; focused=$ready; foreground=($null -ne $foregroundMs); dpi=$dpi; visible_ms=$visibleMs
+        foreground_ms=$foregroundMs; keyboard_ms=$keyboardMs; enabled_edit_ms=$editMs; focused_edit_ms=$focusMs}
 }
 
 $machine=Get-FlowHostInfo
@@ -128,7 +147,21 @@ $count=if($Measure -eq 'Startup'){20}else{1}
 $option='--show'
 $rows=@()
 for($iteration=1;$iteration -le $count;$iteration++){
-    $app=Start-Process -FilePath $exe -ArgumentList $option -PassThru -WindowStyle Hidden -Environment $envTest -RedirectStandardError "$root/measure-$iteration.err"
+    if($Measure -eq 'InputTrace'){
+        # Read diagnostic lines directly, without file buffering. Only the
+        # isolated launcher emits the trace and no window contents are saved.
+        $info=[Diagnostics.ProcessStartInfo]::new($exe)
+        $info.ArgumentList.Add($option)
+        $info.UseShellExecute=$false
+        $info.CreateNoWindow=$true
+        $info.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+        $info.RedirectStandardError=$true
+        foreach($name in $envTest.Keys){$info.Environment[$name]=$envTest[$name]}
+        $info.Environment['CPUI_TRACE']='1'
+        $app=[Diagnostics.Process]::Start($info)
+    }else{
+        $app=Start-Process -FilePath $exe -ArgumentList $option -PassThru -WindowStyle Hidden -Environment $envTest -RedirectStandardError "$root/measure-$iteration.err"
+    }
     try{
         if($Measure -eq 'Resident'){
             $results=Measure-FlowResident
@@ -136,7 +169,7 @@ for($iteration=1;$iteration -le $count;$iteration++){
             $results=Measure-FlowDisplay
         }elseif($Measure -in @('Wake','Cycles')){
             $results=Measure-FlowWake
-        }elseif($Measure -eq 'Input'){
+        }elseif($Measure -in 'Input','InputProbe','InputOverlap','InputTrace'){
             $results=Measure-FlowInput
         }else{
             $row=Measure-FlowFirstInput
@@ -156,12 +189,7 @@ for($iteration=1;$iteration -le $count;$iteration++){
     }
 }
 if($Measure -eq 'Startup'){
-    $values=@($rows | Where-Object focused | ForEach-Object { $_.focused_edit_ms } | Sort-Object)
-    $summary=[ordered]@{total=$count; focused=$values.Count; failed=($count-$values.Count)}
-    if($values.Count){
-        foreach($pct in 50,95,99){$summary["p${pct}_ms"]=$values[[math]::Ceiling($values.Count*$pct/100)-1]}
-        $summary.max_ms=$values[-1]
-    }
+    $summary=Get-FlowStartupSummary $rows
     $results=@{summary=$summary;samples=$rows}
 }
 if((Get-FileHash -LiteralPath $settingsFile).Hash -ne $initialHash){throw 'test configuration changed'}

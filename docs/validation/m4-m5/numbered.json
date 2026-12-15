@@ -1,0 +1,13 @@
+{
+  "api": 1,
+  "id": "sample.numbered",
+  "version": 1,
+  "name": "带行号文本预览",
+  "author": "flowGo sample",
+  "keyword": "sample-numbered",
+  "action": {
+    "type": "preview",
+    "extension": "txt",
+    "format": "numbered"
+  }
+}

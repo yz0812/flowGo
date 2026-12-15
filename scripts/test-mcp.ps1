@@ -36,6 +36,33 @@ function Wait-FlowResult([scriptblock]$condition){
         Start-Sleep -Milliseconds 90
     }
 }
+function Test-FlowTemplatePreview([IntPtr]$settings,[string]$endpoint,[string]$fixtureKey){
+    # Inspect the preview through the isolated window. Never touch the clipboard.
+    foreach($transport in 'HTTP 回环模板','stdio 管道模板'){
+        if($transport -eq 'stdio 管道模板'){Set-FlowControl $settings $transport}
+        foreach($client in '通用','Codex','Claude Code','Cursor'){
+            Set-FlowControl $settings $client
+            $names=@(Get-FlowControls $settings | ForEach-Object {$_.Current.Name})
+            $body=$names -join "`n"
+            if($body.Contains($fixtureKey)){throw 'Fixture credential visible in diagnostics'}
+            foreach($label in '配置模板预览','复制配置模板','停止服务','全部撤权','返回服务管理'){
+                if($label -notin $names){throw "Missing diagnostics control $label"}
+            }
+            $marker=switch($client){
+                '通用' {'<PLACEHOLDER_TOKEN>'}
+                'Codex' {'[mcp_servers.flowgo]'}
+                'Claude Code' {'${FLOWGO_MCP_TOKEN}'}
+                'Cursor' {'${env:FLOWGO_MCP_TOKEN}'}
+            }
+            $pipe=$transport -eq 'stdio 管道模板'
+            if(!$body.Contains($marker) -or $body.Contains('--mcp-stdio') -ne $pipe -or
+                $body.Contains($endpoint) -eq $pipe){
+                throw "Unexpected configuration in $transport for $client"
+            }
+        }
+    }
+    Write-Output 'Verified 8 template previews with no fixture credential exposed'
+}
 function Measure-FlowTransport([string]$name,[scriptblock]$request){
     # Time the complete client round trip including PowerShell response decoding.
     for($round=1;$round -le 3;$round++){
@@ -107,6 +134,15 @@ function Test-FlowMcp([IntPtr]$settings){
         if($init.result.serverInfo.name -ne 'flowGo'){throw 'initialize failed'}
         $call=Invoke-FlowRpc $relay $message
         if($call.result.structuredContent.count -ne 1){throw 'stdio count mismatch'}
+        if($McpLoad){
+            $scopeProbe=@{jsonrpc='2.0';id=6;method='tools/call';params=@{
+                name='count';arguments=@{folder=(Join-Path $root 'Project');pattern='ext:flowbench'}}}
+            $answer=Invoke-FlowRpc $relay $scopeProbe
+            if($answer.result.isError -ne $false -or $answer.result.structuredContent.count -ne 10000){
+                throw 'large fixture missing rows or counted the excluded subtree'
+            }
+            Write-Output "MCP dataset=10000 Chinese=2500 excluded=1 entries=$($index.entries.Count) history=true"
+        }
         if($MeasureMcp){
             Measure-FlowTransport 'HTTP' {
                 $message.id=1000*$round+$i
@@ -117,6 +153,13 @@ function Test-FlowMcp([IntPtr]$settings){
                 $message.id=1000*$round+$i
                 Invoke-FlowRpc $relay $message
             }
+        }
+        if($McpLoad){
+            $app.Refresh()
+            $relay.Refresh()
+            $commit=$app.PrivateMemorySize64+$relay.PrivateMemorySize64
+            $cacheSize=(Get-Item -LiteralPath $cache).Length
+            Write-Output "MCP after queries private_commit_B=$commit desktop_B=$($app.PrivateMemorySize64) relay_B=$($relay.PrivateMemorySize64) cache_B=$cacheSize"
         }
         $message.id=3
         $message.params=@{name='read_file';arguments=@{path=(Join-Path $root 'Project/src/main.rs')}}
@@ -149,6 +192,7 @@ function Test-FlowMcp([IntPtr]$settings){
         if((Invoke-FlowRpc $relay $history).result.structuredContent.count -ne 0){throw 'old name exposed after removal'}
         Write-Output 'MCP one-time review, denial, create, rename, delete and history filtering passed'
         Invoke-FlowButton $settings '运行配置诊断'
+        Test-FlowTemplatePreview $settings $endpoint $key
         Invoke-FlowButton $settings '返回服务管理'
         Invoke-FlowButton $settings '撤权'
         Invoke-FlowButton $settings '确认'

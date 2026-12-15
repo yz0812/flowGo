@@ -1,12 +1,20 @@
 #Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
-param([string]$InstalledFixture,[string]$TravelFixture,[switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles,[switch]$DynamicArguments,[switch]$EnvironmentGroups,[switch]$ParameterAlias,[switch]$QuickAlias,[switch]$WindowPicker,[switch]$ExpectFocusDenied,[switch]$Mixed,[switch]$Tools,[switch]$Bookmarks,[switch]$Clips,[switch]$Favorites,[switch]$Diagnostics,[switch]$Maintenance,[switch]$Recovery,[switch]$Appearance,[switch]$Language,[ValidateSet("Resident","Startup","Display","Wake","Cycles","Input")][string]$Measure)
+param([string]$InstalledFixture,[string]$TravelFixture,[switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$McpLoad,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles,[switch]$DynamicArguments,[switch]$EnvironmentGroups,[switch]$ParameterAlias,[switch]$QuickAlias,[switch]$WindowPicker,[switch]$ExpectFocusDenied,[switch]$Mixed,[switch]$Tools,[switch]$Bookmarks,[switch]$Clips,[switch]$Favorites,[switch]$Diagnostics,[switch]$Maintenance,[switch]$Recovery,[switch]$Appearance,[switch]$Language,[ValidateSet("Resident","Startup","Display","Wake","Cycles","Input","InputProbe","InputOverlap","InputTrace")][string]$Measure,
+    [ValidateSet('size-fat','size-z')][string]$SizeProfile)
+if($SizeProfile -and (!$Release -or !$Measure -or $PSBoundParameters.Count -ne 3)){
+    throw 'Use -SizeProfile with -Release -Measure only'
+}
 if($Appearance -and @($PSBoundParameters.Keys | Where-Object {$_ -notin 'Release','Appearance'}).Count){throw 'Run appearance as an isolated scenario'}
 if($Language -and @($PSBoundParameters.Keys | Where-Object {$_ -notin 'Release','Language'}).Count){throw 'Run language as an isolated scenario'}
 if($Maintenance){$Diagnostics=$true}
 if($Mixed){$WindowPicker=$true}
 if($ExpectFocusDenied -and !$WindowPicker){throw 'Use -ExpectFocusDenied only with -WindowPicker on a non-foreground desktop'}
+if($McpLoad){
+    if(!$Release -or $PSBoundParameters.Count -ne 2){throw 'Use -McpLoad with -Release only'}
+    $MeasureMcp=$true
+}
 if($MeasureMcp){$Mcp=$true}
 if(([int]$DynamicArguments.IsPresent + [int]$EnvironmentGroups.IsPresent + [int]$ParameterAlias.IsPresent) -gt 1){throw 'Run profile scenarios separately'}
 if($DynamicArguments -or $EnvironmentGroups -or $ParameterAlias){$LaunchProfiles=$true}
@@ -54,6 +62,22 @@ public static class FlowSmoke {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out RECT r);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,int m,IntPtr w,IntPtr l);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern IntPtr GetThreadDesktop(uint threadId);
+    [DllImport("user32.dll",ExactSpelling=true)] static extern bool GetUserObjectInformationW(
+        IntPtr obj, int index, out int value, uint bytes, out uint needed);
+    // Query the borrowed desktop only. No switching desktops or reading window titles.
+    public static string InputDesktop(int pid, IntPtr window) {
+        int owner;
+        int thread=GetWindowThreadProcessId(window,out owner);
+        if(thread==0 || owner!=pid) return "unknown";
+        IntPtr desktop=GetThreadDesktop((uint)thread);
+        int receiving;
+        uint needed;
+        const int UOI_IO=6;
+        if(desktop==IntPtr.Zero || !GetUserObjectInformationW(desktop,UOI_IO,out receiving,4,out needed))
+            return "unknown";
+        return receiving!=0 ? "active" : "inactive";
+    }
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,int flags);
     public struct RECT {public int l,t,r,b;}
     [StructLayout(LayoutKind.Sequential)] struct MonitorInfo {
@@ -145,7 +169,7 @@ public static class FlowSmoke {
 }
 "@
 [void][FlowSmoke]::SetThreadDpiAwarenessContext(-4)
-$profileDir=if($Release){'release'}else{'debug'}
+$profileDir=if($SizeProfile){$SizeProfile}elseif($Release){'release'}else{'debug'}
 $exe=(Resolve-Path "target/$profileDir/flowgo.exe").Path
 if($TravelFixture){
     if(!$Release -or $PSBoundParameters.Count -ne 2){throw 'use TravelFixture with Release only'}
@@ -169,6 +193,7 @@ if($TravelFixture){
     $installed=Join-Path $root 'Programs/flowGo/flowgo.exe'
     if((Get-FileHash $installed).Hash -ne (Get-FileHash $exe).Hash){throw 'installed executable mismatch'}
     $exe=$installed
+    $migrating=Test-Path -LiteralPath "$sandbox/prior.exe" -PathType Leaf
 }elseif($Clips){
     $root=cargo run -q --locked -p flowgo-storage --example clipboard_fixture
     if($LASTEXITCODE -ne 0 -or !$root){throw 'clipboard fixture creation failed'}
@@ -178,6 +203,16 @@ if($TravelFixture){
 }elseif($Files -or $Mixed -or $Maintenance){
     $root=cargo run -q --locked -p flowgo-files --example file_fixture
     if($LASTEXITCODE -ne 0 -or !$root){throw 'file fixture build failed'}
+    if($McpLoad){
+        # All extra entries live in the new synthetic profile created above.
+        $dataset=Join-Path $root 'Project/规模样本'
+        New-Item -ItemType Directory -Path $dataset | Out-Null
+        for($n=0;$n -lt 10000;$n++){
+            $name=if($n%4 -eq 0){"报告-$n.flowbench"}else{"sample-$n.flowbench"}
+            [IO.File]::Open((Join-Path $dataset $name),[IO.FileMode]::CreateNew).Dispose()
+        }
+        [IO.File]::Open((Join-Path $root 'Project/target/excluded.flowbench'),[IO.FileMode]::CreateNew).Dispose()
+    }
 }else{
     $root=Join-Path (Resolve-Path 'target').Path ('smoke-'+[guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $root | Out-Null
@@ -498,7 +533,7 @@ if($Mcp){
     $envTest.Remove('CPUI_TRACE')
     . "$PSScriptRoot/test-mcp.ps1"
 }
-$initial=if($Files){'--files'}elseif($Tools){'--settings'}else{'--show'}
+$initial=if($Files){'--files'}elseif($Tools -or ($InstalledFixture -and $migrating)){'--settings'}else{'--show'}
 $app=Start-Process -FilePath $exe -ArgumentList $initial -PassThru -WindowStyle Hidden -Environment $envTest -RedirectStandardError "$root/start.err"
 try{
     if($Language){
@@ -542,7 +577,8 @@ try{
             Write-Output 'authorized portable discovery, pause, resume and revocation passed'
             return
         }
-        if($index.entries.Count -ne 4 -or !$index.entries.ContainsKey('src\main.rs') -or $index.entries.ContainsKey('target\main.rs')){
+        $expectedEntries=if($McpLoad){10005}else{4}
+        if($index.entries.Count -ne $expectedEntries -or !$index.entries.ContainsKey('src\main.rs') -or $index.entries.ContainsKey('target\main.rs')){
             throw 'index scope mismatch'
         }
         if($Mcp){
@@ -1021,6 +1057,36 @@ try{
         Invoke-FlowButton $settings '彻底退出 flowGo'
         if(!$app.WaitForExit(3500) -or $app.ExitCode -ne 0){throw 'shutdown failure'}
         Write-Output 'application sources, primary selection, suspension, reset, folder draft, legacy depth, revocation, approval and hide passed'
+        return
+    }
+    if($InstalledFixture -and $migrating){
+        $profile="$root/flowGo/config/settings.json"
+        $legacy=Get-Content -LiteralPath $profile -Raw | ConvertFrom-Json
+        if(!$legacy.preferences.onboarded){
+            $guide=Find-FlowWindow 'flowGo · 首次引导'
+            Invoke-FlowButton $guide '跳过'
+            Write-Output 'skipped first run on a legacy profile without an onboarding flag'
+        }
+        $settings=Find-FlowWindow 'flowGo 设置'
+        $legacy=Get-Content -LiteralPath $profile -Raw | ConvertFrom-Json
+        if($legacy.version -notin 0,1 -or $legacy.preferences.home -ne 'Minimal' -or !$legacy.preferences.onboarded){
+            throw 'Expected the existing profile on startup'
+        }
+        # Another isolated process may own the default hotkey. The header then
+        # offers Retry, but the existing profile must still survive a save.
+        $tree=[System.Windows.Automation.AutomationElement]::FromHandle($settings)
+        $names=@($tree.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) |
+            ForEach-Object { $_.Current.Name })
+        if($names -contains '重试保存' -and ($names -match 'HotkeyConflict')){
+            Invoke-FlowButton $settings '重试保存'
+        }else{
+            Invoke-FlowButton $settings '保存更改'
+        }
+        Invoke-FlowButton $settings '彻底退出 flowGo'
+        if(!$app.WaitForExit(5000) -or $app.ExitCode -ne 0 -or (Test-Path "$root/flowGo/desktop.endpoint")){
+            throw 'Migration shutdown incomplete'
+        }
+        Write-Output 'opened installed settings and saved the existing profile'
         return
     }
     $guide=Find-FlowWindow 'flowGo · 首次引导'

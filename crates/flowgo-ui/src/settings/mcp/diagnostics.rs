@@ -64,6 +64,7 @@ impl Editor {
                 });
         });
         let url = self.address();
+        let data = configuration(self.template, self.stdio, &url);
         let valid = self
             .port
             .parse::<u16>()
@@ -77,7 +78,7 @@ impl Editor {
                 ui.row()
                     .w_fill()
                     .px(14)
-                    .h(48)
+                    .h(26)
                     .items_center()
                     .children(|ui| {
                         ui.segmented(&mut self.template)
@@ -93,21 +94,9 @@ impl Editor {
                             });
                     });
                 divider(ui);
-                let data = configuration(self.template, self.stdio, &url);
-                ui.column().w_fill().p(14).bg(t.background).children(|ui| {
-                    ui.text(if valid || self.stdio {
-                        &data
-                    } else {
-                        tr("请先设置有效端口")
-                    })
-                    .w_fill()
-                    .mono()
-                    .text_size(12);
-                });
-                divider(ui);
                 ui.row()
                     .w_fill()
-                    .min_h(54)
+                    .min_h(52)
                     .px(14)
                     .py(8)
                     .items_center()
@@ -193,6 +182,23 @@ impl Editor {
         if action.is_some() {
             self.confirm = action;
         }
+        ui.column()
+            .w_fill()
+            .p(14)
+            .bg(t.surface)
+            .rounded(12)
+            .border(1, t.border)
+            .children(|ui| {
+                ui.text(tr("配置模板预览")).text_size(13).font_semibold();
+                ui.text(if valid || self.stdio {
+                    &data
+                } else {
+                    tr("请先设置有效端口")
+                })
+                .w_fill()
+                .mono()
+                .text_size(12);
+            });
         tools(ui, Some(&stats));
     }
 }

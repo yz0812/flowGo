@@ -39,19 +39,46 @@ fn labels(profile: DisplayProfile) -> [&'static str; 3] {
     ]
 }
 
-pub(super) fn startup(ui: &mut Ui<'_>, portable: bool, on: &mut bool, desc: &str) {
-    if portable {
-        row(
-            ui,
-            tr("Windows 开机自启动"),
-            tr("便携版不会修改本机的开机启动设置。"),
-            |ui| {
-                ui.text(tr("不可用")).muted().text_size(13);
-            },
-        );
+pub(super) fn startup(ui: &mut Ui<'_>, portable: bool, on: &mut bool, desc: &str, height: i32) {
+    let label = tr("Windows 开机自启动");
+    let detail = if portable {
+        tr("便携版不会修改本机的开机启动设置。")
     } else {
-        toggle(ui, tr("Windows 开机自启动"), desc, on);
+        desc
+    };
+    settings_row(ui, label, detail, height, |ui| {
+        if portable {
+            ui.text(tr("不可用")).muted().text_size(13);
+        } else {
+            ui.switch(on, "").aria_label(label);
+        }
+    });
+}
+
+// Use the compact Chinese action font while retaining English button sizing.
+fn action_theme(t: cpui::Theme) -> cpui::Theme {
+    if language::english() {
+        t
+    } else {
+        cpui::Theme {
+            font_size: 12.,
+            ..t
+        }
     }
+}
+
+fn back(ui: &mut Ui<'_>) -> bool {
+    let t = ui.theme();
+    let theme = if language::english() {
+        t
+    } else {
+        cpui::Theme {
+            font_size: 13.,
+            spacing: 10.5,
+            ..t
+        }
+    };
+    ui.with_theme(theme, |ui| ui.button(tr("返回")).outline().clicked())
 }
 
 impl Settings {
@@ -102,12 +129,12 @@ impl Settings {
         ui.column().fill().children(|ui| {
             ui.row()
                 .w_fill()
-                .h(if compact { 58 } else { 72 })
-                .px(24)
+                .h(if compact { 58 } else { 68 })
+                .px(22)
                 .gap(12)
                 .items_center()
                 .children(|ui| {
-                    if active && ui.button(tr("返回")).outline().clicked() {
+                    if active && back(ui) {
                         action = Some(DisplayAction::Cancel);
                     }
                     ui.column().w_fill().gap(3).children(|ui| {
@@ -140,9 +167,9 @@ impl Settings {
             ui.scroll().fill().children(|ui| {
                 ui.column()
                     .w_fill()
-                    .px(24)
-                    .py(if compact { 8 } else { 20 })
-                    .gap(if compact { 10 } else { 16 })
+                    .px(25)
+                    .py(if compact { 8 } else { 16 })
+                    .gap(if active && !compact { 16 } else { 8 })
                     .children(|ui| {
                         if let Some((path, profile)) = &self.version.review {
                             group(ui, tr("所选目录"), |ui| {
@@ -200,7 +227,7 @@ impl Settings {
                                 .muted();
                         } else {
                             group(ui, tr("当前程序版本与离线更新"), |ui| {
-                                row(
+                                settings_row(
                                     ui,
                                     &format!(
                                         "flowGo  {}  ·  {}",
@@ -216,32 +243,35 @@ impl Settings {
                                     } else {
                                         tr("本地预览未配置可信发布者，只能检查文件。")
                                     },
+                                    62,
                                     |ui| {
-                                        if ui
-                                            .button(tr("选择更新包"))
-                                            .primary()
-                                            .disabled(locked)
-                                            .clicked()
-                                        {
+                                        if ui.with_theme(action_theme(t), |ui| {
+                                            ui.button(tr("选择更新包"))
+                                                .primary()
+                                                .disabled(locked)
+                                                .clicked()
+                                        }) {
                                             update::choose(ui);
                                         }
                                     },
                                 );
                                 divider(ui);
-                                row(
+                                settings_row(
                                     ui,
                                     tr("本地校验"),
                                     tr("版本、发布者签名和安装文件摘要均通过校验后，方可更换版本。"),
+                                    46,
                                     |ui| {
                                         ui.text(tr("未启用自动更新")).muted().text_size(12);
                                     },
                                 );
                             });
                             group(ui, tr("便携显示设置"), |ui| {
-                                row(
+                                settings_row(
                                     ui,
                                     tr("选择可写目录"),
                                     tr("先核对显示差异，确认后再保存或使用。"),
+                                    60,
                                     |ui| {
                                         if self.portable
                                             && ui
@@ -252,12 +282,12 @@ impl Settings {
                                         {
                                             action = Some(DisplayAction::ProgramDirectory);
                                         }
-                                        if ui
-                                            .button(tr("选择目录"))
-                                            .primary()
-                                            .disabled(locked)
-                                            .clicked()
-                                        {
+                                        if ui.with_theme(action_theme(t), |ui| {
+                                            ui.button(tr("选择目录"))
+                                                .primary()
+                                                .disabled(locked)
+                                                .clicked()
+                                        }) {
                                             ui.show_file_dialog(
                                                 "display-directory",
                                                 FileDialog::open_folder(),
@@ -297,19 +327,16 @@ impl Settings {
             });
             if let Some((_, profile)) = &self.version.review {
                 divider(ui);
-                ui.row()
-                    .w_fill()
-                    .h(if compact { 56 } else { 68 })
-                    .items_center()
-                    .px(20)
-                    .gap(8)
-                    .children(|ui| {
-                        ui.spacer();
-                        if ui.button(tr("取消")).outline().clicked() {
-                            action = Some(DisplayAction::Cancel);
-                        }
-                        if profile.is_some() {
-                            if ui
+                ui.with_theme(action_theme(t), |ui| {
+                    ui.row()
+                        .w_fill()
+                        .h(if compact { 56 } else { 91 })
+                        .items_center()
+                        .px(if compact { 20 } else { 39 })
+                        .gap(8)
+                        .children(|ui| {
+                            // Keep the write operation separate from the import action.
+                            if profile.is_some() && ui
                                 .button(tr("用本机设置覆盖文件"))
                                 .outline()
                                 .disabled(locked)
@@ -317,23 +344,20 @@ impl Settings {
                             {
                                 action = Some(DisplayAction::Save);
                             }
-                            if ui
-                                .button(tr("使用便携设置"))
-                                .primary()
-                                .disabled(locked)
-                                .clicked()
-                            {
-                                action = Some(DisplayAction::Apply);
+                            ui.spacer();
+                            if ui.button(tr("取消")).outline().clicked() {
+                                action = Some(DisplayAction::Cancel);
                             }
-                        } else if ui
-                            .button(tr("保存显示设置"))
-                            .primary()
-                            .disabled(locked)
-                            .clicked()
-                        {
-                            action = Some(DisplayAction::Save);
-                        }
-                    });
+                            let (label, confirm) = if profile.is_some() {
+                                (tr("使用便携设置"), DisplayAction::Apply)
+                            } else {
+                                (tr("保存显示设置"), DisplayAction::Save)
+                            };
+                            if ui.button(label).primary().disabled(locked).clicked() {
+                                action = Some(confirm);
+                            }
+                        });
+                });
             }
         });
         action.map(SettingEvent::Display)

@@ -119,11 +119,11 @@ impl Review {
             ui.row()
                 .w_fill()
                 .h(if compact { 54 } else { 68 })
-                .px(24)
+                .px(22)
                 .items_center()
                 .gap(12)
                 .children(|ui| {
-                    if ui.button(tr("返回")).outline().clicked() {
+                    if back(ui) {
                         event = Some(UpdateAction::Cancel);
                     }
                     ui.column().w_fill().gap(3).children(|ui| {
@@ -223,31 +223,33 @@ impl Review {
                     });
             });
             divider(ui);
-            ui.row()
-                .w_fill()
-                .h(if compact { 54 } else { 62 })
-                .px(20)
-                .items_center()
-                .gap(8)
-                .children(|ui| {
-                    ui.spacer();
-                    if ui.button(tr("取消")).outline().clicked() {
-                        event = Some(UpdateAction::Cancel);
-                    }
-                    if ui
-                        .button(tr("重新选择"))
-                        .outline()
-                        .disabled(locked)
-                        .clicked()
-                    {
-                        choose(ui);
-                    }
-                    if blocked {
-                        ui.button(tr("安装")).outline().disabled(true);
-                    } else if ui.button(tr("安装")).primary().clicked() {
-                        event = Some(UpdateAction::Install);
-                    }
-                });
+            ui.with_theme(action_theme(t), |ui| {
+                ui.row()
+                    .w_fill()
+                    .h(if compact { 54 } else { 84 })
+                    .px(if compact { 20 } else { 38 })
+                    .items_center()
+                    .gap(8)
+                    .children(|ui| {
+                        ui.spacer();
+                        if ui.button(tr("取消")).outline().clicked() {
+                            event = Some(UpdateAction::Cancel);
+                        }
+                        if ui
+                            .button(tr("重新选择"))
+                            .outline()
+                            .disabled(locked)
+                            .clicked()
+                        {
+                            choose(ui);
+                        }
+                        if blocked {
+                            ui.button(tr("安装")).outline().disabled(true);
+                        } else if ui.button(tr("安装")).primary().clicked() {
+                            event = Some(UpdateAction::Install);
+                        }
+                    });
+            });
         });
         event.map(SettingEvent::Update)
     }

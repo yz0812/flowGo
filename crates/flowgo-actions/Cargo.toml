@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde.workspace = true
 flowgo-core.workspace = true
 flowgo-platform.workspace = true
 flowgo-providers.workspace = true

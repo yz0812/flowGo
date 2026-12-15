@@ -8,9 +8,12 @@ mod diagnostics;
 mod display_profile;
 mod favorites;
 mod files;
+mod hotkey;
 mod portable;
 mod quick;
 mod recovery;
+mod studio;
+pub(crate) mod tabs;
 mod task_windows;
 mod update;
 use files::{FileOps, file_window};
@@ -81,6 +84,10 @@ fn guide_window() -> Window {
 }
 
 enum Message {
+    Studio(studio::Page, Vec<flowgo_files::query::Hit>),
+    Gesture(Ticket, usize, u8),
+    BrowserTabs(String, tabs::Event),
+    Filter(flowgo_core::index::Request),
     Update(Ticket, Box<update::Answer>),
     Display(Ticket, io::Result<display_profile::ResultPage>),
     McpReview,
@@ -90,7 +97,7 @@ enum Message {
     ManageProfiles(String, Option<String>),
     File(Ticket, files::Answer),
     Event(DesktopEvent),
-    Hotkey,
+    Hotkey(std::sync::Arc<()>),
     Batch(Ticket, Batch),
     Indexed(Ticket, portable::Found),
     Usage(
@@ -124,6 +131,8 @@ impl ServiceWarning {
 }
 
 pub struct Desktop {
+    studio: studio::Studio,
+    tabs: tabs::Hub,
     root: PathBuf,
     log: Log,
     store: Store,
@@ -136,8 +145,7 @@ pub struct Desktop {
     updates: update::Session,
     appearance: appearance::AppearanceState,
     tray: Option<Tray>,
-    key: Option<Hotkey>,
-    paused: bool,
+    hotkey: hotkey::Session,
     port: Option<Port>,
     inbox: Option<Receiver<Message>>,
     scan: Generation,
@@ -169,6 +177,7 @@ pub struct Desktop {
     guide: Guide,
     active: bool,
     position: bool,
+    activation: Option<(Window, Instant)>,
     was_focused: bool,
     pin_applied: bool,
 }
@@ -177,10 +186,19 @@ fn view(
     q: &str,
     p: &Preferences,
     problem: Option<&ServiceWarning>,
-    clips: &clipboard::Clips,
+    (clips, tabs): (&clipboard::Clips, &tabs::Hub),
     read_only: bool,
     category: &flowgo_core::favorites::Filter,
 ) -> Results {
+    if let Route::Tabs(term) = route(q, p) {
+        if p.private || read_only {
+            return Results {
+                warning: Some(tr("标签页连接已暂停").into()),
+                ..Default::default()
+            };
+        }
+        return tabs.results(term);
+    }
     if let Route::Clipboard(term) = route(q, p) {
         return clips.results(term, p, read_only);
     }
@@ -204,16 +222,6 @@ fn view(
             .or_else(|| problem.map(ServiceWarning::message)),
         ..Default::default()
     }
-}
-fn register(key: Shortcut, port: Port) -> io::Result<Hotkey> {
-    // Windows MOD_ALT=1, MOD_CONTROL=2, MOD_SHIFT=4.
-    let (mods, key) = match key {
-        Shortcut::AltSpace => (1, 32),
-        Shortcut::CtrlSpace => (2, 32),
-        Shortcut::CtrlShiftSpace => (6, 32),
-        Shortcut::AltQ => (1, 81),
-    };
-    Hotkey::register(mods, key, move || port.send(Message::Hotkey))
 }
 fn handle(ui: &Ui<'_>) -> Option<NonZeroIsize> {
     use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -252,6 +260,8 @@ impl Desktop {
             })
         };
         let mut app = Self {
+            studio: studio::Studio::load(&root, read_only),
+            tabs: Default::default(),
             mcp: flowgo_mcp::Registry::new(root.clone()),
             server: None,
             index_error: None,
@@ -267,8 +277,7 @@ impl Desktop {
             updates: Default::default(),
             appearance: Default::default(),
             tray: None,
-            key: None,
-            paused: false,
+            hotkey: Default::default(),
             port: None,
             inbox: None,
             scan: Generation::default(),
@@ -297,9 +306,12 @@ impl Desktop {
             guide,
             active: false,
             position: true,
+            activation: None,
             was_focused: false,
             pin_applied: false,
         };
+        app.launcher.wallpaper = app.studio.wallpaper();
+        app.launcher.icons = app.studio.icon_pack();
         app.sync_language();
         app.rebuild();
         app.mcp.set_diagnostics(app.log.writer());
@@ -462,6 +474,26 @@ impl Desktop {
             &self.applications,
             &self.prefs,
         ));
+        self.mcp.publish_titles(
+            false,
+            if self.read_only || self.prefs.private {
+                vec![]
+            } else {
+                self.catalog
+                    .targets()
+                    .filter(|t| {
+                        matches!(
+                            t.destination,
+                            Destination::Program(_)
+                                | Destination::Packaged(_)
+                                | Destination::Link(_)
+                        )
+                    })
+                    .take(20000)
+                    .map(|t| t.title.chars().take(200).collect())
+                    .collect()
+            },
+        );
         self.refresh(true);
     }
     fn refresh(&mut self, preserve: bool) {
@@ -479,7 +511,7 @@ impl Desktop {
             &self.launcher.effective_query(),
             &self.prefs,
             self.source_warning.as_ref(),
-            &self.clips,
+            (&self.clips, &self.tabs),
             self.read_only,
             &self.launcher.category,
         );
@@ -590,8 +622,8 @@ impl Desktop {
                 ))
             }
         }
-        match register(self.prefs.shortcut, port) {
-            Ok(h) => self.key = Some(h),
+        match hotkey::Binding::register(self.prefs.shortcut, port) {
+            Ok(h) => self.hotkey.install(h),
             Err(e) => {
                 let msg = self.failure(
                     Module::Desktop,
@@ -604,6 +636,7 @@ impl Desktop {
                 self.settings.error = Some(msg);
             }
         }
+        self.sync_gestures();
         if !self.read_only {
             self.rescan();
         }
@@ -618,19 +651,40 @@ impl Desktop {
             self.open_guide(app);
         } else if let Some(event) = self.initial.take() {
             self.event(app, event);
-        } else if self.key.is_none() || !self.has_tray() {
+        } else if !self.hotkey.active() || !self.has_tray() {
             self.open_settings(app);
         }
     }
     fn has_tray(&self) -> bool {
         self.tray.as_ref().is_some_and(|t| t.available)
     }
+    fn present(&mut self, app: &mut AppControl<'_>, key: Window, options: Options) {
+        self.activation = Some((key, Instant::now()));
+        app.open_window(key, options.focused(false));
+    }
+    fn activate_visible(&mut self, ui: &mut Ui<'_>) {
+        let Some((key, start)) = self.activation else {
+            return;
+        };
+        if start.elapsed() >= std::time::Duration::from_millis(500) {
+            self.activation = None;
+        } else if key == ui.window() {
+            // CPUI can draw the first frame before the native window is visible.
+            // Only wait for visibility. Never retry a declined foreground request.
+            if ui.window_focused() || handle(ui).is_some_and(windows::tasks::activate_own_window) {
+                self.activation = None;
+            } else {
+                ui.request_repaint_after(std::time::Duration::from_millis(8));
+            }
+        }
+    }
     fn open_guide(&mut self, app: &mut AppControl<'_>) {
         if !app.windows().contains(&guide_window()) {
             self.guide = Guide::new(&self.prefs);
             self.guide.portable = self.settings.portable;
         }
-        app.open_window(
+        self.present(
+            app,
             guide_window(),
             self.window("flowGo · 首次引导", 720, 494)
                 .decorations(false)
@@ -648,7 +702,8 @@ impl Desktop {
             self.settings.draft = self.prefs.clone();
             self.settings.saved = false;
         }
-        app.open_window(
+        self.present(
+            app,
             settings_window(),
             self.window("flowGo 设置", 1000, 720).min_size(780, 500),
         );
@@ -684,9 +739,13 @@ impl Desktop {
             self.clips.focus.cancel();
             self.launcher.clear_clip_suggestion();
         }
-        app.focus_window(Window::MAIN);
+        self.activation = Some((Window::MAIN, Instant::now()));
+        app.show_window(Window::MAIN);
     }
     fn hide(&mut self, restore: bool) {
+        if self.activation.is_some_and(|(key, _)| key == Window::MAIN) {
+            self.activation = None;
+        }
         self.sessions.reset_picker();
         self.file_ops.hide();
         self.clips.paste = None;
@@ -717,7 +776,7 @@ impl Desktop {
             }
             DesktopEvent::Quit => app.quit(),
             DesktopEvent::Clipboard => self.clip_changed(),
-            DesktopEvent::Pause => self.paused = !self.paused,
+            DesktopEvent::Pause(paused) => self.set_hotkey_paused(paused, app),
             DesktopEvent::Settings => self.open_settings(app),
             _ if !self.prefs.onboarded => self.open_guide(app),
             DesktopEvent::Toggle if self.active => {
@@ -742,6 +801,9 @@ impl Desktop {
         };
         let wake = port.wake.clone();
         self.index_paused = paused && self.prefs.files.enabled;
+        if self.index_paused {
+            self.studio.reset()
+        }
         let mut scope = self.prefs.files.clone();
         scope.history &= !self.prefs.private;
         let start = (|| -> io::Result<()> {
@@ -794,7 +856,13 @@ impl Desktop {
         }
         let new_key = if next.shortcut != self.prefs.shortcut {
             Some(
-                register(next.shortcut, self.port.clone().unwrap()).map_err(|e| {
+                hotkey::Binding::register(
+                    next.shortcut,
+                    self.port
+                        .clone()
+                        .ok_or(tr("快捷键不可用，请更换或使用托盘"))?,
+                )
+                .map_err(|e| {
                     self.failure(
                         Module::Desktop,
                         Stage::Register,
@@ -847,7 +915,7 @@ impl Desktop {
             ));
         }
         if let Some(h) = new_key {
-            self.key = Some(h);
+            self.hotkey.install(h);
         }
         let sources = !self.prefs.same_folder_scan(&next)
             || self.prefs.source_options != next.source_options
@@ -921,7 +989,45 @@ impl Desktop {
             self.runtime.reset();
         }
         let language_changed = self.prefs.language != next.language;
+        let mode_changed =
+            self.prefs.private != next.private || self.prefs.onboarded != next.onboarded;
+        if mode_changed {
+            self.tabs = Default::default();
+            if matches!(
+                route(&self.launcher.effective_query(), &next),
+                Route::Tabs(_)
+            ) {
+                self.launcher.prefill(String::new());
+            }
+        }
+        if mode_changed || index_changed {
+            self.studio.reset();
+            self.file_ops.clear_text();
+            for old in &self.prefs.files.roots {
+                if (!next.files.enabled
+                    || next.files.excluded != self.prefs.files.excluded
+                    || !next.files.roots.contains(old))
+                    && flowgo_files::text::cache::remove(&self.root, &old.identity).is_err()
+                {
+                    self.settings.error = Some(
+                        if flowgo_ui::language::english() {
+                            "Could not remove the local text cache."
+                        } else {
+                            "本机正文索引未能清除，请在诊断页重试。"
+                        }
+                        .into(),
+                    );
+                }
+            }
+        }
         self.prefs = next;
+        if mode_changed || index_changed {
+            self.file_ops.browser.tabs.clear();
+            self.file_ops.browser.tab = 0;
+        }
+        if mode_changed {
+            self.sync_gestures()
+        }
         if language_changed {
             self.sync_language();
             self.guide.draft.language = self.prefs.language;
@@ -953,7 +1059,7 @@ impl Desktop {
             self.reports.clear();
             self.rebuild();
             self.rescan();
-        } else if rules || language_changed {
+        } else if rules || language_changed || mode_changed {
             self.rebuild();
         } else {
             self.refresh(!alias_changed);
@@ -1041,6 +1147,23 @@ impl Desktop {
         if item.destination == Destination::Window {
             if manual.is_some() {
                 return Err(tr("窗口不支持启动参数。").into());
+            }
+            if item.id.starts_with("temporary:tab:") {
+                if !self.active
+                    || self.prefs.private
+                    || self.read_only
+                    || action != Action::Open
+                    || !matches!(
+                        route(&self.launcher.effective_query(), &self.prefs),
+                        Route::Tabs(_)
+                    )
+                {
+                    return Err(tr("标签页连接已暂停").into());
+                }
+                self.tabs.select(item)?;
+                self.launcher.close_menu();
+                self.launcher.notice = Some(tr("正在切换标签页…").into());
+                return Ok(());
             }
             self.switch_result(item, action)?;
             self.launcher.close_menu();
@@ -1255,7 +1378,7 @@ impl Desktop {
                         q,
                         &self.prefs,
                         self.source_warning.as_ref(),
-                        &self.clips,
+                        (&self.clips, &self.tabs),
                         self.read_only,
                         &category,
                     );
@@ -1321,6 +1444,11 @@ impl Desktop {
                 self.hide(false);
                 ui.hide_window();
                 return;
+            }
+            Some(Intent::Studio) => {
+                if let Some(p) = &self.port {
+                    p.send(Message::Studio(studio::Page::Search, vec![]));
+                }
             }
             Some(Intent::Settings) => self
                 .port
@@ -1644,7 +1772,7 @@ impl Desktop {
             detail: self.log.remaining(),
             log_failed: failed,
             dropped,
-            hotkey_ok: self.key.is_some(),
+            hotkey: self.hotkey.status(),
             read_only: self.read_only,
             damaged: self.damaged,
             level: self.log.detail_level(),
@@ -1660,6 +1788,7 @@ impl Desktop {
         let event = self.settings.show(ui, status);
         if self.settings.appearance_preview() != preview {
             self.apply_appearance(ui);
+            self.activate_visible(ui);
             ui.request_repaint();
         }
         if version_open && !self.settings.version_open() {
@@ -1920,13 +2049,20 @@ impl Desktop {
                 let error = self.commit(next).err();
                 self.settings.finish_appearance(error);
                 self.apply_appearance(ui);
+                self.activate_visible(ui);
                 ui.request_repaint();
+            }
+            Some(SettingEvent::Studio) => {
+                if let Some(port) = &self.port {
+                    port.send(Message::Studio(studio::Page::Panel, vec![]))
+                }
             }
             Some(SettingEvent::Save) => match self.commit(self.settings.draft.clone()) {
                 Ok(()) => {
                     self.settings.saved = true;
                     self.settings.error = None;
                     self.apply_appearance(ui);
+                    self.activate_visible(ui);
                 }
                 Err(e) => {
                     // Keep the General draft for Retry. Windows follow only committed preferences.
@@ -1940,9 +2076,11 @@ impl Desktop {
             Some(SettingEvent::Guide) => {
                 self.guide = Guide::new(&self.prefs);
                 self.guide.portable = self.settings.portable;
+                self.activation = Some((guide_window(), Instant::now()));
                 ui.open_window(
                     guide_window(),
                     self.window("flowGo · 首次引导", 720, 494)
+                        .focused(false)
                         .decorations(false)
                         .resizable(false)
                         .transparent(true),
@@ -1951,13 +2089,16 @@ impl Desktop {
             Some(SettingEvent::Detail(level)) => self.log.detail(level),
             Some(SettingEvent::ReadOnly(locked)) if !self.damaged => {
                 self.read_only = locked;
+                if locked {
+                    self.tabs = Default::default();
+                }
                 self.sync_index_lock(locked);
                 self.sync_bookmarks(None);
                 self.sync_clips();
                 if locked
                     && matches!(
                         route(&self.launcher.effective_query(), &self.prefs),
-                        Route::Bookmarks(_)
+                        Route::Bookmarks(_) | Route::Tabs(_)
                     )
                 {
                     self.launcher.prefill(String::new());
@@ -2048,6 +2189,13 @@ impl App for Desktop {
             self.attach(app);
         }
         self.expire_rules(now());
+        self.studio.release_tick(
+            !self.read_only
+                && !self.prefs.private
+                && self.prefs.onboarded
+                && !self.settings.portable,
+            self.port.as_ref(),
+        );
         if let Some(files) = self.index.as_ref().and_then(Controller::take) {
             if files.cache_failed && !self.files.cache_failed {
                 self.log.writer().record(Event::failure(
@@ -2077,6 +2225,9 @@ impl App for Desktop {
                             || a.root != b.root
                             || !std::sync::Arc::ptr_eq(&a.entries, &b.entries)
                     });
+            if indexed_changed {
+                self.studio.invalidate_files(&files)
+            }
             self.files = files;
             if indexed_changed && self.prefs.indexed_apps {
                 self.refresh_indexed_apps(false);
@@ -2148,7 +2299,13 @@ impl App for Desktop {
                     );
                 }
                 Message::Event(event) => self.event(app, event),
-                Message::Hotkey if !self.paused => self.event(app, DesktopEvent::Toggle),
+                Message::Studio(page, hits) => self.open_studio(app, page, hits),
+                Message::BrowserTabs(id, event) => self.tab_event(app, id, event),
+                Message::Gesture(t, i, target) if t.current() => self.gesture(app, i, target),
+                Message::Filter(req) => self.show_file_request(app, req),
+                Message::Hotkey(id) if self.hotkey.accepts(&id) && self.studio.hotkey_allowed() => {
+                    self.event(app, DesktopEvent::Toggle)
+                }
                 Message::Hide => {
                     self.hide(false);
                     app.hide_window(Window::MAIN);
@@ -2169,14 +2326,17 @@ impl App for Desktop {
             ui.request_repaint_after(std::time::Duration::from_secs((end - stamp).min(3600)));
         }
         self.apply_appearance(ui);
-        if ui.window() == Window::MAIN {
+        self.activate_visible(ui);
+        if ui.window() == studio::window() {
+            self.studio_ui(ui)
+        } else if ui.window() == Window::MAIN {
             self.launcher(ui);
         } else if ui.window() == file_window() {
             self.file_ui(ui);
         } else if ui.window() == settings_window() {
             self.settings(ui);
         } else if ui.window() == guide_window()
-            && let Some(next) = self.guide.show(ui, self.key.is_some())
+            && let Some(next) = self.guide.show(ui, self.hotkey.status(), &self.prefs)
         {
             match self.commit(next) {
                 Ok(()) => {
@@ -2192,6 +2352,9 @@ impl App for Desktop {
         }
     }
     fn close_requested(&mut self, window: Window) -> bool {
+        if window == studio::window() {
+            self.studio.reset()
+        }
         if window == settings_window() {
             self.settings.cancel_appearance();
             self.settings.close_app_usage();
@@ -2228,7 +2391,7 @@ impl Drop for Desktop {
         self.scan.cancel();
         self.indexed.generation.cancel();
         self.clips = Default::default();
-        self.key = None;
+        self.hotkey = Default::default();
         self.tray = None;
         let _ = std::fs::remove_file(self.root.join("desktop.endpoint"));
     }

@@ -1,6 +1,14 @@
 #Requires -Version 7.4
 # Local Windows x64 builds only. Does not start the installer or publish files.
-param([switch]$Fixture)
+param([switch]$Fixture,[string]$BaselineProgram,[string]$BaselineSha256,[Security.Cryptography.RSA]$NoticeKey,[string]$Changes,[string]$Permissions)
+if($BaselineProgram -or $BaselineSha256){
+    if(!$Fixture -or !$BaselineProgram -or $BaselineSha256 -notmatch '^[0-9a-f]{64}$'){
+        throw 'Supply a pinned local baseline only with -Fixture'
+    }
+}
+if($NoticeKey -and ($Fixture -or !$Changes -or !$Permissions -or !$env:FLOWGO_RELEASE_MODULUS)){
+    throw 'Supply release notes, permission changes and a pinned public modulus for local signing only'
+}
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path "$PSScriptRoot/..").Path
 if((Get-Location).Path -ne $root){throw 'run at workspace root'}
@@ -30,9 +38,14 @@ try {
     foreach($key in 'FLOWGO_PACKAGE_PROGRAM','FLOWGO_PACKAGE_NOTICES','FLOWGO_TEST_PACKAGE','FLOWGO_TEST_PUBLISHER'){
         $envBackup[$key]=[Environment]::GetEnvironmentVariable($key)
     }
-    try {
-        $env:FLOWGO_PACKAGE_PROGRAM=(Get-FileHash -LiteralPath $program).Hash.ToLowerInvariant()
+    function Build-PinnedHelper([string]$payload,[string]$destination){
+        $env:FLOWGO_PACKAGE_PROGRAM=(Get-FileHash -LiteralPath $payload).Hash.ToLowerInvariant()
         $env:FLOWGO_PACKAGE_NOTICES=(Get-FileHash -LiteralPath $notices).Hash.ToLowerInvariant()
+        cargo build --locked --offline --release -q -j1 -p flowgo-app --bin flowgo-maintenance @features
+        if($LASTEXITCODE){throw 'maintenance build failed'}
+        Copy-Item -LiteralPath "$root/target/release/flowgo-maintenance.exe" -Destination $destination
+    }
+    try {
         if($Fixture){
             $env:FLOWGO_TEST_PACKAGE=$folder
             $keyPair=[Security.Cryptography.RSA]::Create(3072)
@@ -40,16 +53,24 @@ try {
             if([Convert]::ToHexString($publicKey.Exponent) -cne '010001'){throw 'unexpected RSA exponent'}
             $env:FLOWGO_TEST_PUBLISHER=[Convert]::ToHexString($publicKey.Modulus)
         }
-        cargo build --locked --offline --release -q -j1 -p flowgo-app --bin flowgo-maintenance @features
-        if($LASTEXITCODE){throw 'maintenance build failed'}
-        Copy-Item -LiteralPath "$root/target/release/flowgo-maintenance.exe" -Destination $helper
+        Build-PinnedHelper $program $helper
+        if($BaselineProgram){
+            $prior=Join-Path $folder 'prior.exe'
+            $priorHelper=Join-Path $folder 'prior-maintenance.exe'
+            Copy-Item -LiteralPath $BaselineProgram -Destination $prior
+            if((Get-FileHash -LiteralPath $prior).Hash -ne $BaselineSha256 -or
+               (Get-FileHash -LiteralPath $program).Hash -eq $BaselineSha256){
+                throw 'Expected the pinned, different prior executable'
+            }
+            Build-PinnedHelper $prior $priorHelper
+        }
     }finally{
         foreach($key in $envBackup.Keys){[Environment]::SetEnvironmentVariable($key,$envBackup[$key])}
     }
-    function New-LocalInstaller([string]$name,[string]$release,[string]$materials){
+    function New-LocalInstaller([string]$name,[string]$release,[string]$materials,[string]$payload=$program,[string]$maintenance=$helper){
         $out=Join-Path $folder "$name.exe"
-        $options=@('-V2','-WX','-NOCD','-INPUTCHARSET','UTF8',"-DOUTPUT=$out","-DHELPER=$helper",
-                   "-DPROGRAM=$program","-DNOTICES=$materials","-DVERSION=$release")
+        $options=@('-V2','-WX','-NOCD','-INPUTCHARSET','UTF8',"-DOUTPUT=$out","-DHELPER=$maintenance",
+                   "-DPROGRAM=$payload","-DNOTICES=$materials","-DVERSION=$release")
         if($Fixture){$options+="-DTESTROOT=$folder"}
         & $compiler @options (Join-Path $root 'packaging/windows/flowgo.nsi') | Out-Host
         if($LASTEXITCODE -or !(Test-Path -LiteralPath $out -PathType Leaf)){throw 'installer compilation failed'}
@@ -65,7 +86,7 @@ try {
                 version=[int[]]($release.Split('.'))
                 bytes=$size
                 sha256=(Get-FileHash -LiteralPath $out).Hash.ToLowerInvariant()
-                program=(Get-FileHash -LiteralPath $program).Hash.ToLowerInvariant()
+                program=(Get-FileHash -LiteralPath $payload).Hash.ToLowerInvariant()
                 notices=(Get-FileHash -LiteralPath $notices).Hash.ToLowerInvariant()
                 changes='隔离验证安装、离线更新和回退'
                 permissions='不增加访问权限'
@@ -90,9 +111,20 @@ try {
         $next="$($v.Major).$($v.Minor).$($v.Build+1)"
         $bad=Join-Path $folder 'damaged.txt'
         Set-Content -LiteralPath $bad -Value 'fixture' -Encoding ascii
+        if($BaselineProgram){
+            New-LocalInstaller 'setup-prior' '0.0.99' $notices $prior $priorHelper
+        }
         New-LocalInstaller 'setup-a' $version $notices
         New-LocalInstaller 'setup-b' $next $notices
         New-LocalInstaller 'damaged' $next $bad
+    }elseif($NoticeKey){
+        New-LocalInstaller 'setup' $version $notices
+        $channel=if(!$env:FLOWGO_RELEASE_CHANNEL){'stable'}else{$env:FLOWGO_RELEASE_CHANNEL}
+        if($channel -cnotin 'stable','preview'){throw 'Invalid release channel'}
+        $feed=New-Item -ItemType Directory -Path (Join-Path $folder $channel)
+        $installer=Join-Path $feed.FullName 'flowgo.exe'
+        Copy-Item -LiteralPath "$folder/setup.exe" -Destination $installer
+        ./scripts/new-release-notice.ps1 -Key $NoticeKey -Installer $installer -Program $program -Notices $notices -Version $version -Changes $Changes -Permissions $Permissions
     }else{
         New-LocalInstaller "flowGo-$version-x64-local-unsigned" $version $notices
     }

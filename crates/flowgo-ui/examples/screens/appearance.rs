@@ -2,6 +2,9 @@ use super::*;
 use flowgo_core::{Accent, Appearance};
 use flowgo_ui::settings::McpPage;
 
+#[path = "appearance/scroll.rs"]
+mod scroll;
+
 fn fixture_for(p: &Preferences) -> PreferencesScreen {
     let mut settings = Settings::for_prefs(p);
     settings.page = 1;
@@ -21,6 +24,205 @@ struct Sample {
     label: String,
     scale: f32,
 }
+
+struct GuideFeedback {
+    flow: Guide,
+    saved: Preferences,
+    status: flowgo_ui::settings::HotkeyStatus,
+    applied: Option<Preferences>,
+}
+impl App for GuideFeedback {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        if let Some(next) = self.flow.show(ui, self.status, &self.saved) {
+            self.applied = Some(next);
+        }
+    }
+}
+
+fn guide_feedback(denied: bool) -> GuideFeedback {
+    use flowgo_ui::settings::HotkeyStatus;
+    let saved = Preferences::default();
+    let mut flow = Guide::new(&saved);
+    if denied {
+        flow.step = 2;
+        let path = format!(r"D:\{}Demo", "Sample Folder\\".repeat(12));
+        flow.draft.folders.push(path.clone().into());
+        flow.error = Some(if flowgo_ui::language::english() {
+            format!("Access denied. Choose a readable folder or remove it. {path}")
+        } else {
+            format!("无法读取目录，请重新选择可访问的目录或移除该项。{path}")
+        });
+    }
+    GuideFeedback {
+        flow,
+        saved,
+        applied: None,
+        status: if denied {
+            HotkeyStatus::Active
+        } else {
+            HotkeyStatus::Unavailable
+        },
+    }
+}
+
+pub(super) fn journal_status() -> Result<(), Box<dyn std::error::Error>> {
+    use flowgo_files::{Coverage, FileView, Phase};
+    use flowgo_ui::language;
+    struct JournalScreen(PreferencesScreen, FileView);
+    impl App for JournalScreen {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.0.show_with_files(ui, &self.1);
+        }
+    }
+    let mut p = Preferences::default();
+    p.files.enabled = true;
+    p.files.use_journal = true;
+    let (root, hits) = file_sample();
+    let entries = std::sync::Arc::new(
+        hits.into_iter()
+            .map(|hit| {
+                (
+                    hit.path.strip_prefix(&root.path).unwrap().to_path_buf(),
+                    hit.entry,
+                )
+            })
+            .collect::<flowgo_files::Snapshot>(),
+    );
+    p.files.roots.push(root.clone());
+    for english in [false, true] {
+        language::set_english(english);
+        let lang = if english { "en" } else { "zh" };
+        for (case, phase, watching, expected) in [
+            (
+                "paused-return",
+                Phase::Paused,
+                false,
+                if english {
+                    "Resume indexing to verify this folder"
+                } else {
+                    "恢复索引并核对目录后再显示结果"
+                },
+            ),
+            (
+                "read",
+                Phase::CatchingUp,
+                true,
+                if english {
+                    "Catching up on changes · Batches read 128"
+                } else {
+                    "正在追赶变更日志 · 已读取 128 批"
+                },
+            ),
+            (
+                "notify",
+                Phase::Ready,
+                true,
+                if english {
+                    "USN fallback to directory notifications"
+                } else {
+                    "USN 已回退到目录通知"
+                },
+            ),
+            (
+                "sweep",
+                Phase::Ready,
+                false,
+                if english {
+                    "USN fallback to scheduled scans"
+                } else {
+                    "USN 已回退到定时对账"
+                },
+            ),
+        ] {
+            for (width, height) in [(780., 500.), (1000., 720.)] {
+                for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
+                    let mut view = JournalScreen(fixture_for(&p), FileView::default());
+                    view.0.settings.page = 6;
+                    view.1.coverage.push(Coverage {
+                        root: root.clone(),
+                        phase,
+                        watching,
+                        verified: phase != Phase::Paused,
+                        visited: if phase == Phase::CatchingUp {
+                            128
+                        } else {
+                            entries.len()
+                        },
+                        updated: 1,
+                        entries: entries.clone(),
+                    });
+                    let mut ctx = Context::new(palette(dark));
+                    ctx.set_locale(language::locale());
+                    let mut surface = Offscreen::new(width, height, scale)?;
+                    for _ in 0..4 {
+                        ctx.frame(&mut surface, &mut view);
+                    }
+                    let name = format!("journal-{lang}-{case}-{width}-{}", scale * 100.);
+                    let mut visible = false;
+                    for _ in 0..12 {
+                        let tree = ctx.accessibility();
+                        if tree.nodes.iter().any(|(_, n)| {
+                            [n.label(), n.value()]
+                                .into_iter()
+                                .flatten()
+                                .any(|v| v.contains(expected))
+                                && n.bounds().is_some_and(|r| {
+                                    r.y0 >= 80.
+                                        && r.y1 <= f64::from(height)
+                                        && r.x0 >= 220.
+                                        && r.x1 <= f64::from(width)
+                                        && r.y1 > r.y0
+                                        && r.x1 > r.x0
+                                })
+                        }) {
+                            visible = true;
+                            break;
+                        }
+                        ctx.input.pointer = Some((400., 300.));
+                        ctx.input.scroll = 95.;
+                        for _ in 0..4 {
+                            ctx.frame(&mut surface, &mut view);
+                        }
+                    }
+                    save(&surface, &name)?;
+                    assert!(visible, "{name}: missing or unreachable {expected}");
+                    check_accessibility(&ctx, &name);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// Reuse the exact matrix fixtures when iterating on version and update pages.
+fn include_page(page: &str) -> bool {
+    if std::env::args().any(|arg| arg == "--scroll-matrix") {
+        return matches!(
+            page,
+            "sources"
+                | "privacy"
+                | "detail-mcp-auth"
+                | "restore-points"
+                | "en-page3"
+                | "en-page4"
+                | "en-narrow0"
+                | "en-mcp-auth-1000"
+                | "en-folder-rule-1000"
+                | "en-folder-invalid-1000"
+        ) || page.starts_with("en-") && page.ends_with("-780");
+    }
+    if std::env::args().any(|arg| arg == "--guide-matrix") {
+        return page.starts_with("guide") || page.starts_with("en-guide");
+    }
+    !std::env::args().any(|arg| arg == "--version-matrix")
+        || matches!(
+            page,
+            "version" | "detail-update" | "detail-portable" | "en-page10"
+        )
+        || page.starts_with("update-")
+        || page.starts_with("en-update-")
+}
+
 impl Sample {
     fn capture(
         &self,
@@ -28,6 +230,9 @@ impl Sample {
         size: (f32, f32),
         view: &mut impl App,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        if !include_page(page) {
+            return Ok(());
+        }
         let mut ctx = Context::new(self.theme);
         ctx.set_locale(flowgo_ui::language::locale());
         let mut surface = Offscreen::new(size.0, size.1, self.scale)?;
@@ -40,34 +245,125 @@ impl Sample {
                 ctx.frame(&mut surface, view);
             }
         }
-        if page.starts_with("en-") {
-            check_accessibility(&ctx, page);
-        }
-        save(
-            &surface,
-            &format!("accent-{page}-{}-{}", self.label, self.scale * 100.),
-        )?;
+        let frame = format!("accent-{page}-{}-{}", self.label, self.scale * 100.);
+        capture_frame(&mut ctx, &mut surface, view, page, &frame, size)?;
         Ok(())
     }
 }
 
+fn open_close_confirmation(ctx: &mut Context, surface: &mut Offscreen, view: &mut Screens) {
+    let tree = ctx.accessibility();
+    let mut rows: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter_map(|(_, n)| {
+            (n.role() == cpui::accesskit::Role::Button && n.label() == Some("关闭"))
+                .then(|| n.bounds())
+                .flatten()
+        })
+        .collect();
+    rows.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+    assert_eq!(rows.len(), 3, "one close button for each sample window");
+    for pair in rows.windows(2) {
+        assert!(pair[0].y1 < pair[1].y0 && (pair[0].x0 - pair[1].x0).abs() < 1.);
+    }
+    let r = rows[1];
+    let (x, y) = ((r.x0 + r.x1) as f32 / 2., (r.y0 + r.y1) as f32 / 2.);
+    assert!(x > 0. && x < 720. && y > 0. && y < 460.);
+    click(ctx, surface, view, x, y);
+    assert_eq!(view.launcher.picker_selection(), Some(1));
+    assert!(
+        ctx.accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("确认关闭"))
+    );
+}
+
+#[cfg(test)]
+fn focused_edit(ctx: &Context) -> String {
+    let tree = ctx.accessibility();
+    let (_, node) = tree
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == tree.focus)
+        .expect("focus must be in the current tree");
+    assert_eq!(node.role(), cpui::accesskit::Role::TextInput);
+    node.label()
+        .expect("focused edit must have a label")
+        .to_string()
+}
+
+fn interactive(role: cpui::accesskit::Role) -> bool {
+    use cpui::accesskit::Role;
+    matches!(
+        role,
+        Role::Button
+            | Role::TextInput
+            | Role::RadioGroup
+            | Role::RadioButton
+            | Role::CheckBox
+            | Role::Switch
+            | Role::ComboBox
+            | Role::ColumnHeader
+            | Role::Splitter
+    )
+}
+
+// Record logical coordinates from the frame that was actually rendered. These
+// fixtures contain synthetic values only. Never serialize text input contents.
+fn capture_frame(
+    ctx: &mut Context,
+    surface: &mut Offscreen,
+    view: &mut impl App,
+    page: &str,
+    frame: &str,
+    size: (f32, f32),
+) -> io::Result<()> {
+    check_accessibility(ctx, page);
+    let tree = ctx.accessibility();
+    let mut controls = Vec::new();
+    for (id, node) in &tree.nodes {
+        if !interactive(node.role()) {
+            continue;
+        }
+        let bounds = node.bounds().map(|r| [r.x0, r.y0, r.x1, r.y1]);
+        controls.push(serde_json::json!({
+            "role":format!("{:?}", node.role()),
+            "label":node.label(),
+            "focus":*id == tree.focus,
+            "rect":bounds
+        }));
+    }
+    save(surface, frame)?;
+    scroll::record(ctx, surface, view, frame, size, &mut controls)?;
+    let mut data = serde_json::json!({"frame":frame,"size":size,"controls":controls});
+    if page.starts_with("guide") || page.starts_with("en-guide") {
+        let texts: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| {
+                if interactive(node.role()) {
+                    return None;
+                }
+                let text = node.label().or_else(|| node.value())?;
+                let r = node.bounds()?;
+                Some(serde_json::json!({"text":text,"rect":[r.x0,r.y0,r.x1,r.y1]}))
+            })
+            .collect();
+        data["guide_text"] = texts.into();
+    }
+    fs::write(
+        format!("target/screens/{frame}.layout.json"),
+        serde_json::to_vec(&data)?,
+    )
+}
+
 // Check the actual tree after layout, including controls whose placeholder has disappeared.
 fn check_accessibility(ctx: &Context, page: &str) {
-    use cpui::accesskit::Role;
     let tree = ctx.accessibility();
     for (_, node) in &tree.nodes {
-        if matches!(
-            node.role(),
-            Role::Button
-                | Role::TextInput
-                | Role::RadioGroup
-                | Role::RadioButton
-                | Role::CheckBox
-                | Role::Switch
-                | Role::ComboBox
-                | Role::ColumnHeader
-                | Role::Splitter
-        ) {
+        if interactive(node.role()) {
             assert!(
                 node.label().is_some_and(|label| !label.trim().is_empty()),
                 "{page}: unnamed {:?} at {:?}",
@@ -145,16 +441,14 @@ pub(super) fn language_screens() -> Result<(), Box<dyn std::error::Error>> {
     use flowgo_ui::language;
     check_live_language()?;
     language::set_english(true);
-    let p = Preferences {
-        language: Language::English,
-        ..Default::default()
-    };
-    for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
-        let sample = Sample {
-            theme: palette(dark),
-            label: if dark { "dark".into() } else { "light".into() },
-            scale,
-        };
+    for (mut p, sample) in normal_samples() {
+        p.language = Language::English;
+        for (case, denied) in [
+            ("en-guide-key-conflict", false),
+            ("en-guide-perm-denied", true),
+        ] {
+            sample.capture(case, (720., 494.), &mut guide_feedback(denied))?;
+        }
         for step in 0..5 {
             let mut view = fixture_for(&p);
             view.wizard = true;
@@ -417,6 +711,25 @@ fn app_page(p: &Preferences, page: &str) -> PreferencesScreen {
 }
 
 impl Sample {
+    fn settings_pages(&self, p: &Preferences) -> Result<(), Box<dyn std::error::Error>> {
+        let mut guide = fixture_for(p);
+        guide.wizard = true;
+        self.capture("guide", (720., 494.), &mut guide)?;
+        for (page, name) in [
+            "general", "settings", "layout", "sources", "privacy", "apps", "index", "mcp",
+            "search", "modules", "version",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut view = fixture_for(p);
+            view.settings.page = page;
+            self.capture(name, (1000., 720.), &mut view)?;
+        }
+        self.capture("narrow", (780., 500.), &mut fixture_for(p))?;
+        Ok(())
+    }
+
     fn details(&self, p: &Preferences) -> Result<(), Box<dyn std::error::Error>> {
         for step in 1..5 {
             let mut view = fixture_for(p);
@@ -431,6 +744,7 @@ impl Sample {
             "evidence",
             "usage",
             "rules",
+            "rules-populated",
             "versions",
             "launch",
             "environment",
@@ -457,6 +771,7 @@ impl Sample {
                 "evidence" => settings.open_app_evidence(&first.target.id),
                 "usage" => settings.open_app_usage(first),
                 "rules" => settings.open_display_rules(None),
+                "rules-populated" => populated_rules(&mut view),
                 "versions" => settings.open_versions(first, &view.applications),
                 "launch" | "environment" | "policy" => {
                     let id = profile_fixture(&mut settings.draft, first);
@@ -476,6 +791,8 @@ impl Sample {
                 "mcp-diagnostics" => settings.open_mcp(McpPage::Diagnostics),
                 "overview" => settings.open_overview(),
                 "logs" | "report" => view = diagnostics::fixture(page == "report"),
+                // The high-contrast recovery fixture already has a gallery entry.
+                "recovery" if self.label.starts_with("hc-") => continue,
                 "recovery" => view = recovery::fixture(flowgo_core::recovery::Mode::Corrupt),
                 "update" => settings
                     .check_update(r"D:\Demo\setup.exe".into(), Some(Err("更新包未通过验证。"))),
@@ -498,14 +815,237 @@ impl Sample {
     }
 }
 
-pub(super) fn render(details: bool) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn render_overlays() -> Result<(), Box<dyn std::error::Error>> {
+    use flowgo_core::recovery::Mode;
+    flowgo_ui::language::set_english(false);
+
+    fn batch_confirm_fixture() -> Screens {
+        let mut app = batch::shortcut();
+        app.launcher.batch.rows.extend([0, 1]);
+        app.launcher.selected = 2;
+        app.launcher.batch.plan = Some(batch::confirmation());
+        app
+    }
+
+    fn capture_overlay<A: App>(
+        sample: &Sample,
+        name: &str,
+        size: (f32, f32),
+        view: &mut A,
+        prepare: impl FnOnce(&mut Context, &mut Offscreen, &mut A),
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        if !include_page(name) {
+            return Ok(());
+        }
+        let mut ctx = Context::new(sample.theme);
+        ctx.set_locale(flowgo_ui::language::locale());
+        let mut surface = Offscreen::new(size.0, size.1, sample.scale)?;
+        for _ in 0..4 {
+            ctx.frame(&mut surface, view);
+        }
+        prepare(&mut ctx, &mut surface, view);
+        let frame = format!("overlay-{name}-{}-{}", sample.label, sample.scale * 100.);
+        capture_frame(&mut ctx, &mut surface, view, name, &frame, size)?;
+        Ok(())
+    }
+
     for (appearance, mode) in [(Appearance::Light, "light"), (Appearance::Dark, "dark")] {
-        for (accent, color) in [(Accent::Indigo, "indigo"), (Accent::Green, "green")] {
-            let p = Preferences {
-                appearance,
-                accent,
+        for (accent, color) in [
+            (Accent::Green, "green"),
+            (Accent::Indigo, "indigo"),
+            (Accent::Green, "hc"),
+        ] {
+            let dark = appearance == Appearance::Dark;
+            let theme = if color == "hc" {
+                contrast::theme(dark)
+            } else {
+                flowgo_ui::accent_themes(Default::default(), accent)[usize::from(dark)]
+            };
+            for scale in [1., 1.5, 2.] {
+                let sample = Sample {
+                    theme,
+                    label: if color == "hc" {
+                        format!("hc-{mode}")
+                    } else {
+                        format!("{mode}-{color}")
+                    },
+                    scale,
+                };
+                capture_overlay(
+                    &sample,
+                    "window-picker",
+                    (720., 460.),
+                    &mut window_fixture(),
+                    |_, _, _| {},
+                )?;
+                for (case, denied) in [("guide-key-conflict", false), ("guide-perm-denied", true)] {
+                    capture_overlay(
+                        &sample,
+                        case,
+                        (720., 494.),
+                        &mut guide_feedback(denied),
+                        |_, _, _| {},
+                    )?;
+                }
+                capture_overlay(
+                    &sample,
+                    "window-confirm",
+                    (720., 460.),
+                    &mut window_fixture(),
+                    open_close_confirmation,
+                )?;
+                capture_overlay(
+                    &sample,
+                    "directory-error",
+                    (720., 260.),
+                    &mut directory_fixture(2),
+                    |_, _, _| {},
+                )?;
+                capture_overlay(
+                    &sample,
+                    "batch-confirm",
+                    (720., 460.),
+                    &mut batch_confirm_fixture(),
+                    |_, _, _| {},
+                )?;
+                capture_overlay(
+                    &sample,
+                    "inline-preview",
+                    (780., 500.),
+                    &mut preview::inline_preview(),
+                    |_, _, _| {},
+                )?;
+                capture_overlay(
+                    &sample,
+                    "favorite-edit",
+                    (720., 478.),
+                    &mut favorites::example(),
+                    |_, _, _| {},
+                )?;
+                for case in [
+                    "pending",
+                    "missing",
+                    "untrusted",
+                    "integrity",
+                    "version",
+                    "ready",
+                    "portable",
+                ] {
+                    let mut view = fixture_for(&Preferences {
+                        appearance,
+                        accent,
+                        ..Default::default()
+                    });
+                    view.settings.page = 10;
+                    version::update_fixture(&mut view.settings, case);
+                    capture_overlay(
+                        &sample,
+                        &format!("update-{case}"),
+                        (780., 500.),
+                        &mut view,
+                        |_, _, _| {},
+                    )?;
+                }
+                for (mode, name, choice) in recovery::cases() {
+                    let mut view = recovery::fixture(mode);
+                    if let Some(choice) = choice {
+                        assert!(view.settings.preview_recovery(choice));
+                    }
+                    capture_overlay(
+                        &sample,
+                        &format!("restore-{name}"),
+                        (780., 500.),
+                        &mut view,
+                        |_, _, _| {},
+                    )?;
+                }
+                for (state, name) in [(0, "directory-list"), (1, "directory-query")] {
+                    capture_overlay(
+                        &sample,
+                        name,
+                        (720., 460.),
+                        &mut directory_fixture(state),
+                        |_, _, _| {},
+                    )?;
+                }
+                let mut empty =
+                    Screens::new("未收录的工具名称与很长的中文检索内容".repeat(4).as_str());
+                capture_overlay(
+                    &sample,
+                    "empty-long-query",
+                    (720., 320.),
+                    &mut empty,
+                    |_, _, _| {},
+                )?;
+            }
+        }
+    }
+
+    for (dark, mode) in [(false, "hc-light"), (true, "hc-dark")] {
+        let theme = contrast::theme(dark);
+        for scale in [1., 1.5, 2.] {
+            let sample = Sample {
+                theme,
+                label: mode.into(),
+                scale,
+            };
+            let prefs = Preferences {
+                appearance: if dark {
+                    Appearance::Dark
+                } else {
+                    Appearance::Light
+                },
+                accent: Accent::Green,
                 ..Default::default()
             };
+            sample.settings_pages(&prefs)?;
+            sample.details(&prefs)?;
+            capture_overlay(
+                &sample,
+                "home",
+                (720., 478.),
+                &mut Screens::new(""),
+                |_, _, _| {},
+            )?;
+            let mut results = Screens::new("记");
+            let h = results.launcher.height(&results.prefs) as f32;
+            capture_overlay(&sample, "results", (720., h), &mut results, |_, _, _| {})?;
+            capture_overlay(
+                &sample,
+                "menu",
+                (720., 460.),
+                &mut choice_fixture(),
+                |ctx, surface, view| {
+                    ctx.input.shortcuts.push(Shortcut::command('k'));
+                    for _ in 0..4 {
+                        ctx.frame(surface, view);
+                    }
+                },
+            )?;
+            capture_overlay(
+                &sample,
+                "files",
+                (1120., 720.),
+                &mut contrast::files(),
+                |_, _, _| {},
+            )?;
+            capture_overlay(
+                &sample,
+                "recovery",
+                (1000., 720.),
+                &mut recovery::fixture(Mode::Corrupt),
+                |_, _, _| {},
+            )?;
+        }
+    }
+    Ok(())
+}
+
+// Use the same preference values and actual CPUI theme for both languages.
+fn normal_samples() -> Vec<(Preferences, Sample)> {
+    let mut variants = Vec::with_capacity(12);
+    for (appearance, mode) in [(Appearance::Light, "light"), (Appearance::Dark, "dark")] {
+        for (accent, color) in [(Accent::Indigo, "indigo"), (Accent::Green, "green")] {
             let theme = flowgo_ui::accent_themes(Default::default(), accent)
                 [usize::from(appearance == Appearance::Dark)];
             for scale in [1., 1.5, 2.] {
@@ -514,36 +1054,41 @@ pub(super) fn render(details: bool) -> Result<(), Box<dyn std::error::Error>> {
                     label: format!("{mode}-{color}"),
                     scale,
                 };
-                if details {
-                    sample.details(&p)?;
-                    continue;
-                }
-                let mut guide = fixture_for(&p);
-                guide.wizard = true;
-                sample.capture("guide", (720., 494.), &mut guide)?;
-                sample.capture("home", (720., 478.), &mut Screens::new(""))?;
-                for (page, name) in [
-                    "general", "settings", "layout", "sources", "privacy", "apps", "index", "mcp",
-                    "search", "modules", "version",
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let mut view = fixture_for(&p);
-                    view.settings.page = page;
-                    sample.capture(name, (1000., 720.), &mut view)?;
-                }
-                sample.capture("narrow", (780., 500.), &mut fixture_for(&p))?;
-                let mut launcher = Screens::new("记");
-                sample.capture(
-                    "results",
-                    (720., launcher.launcher.height(&p) as f32),
-                    &mut launcher,
-                )?;
-                sample.capture("menu", (720., 460.), &mut choice_fixture())?;
-                sample.capture("files", (1120., 720.), &mut contrast::files())?;
+                variants.push((
+                    Preferences {
+                        appearance,
+                        accent,
+                        ..Default::default()
+                    },
+                    sample,
+                ));
             }
         }
+    }
+    variants
+}
+
+pub(super) fn render(details: bool) -> Result<(), Box<dyn std::error::Error>> {
+    for (p, sample) in normal_samples() {
+        if std::env::args().any(|arg| arg == "--settings-sample")
+            && (sample.label != "light-green" || sample.scale != 1.)
+        {
+            continue;
+        }
+        if details {
+            sample.details(&p)?;
+            continue;
+        }
+        sample.settings_pages(&p)?;
+        sample.capture("home", (720., 478.), &mut Screens::new(""))?;
+        let mut launcher = Screens::new("记");
+        sample.capture(
+            "results",
+            (720., launcher.launcher.height(&p) as f32),
+            &mut launcher,
+        )?;
+        sample.capture("menu", (720., 460.), &mut choice_fixture())?;
+        sample.capture("files", (1120., 720.), &mut contrast::files())?;
     }
     Ok(())
 }
@@ -611,4 +1156,477 @@ fn mouse_and_keyboard_change_preview_without_touching_saved_appearance() {
     click(&mut ctx, &mut surface, &mut view, 884., 690.);
     assert_eq!(view.settings.appearance_preview(), None);
     assert_eq!(view.settings.draft, saved);
+}
+
+#[test]
+fn narrow_settings_scroll_reaches_controls_below_the_fold() {
+    // Track individual nodes, including controls with the same translated label.
+    for (theme, scale) in [
+        (palette(false), 1.),
+        (palette(true), 1.5),
+        (contrast::theme(false), 2.),
+        (contrast::theme(true), 1.),
+    ] {
+        for page in 0..11 {
+            let mut view = fixture_for(&Preferences::default());
+            view.settings.page = page;
+            let mut ctx = Context::new(theme);
+            let mut surface = Offscreen::new(780., 500., scale).unwrap();
+            for _ in 0..4 {
+                ctx.frame(&mut surface, &mut view);
+            }
+            // The navigation rail and content pane have independent scroll offsets.
+            for (x, top, bottom) in [(110., 110., 440.), (340., 84., 500.)] {
+                let mut pending: Vec<_> = ctx
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .filter(|(_, n)| {
+                        interactive(n.role())
+                            && n.bounds()
+                                .is_some_and(|r| (r.x0 < 220.) == (x < 220.) && r.y1 > bottom)
+                    })
+                    .map(|(id, n)| (id, n.label().unwrap().to_owned()))
+                    .collect();
+                for _ in 0..16 {
+                    if pending.is_empty() {
+                        break;
+                    }
+                    // App Manager has independent list and details scroll panes.
+                    let tree = ctx.accessibility();
+                    let target_x = tree
+                        .nodes
+                        .iter()
+                        .find_map(|(key, n)| (*key == pending[0].0).then(|| n.bounds()).flatten())
+                        .map_or(x, |r| ((r.x0 + r.x1) / 2.) as f32);
+                    ctx.input.pointer = Some((target_x, 300.));
+                    ctx.input.scroll = 140.;
+                    for _ in 0..4 {
+                        ctx.frame(&mut surface, &mut view);
+                    }
+                    let tree = ctx.accessibility();
+                    pending.retain(|(id, name)| {
+                        !tree.nodes.iter().any(|(key, n)| {
+                            id == key
+                                && n.label() == Some(name.as_str())
+                                && n.bounds().is_some_and(|r| {
+                                    r.x0 >= 0. && r.x1 <= 780. && r.y0 >= top && r.y1 <= bottom
+                                })
+                        })
+                    });
+                }
+                assert!(
+                    pending.is_empty(),
+                    "page={page}, scale={scale}, pane={x}, unreachable={pending:?}"
+                );
+            }
+            let tree = ctx.accessibility();
+            let rect = tree
+                .nodes
+                .iter()
+                .find_map(|(_, n)| {
+                    (n.label() == Some(flowgo_ui::language::tr("版本与便携")))
+                        .then(|| n.bounds())
+                        .flatten()
+                })
+                .unwrap();
+            click(
+                &mut ctx,
+                &mut surface,
+                &mut view,
+                (rect.x0 + rect.x1) as f32 / 2.,
+                (rect.y0 + rect.y1) as f32 / 2.,
+            );
+            assert_eq!(view.settings.page, 10, "navigation was obscured at {scale}");
+        }
+    }
+}
+
+#[test]
+fn overlays_preserve_focus_escape_narrow_layout_and_contrast() {
+    flowgo_ui::language::set_english(false);
+    for theme in [
+        palette(false),
+        palette(true),
+        contrast::theme(false),
+        contrast::theme(true),
+    ] {
+        for scale in [1., 1.5, 2.] {
+            let mut ctx = Context::new(theme);
+            let mut win_surface = Offscreen::new(720., 460., scale).unwrap();
+            let mut win = window_fixture();
+            for _ in 0..4 {
+                ctx.frame(&mut win_surface, &mut win);
+            }
+            assert_eq!(focused_edit(&ctx), "筛选窗口");
+            open_close_confirmation(&mut ctx, &mut win_surface, &mut win);
+            assert_eq!(win.launcher.picker_selection(), Some(1));
+            check_accessibility(&ctx, "window-confirm");
+            ctx.input.push_key(cpui::Key::Escape);
+            ctx.frame(&mut win_surface, &mut win);
+            assert_eq!(win.intent, None);
+            for _ in 0..3 {
+                ctx.frame(&mut win_surface, &mut win);
+            }
+            assert_eq!(focused_edit(&ctx), "筛选窗口");
+            assert_eq!(win.launcher.picker_selection(), Some(1));
+            ctx.input.push_key(cpui::Key::Escape);
+            ctx.frame(&mut win_surface, &mut win);
+            assert_eq!(
+                win.intent,
+                Some(Intent::Window(flowgo_ui::launcher::WindowAction::Back))
+            );
+
+            let mut dir_ctx = Context::new(theme);
+            let mut dir_surface = Offscreen::new(720., 260., scale).unwrap();
+            let mut dir = directory_fixture(2);
+            for _ in 0..4 {
+                dir_ctx.frame(&mut dir_surface, &mut dir);
+            }
+            check_accessibility(&dir_ctx, "directory-error");
+            assert!(
+                dir_ctx
+                    .accessibility()
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.label().is_some_and(|l| l.contains("文件索引设置")))
+            );
+
+            let mut menu_ctx = Context::new(theme);
+            let mut menu_surface = Offscreen::new(720., 460., scale).unwrap();
+            let mut menu = choice_fixture();
+            menu.launcher.selected = 1;
+            for _ in 0..4 {
+                menu_ctx.frame(&mut menu_surface, &mut menu);
+            }
+            let original = focused_edit(&menu_ctx);
+            menu_ctx.input.shortcuts.push(Shortcut::command('k'));
+            for _ in 0..4 {
+                menu_ctx.frame(&mut menu_surface, &mut menu);
+            }
+            check_accessibility(&menu_ctx, "menu");
+            assert_eq!(focused_edit(&menu_ctx), "搜索操作");
+            menu_ctx.input.push_key(cpui::Key::Escape);
+            menu_ctx.frame(&mut menu_surface, &mut menu);
+            for _ in 0..3 {
+                menu_ctx.frame(&mut menu_surface, &mut menu);
+            }
+            assert_eq!(focused_edit(&menu_ctx), original);
+            assert_eq!(menu.launcher.selected, 1);
+            assert_eq!(menu.intent, None);
+
+            let mut prev_ctx = Context::new(theme);
+            let mut prev_surface = Offscreen::new(780., 500., scale).unwrap();
+            let mut prev = preview::inline_preview();
+            for _ in 0..4 {
+                prev_ctx.frame(&mut prev_surface, &mut prev);
+            }
+            check_accessibility(&prev_ctx, "inline-preview");
+            let file_query = prev.browser.request.input.clone();
+            let file_selection = prev.browser.selected;
+            assert!(file_selection.is_some() && prev.browser.preview.open);
+            prev_ctx.input.push_key(cpui::Key::Escape);
+            for _ in 0..4 {
+                prev_ctx.frame(&mut prev_surface, &mut prev);
+            }
+            assert!(!prev.browser.preview.open);
+            assert_eq!(focused_edit(&prev_ctx), "搜索文件");
+            assert_eq!(prev.browser.request.input, file_query);
+            assert_eq!(prev.browser.selected, file_selection);
+            prev_ctx.input.shortcuts.push(Shortcut::command('m'));
+            prev_ctx.frame(&mut prev_surface, &mut prev);
+            assert!(prev.browser.batch.active());
+            prev_ctx.input.push_key(cpui::Key::Escape);
+            for _ in 0..4 {
+                prev_ctx.frame(&mut prev_surface, &mut prev);
+            }
+            assert!(!prev.browser.batch.active());
+            assert_eq!(focused_edit(&prev_ctx), "搜索文件");
+            assert_eq!(prev.browser.request.input, file_query);
+            assert_eq!(prev.browser.selected, file_selection);
+        }
+    }
+}
+
+#[test]
+fn nested_actions_escape_one_layer_and_restore_the_original_search() {
+    flowgo_ui::language::set_english(false);
+    for theme in [
+        palette(false),
+        palette(true),
+        contrast::theme(false),
+        contrast::theme(true),
+    ] {
+        for scale in [1., 1.5, 2.] {
+            for (action, label) in [(1, "‹  返回操作菜单"), (8, "启动参数")] {
+                let mut ctx = Context::new(theme);
+                let mut surface = Offscreen::new(720., 460., scale).unwrap();
+                let mut view = choice_fixture();
+                for _ in 0..4 {
+                    ctx.frame(&mut surface, &mut view);
+                }
+                let search = focused_edit(&ctx);
+                let id = view.launcher.results.items[view.launcher.selected]
+                    .id
+                    .clone();
+                enter_action(&mut ctx, &mut surface, &mut view, action);
+                let tree = ctx.accessibility();
+                assert!(
+                    tree.nodes.iter().any(|(_, n)| n.label() == Some(label)),
+                    "{label}"
+                );
+                if action == 8 {
+                    assert_eq!(focused_edit(&ctx), label);
+                }
+                for (still_open, focus) in [(true, "搜索操作"), (false, search.as_str())] {
+                    ctx.input.push_key(cpui::Key::Escape);
+                    for _ in 0..4 {
+                        ctx.frame(&mut surface, &mut view);
+                    }
+                    assert_eq!(view.launcher.menu_open(), still_open);
+                    assert_eq!(focused_edit(&ctx), focus);
+                    assert_eq!(view.launcher.query, "SynthTerm");
+                    assert_eq!(view.launcher.results.items[view.launcher.selected].id, id);
+                    assert_eq!(view.intent, None);
+                }
+            }
+        }
+    }
+}
+#[cfg(test)]
+fn guide_themes() -> [cpui::Theme; 4] {
+    [
+        palette(false),
+        palette(true),
+        contrast::theme(false),
+        contrast::theme(true),
+    ]
+}
+
+#[test]
+fn guide_card_labels_whitespace_and_keyboard_edit_only_the_draft() {
+    use flowgo_core::{Discovery, Home};
+    flowgo_ui::language::set_english(false);
+    for theme in guide_themes() {
+        for scale in [1., 1.5, 2.] {
+            let mut ctx = Context::new(theme);
+            let mut surface = Offscreen::new(720., 494., scale).unwrap();
+            let mut view = guide_feedback(false);
+            view.flow.step = 1;
+            for _ in 0..4 {
+                ctx.frame(&mut surface, &mut view);
+            }
+            for (dx, y) in [(35., 174.), (190., 215.), (42., 196.)] {
+                for (x, mode) in [(255., Home::List), (477., Home::Minimal), (33., Home::Grid)] {
+                    click(&mut ctx, &mut surface, &mut view, x + dx, y);
+                    assert_eq!(view.flow.draft.home, mode, "x={} y={y}", x + dx);
+                }
+            }
+            click(&mut ctx, &mut surface, &mut view, 660., 462.);
+            assert_eq!(view.flow.step, 2);
+            for (dx, dy) in [(35., 22.), (300., 54.), (42., 44.)] {
+                for (x, y, mode) in [
+                    (33., 152., Discovery::Basic),
+                    (33., 228., Discovery::Review),
+                    (365., 228., Discovery::Custom),
+                    (365., 152., Discovery::Smart),
+                ] {
+                    click(&mut ctx, &mut surface, &mut view, x + dx, y + dy);
+                    assert_eq!(view.flow.draft.discovery, mode, "x={} y={}", x + dx, y + dy);
+                }
+            }
+            assert_eq!(view.saved, Preferences::default());
+            assert!(view.applied.is_none());
+            let mut ctx = Context::new(theme);
+            view.flow.step = 1;
+            for _ in 0..4 {
+                ctx.frame(&mut surface, &mut view);
+            }
+            for key in [cpui::Key::Tab, cpui::Key::Down, cpui::Key::Enter] {
+                ctx.input.push_key(key);
+                ctx.frame(&mut surface, &mut view);
+            }
+            assert!(view.applied.is_none());
+            assert_eq!(view.flow.draft.home, Home::List);
+            for _ in 0..4 {
+                click(&mut ctx, &mut surface, &mut view, 660., 462.);
+            }
+            let applied = view.applied.unwrap();
+            assert!(applied.onboarded);
+            assert_eq!(applied.home, Home::List);
+            assert_eq!(applied.discovery, Discovery::Smart);
+        }
+    }
+}
+
+#[test]
+fn guide_feedback_keeps_controls_reachable_and_skip_discards_edits() {
+    flowgo_ui::language::set_english(false);
+    for theme in guide_themes() {
+        for scale in [1., 1.5, 2.] {
+            let mut surface = Offscreen::new(720., 494., scale).unwrap();
+            for denied in [false, true] {
+                let mut ctx = Context::new(theme);
+                let mut view = guide_feedback(denied);
+                for _ in 0..4 {
+                    ctx.frame(&mut surface, &mut view);
+                }
+                if denied {
+                    let tree = ctx.accessibility();
+                    let switch = tree
+                        .nodes
+                        .iter()
+                        .find(|(_, n)| n.label() == Some("从已授权索引发现便携应用"))
+                        .unwrap()
+                        .1
+                        .bounds()
+                        .unwrap();
+                    assert!(switch.y1 <= 380.);
+                    let old = view.flow.draft.indexed_apps;
+                    click(
+                        &mut ctx,
+                        &mut surface,
+                        &mut view,
+                        649.,
+                        ((switch.y0 + switch.y1) / 2.) as f32,
+                    );
+                    assert_ne!(view.flow.draft.indexed_apps, old);
+                } else {
+                    click(&mut ctx, &mut surface, &mut view, 360., 283.);
+                    assert!(view.flow.changing);
+                }
+                let step = view.flow.step;
+                click(&mut ctx, &mut surface, &mut view, 660., 462.);
+                assert_eq!(view.flow.step, step + 1);
+                click(&mut ctx, &mut surface, &mut view, 580., 462.);
+                assert_eq!(view.flow.step, step);
+                assert!(view.applied.is_none());
+                click(&mut ctx, &mut surface, &mut view, 50., 462.);
+                assert_eq!(view.applied, Some(view.saved.skip_onboarding()));
+            }
+        }
+    }
+}
+
+// Run both locales in a dedicated process. Language is process-wide.
+pub(super) fn settings_check() -> Result<(), Box<dyn std::error::Error>> {
+    use cpui::accesskit::Role;
+    use flowgo_ui::language;
+    let mut frames = 0;
+    for english in [false, true] {
+        language::set_english(english);
+        for (theme, scale) in [
+            (palette(false), 1.),
+            (palette(true), 1.5),
+            (contrast::theme(false), 2.),
+            (contrast::theme(true), 1.),
+        ] {
+            for (w, h) in [(780., 500.), (1000., 720.)] {
+                let mut surface = Offscreen::new(w, h, scale)?;
+                for page in [
+                    "evidence",
+                    "usage",
+                    "versions",
+                    "rules",
+                    "rules-populated",
+                    "launch",
+                    "environment",
+                    "policy",
+                    "mcp-diagnostics",
+                    "sources-status",
+                    "single-empty",
+                ] {
+                    let p = Preferences::default();
+                    let mut view = if page == "rules-populated" {
+                        let mut v = fixture_for(&p);
+                        populated_rules(&mut v);
+                        v
+                    } else {
+                        app_page(&p, page)
+                    };
+                    let mut ctx = Context::new(theme);
+                    ctx.set_locale(language::locale());
+                    for _ in 0..4 {
+                        ctx.frame(&mut surface, &mut view);
+                    }
+                    check_accessibility(&ctx, page);
+                    let tree = ctx.accessibility();
+                    let rail = if english { 239. } else { 212. };
+                    let mut targets = Vec::new();
+                    for (id, n) in &tree.nodes {
+                        if !interactive(n.role()) || n.role() == Role::RadioGroup {
+                            continue;
+                        }
+                        let r = n.bounds().unwrap();
+                        if r.x0 < rail {
+                            continue;
+                        }
+                        let label = n.label().unwrap();
+                        assert!(
+                            r.x1 <= w as f64 && r.x1 > r.x0 && r.y1 > r.y0,
+                            "{page} {label} english={english} width={w} {r:?}"
+                        );
+                        targets.push((*id, label, r));
+                    }
+                    assert!(!targets.is_empty(), "{page}");
+                    // AccessKit also exposes scrolled-out rows behind the fixed footer.
+                    let (buttons, height): (&[&str], f64) = match page {
+                        "launch" | "environment" | "policy" => (&["测试启动", "取消", "保存"], 52.),
+                        "single-empty" => (&["取消", "确认添加"], 55.),
+                        "versions" => (&["取消", "保存"], 55.),
+                        _ => (&[], 0.),
+                    };
+                    let bottom = h as f64 - height;
+                    let pinned = |name: &str| buttons.iter().any(|key| language::tr(key) == name);
+                    let mut last = rail;
+                    for button in buttons {
+                        let (_, _, rect) = targets
+                            .iter()
+                            .find(|(_, name, _)| *name == language::tr(button))
+                            .unwrap();
+                        assert!(
+                            rect.y0 >= bottom && rect.y1 <= h as f64 && rect.x0 >= last,
+                            "{page} footer {button} {rect:?}"
+                        );
+                        last = rect.x1;
+                    }
+                    targets.retain(|(_, name, _)| !pinned(name));
+                    for (i, (_, label, r)) in targets.iter().enumerate() {
+                        for (_, other, s) in &targets[..i] {
+                            assert!(
+                                r.x1 <= s.x0 || r.x0 >= s.x1 || r.y1 <= s.y0 || r.y0 >= s.y1,
+                                "{page} english={english} width={w} {label} {r:?} overlaps {other} {s:?}"
+                            );
+                        }
+                    }
+                    targets.retain(|(_, _, r)| r.y1 > bottom);
+                    for _ in 0..12 {
+                        if targets.is_empty() {
+                            break;
+                        }
+                        ctx.input.pointer = Some((w - 34., h - 112.));
+                        ctx.input.scroll = 100.;
+                        for _ in 0..4 {
+                            ctx.frame(&mut surface, &mut view);
+                        }
+                        let tree = ctx.accessibility();
+                        targets.retain(|(id, label, _)| {
+                            !tree.nodes.iter().any(|(key, n)| {
+                                key == id
+                                    && n.label() == Some(*label)
+                                    && n.bounds().is_some_and(|r| r.y0 >= 70. && r.y1 <= bottom)
+                            })
+                        });
+                    }
+                    assert!(
+                        targets.is_empty(),
+                        "{page} english={english} width={w} unreachable {targets:?}"
+                    );
+                    frames += 1;
+                }
+            }
+        }
+    }
+    println!("Verified {frames} settings layouts and scrolling");
+    Ok(())
 }

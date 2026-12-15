@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>flowGo · 界面配对核查</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#efeeeb;color:#1a1c1a;font:14px/1.55 "Segoe UI","Microsoft YaHei UI",sans-serif}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:16px;padding:16px 2vw;background:white;border-bottom:1px solid #becabc}
+strong{font-size:18px;color:#00652c}select,button{padding:7px 10px;background:white;border:1px solid #697869;border-radius:7px;font:inherit;color:inherit}
+select:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid #00652c;outline-offset:3px}
+main{padding:18px 2vw}#grid{display:grid;gap:14px;grid-template-columns:repeat(2,minmax(0,1fr))}
+figure,section{margin:0;background:white;padding:16px;border-radius:14px;border:1px solid #becabc}
+figure a{display:block;position:relative;overflow:hidden}
+.outline{position:absolute;border:1px solid #1f70d2;pointer-events:none;background:#1f70d218}
+.outline.active{border:2px solid #ab4110;background:#e86a2d33}
+.hint{display:block;font-size:13px;line-height:20px;color:#4f5e56;margin-top:6px}
+.scroll-steps{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 8px}
+.scroll-steps button{font-size:13px;padding:4px 8px}
+.scroll-steps [aria-pressed=true]{background:#00652c;color:white;border-color:#00652c}
+figure img{display:block;width:100%;height:auto}figcaption{margin-bottom:10px;color:#3f493f;font-variant-numeric:tabular-nums}
+h1{font-size:18px;margin:0 0 10px}details{margin:18px 0}summary{cursor:pointer;font-weight:600}
+#tokens{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:10px}
+section h2{font-size:16px;margin:0 0 12px}
+section{--fg:#1a1c1a;--muted:#efeeeb;--sel:#dae6d7;--a:#00652c;--bad:#ba1a1a;--toward:black;--on:white;color:var(--fg)}
+.night{background:#1a1c1a;--fg:#e3e2e0;--muted:#1f201e;--sel:#3f493f;--a:#79db8d;--bad:#ffb4ab;--toward:white;--on:#003916}
+.row{display:flex;align-items:center;gap:12px;height:48px;padding:0 13px;border:1px solid transparent;border-radius:12px;font-weight:600;font-size:15px;margin:5px 0}
+.row i{display:grid;place-items:center;width:32px;height:32px;border-radius:8px;font:600 12px "Segoe UI";color:var(--on);background:var(--a)}
+.row span{margin-left:auto;font:13px "Microsoft YaHei UI";font-weight:400}
+.hover{background:var(--muted)}.selected{background:var(--sel);border-color:var(--a)}
+.selected.hover{background:color-mix(in srgb,var(--sel),var(--a) 10%)}
+.selected.inactive{background:var(--muted);border-color:transparent;box-shadow:inset 3px 0 var(--a)}
+.disabled{color:color-mix(in srgb,var(--fg),var(--muted) 36%);border-color:var(--muted)}
+.disabled i{background:var(--muted);color:inherit}
+.loading i{border-radius:50%;border:3px solid var(--a);border-right-color:transparent;background:transparent}
+.focus{outline:2px solid var(--a);outline-offset:1px}.error{color:var(--bad);border-color:var(--bad)}
+.press{background:color-mix(in srgb,var(--a),var(--toward) 17%);color:var(--on)}
+@media(max-width:900px){#grid,#tokens{grid-template-columns:1fr}}
+</style>
+<header><strong>flowGo</strong><label>范围 <select id="kind"><option value="accent">主页与设置</option><option value="overlay">弹层与反馈</option><option value="hc">高对比度</option><option value="accent-en">英文</option></select></label>
+<label>场景 <select id="state"></select></label><label>缩放 <select id="scale"><option>100</option><option>150</option><option>200</option></select> %</label>
+<label hidden><input id="sync" type="checkbox" checked> 同步滚动位置</label>
+<label><input id="bounds" type="checkbox"> 显示控件边界与焦点</label><button id="contrast" hidden>查看高对比度</button><button id="prev">上一组</button><button id="next">下一组</button></header>
+<main><h1 id="title"></h1><div id="grid"></div>
+<p>点击截图可查看原始像素。中英文常规场景均可切换缩放并对照四种配色。高对比度使用模拟系统色，可切回同一场景的常规配色。离屏结果不包含真实跨屏与输入法行为。</p>
+<details><summary>组件状态参考 · UI00</summary>
+<p>默认输入字号 18，标题 15 / 600，结果行高 48，左右内边距 13，图文间距 12，圆角 12，选中描边 1，图标 32。键帽高 22、字高 12、圆角 6。行内无需阴影，外窗阴影由桌面系统提供。下图为设计参考。</p>
+<div id="tokens"></div></details></main>
+<script>
+const data=/*GROUPS*/{}, pairs=/*PAIRS*/{};
+const positions=/*CONTROLS*/{};
+const el=id=>document.getElementById(id);
+const kind=el('kind'),state=el('state'),scale=el('scale');
+const sync=el('sync'),stepsByTheme=new Map();
+let currentScene='',lastStep=0;
+function update(){
+ const g=data[kind.value][state.value],grid=el('grid');
+ const scene=kind.value+'/'+state.value;
+ if(scene!==currentScene){currentScene=scene;lastStep=0;stepsByTheme.clear()}
+ const toggle=el("contrast"), hc=kind.value==="hc";
+ const other=hc?pairs[state.value]:Object.entries(pairs).find(([,p])=>p[0]===kind.value&&p[1]===state.value);
+ toggle.hidden=!other;
+ toggle.textContent=hc?"查看常规配色":"查看高对比度";
+ toggle.onclick=other?()=>{
+  kind.value=hc?other[0]:"hc";
+  change(hc?other[1]:other[0]);
+ }:null;
+ const renders=[];
+ sync.parentElement.hidden=true;
+ grid.replaceChildren();
+ el('title').textContent=state.value+' · '+(state.selectedIndex+1)+' / '+state.length;
+ const themes=kind.value==='hc'?['hc-light','hc-dark']:['light-green','dark-green','light-indigo','dark-indigo'];
+ for(const theme of themes){
+  const variant=theme+'-'+scale.value,row=g[variant];
+  const f=document.createElement('figure'),p=document.createElement('figcaption'),a=document.createElement('a'),im=new Image();
+  p.textContent=variant+' · '+row.width+' × '+row.height+' px';
+  a.href=im.src='../screens/'+row.file; im.alt=state.value+' '+variant; a.target='_blank';a.rel='noopener';
+  a.append(im);f.append(p,a);grid.append(f);
+  const [w,h]=row.logical, all=positions[row.file], hint=document.createElement('span');
+  const steps=Object.keys(row.scroll_sha256||{}).map(Number).sort((a,b)=>a-b);
+  const bar=document.createElement('div');
+  if(steps.length){
+   sync.parentElement.hidden=false;
+   bar.className='scroll-steps';bar.setAttribute('role','group');bar.setAttribute('aria-label',variant+' 滚动位置');
+   p.after(bar);
+   for(const step of [0,...steps]){
+    const button=document.createElement('button');
+    button.textContent=step?'滚动 '+step:'首屏';button.dataset.step=step;
+    button.onclick=()=>{
+     lastStep=step;
+     if(sync.checked)renders.forEach(render=>render(step));else show(step);
+    };
+    bar.append(button);
+   }
+  }
+  hint.className='hint';hint.setAttribute('aria-live','polite');f.append(hint);
+  function show(step){
+   stepsByTheme.set(theme,step);
+   for(const b of bar.children)b.setAttribute('aria-pressed',String(Number(b.dataset.step)===step));
+   a.querySelectorAll('.outline').forEach(box=>box.remove());a.onpointermove=a.onpointerleave=null;
+   a.href=im.src='../screens/'+(step?'scroll-'+step+'-':'')+row.file;
+   im.alt=state.value+' '+variant+(step?' 滚动 '+step:' 首屏');
+   const controls=step?all.filter(c=>c.scroll?.step===step).map(c=>({...c,rect:c.scroll.rect})):all.filter(c=>!c.scroll);
+   const visible=controls.filter(c=>c.rect[1]<h&&c.rect[3]>0);
+   const summary=step?'本次完整显示的目标控件有 '+visible.map(c=>c.label).join('、'):
+    visible.length+' 个首屏控件，橙色标记焦点。移动指针查看逻辑边界。';
+   hint.textContent=step||el('bounds').checked?summary:'';
+   if(!el('bounds').checked)return;
+   for(const c of visible){
+    const [x,y,r,b]=c.rect,box=document.createElement('span');
+    box.className='outline'+(c.focus?' active':'');
+    Object.assign(box.style,{left:100*x/w+'%',top:100*y/h+'%',width:100*(r-x)/w+'%',height:100*(b-y)/h+'%'});
+    a.append(box);
+   }
+   a.onpointermove=e=>{
+    const q=im.getBoundingClientRect(),x=w*(e.clientX-q.left)/q.width,y=h*(e.clientY-q.top)/q.height;
+    const c=visible.find(({rect:[l,t,r,b]})=>x>=l&&x<r&&y>=t&&y<b);
+    hint.textContent=c?c.label+' · '+c.role+' · '+c.rect.map(n=>Math.round(n*10)/10).join(', '):summary;
+   };
+   a.onpointerleave=()=>hint.textContent=summary;
+  }
+  renders.push(show);
+  show(sync.checked?lastStep:stepsByTheme.get(theme)||0);
+ }
+}
+function change(name){
+ state.replaceChildren(...Object.keys(data[kind.value]).map(k=>new Option(k,k)));
+ if(name)state.value=name;
+ update();
+}
+for(const b of ['prev','next'])el(b).onclick=()=>{state.selectedIndex=(state.selectedIndex+(b==='prev'?-1:1)+state.length)%state.length;update()};
+kind.onchange=()=>change(); state.onchange=scale.onchange=el('bounds').onchange=sync.onchange=update; change();
+for(const dark of [false,true]){
+ const section=document.createElement('section'); if(dark)section.className='night';
+ const heading=document.createElement('h2');heading.textContent=dark?'深色':'浅色';section.append(heading);
+ for(const [label,style] of [['默认',''],['悬停','hover'],['按下','press'],['选中','selected'],['选中并悬停','selected hover'],['失焦选中','selected inactive'],['键盘焦点','focus'],['禁用 · 不可操作','disabled'],['正在加载…','loading'],['输入错误并保留焦点','error focus']]){
+  const r=document.createElement('div');r.className='row '+style;
+  r.innerHTML='<i aria-hidden="true">'+(style==='loading'?'':'FG')+'</i>工作资料<span>'+label+'</span>';section.append(r);
+ }
+ el('tokens').append(section)
+}
+</script></html>

@@ -1,0 +1,20 @@
+{
+  "api": 1,
+  "id": "sample.theme",
+  "version": 1,
+  "name": "靛蓝列表",
+  "author": "flowGo sample",
+  "keyword": "sample-indigo",
+  "action": {
+    "type": "theme",
+    "profile": {
+      "display": {
+        "appearance": "Light",
+        "home": "List",
+        "hide_on_blur": true
+      },
+      "language": "SimplifiedChinese",
+      "accent": "Indigo"
+    }
+  }
+}

@@ -12,6 +12,40 @@ const STEPS: [(&str, &str); 5] = [
     ),
     ("快速帮助与开始使用", "掌握三个快捷键，随时使用 flowGo"),
 ];
+fn choice_card<T: Copy + PartialEq>(
+    ui: &mut Ui<'_>,
+    value: &mut T,
+    option: T,
+    title: &str,
+    subtitle: &str,
+    height: i32,
+) {
+    let t = ui.theme();
+    let active = *value == option;
+    let (_, response) = ui
+        .column()
+        .w_fill()
+        .min_h(height)
+        .px(15)
+        .py(if height < 66 { 7 } else { 13 })
+        .gap(4)
+        .rounded(12)
+        .border(1, if active { t.accent } else { t.border })
+        .bg(if active { t.secondary } else { t.surface })
+        .when(!active, |c| c.hover(|s| s.bg(t.muted)))
+        .children_with_response(|ui| {
+            ui.radio(value, option, title);
+            ui.text(subtitle)
+                .w_fill()
+                .text_size(12)
+                .line_height(16)
+                .muted();
+        });
+    if response.clicked() {
+        *value = option;
+    }
+}
+
 #[derive(Default)]
 pub struct Guide {
     pub portable: bool,
@@ -32,7 +66,12 @@ impl Guide {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui<'_>, hotkey_ok: bool) -> Option<Preferences> {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui<'_>,
+        hotkey: HotkeyStatus,
+        saved: &Preferences,
+    ) -> Option<Preferences> {
         let t = ui.theme();
         let mut save = None;
         ui.column()
@@ -44,7 +83,7 @@ impl Guide {
             .overflow_hidden()
             .children(|ui| {
                 ui.row()
-                    .h(if self.step == 2 {46} else {70})
+                    .h(70)
                     .px(24)
                     .w_fill()
                     .items_center()
@@ -68,19 +107,23 @@ impl Guide {
                         .w_fill()
                         .px(32)
                         .pt(8)
-                        .pb(10)
-                        .gap(if self.step == 2 {10} else {18})
+                        .pb(if self.step == 2 { 0 } else { 10 })
+                        .gap(if self.step == 2 && self.error.is_some() {
+                            6
+                        } else {
+                            18
+                        })
                         .items_center()
                         .children(|ui| {
-                            ui.column().w_fill().when(self.step != 2, |c| c.items_center()).gap(4).children(|ui| {
+                            ui.column().w_fill().items_center().gap(4).children(|ui| {
                                 ui.text(tr(STEPS[self.step].0))
-                                    .text_size(if self.step == 2 {19} else {24})
+                                    .text_size(24)
                                     .font_bold()
-                                    .line_height(if self.step == 2 {24} else {32});
+                                    .line_height(32);
                                 ui.text(tr(STEPS[self.step].1))
                                     .text_size(14)
                                     .muted()
-                                    .line_height(20);
+                                    .line_height(19);
                             });
                             match self.step {
                                 0 => {
@@ -91,11 +134,7 @@ impl Guide {
                                         .gap(14)
                                         .center()
                                         .border(1, t.border)
-                                        .bg(if t.is_dark() || crate::contrast::active(t) {
-                                            t.muted
-                                        } else {
-                                            Color::hex(0xf4f3f1)
-                                        })
+                                        .bg(crate::contrast::panel(t))
                                         .children(|ui| {
                                             let (left, right) = self
                                                 .draft
@@ -138,97 +177,34 @@ impl Guide {
                                     } else if ui.button(tr("更改快捷键")).outline().clicked() {
                                         self.changing = true;
                                     }
-                                    if !hotkey_ok {
+                                    if let Some(note) = hotkey.pause_notice() {
+                                        let color = if hotkey == HotkeyStatus::ResumeFailed {
+                                            t.danger
+                                        } else {
+                                            t.muted_foreground
+                                        };
+                                        ui.text(note).text_color(color);
+                                    } else if hotkey == HotkeyStatus::Unavailable {
                                         ui.text(tr("唤醒键已被占用。请更改快捷键，或从托盘打开。"))
                                             .text_color(t.danger);
                                     }
                                 }
                                 1 => {
-                                    ui.column()
-                                        .w_fill()
-                                        .bg(t.surface)
-                                        .border(1, t.border)
-                                        .rounded(12)
-                                        .children(|ui| options(ui, &mut self.draft.home, &HOMES));
-                                }
-                                2 => {
-                                    ui.grid_cols(2).w_fill().gap(8).children(|ui| {
-                                        for (mode, title, subtitle) in [
-                                            (
-                                                Discovery::Basic,
-                                                tr("基础模式"),
-                                                tr("基础来源和指定目录，跳过时使用"),
-                                            ),
-                                            (
-                                                Discovery::Smart,
-                                                tr("智能发现（推荐）"),
-                                                tr("高分自动加入，中分待审"),
-                                            ),
-                                            (Discovery::Review, tr("手动确认"), tr("新发现的应用逐项确认")),
-                                            (Discovery::Custom, tr("自定义"), tr("按目录规则控制发现范围")),
-                                        ] {
-                                            let active = self.draft.discovery == mode;
-                                            ui.column()
-                                                .w_fill()
-                                                .h(64)
-                                                .p(10)
-                                                .gap(4)
-                                                .rounded(12)
-                                                .border(1, if active { t.accent } else { t.border })
-                                                .bg(if active { t.secondary } else { t.surface })
-                                                .children(|ui| {
-                                                    ui.radio(
-                                                        &mut self.draft.discovery,
-                                                        mode,
-                                                        title,
-                                                    );
-                                                    ui.text(subtitle).text_size(12).muted();
-                                                });
-                                        }
-                                    });
-                                    if let Some(path) =
-                                        ui.file_dialog_result("folder").and_then(|s| s.first())
-                                        && !self.draft.folders.contains(path)
-                                    {
-                                        self.draft
-                                            .folder_rules
-                                            .insert(path.clone(), Default::default());
-                                        self.draft.folders.push(path.clone());
-                                    }
-                                    ui.row().w_fill().items_center().gap(8).px(12).h(44).bg(t.surface).border(1,t.border).rounded(10).children(|ui| {
-                                        ui.text(tr("当前目录")).text_size(13).font_semibold();
-                                        let path = self
-                                            .draft
-                                            .folders
-                                            .last()
-                                            .map(|p| p.display().to_string())
-                                            .unwrap_or_else(|| tr("未添加目录").into());
-                                        ui.text(path).text_size(13).w_fill().truncate();
-                                        if !self.draft.folders.is_empty()
-                                            && ui.button(tr("移除")).ghost().clicked()
-                                            && let Some(path) = self.draft.folders.pop()
-                                        {
-                                            self.draft.folder_rules.remove(&path);
-                                        }
-                                        if ui.button(tr("选择目录")).outline().clicked() {
-                                            ui.show_file_dialog(
-                                                "folder",
-                                                FileDialog::open_folder(),
+                                    ui.grid_cols(3).w_fill().gap(12).children(|ui| {
+                                        for (mode, title, subtitle) in HOMES {
+                                            choice_card(
+                                                ui,
+                                                &mut self.draft.home,
+                                                mode,
+                                                tr(title),
+                                                tr(subtitle),
+                                                83,
                                             );
                                         }
                                     });
-                                    ui.column().w_fill().rounded(10).border(1,t.border).bg(t.surface).children(|ui| {
-                                        settings_row(ui, tr("从已授权索引发现便携应用"),
-                                            if self.draft.discovery == Discovery::Basic {
-                                                tr("基础模式仅使用本机来源和指定目录")
-                                            } else {
-                                                tr("索引未启用时等待授权，不扩大范围或开启 MCP。开启后可能增加本机处理耗时。")
-                                            }, 58, |ui| {
-                                                ui.switch(&mut self.draft.indexed_apps, "")
-                                                    .disabled(self.draft.discovery == Discovery::Basic)
-                                                    .aria_label(tr("从已授权索引发现便携应用"));
-                                            });
-                                    });
+                                }
+                                2 => {
+                                    self.discovery_options(ui);
                                 }
                                 3 => {
                                     ui.column()
@@ -237,22 +213,34 @@ impl Guide {
                                         .rounded(12)
                                         .border(1, t.border)
                                         .children(|ui| {
-                                            row(
+                                            settings_row(
                                                 ui,
                                                 tr("本地数据"),
                                                 tr("不会自动上传使用记录或开启外部服务"),
+                                                60,
                                                 |ui| {
                                                     ui.text(tr("仅本地")).text_color(t.accent);
                                                 },
                                             );
                                             divider(ui);
-                                            version::startup(ui,self.portable,&mut self.draft.autostart,tr("登录后静默驻留后台"));
-                                            divider(ui);
-                                            toggle(
+                                            version::startup(
                                                 ui,
-                                                tr("本地错误日志"),
+                                                self.portable,
+                                                &mut self.draft.autostart,
+                                                tr("登录后静默驻留后台"),
+                                                60,
+                                            );
+                                            divider(ui);
+                                            let label = tr("本地错误日志");
+                                            settings_row(
+                                                ui,
+                                                label,
                                                 tr("仅记录脱敏错误码和故障阶段"),
-                                                &mut self.draft.errors,
+                                                60,
+                                                |ui| {
+                                                    ui.switch(&mut self.draft.errors, "")
+                                                        .aria_label(label);
+                                                },
                                             );
                                         });
                                 }
@@ -277,7 +265,7 @@ impl Guide {
                                                 if i > 0 {
                                                     divider(ui);
                                                 }
-                                                row(ui, title, "", |ui| {
+                                                settings_row(ui, title, "", 44, |ui| {
                                                     ui.kbd(key);
                                                 });
                                             }
@@ -288,7 +276,12 @@ impl Guide {
                 });
                 if let Some(error) = &self.error {
                     ui.row().px(24).pb(8).w_fill().children(|ui| {
-                        ui.text(error).text_color(t.danger).text_size(12).w_fill();
+                        ui.text(error)
+                            .text_color(t.danger)
+                            .text_size(12)
+                            .w_fill()
+                            .line_clamp(2)
+                            .tooltip(error);
                     });
                 }
                 divider(ui);
@@ -297,58 +290,176 @@ impl Guide {
                     .h(61)
                     .items_center()
                     .px(24)
-                    .gap(10)
+                    .gap(8)
                     .bg(t.surface)
                     .rounded_b(19)
                     .children(|ui| {
-                        if ui
-                            .button(if self.draft.onboarded {
-                                tr("取消")
-                            } else {
-                                tr("跳过")
-                            })
-                            .ghost()
-                            .clicked()
-                        {
-                            if self.draft.onboarded {
-                                ui.close_window();
-                            } else {
-                                save = Some(Preferences {
-                                    onboarded: true,
-                                    language: self.draft.language,
-                                    source_options: Default::default(),
-                                    ..Default::default()
-                                });
-                            }
-                        }
-                        ui.spacer();
-                        if self.step > 0 && ui.button(tr("上一步")).outline().clicked() {
-                            self.step -= 1;
-                        }
-                        if ui
-                            .button(if self.step < 4 {
-                                tr("下一步")
-                            } else {
-                                tr("开始使用")
-                            })
-                            .primary()
-                            .clicked()
-                        {
-                            if self.step < 4 {
-                                self.step += 1;
-                            } else {
-                                save = Some(Preferences {
-                                    onboarded: true,
-                                    source_options: if !self.draft.onboarded && self.draft.discovery == Discovery::Basic {
-                                        Default::default()
-                                    } else { self.draft.source_options.clone() },
-                                    indexed_apps: self.draft.discovery != Discovery::Basic && self.draft.indexed_apps,
-                                    ..self.draft.clone()
-                                });
-                            }
-                        }
+                        save = self.actions(ui, saved);
                     });
             });
+        save
+    }
+
+    fn discovery_options(&mut self, ui: &mut Ui<'_>) {
+        let t = ui.theme();
+        let compact = self.error.is_some();
+        ui.grid_cols(2).w_fill().gap(10).children(|ui| {
+            for (mode, title, subtitle) in [
+                (
+                    Discovery::Basic,
+                    tr("基础模式"),
+                    tr("基础来源和指定目录，跳过时使用"),
+                ),
+                (
+                    Discovery::Smart,
+                    tr("智能发现（推荐）"),
+                    tr("高分自动加入，中分待审"),
+                ),
+                (
+                    Discovery::Review,
+                    tr("手动确认"),
+                    tr("新发现的应用逐项确认"),
+                ),
+                (
+                    Discovery::Custom,
+                    tr("自定义"),
+                    tr("按目录规则控制发现范围"),
+                ),
+            ] {
+                choice_card(
+                    ui,
+                    &mut self.draft.discovery,
+                    mode,
+                    title,
+                    subtitle,
+                    if compact { 56 } else { 66 },
+                );
+            }
+        });
+        if let Some(path) = ui.file_dialog_result("folder").and_then(|s| s.first())
+            && !self.draft.folders.contains(path)
+        {
+            self.draft
+                .folder_rules
+                .insert(path.clone(), Default::default());
+            self.draft.folders.push(path.clone());
+        }
+        ui.column().w_fill().gap(8).children(|ui| {
+            ui.row()
+                .w_fill()
+                .items_center()
+                .gap(8)
+                .px(12)
+                .h(if compact { 45 } else { 51 })
+                .bg(t.surface)
+                .border(1, t.border)
+                .rounded(10)
+                .children(|ui| {
+                    ui.text(tr("当前目录")).text_size(13).font_semibold();
+                    let path = self
+                        .draft
+                        .folders
+                        .last()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| tr("未添加目录").into());
+                    ui.text(&path)
+                        .text_size(13)
+                        .w_fill()
+                        .truncate()
+                        .tooltip(&path);
+                    if !self.draft.folders.is_empty()
+                        && ui.button(tr("移除")).ghost().clicked()
+                        && let Some(path) = self.draft.folders.pop()
+                    {
+                        self.draft.folder_rules.remove(&path);
+                    }
+                    if ui.button(tr("选择目录")).outline().clicked() {
+                        ui.show_file_dialog("folder", FileDialog::open_folder());
+                    }
+                });
+            let basic = self.draft.discovery == Discovery::Basic;
+            let label = tr("从已授权索引发现便携应用");
+            let description = if basic {
+                tr("基础模式仅使用本机来源和指定目录")
+            } else {
+                tr("索引未启用时等待授权，不扩大范围或开启 MCP。开启后可能增加本机处理耗时。")
+            };
+            ui.column()
+                .w_fill()
+                .rounded(10)
+                .border(1, t.border)
+                .bg(t.surface)
+                .children(|ui| {
+                    settings_row(ui, label, description, 58, |ui| {
+                        ui.switch(&mut self.draft.indexed_apps, "")
+                            .disabled(basic)
+                            .aria_label(label);
+                    });
+                });
+        });
+    }
+
+    fn actions(&mut self, ui: &mut Ui<'_>, saved: &Preferences) -> Option<Preferences> {
+        let mut save = None;
+        let t = ui.theme();
+        let footer = if language::english() {
+            t
+        } else {
+            cpui::Theme {
+                font_size: 13.,
+                spacing: 8.5,
+                ..t
+            }
+        };
+        ui.with_theme(footer, |ui| {
+            if ui
+                .button(if self.draft.onboarded {
+                    tr("取消")
+                } else {
+                    tr("跳过")
+                })
+                .ghost()
+                .clicked()
+            {
+                if self.draft.onboarded {
+                    ui.close_window();
+                } else {
+                    save = Some(saved.skip_onboarding());
+                }
+            }
+            ui.spacer();
+            if self.step > 0 && ui.button(tr("上一步")).outline().clicked() {
+                self.step -= 1;
+            }
+            if ui
+                .button(if self.step < 4 {
+                    tr("下一步")
+                } else {
+                    tr("开始使用")
+                })
+                .primary()
+                .clicked()
+            {
+                if self.step < 4 {
+                    self.step += 1;
+                } else {
+                    save = Some(Preferences {
+                        onboarded: true,
+                        source_options: if !self.draft.onboarded
+                            && self.draft.discovery == Discovery::Basic
+                        {
+                            Default::default()
+                        } else {
+                            self.draft.source_options.clone()
+                        },
+                        indexed_apps: self.draft.discovery != Discovery::Basic
+                            && self.draft.indexed_apps,
+                        ..self.draft.clone()
+                    });
+                }
+            }
+        });
+
         save
     }
 }

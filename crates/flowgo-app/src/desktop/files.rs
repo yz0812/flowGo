@@ -26,16 +26,17 @@ pub(super) struct FileOps {
     quick_reader: preview::Reader,
     pub previous: Option<PathBuf>,
     shown: bool,
+    pub(super) completed: Option<(Request, SystemTime)>,
 }
 enum Job {
-    Content(Ticket, FileView, Content, bool),
+    Content(Ticket, FileView, Content, bool, Option<PathBuf>),
     Search(Ticket, FileView, Request, bool),
     Directory(Ticket, Root),
 }
 pub(super) enum Answer {
     Supplement(Box<mixed::Supplement>),
     Text(Result<Report, Error>),
-    Page(bool, Result<Page, Error>),
+    Page(bool, Result<Page, Error>, Request, SystemTime),
     Directory(Root, Result<(), Error>),
     Preview(Box<preview::Reply>),
 }
@@ -49,11 +50,12 @@ impl FileOps {
                 .spawn(move || {
                     while let Ok(job) = rx.recv() {
                         let (ticket, result) = match job {
-                            Job::Content(ticket, view, spec, regex) => {
+                            Job::Content(ticket, view, spec, regex, local) => {
                                 if !ticket.current() {
                                     continue;
                                 }
-                                let report = view.find_text(&spec, regex, &ticket);
+                                let report =
+                                    view.find_text_cached(&spec, regex, &ticket, local.as_deref());
                                 (ticket, Answer::Text(report))
                             }
                             Job::Directory(ticket, root) => {
@@ -76,10 +78,10 @@ impl FileOps {
                                 } else {
                                     Ok(())
                                 };
-                                let page = check.and_then(|_| {
-                                    view.search(&request, SystemTime::now(), &ticket)
-                                });
-                                (ticket, Answer::Page(quick, page))
+                                let clock = SystemTime::now();
+                                let page =
+                                    check.and_then(|_| view.search(&request, clock, &ticket));
+                                (ticket, Answer::Page(quick, page, request, clock))
                             }
                         };
                         if ticket.current() {
@@ -105,11 +107,17 @@ impl FileOps {
         self.quick = None;
         self.previous = None;
     }
+    pub(super) fn clear_text(&mut self) {
+        self.full.cancel();
+        self.completed = None;
+        self.browser.invalidate();
+    }
     pub(super) fn close(&mut self) {
         self.shown = false;
         self.full.cancel();
         self.reader.cancel();
-        self.browser.begin(Default::default(), None);
+        self.completed = None;
+        self.browser = Default::default();
     }
 }
 impl Drop for FileOps {
@@ -238,6 +246,7 @@ impl Desktop {
             (ticket, request)
         } else {
             ops.reader.cancel();
+            ops.completed = None;
             ops.browser.preview.clear();
             if explicit(&ops.browser.request.input) {
                 ops.full.cancel();
@@ -281,7 +290,7 @@ impl Desktop {
                 };
                 self.launcher.replace(result, false);
             }
-            Answer::Page(true, page) => {
+            Answer::Page(true, page, _, _) => {
                 let mut result = Results {
                     directory: self.launcher.results.directory.clone(),
                     ..Default::default()
@@ -317,7 +326,10 @@ impl Desktop {
                     self.launcher.selected = i;
                 }
             }
-            Answer::Page(false, page) => ops.browser.accept(page),
+            Answer::Page(false, page, request, clock) => {
+                ops.completed = Some((request, clock));
+                ops.browser.accept(page)
+            }
             Answer::Preview(reply) => self.finish_preview(*reply),
         }
     }
@@ -383,16 +395,20 @@ impl Desktop {
         }
     }
     pub(super) fn show_file_query(&mut self, app: &mut AppControl<'_>, input: String) {
-        self.file_ops.shown = true;
-        self.file_ops.browser.begin(
+        self.show_file_request(
+            app,
             Request {
                 input,
                 ..Default::default()
             },
-            None,
         );
+    }
+    pub(super) fn show_file_request(&mut self, app: &mut AppControl<'_>, request: Request) {
+        self.file_ops.shown = true;
+        self.file_ops.browser.begin(request, None);
         self.query_files(false);
-        app.open_window(
+        self.present(
+            app,
             file_window(),
             self.window("flowGo 文件搜索", 1160, 780).min_size(820, 490),
         );
@@ -423,6 +439,59 @@ impl Desktop {
     }
     fn file_intent(&mut self, ui: &mut Ui<'_>, event: FileIntent) -> Result<(), String> {
         let (i, action) = match event {
+            FileIntent::Tab(_) | FileIntent::CloseTab => {
+                self.file_ops
+                    .browser
+                    .change_tab(if let FileIntent::Tab(i) = event {
+                        Some(i)
+                    } else {
+                        None
+                    });
+                self.query_files(false);
+                return Ok(());
+            }
+            FileIntent::Studio | FileIntent::Organize | FileIntent::Compare | FileIntent::Shell => {
+                let b = &self.file_ops.browser;
+                let rows: Vec<_> = if b.batch.active() {
+                    b.batch.rows.iter().copied().collect()
+                } else if event == FileIntent::Studio {
+                    (0..b
+                        .result
+                        .as_ref()
+                        .and_then(|x| x.as_ref().ok())
+                        .map_or(0, |p| p.items.len()))
+                        .collect()
+                } else {
+                    b.selected.into_iter().collect()
+                };
+                let hits = rows
+                    .into_iter()
+                    .filter_map(|i| b.hit(i).cloned())
+                    .collect::<Vec<_>>();
+                if let FileIntent::Shell = event {
+                    if hits.len() != 1 || self.read_only || self.index_paused {
+                        return Err(tr("当前文件结果已过期").into());
+                    }
+                    let hit = &hits[0];
+                    self.files
+                        .verify_hit(hit)
+                        .and_then(|_| {
+                            windows::shell_item(
+                                handle(ui).ok_or(io::ErrorKind::InvalidInput)?,
+                                &hit.path,
+                            )
+                        })
+                        .map_err(|_| tr("当前文件结果已过期").to_owned())?;
+                } else if let Some(port) = &self.port {
+                    let page = match event {
+                        FileIntent::Compare => studio::Page::Read,
+                        FileIntent::Organize => studio::Page::Move,
+                        _ => studio::Page::Files,
+                    };
+                    port.send(Message::Studio(page, hits));
+                }
+                return Ok(());
+            }
             FileIntent::Navigate(nav) => {
                 ui.request_repaint();
                 return self.navigate(false, nav);
@@ -433,9 +502,14 @@ impl Desktop {
                 let content =
                     Content::parse(&browser.request, &self.files).map_err(language::query_error)?;
                 let ticket = self.file_ops.full.begin();
-                if let Err(e) =
-                    self.file_job(Job::Content(ticket, self.files.clone(), content, regex))
-                {
+                if let Err(e) = self.file_job(Job::Content(
+                    ticket,
+                    self.files.clone(),
+                    content,
+                    regex,
+                    (!self.prefs.private && !self.index_paused && !self.read_only)
+                        .then(|| self.root.clone()),
+                )) {
                     self.file_ops.browser.invalidate();
                     return Err(e);
                 }

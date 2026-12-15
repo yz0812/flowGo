@@ -94,7 +94,12 @@ impl Launcher {
         self.cursor_end = true;
         self.interrupt_quick();
     }
-    pub(super) fn search_input(&mut self, ui: &mut Ui<'_>, scope: Option<&Header>) -> (bool, bool) {
+    pub(super) fn search_input(
+        &mut self,
+        ui: &mut Ui<'_>,
+        scope: Option<&Header>,
+        input_size: i32,
+    ) -> (bool, bool) {
         let mut changed = false;
         let mut offset = 0;
         if let Some(header) = scope {
@@ -114,7 +119,7 @@ impl Launcher {
             None => tr("搜索应用、文件或命令"),
         };
         let mut theme = ui.theme();
-        theme.font_size = 18.;
+        theme.font_size = input_size.clamp(16, 21) as f32;
         let input = ui.key("launcher-text", |ui| {
             ui.with_theme(theme, |ui| {
                 ui.text_input(value)

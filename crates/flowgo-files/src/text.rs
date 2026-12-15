@@ -1,4 +1,5 @@
 //! Explicit, one-shot local text lookup. No content is written to snapshots.
+pub mod cache;
 use super::{
     FileView,
     query::{Category, Error, Hit, Page, Request},
@@ -110,6 +111,7 @@ pub struct Line {
 pub struct Report {
     pub lines: Vec<Line>,
     pub files: usize,
+    pub cached: usize,
     pub skipped: usize,
     pub bytes: u64,
     pub truncated: bool,
@@ -220,6 +222,15 @@ fn eligible(hit: &Hit, root: &Path) -> bool {
 }
 impl FileView {
     pub fn find_text(&self, spec: &Content, regex: bool, ticket: &Ticket) -> Result<Report, Error> {
+        self.find_text_cached(spec, regex, ticket, None)
+    }
+    pub fn find_text_cached(
+        &self,
+        spec: &Content,
+        regex: bool,
+        ticket: &Ticket,
+        local: Option<&Path>,
+    ) -> Result<Report, Error> {
         let timer = Instant::now();
         let pattern = if regex {
             spec.pattern.clone()
@@ -240,6 +251,9 @@ impl FileView {
         {
             return Err(Error::Unavailable);
         }
+        let mut cache = local
+            .and_then(|root| cache::load(root, id).ok())
+            .unwrap_or_default();
         let Page { items, total, .. } = self.search(&spec.filter, SystemTime::now(), ticket)?;
         let mut report = Report {
             truncated: items.len() < total,
@@ -258,23 +272,33 @@ impl FileView {
                 report.skipped += 1;
                 continue;
             }
-            if report.bytes + hit.entry.size > READ_LIMIT {
-                report.truncated = true;
-                break;
-            }
-            let mut data = vec![];
-            let result = self
-                .checked_file(&hit)
-                .and_then(|file| file.take(hit.entry.size).read_to_end(&mut data));
-            report.bytes += data.len() as u64;
-            if result.is_err() || data.len() as u64 != hit.entry.size {
-                report.skipped += 1;
-                continue;
-            }
-            let Ok((text, _)) = decode(&data) else {
+            let Ok(file) = self.checked_file(&hit) else {
                 report.skipped += 1;
                 continue;
             };
+            let text =
+                if let Some(text) = cache.take(&hit, (!regex).then_some(spec.pattern.as_str())) {
+                    report.cached += 1;
+                    text
+                } else {
+                    if report.bytes + hit.entry.size > READ_LIMIT {
+                        report.truncated = true;
+                        report.skipped += 1;
+                        continue;
+                    }
+                    let mut data = vec![];
+                    let result = file.take(hit.entry.size).read_to_end(&mut data);
+                    report.bytes += data.len() as u64;
+                    if result.is_err() || data.len() as u64 != hit.entry.size {
+                        report.skipped += 1;
+                        continue;
+                    }
+                    let Ok((text, _)) = decode(&data) else {
+                        report.skipped += 1;
+                        continue;
+                    };
+                    text
+                };
             report.files += 1;
             for (i, line) in text.lines().enumerate() {
                 if !ticket.current() {

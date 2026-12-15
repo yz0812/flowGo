@@ -12,7 +12,11 @@ pub struct Fixture {
 }
 impl Fixture {
     pub fn new() -> Self {
-        let base = std::env::temp_dir().join(format!("flowgo-mcp-{}", Uuid::new_v4()));
+        Self::under(&std::env::temp_dir())
+    }
+    pub fn under(parent: &std::path::Path) -> Self {
+        let base = parent.join(format!("flowgo-mcp-{}", Uuid::new_v4()));
+        fs::create_dir(&base).unwrap();
         let dir = base.join("项目甲");
         let private = dir.join("state");
         let registry = Registry::new(private.clone());

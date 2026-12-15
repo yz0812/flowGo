@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "flowGo 标签页",
+  "description": "仅在本机配对期间查找并切换已打开的普通网页标签。",
+  "version": "1.0.3",
+  "permissions": [
+    "nativeMessaging"
+  ],
+  "optional_permissions": [
+    "tabs"
+  ],
+  "incognito": "not_allowed",
+  "action": {
+    "default_title": "flowGo 标签页",
+    "default_popup": "popup.html"
+  },
+  "background": {
+    "scripts": [
+      "bridge.js"
+    ]
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "tabs@flowgo.local",
+      "strict_min_version": "121.0"
+    }
+  }
+}

@@ -81,6 +81,7 @@ impl Desktop {
     }
 
     pub(super) fn sync_bookmarks(&mut self, refresh: Option<usize>) {
+        self.mcp.publish_titles(true, vec![]);
         if refresh.is_none() || !self.bookmarks_active() {
             self.bookmarks = Cache::default();
         }
@@ -129,6 +130,17 @@ impl Desktop {
             };
             self.bookmarks.sources[index] = source.ok();
         }
+        self.mcp.publish_titles(
+            true,
+            self.bookmarks
+                .sources
+                .iter()
+                .flatten()
+                .flat_map(|s| s.catalog.targets())
+                .take(20000)
+                .map(|t| t.title.chars().take(200).collect())
+                .collect(),
+        );
         if self.active
             && matches!(
                 route(&self.launcher.effective_query(), &self.prefs),

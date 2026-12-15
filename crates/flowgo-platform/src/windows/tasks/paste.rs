@@ -1,4 +1,4 @@
-//! Plain-text insertion into the exact standard edit that owned focus at wake.
+//! Plain-text insertion into the exact Edit or RichEdit that owned focus at wake.
 //! No simulated keys, temporary clipboard writes or attempts to force focus.
 use super::{ProcessStamp, WindowKey, displayed, fixed_path, foreground, image, owner, stale};
 use crate::windows::pipe::same_logon;
@@ -13,6 +13,7 @@ use windows_sys::Win32::{
 pub struct PasteTarget {
     window: WindowKey,
     edit: NonZeroIsize,
+    selection: usize,
 }
 
 impl PasteTarget {
@@ -52,15 +53,35 @@ impl PasteTarget {
                 return None;
             }
             let n = GetClassNameW(info.hwndFocus, class.as_mut_ptr(), class.len() as i32);
-            if n != 4
-                || !String::from_utf16(&class[..4])
-                    .ok()?
-                    .eq_ignore_ascii_case("edit")
-            {
+            let class = String::from_utf16(&class[..n as usize])
+                .ok()?
+                .to_ascii_lowercase();
+            if !matches!(
+                class.as_str(),
+                "edit" | "richedit20w" | "richedit50w" | "richeditd2dpt" | "richeditd2d"
+            ) {
                 return None;
             }
         }
+        let mut selection = 0;
+        // SAFETY: EM_GETSEL with null pointers returns offsets only, never text.
+        if unsafe {
+            SendMessageTimeoutW(
+                info.hwndFocus,
+                windows_sys::Win32::UI::Controls::EM_GETSEL,
+                0,
+                0,
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                100,
+                &mut selection,
+            )
+        } == 0
+            || selection as u32 == u32::MAX
+        {
+            return None;
+        }
         Some(Self {
+            selection,
             window: key,
             edit: NonZeroIsize::new(info.hwndFocus as isize)?,
         })
@@ -80,11 +101,37 @@ impl PasteTarget {
             return Err(stale());
         }
         let data: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        self.send(launcher, allowed, EM_REPLACESEL, 1, data.as_ptr() as isize)
+    }
+    /// Only dispatch standard editor operations to the original validated control.
+    pub fn edit_shortcut(
+        &self,
+        launcher: NonZeroIsize,
+        shortcut: &str,
+        allowed: impl Fn(&Path) -> bool,
+    ) -> io::Result<()> {
+        use windows_sys::Win32::UI::Controls::EM_SETSEL;
+        let (message, end) = match shortcut {
+            "Ctrl+A" => (EM_SETSEL, -1),
+            "Ctrl+Home" => (EM_SETSEL, 0),
+            "Ctrl+C" => (WM_COPY, 0),
+            _ => return Err(stale()),
+        };
+        self.send(launcher, allowed, message, 0, end)
+    }
+    fn send(
+        &self,
+        launcher: NonZeroIsize,
+        allowed: impl Fn(&Path) -> bool,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> io::Result<()> {
         if Self::check(self.window, allowed) != Some(*self) {
             return Err(stale());
         }
         // SAFETY: only the verified control receives a synchronous system message
-        // (below WM_USER) with a live NUL-terminated string. No focus change or submit.
+        // (below WM_USER) with bounded parameters. No focus change or submit.
         unsafe {
             let hwnd = launcher.get() as HWND;
             let mut pid = 0;
@@ -96,9 +143,9 @@ impl PasteTarget {
             }
             if SendMessageTimeoutW(
                 self.edit.get() as HWND,
-                EM_REPLACESEL,
-                1,
-                data.as_ptr() as isize,
+                message,
+                wparam,
+                lparam,
                 SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT,
                 180,
                 std::ptr::null_mut(),

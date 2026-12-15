@@ -415,7 +415,7 @@ impl RulesPage {
             tr("新建展示规则").into()
         };
         section(ui, &title, tr("仅预览本机已发现的应用"), |ui| {
-            ui.column().w_fill().px(14).py(10).gap(7).children(|ui| {
+            ui.column().w_fill().px(14).py(8).gap(6).children(|ui| {
                 let before = editor.clone();
                 ui.key(("filter", editor.index), |ui| {
                     editor.fields(ui, s.applications, p)

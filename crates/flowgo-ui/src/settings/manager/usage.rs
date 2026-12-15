@@ -281,7 +281,7 @@ impl UsagePage {
                 }
             });
             divider(ui);
-            ui.column().w_fill().p(12).gap(10).children(|ui| {
+            ui.column().w_fill().p(16).gap(10).children(|ui| {
                 let mut values=["—".to_string(),"—".to_string(),"—".to_string(),"—".to_string()];
                 if available && let Measurement::Done(v,_)=self.state {
                     values=[v.directories.to_string(),v.files.to_string(),size(v.bytes),format!("{} / {}",v.skipped,v.errors)];
@@ -347,7 +347,7 @@ impl Manager {
         if let Some(app) = app {
             ui.key(("usage",&app.target.id),|ui|{
                 ui.scroll().fill().children(|ui|{
-                    ui.column().w_fill().px(22).py(14).gap(12).children(|ui|{
+                    ui.column().w_fill().px(22).py(20).gap(20).children(|ui|{
                         details(ui,app,p);
                         event=page.meter(ui,app.usage_root().is_some()&&!app.primary_unavailable(p));
                         ui.row().w_fill().p(14).bg(t.surface).rounded(10).border(1,t.border).items_center().gap(10).children(|ui|{

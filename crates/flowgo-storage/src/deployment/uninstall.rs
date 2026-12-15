@@ -42,11 +42,22 @@ fn data_files(root: &Path) -> io::Result<Vec<PathBuf>> {
     for name in [
         "applications-v1.cache",
         "file-index-v1.cache",
+        "studio-v1.dat",
         "desktop.endpoint",
     ] {
         let path = root.join(name);
         if exists(&path)? {
             files.push(path);
+        }
+    }
+    for item in fs::read_dir(root)? {
+        let item = item?;
+        if item
+            .file_name()
+            .to_str()
+            .is_some_and(flowgo_core::index::share_cache_name)
+        {
+            files.push(item.path());
         }
     }
     for dir in ["backups", "clipboard-v1", "quarantine", "logs", "config"] {

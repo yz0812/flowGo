@@ -293,10 +293,7 @@ impl Manager {
         divider(ui);
         ui.key(("evidence", &id), |ui| {
             ui.scroll().fill().children(|ui| {
-                ui.column().w_fill().px(22).py(14).gap(12).children(|ui| {
-                    if let Some(action) = source_choices(ui, app, p, s.read_only || s.scanning) {
-                        event = Some(action);
-                    }
+                ui.column().w_fill().px(22).py(10).gap(12).children(|ui| {
                     section(
                         ui,
                         tr("识别与白名单操作"),
@@ -386,6 +383,9 @@ impl Manager {
                                 });
                         },
                     );
+                    if let Some(action) = source_choices(ui, app, p, s.read_only || s.scanning) {
+                        event = Some(action);
+                    }
                     section(
                         ui,
                         tr("版本与元数据"),

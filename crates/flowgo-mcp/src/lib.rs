@@ -23,6 +23,23 @@ pub const NAMES: [&str; 8] = [
     "grep",
     "server_diagnostics",
 ];
+pub const EXTRA: [&str; 10] = [
+    "get_file_info",
+    "get_folder_tree",
+    "get_folder_size",
+    "search_recent",
+    "get_index_status",
+    "list_volumes",
+    "find_duplicates",
+    "search_apps",
+    "search_bookmarks",
+    "search_documents",
+];
+fn all_tools() -> Vec<Value> {
+    let mut v = tools();
+    v.extend(execute::extra::schemas());
+    v
+}
 pub const VERSION: &str = "2025-11-25";
 pub type Result<T> = std::result::Result<T, &'static str>;
 
@@ -46,10 +63,14 @@ pub enum Access {
 /// the parsed query tree, and are forbidden for GlobalNames.
 pub fn access(name: &str) -> Option<Access> {
     Some(match name {
-        "search_in_folder" | "list_folder" | "count" => Access::Names,
+        "get_file_info" | "get_folder_tree" | "get_folder_size" | "search_recent"
+        | "get_index_status" | "list_volumes" | "search_in_folder" | "list_folder" | "count" => {
+            Access::Names
+        }
         "search_everywhere" => Access::GlobalNames,
         "index_changes" => Access::History,
-        "read_file" | "grep" => Access::Content,
+        "search_apps" | "search_bookmarks" => Access::Diagnostics,
+        "find_duplicates" | "search_documents" | "read_file" | "grep" => Access::Content,
         "server_diagnostics" => Access::Diagnostics,
         _ => return None,
     })

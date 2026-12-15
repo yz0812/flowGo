@@ -1,4 +1,4 @@
-//! Manage a single per-user value. Never interpret another command, expand
+//! Manage per-user startup and Native Messaging values. Never interpret another command, expand
 //! its variables, or adopt an existing entry when enabling startup.
 use std::{
     io,
@@ -66,7 +66,7 @@ impl Drop for Key {
 }
 
 impl Key {
-    fn open(create: bool) -> io::Result<Option<Self>> {
+    fn open(path: *const u16, create: bool) -> io::Result<Option<Self>> {
         let mut key = null_mut();
         let rights = KEY_QUERY_VALUE | KEY_SET_VALUE;
         // SAFETY: fixed user key, valid output slot and no borrowed attributes.
@@ -74,7 +74,7 @@ impl Key {
             if create {
                 RegCreateKeyExW(
                     HKEY_CURRENT_USER,
-                    RUN,
+                    path,
                     0,
                     null(),
                     REG_OPTION_NON_VOLATILE,
@@ -84,7 +84,7 @@ impl Key {
                     null_mut(),
                 )
             } else {
-                RegOpenKeyExW(HKEY_CURRENT_USER, RUN, 0, rights, &mut key)
+                RegOpenKeyExW(HKEY_CURRENT_USER, path, 0, rights, &mut key)
             }
         };
         match code {
@@ -94,7 +94,7 @@ impl Key {
         }
     }
 
-    fn entry(&self, expected: &[u16]) -> io::Result<Entry> {
+    fn entry(&self, name: *const u16, expected: &[u16]) -> io::Result<Entry> {
         let mut value = vec![0u16; expected.len()];
         let mut bytes = std::mem::size_of_val(expected) as u32;
         let mut kind = 0;
@@ -103,7 +103,7 @@ impl Key {
         let code = unsafe {
             RegQueryValueExW(
                 self.0,
-                NAME,
+                name,
                 null(),
                 &mut kind,
                 value.as_mut_ptr().cast(),
@@ -121,10 +121,42 @@ impl Key {
 
 fn change(program: &Path, enable: bool) -> io::Result<bool> {
     let expected = command(program)?;
-    let Some(key) = Key::open(enable)? else {
+    change_value(RUN, NAME, &expected, enable, false)
+}
+
+/// Register only a fixed application key. Never replace another host's manifest.
+pub fn set_tab_host(browser: &str, manifest: &Path, enable: bool) -> io::Result<bool> {
+    let path = match browser {
+        "chrome" => w!(r"Software\Google\Chrome\NativeMessagingHosts\local.flowgo.tabs"),
+        "edge" => w!(r"Software\Microsoft\Edge\NativeMessagingHosts\local.flowgo.tabs"),
+        "firefox" => w!(r"Software\Mozilla\NativeMessagingHosts\local.flowgo.tabs"),
+        _ => return Err(io::ErrorKind::InvalidInput.into()),
+    };
+    if !super::fixed_path(manifest) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let value = super::shell::wide(manifest.as_os_str())?;
+    change_value(path, w!(""), &value, enable, true)
+}
+
+fn change_value(
+    path: *const u16,
+    name: *const u16,
+    expected: &[u16],
+    enable: bool,
+    host: bool,
+) -> io::Result<bool> {
+    let Some(key) = Key::open(path, enable)? else {
         return Ok(false);
     };
-    if !should_change(key.entry(&expected)?, enable)? {
+    let entry = key.entry(name, expected)?;
+    if host && entry == Entry::Other {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    if host && enable && entry == Entry::Matching {
+        return Ok(false);
+    }
+    if !should_change(entry, enable)? {
         return Ok(false);
     }
     // SAFETY: use the same open key. REG_SZ includes exactly one trailing NUL.
@@ -132,14 +164,14 @@ fn change(program: &Path, enable: bool) -> io::Result<bool> {
         if enable {
             RegSetValueExW(
                 key.0,
-                NAME,
+                name,
                 0,
                 REG_SZ,
                 expected.as_ptr().cast(),
                 (expected.len() * 2) as u32,
             )
         } else {
-            RegDeleteValueW(key.0, NAME)
+            RegDeleteValueW(key.0, name)
         }
     };
     match code {

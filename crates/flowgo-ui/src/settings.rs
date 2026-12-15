@@ -106,6 +106,7 @@ const PAGES: [(&str, &str, &str); 11] = [
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingEvent {
+    Studio,
     Display(DisplayAction),
     Update(UpdateAction),
     Bookmark(BookmarkEvent),
@@ -180,6 +181,24 @@ enum Confirm {
     Logs,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyStatus {
+    Active,
+    Unavailable,
+    Paused,
+    ResumeFailed,
+}
+
+impl HotkeyStatus {
+    fn pause_notice(self) -> Option<&'static str> {
+        match self {
+            Self::Paused => Some(tr("快捷键已暂停，请从托盘恢复")),
+            Self::ResumeFailed => Some(tr("恢复失败，快捷键仍暂停。请改键或从托盘重试。")),
+            _ => None,
+        }
+    }
+}
+
 pub struct Status<'a> {
     pub bookmarks: &'a [flowgo_core::bookmarks::State],
     pub clipboard: flowgo_core::clipboard::Status,
@@ -192,7 +211,7 @@ pub struct Status<'a> {
     pub detail: Duration,
     pub log_failed: bool,
     pub dropped: u64,
-    pub hotkey_ok: bool,
+    pub hotkey: HotkeyStatus,
     pub read_only: bool,
     pub damaged: bool,
     pub level: Option<Level>,
@@ -251,11 +270,7 @@ fn divider(ui: &mut Ui<'_>) {
     ui.row()
         .w_fill()
         .h(1)
-        .bg(if t.is_dark() || crate::contrast::active(t) {
-            t.border
-        } else {
-            Color::hex(0xe3e2e0)
-        })
+        .bg(crate::contrast::hairline(t))
         .children(|_| {});
 }
 fn group(ui: &mut Ui<'_>, name: &str, body: impl FnOnce(&mut Ui<'_>)) {
@@ -394,16 +409,12 @@ impl Settings {
         }
         ui.row().fill().bg(t.background).children(|ui| {
             ui.column()
-                .w(if matches!(self.page, 3 | 5) { 220 } else { 239 })
+                .w(if language::english() { 239 } else { 212 })
                 .h_fill()
-                .px(14)
-                .py(20)
-                .gap(14)
-                .bg(if t.is_dark() || crate::contrast::active(t) {
-                    t.muted
-                } else {
-                    Color::hex(0xf4f3f1)
-                })
+                .px(12)
+                .py(16)
+                .gap(10)
+                .bg(crate::contrast::panel(t))
                 .children(|ui| {
                     ui.row().px(6).w_fill().items_center().children(|ui| {
                         brand(ui, tr("flowGo 设置"), 28);
@@ -419,7 +430,6 @@ impl Settings {
                         .text_input(&mut self.filter)
                         .aria_label(tr("搜索设置"))
                         .w_fill()
-                        .large()
                         .placeholder(tr("搜索设置项…"))
                         .icon(Icon::Search)
                         .clearable()
@@ -430,15 +440,15 @@ impl Settings {
                         self.confirm = None;
                     }
                     ui.scroll().fill().children(|ui| {
-                        ui.column().w_fill().gap(4).children(|ui| {
+                        ui.column().w_fill().gap(2).children(|ui| {
                             for (i, (name, _, _)) in PAGES.iter().enumerate() {
                                 let active = i == self.page;
                                 let t = crate::contrast::selected(t, active);
                                 let (clicked, response) = ui
                                     .row()
                                     .w_fill()
-                                    .h(39)
-                                    .rounded(10)
+                                    .h(30)
+                                    .rounded(8)
                                     .when(active, |c| c.bg(t.secondary).border(1, t.ring))
                                     .items_center()
                                     .when(!active && crate::contrast::active(t), |c| {
@@ -446,13 +456,14 @@ impl Settings {
                                     })
                                     .children_with_response(|ui| {
                                         ui.with_theme(
-                                            if active {
-                                                cpui::Theme {
-                                                    foreground: t.accent,
-                                                    ..t
-                                                }
-                                            } else {
-                                                t
+                                            cpui::Theme {
+                                                control_height: 30.,
+                                                foreground: if active {
+                                                    t.accent
+                                                } else {
+                                                    t.foreground
+                                                },
+                                                ..t
                                             },
                                             |ui| ui.button(tr(name)).ghost().clicked(),
                                         )
@@ -611,7 +622,7 @@ impl Settings {
                 ));
                 ui.row()
                     .w_fill()
-                    .h(84)
+                    .h(if self.page == 0 { 89 } else { 84 })
                     .px(28)
                     .items_center()
                     .gap(10)
@@ -643,271 +654,308 @@ impl Settings {
                 divider(ui);
                 ui.key(self.page, |ui| {
                     ui.scroll().fill().children(|ui| {
-                        ui.column().w_fill().px(28).py(20).gap(16).children(|ui| {
-                            if let Some(err) = &self.error {
-                                ui.text(err).text_color(t.danger).w_fill();
-                            }
-                            if let Some(note) = &self.feedback {
-                                ui.text(note).text_color(t.accent).w_fill();
-                            }
-                            if status.read_only {
-                                ui.text(tr("只读安全模式已开启，配置与历史暂停写入。"))
-                                    .text_color(t.danger);
-                            }
-                            if let Some(confirm) = self.confirm {
-                                let msg = match confirm {
-                                    Confirm::Reset => tr("恢复默认设置？保留收藏、别名和历史。"),
-                                    Confirm::History => tr("清空本地使用历史？收藏不会被删除。"),
-                                    Confirm::Logs => tr("仅清空 flowGo 诊断日志？"),
-                                };
-                                ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                    ui.text(msg).w_fill().text_color(t.danger);
-                                    if ui.button(tr("取消")).outline().clicked() {
-                                        self.confirm = None;
-                                    }
-                                    if ui.button(tr("确认")).danger().clicked() {
-                                        match confirm {
-                                            Confirm::Reset => {
-                                                self.draft = Preferences {
-                                                    onboarded: true,
-                                                    favorites: self.draft.favorites.clone(),
-                                                    collection: self.draft.collection.clone(),
-                                                    aliases: self.draft.aliases.clone(),
-                                                    alias_defaults: self
-                                                        .draft
-                                                        .alias_defaults
-                                                        .clone(),
-                                                    arguments: self.draft.arguments.clone(),
-                                                    environment_groups: self
-                                                        .draft
-                                                        .environment_groups
-                                                        .clone(),
-                                                    launch_profiles: self
-                                                        .draft
-                                                        .launch_profiles
-                                                        .clone(),
-                                                    hidden_apps: self.draft.hidden_apps.clone(),
-                                                    approved_apps: self.draft.approved_apps.clone(),
-                                                    display_rules: self.draft.display_rules.clone(),
-                                                    history: self.draft.history.clone(),
-                                                    ..Default::default()
-                                                };
-                                            }
-                                            Confirm::History => self.draft.history.clear(),
-                                            Confirm::Logs => event = Some(SettingEvent::ClearLogs),
-                                        }
-                                        self.confirm = None;
-                                    }
-                                });
-                            }
-                            match self.page {
-                                0 => {
-                                    language_picker(ui, &mut self.draft.language, status.read_only);
-                                    group(ui, tr("启动与唤醒"), |ui| {
-                                        version::startup(
-                                            ui,
-                                            self.portable,
-                                            &mut self.draft.autostart,
-                                            tr("登录后静默驻留后台，随时按下快捷键即可唤醒"),
-                                        );
-                                        divider(ui);
-                                        row(
-                                            ui,
-                                            tr("全局唤醒快捷键"),
-                                            if status.hotkey_ok {
-                                                tr("按下快捷键可呼出或收起 flowGo")
-                                            } else {
-                                                tr("快捷键不可用，请更换或使用托盘")
-                                            },
-                                            |ui| {
-                                                ui.select(&mut self.draft.shortcut, &HOTKEYS)
-                                                    .w(190)
-                                                    .aria_label(tr("全局唤醒快捷键"));
-                                            },
-                                        );
-                                        divider(ui);
-                                        toggle(
-                                            ui,
-                                            tr("失去焦点时自动隐藏"),
-                                            tr("点击桌面其他窗口时自动收起启动器"),
-                                            &mut self.draft.hide_on_blur,
-                                        );
-                                    });
-                                    group(ui, tr("引导与重置"), |ui| {
-                                        row(
-                                            ui,
-                                            tr("重新进入首次引导"),
-                                            tr("重新配置热键与发现范围"),
-                                            |ui| {
-                                                if ui.button(tr("打开引导")).outline().clicked()
-                                                {
-                                                    event = Some(SettingEvent::Guide);
-                                                }
-                                            },
-                                        );
-                                        divider(ui);
-                                        row(
-                                            ui,
-                                            tr("恢复默认设置"),
-                                            tr("重置热键、布局、应用来源与隐私选项"),
-                                            |ui| {
-                                                if ui.button(tr("恢复默认")).outline().clicked()
-                                                {
-                                                    self.confirm = Some(Confirm::Reset);
-                                                }
-                                            },
-                                        );
-                                    });
-                                    if ui
-                                        .button(tr("彻底退出 flowGo"))
-                                        .ghost()
-                                        .icon(Icon::Power)
-                                        .clicked()
-                                    {
-                                        event = Some(SettingEvent::Quit);
-                                    }
+                        ui.column()
+                            .w_fill()
+                            .px(28)
+                            .pt(if self.page == 0 { 15 } else { 20 })
+                            .pb(20)
+                            .gap(16)
+                            .children(|ui| {
+                                if let Some(err) = &self.error {
+                                    ui.text(err).text_color(t.danger).w_fill();
                                 }
-                                2 => {
-                                    group(ui, tr("默认打开时的首页形态"), |ui| {
-                                        options(ui, &mut self.draft.home, &HOMES)
-                                    });
-                                    group(ui, tr("固定收藏与分类"), |ui| {
-                                        row(
-                                            ui,
-                                            tr("收藏管理"),
-                                            tr("自定义收藏显示名、分类、排序和失效目标。"),
-                                            |ui| {
-                                                if ui.button(tr("管理收藏")).outline().clicked()
-                                                {
-                                                    self.open_favorites(None);
-                                                }
-                                            },
-                                        );
-                                    });
+                                if let Some(note) = &self.feedback {
+                                    ui.text(note).text_color(t.accent).w_fill();
                                 }
-                                8 => results::show(ui, &mut self.draft),
-                                9 => {
-                                    modules::show(ui, &mut self.draft);
-                                    match modules::sources(ui, &self.draft, &status) {
-                                        Some(modules::Page::Bookmarks) => self.open_bookmarks(),
-                                        Some(modules::Page::Clipboard) => {
-                                            self.open_clipboard(false)
-                                        }
-                                        None => {}
-                                    }
+                                if status.read_only {
+                                    ui.text(tr("只读安全模式已开启，配置与历史暂停写入。"))
+                                        .text_color(t.danger);
                                 }
-                                4 => {
-                                    group(ui, tr("本机排障"), |ui| {
-                                        row(
-                                            ui,
-                                            tr("开发者诊断"),
-                                            tr("进程、响应耗时、来源及缓存维护"),
-                                            |ui| {
-                                                if ui.button(tr("本机诊断")).outline().clicked()
-                                                {
-                                                    self.open_overview();
-                                                }
-                                            },
-                                        );
-                                        divider(ui);
-                                        row(
-                                            ui,
-                                            tr("日志筛选与脱敏报告"),
-                                            tr("预览后保存到本机，不自动上传"),
-                                            |ui| {
-                                                if ui.button(tr("打开本机日志")).primary().clicked()
-                                                {
-                                                    event = Some(self.open_logs());
-                                                }
-                                            },
-                                        );
-                                    });
-                                    self.recovery(ui, &status, &mut event);
-                                    group(ui, tr("历史与隐私"), |ui| {
-                                        toggle(
-                                            ui,
-                                            tr("不记录使用历史"),
-                                            tr("仅显示固定收藏，不新增最近打开记录"),
-                                            &mut self.draft.private,
-                                        );
-                                        divider(ui);
-                                        row(
-                                            ui,
-                                            tr("清空本地历史"),
-                                            tr("仅移除最近启动记录"),
-                                            |ui| {
-                                                if ui.button(tr("清空历史")).outline().clicked()
-                                                {
-                                                    self.confirm = Some(Confirm::History);
-                                                }
-                                            },
-                                        );
-                                    });
-                                    group(ui, tr("诊断日志"), |ui| {
-                                        toggle(
-                                            ui,
-                                            tr("仅错误日志"),
-                                            tr("关闭后不再记录，隐私模式下暂停写入"),
-                                            &mut self.draft.errors,
-                                        );
-                                        divider(ui);
-                                        let remaining = status.detail.as_secs();
-                                        let label = if remaining > 0 {
-                                            language::log_time(remaining / 60, remaining % 60)
-                                        } else {
-                                            tr("临时记录详细信息，15 分钟后自动恢复").to_owned()
-                                        };
-                                        if remaining > 0 {
-                                            ui.request_repaint_after(Duration::from_secs(1));
+                                if let Some(confirm) = self.confirm {
+                                    let msg = match confirm {
+                                        Confirm::Reset => {
+                                            tr("恢复默认设置？保留收藏、别名和历史。")
                                         }
-                                        row(ui, tr("临时日志级别"), &label, |ui| {
-                                            for (level, name) in [
-                                                (Level::Warn, "WARN"),
-                                                (Level::Info, "INFO"),
-                                                (Level::Debug, "DEBUG"),
-                                            ] {
-                                                let active = status.level == Some(level);
-                                                if ui
-                                                    .button(name)
-                                                    .small()
-                                                    .when(active, |b| b.primary())
-                                                    .when(!active, |b| b.outline())
-                                                    .disabled(
-                                                        self.draft.private || status.read_only,
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    event = Some(SettingEvent::Detail(
-                                                        (!active).then_some(level),
-                                                    ));
+                                        Confirm::History => {
+                                            tr("清空本地使用历史？收藏不会被删除。")
+                                        }
+                                        Confirm::Logs => tr("仅清空 flowGo 诊断日志？"),
+                                    };
+                                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                        ui.text(msg).w_fill().text_color(t.danger);
+                                        if ui.button(tr("取消")).outline().clicked() {
+                                            self.confirm = None;
+                                        }
+                                        if ui.button(tr("确认")).danger().clicked() {
+                                            match confirm {
+                                                Confirm::Reset => {
+                                                    self.draft = Preferences {
+                                                        onboarded: true,
+                                                        favorites: self.draft.favorites.clone(),
+                                                        collection: self.draft.collection.clone(),
+                                                        aliases: self.draft.aliases.clone(),
+                                                        alias_defaults: self
+                                                            .draft
+                                                            .alias_defaults
+                                                            .clone(),
+                                                        arguments: self.draft.arguments.clone(),
+                                                        environment_groups: self
+                                                            .draft
+                                                            .environment_groups
+                                                            .clone(),
+                                                        launch_profiles: self
+                                                            .draft
+                                                            .launch_profiles
+                                                            .clone(),
+                                                        hidden_apps: self.draft.hidden_apps.clone(),
+                                                        approved_apps: self
+                                                            .draft
+                                                            .approved_apps
+                                                            .clone(),
+                                                        display_rules: self
+                                                            .draft
+                                                            .display_rules
+                                                            .clone(),
+                                                        history: self.draft.history.clone(),
+                                                        ..Default::default()
+                                                    };
+                                                }
+                                                Confirm::History => self.draft.history.clear(),
+                                                Confirm::Logs => {
+                                                    event = Some(SettingEvent::ClearLogs)
                                                 }
                                             }
+                                            self.confirm = None;
+                                        }
+                                    });
+                                }
+                                match self.page {
+                                    0 => {
+                                        language_picker(
+                                            ui,
+                                            &mut self.draft.language,
+                                            status.read_only,
+                                        );
+                                        group(ui, tr("启动与唤醒"), |ui| {
+                                            version::startup(
+                                                ui,
+                                                self.portable,
+                                                &mut self.draft.autostart,
+                                                tr("登录后静默驻留后台，随时按下快捷键即可唤醒"),
+                                                67,
+                                            );
+                                            divider(ui);
+                                            row(
+                                                ui,
+                                                tr("全局唤醒快捷键"),
+                                                status.hotkey.pause_notice().unwrap_or_else(|| {
+                                                    if status.hotkey == HotkeyStatus::Active {
+                                                        tr("按下快捷键可呼出或收起 flowGo")
+                                                    } else {
+                                                        tr("快捷键不可用，请更换或使用托盘")
+                                                    }
+                                                }),
+                                                |ui| {
+                                                    ui.select(&mut self.draft.shortcut, &HOTKEYS)
+                                                        .w(190)
+                                                        .aria_label(tr("全局唤醒快捷键"));
+                                                },
+                                            );
+                                            divider(ui);
+                                            toggle(
+                                                ui,
+                                                tr("失去焦点时自动隐藏"),
+                                                tr("点击桌面其他窗口时自动收起启动器"),
+                                                &mut self.draft.hide_on_blur,
+                                            );
                                         });
-                                        divider(ui);
-                                        let msg = language::log_status(
-                                            if status.log_failed {
-                                                tr("写入失败")
-                                            } else {
-                                                tr("仅保存在本机")
-                                            },
-                                            status.dropped,
-                                        );
-                                        row(ui, tr("本地日志目录"), &msg, |ui| {
-                                            if ui.button(tr("打开日志目录")).outline().clicked()
-                                            {
-                                                event = Some(SettingEvent::OpenLogs);
-                                            }
-                                            if ui.button(tr("清空日志")).outline().clicked() {
-                                                self.confirm = Some(Confirm::Logs);
-                                            }
+                                        group(ui, tr("引导与重置"), |ui| {
+                                            row(
+                                                ui,
+                                                tr("重新进入首次引导"),
+                                                tr("重新配置热键与发现范围"),
+                                                |ui| {
+                                                    if ui.button(tr("打开引导")).outline().clicked()
+                                                    {
+                                                        event = Some(SettingEvent::Guide);
+                                                    }
+                                                },
+                                            );
+                                            divider(ui);
+                                            row(
+                                                ui,
+                                                tr("恢复默认设置"),
+                                                tr("重置热键、布局、应用来源与隐私选项"),
+                                                |ui| {
+                                                    if ui.button(tr("恢复默认")).outline().clicked()
+                                                    {
+                                                        self.confirm = Some(Confirm::Reset);
+                                                    }
+                                                },
+                                            );
                                         });
-                                    });
+                                        if ui
+                                            .button(tr("彻底退出 flowGo"))
+                                            .ghost()
+                                            .icon(Icon::Power)
+                                            .clicked()
+                                        {
+                                            event = Some(SettingEvent::Quit);
+                                        }
+                                    }
+                                    2 => {
+                                        group(ui, tr("默认打开时的首页形态"), |ui| {
+                                            options(ui, &mut self.draft.home, &HOMES)
+                                        });
+                                        group(ui, tr("固定收藏与分类"), |ui| {
+                                            row(
+                                                ui,
+                                                tr("收藏管理"),
+                                                tr("自定义收藏显示名、分类、排序和失效目标。"),
+                                                |ui| {
+                                                    if ui.button(tr("管理收藏")).outline().clicked()
+                                                    {
+                                                        self.open_favorites(None);
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    }
+                                    8 => results::show(ui, &mut self.draft),
+                                    9 => {
+                                        if ui
+                                            .button(tr("打开效率中心"))
+                                            .primary()
+                                            .disabled(status.read_only || self.draft.private)
+                                            .clicked()
+                                        {
+                                            event = Some(SettingEvent::Studio)
+                                        }
+                                        modules::show(ui, &mut self.draft);
+                                        match modules::sources(ui, &self.draft, &status) {
+                                            Some(modules::Page::Bookmarks) => self.open_bookmarks(),
+                                            Some(modules::Page::Clipboard) => {
+                                                self.open_clipboard(false)
+                                            }
+                                            None => {}
+                                        }
+                                    }
+                                    4 => {
+                                        group(ui, tr("本机排障"), |ui| {
+                                            row(
+                                                ui,
+                                                tr("开发者诊断"),
+                                                tr("进程、响应耗时、来源及缓存维护"),
+                                                |ui| {
+                                                    if ui.button(tr("本机诊断")).outline().clicked()
+                                                    {
+                                                        self.open_overview();
+                                                    }
+                                                },
+                                            );
+                                            divider(ui);
+                                            row(
+                                                ui,
+                                                tr("日志筛选与脱敏报告"),
+                                                tr("预览后保存到本机，不自动上传"),
+                                                |ui| {
+                                                    if ui
+                                                        .button(tr("打开本机日志"))
+                                                        .primary()
+                                                        .clicked()
+                                                    {
+                                                        event = Some(self.open_logs());
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        self.recovery(ui, &status, &mut event);
+                                        group(ui, tr("历史与隐私"), |ui| {
+                                            toggle(
+                                                ui,
+                                                tr("不记录使用历史"),
+                                                tr("仅显示固定收藏，不新增最近打开记录"),
+                                                &mut self.draft.private,
+                                            );
+                                            divider(ui);
+                                            row(
+                                                ui,
+                                                tr("清空本地历史"),
+                                                tr("仅移除最近启动记录"),
+                                                |ui| {
+                                                    if ui.button(tr("清空历史")).outline().clicked()
+                                                    {
+                                                        self.confirm = Some(Confirm::History);
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        group(ui, tr("诊断日志"), |ui| {
+                                            toggle(
+                                                ui,
+                                                tr("仅错误日志"),
+                                                tr("关闭后不再记录，隐私模式下暂停写入"),
+                                                &mut self.draft.errors,
+                                            );
+                                            divider(ui);
+                                            let remaining = status.detail.as_secs();
+                                            let label = if remaining > 0 {
+                                                language::log_time(remaining / 60, remaining % 60)
+                                            } else {
+                                                tr("临时记录详细信息，15 分钟后自动恢复").to_owned()
+                                            };
+                                            if remaining > 0 {
+                                                ui.request_repaint_after(Duration::from_secs(1));
+                                            }
+                                            row(ui, tr("临时日志级别"), &label, |ui| {
+                                                for (level, name) in [
+                                                    (Level::Warn, "WARN"),
+                                                    (Level::Info, "INFO"),
+                                                    (Level::Debug, "DEBUG"),
+                                                ] {
+                                                    let active = status.level == Some(level);
+                                                    if ui
+                                                        .button(name)
+                                                        .small()
+                                                        .when(active, |b| b.primary())
+                                                        .when(!active, |b| b.outline())
+                                                        .disabled(
+                                                            self.draft.private || status.read_only,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        event = Some(SettingEvent::Detail(
+                                                            (!active).then_some(level),
+                                                        ));
+                                                    }
+                                                }
+                                            });
+                                            divider(ui);
+                                            let msg = language::log_status(
+                                                if status.log_failed {
+                                                    tr("写入失败")
+                                                } else {
+                                                    tr("仅保存在本机")
+                                                },
+                                                status.dropped,
+                                            );
+                                            row(ui, tr("本地日志目录"), &msg, |ui| {
+                                                if ui.button(tr("打开日志目录")).outline().clicked()
+                                                {
+                                                    event = Some(SettingEvent::OpenLogs);
+                                                }
+                                                if ui.button(tr("清空日志")).outline().clicked()
+                                                {
+                                                    self.confirm = Some(Confirm::Logs);
+                                                }
+                                            });
+                                        });
+                                    }
+                                    _ => {
+                                        ui.text(tr("请尝试搜索“热键”、“外观”或“日志”。")).muted();
+                                    }
                                 }
-                                _ => {
-                                    ui.text(tr("请尝试搜索“热键”、“外观”或“日志”。")).muted();
-                                }
-                            }
-                        });
+                            });
                     })
                 });
             });

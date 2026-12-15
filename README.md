@@ -1,6 +1,6 @@
 # flowGo
 
-flowGo 是用 Rust 和 CPUI 构建的 Windows 原生启动器。它能搜索和启动应用、按授权目录检索文件，还能为本机客户端提供八个只读 MCP 工具。文件索引和 MCP 服务默认关闭。运行时无需安装 Everything。
+flowGo 是用 Rust 和 CPUI 构建的 Windows 原生启动器。它能搜索和启动应用、按授权目录检索文件，还能为本机客户端提供八个基础只读 MCP 工具和十个按客户端单独授权的扩展查询工具。文件索引和 MCP 服务默认关闭。运行时无需安装 Everything。
 
 ## 运行
 
@@ -20,7 +20,26 @@ cargo build --release --locked --bin flowgo
 | 打开设置 | 按 `Ctrl+,` 或执行 `flowgo.exe --settings` |
 | 预填查询 | `flowgo.exe --query "wx"` 填入搜索框，等待用户确认 |
 | 文件搜索 | 在启动器按 `Ctrl+F` 或执行 `flowgo.exe --files` |
+| 浏览器标签页 | [单独载入扩展并配对](docs/validation/m4-m5/README.md#t26-浏览器标签页)后输入 `tab ` 和标题、域名或配置名，回车切换到原标签 |
 | 后台运行 | `flowgo.exe --background`，首次引导和异常提示仍可能显示 |
+
+## 效率中心与人工验收
+
+从「设置 → 功能模块 → 打开效率中心」进入。主搜索按 `Ctrl+J` 把当前输入带到「查找资料」。按显示器分别设置八个边角的触发入口、管理片段、编排工作空间或导入声明式扩展，都可以从效率中心进入。
+
+- 「面板与触发器」支持搜索收藏、动作、工作空间及片段并绑定手势，首页可拖动排序。读取前台选区默认关闭。自定义动作可预览本次输入和文件变量，程序与工作空间交给工作流复核，命令或脚本只能选已有的固定参数配置。模拟快捷键需先绑定手势，在原应用触发并于 90 秒内核对程序和组合键。确认后会切回原窗口并发送一次，系统全局快捷键也可能接收。
+- 「设置 → 文件索引 → 使用 NTFS 增量日志」默认关闭。启用后尝试读取所在卷的变更记录，仅在授权目录内重新枚举。权限不足、游标失效或缓存校验失败时重新扫描。可用 `cargo run --locked --offline -p flowgo-files --example events -- journal` 在临时目录核查四次离线变更和重启恢复。
+- 在专业搜索使用独立标签和目录栈。在「文件工具」中可导出所选项、当前页或完整的名称查询结果，格式为 CSV、JSON 或 TXT。「批量整理」支持改名、复制、移动及批量移入回收站。重名可拒绝、跳过或自动编号。跨本机固定盘移动时会先复制并核对，随后可保留两份，或单独确认将原件移入 Windows 回收站。
+- 「文件与导出」支持单独授权的加密正文索引。专业搜索输入 `@work content:"交付周期"` 并确认读取后，可复用已建索引。外部卷和 NAS 默认只在本页保留名称，可单独开启页内监听或保存本机加密离线快照。离线结果只能复制，重连时复核目录身份。MCP 不会使用这两种索引。
+- 在「文件与导出」点击「预览文档 / OCR」可按原页码翻阅 PDF、查看本页图像及提取来源。最多读取前 512 页文本层，补识其中前 8 个缺文字页。「阅读与对比」和「查找资料」按原页码定位。另有[混合 PDF、声明式预览扩展和人工核查步骤](docs/validation/m4-m5/README.md#t30-文档检索与预览)。
+- 在「片段与来源 → 浏览器标签页」选择 Edge、Chrome 或 Firefox，点击「生成扩展并注册当前用户的本机连接」。在目标浏览器配置中载入生成的扩展，填写本机配置名，生成配对码并在扩展中确认。连接只在本次会话生效，关闭效率中心后仍可搜索。可单独撤销配置，也可点「清除会话」断开所有配置。
+- 「扩展中心」支持本机声明式包和自选 HTTPS 目录。离线大小写转换和去首尾空白使用临时 AppContainer，隔离不可用时保留原文。首次安装签名包需输入独立取得的发布者公钥指纹，后续更新只接受同一密钥。旧式未签名包仍需手动审核。详见[隔离与签名样例](docs/validation/m4-m5/README.md#t28-和-t31-扩展隔离与签名)。
+- 「扩展中心」可直接读取[示例签名目录](docs/validation/m4-m5/market/catalog.json)，独立核对目录与扩展发布者指纹。可手动检查下架版本和吊销记录，在批准前查看受影响的扩展。参见[人工核查与样例指纹](docs/validation/m4-m5/README.md#t31-签名目录与吊销)和[静态市场发布说明](docs/extension-market.md)。
+- 「智能粘贴」提供本机 OCR 和表格校对。在这里启用本次会话的可选模型后，可逐次预览并批准筛选建议、带引用问答、命名和工作流草稿。各模型入口共用会话调用次数与可选输出预算，实际报告的用量单独显示。模型与本地语义检索单独启用。后者支持 JSON、UTF-8 `.vec` 词表和本地 [句向量模型](docs/validation/m4-m5/demo.flowembed)，可切换纯关键词对照。内置框选可用 Esc 或右键取消，回填前复核原 Edit 或受支持的 RichEdit 控件。
+- 在「方案与同步 → 编辑当前主题」调整字号、字重、结果圆角和等宽路径，预览明暗配色。字体族名称在重启后加载。支持 Mica、Acrylic 与纯色回退，可从 PNG、ICO、SVG 或本机 EXE 生成 12 类图标。支持 `.flowtheme` 导入导出，图片需单独确认。可试用[潮线主题包](docs/validation/m4-m5/tide.flowtheme)，详见[主题与图标说明](docs/validation/m4-m5/README.md#t29-主题与图标)。
+- 在「方案与同步」授权本机同步盘子目录后，可排队写入当前显示设置或命名方案，按共同版本合并差异。待发队列在本机加密保存，重启后须重新授权并手动继续。同步目录中的 JSON 为明文，图片、授权、凭据和资料内容不参与同步。详见[同步样例与模型预算](docs/validation/m4-m5/README.md#t32-模型限额与同步队列)。
+
+本轮 14 项的实施、复测与缺口见[工作区复核](docs/validation/implementation-14.md)。详见 [M4～M5 人工验收清单、样例和已知限制](docs/validation/m4-m5/README.md)。当前为开发版，T23～T37 尚未人工签收。
 
 ## 界面语言
 
@@ -155,6 +174,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo run --locked -p flowgo-ui --example screens
 cargo run --locked -p flowgo-ui --example screens -- --appearance
 cargo run --locked -p flowgo-ui --example screens -- --appearance-details
+cargo run --locked -p flowgo-ui --example screens -- --appearance-overlays
 cargo run --locked -p flowgo-ui --example screens -- --language
 ./scripts/test-language-catalog.ps1
 ```
@@ -190,6 +210,8 @@ cargo run --locked -p flowgo-ui --example screens -- --language
 
 `--appearance` 在 `target/screens` 生成引导、首页、结果、菜单、文件窗口、11 个设置主页和外观窄窗的截图，覆盖明暗模式、绿蓝两色和三档缩放。`--appearance-details` 用同样的组合补测引导后四步和 21 个二级页面与确认状态。`-Appearance` 在未开启系统高对比度的桌面上比对窗口颜色，并在临时配置上验证取消、关闭、写入失败、重试和重启。
 
+`--appearance-overlays` 生成 25 个弹层或异常状态的明暗、绿蓝和三档缩放组合，并生成 30 个高对比度状态的明暗和三档缩放组合。四条截图命令依次执行后运行 `python scripts/review-screens.py`，使用 Pillow 在 `target/screen-review` 生成可在本地打开的 `index.html`、缩略对照图与含尺寸、摘要的 `matrix.json`。
+
 `--language` 在 `target/screens` 生成 348 张英文截图，覆盖浅色 100%、深色 150% 和浅色 200%。应用管理、启动配置、别名绑定、收藏、书签、剪贴板、MCP 授权与诊断、恢复、目录规则、单个程序、来源状态和安装包校验等二级页面分别生成 1000×720 与 780×500 两种尺寸。截图时会检查按钮、输入框、选项组等控件的无障碍名称，并在同一组离屏窗口连续切换语言和 100%、125%、150%、200% 缩放时核对查询和选中行。
 
 - `-DynamicArguments` 验证切换到英文后的变量校验、取消编辑和实际启动结果。
@@ -219,8 +241,13 @@ cargo run --locked -p flowgo-ui --example screens -- --language
 | `Wake` | 针对测试实例的托盘回调执行一千次显示与隐藏，分别记录窗口可见、输入框可用、前台键盘焦点及资源变化。焦点样本数可能为零。 |
 | `Cycles` | 同样执行一千次，仅验证窗口可见，供排查自动化客户端对内存的影响。 |
 | `Input` | 交替通过 UI Automation 设置两个查询值，比对窗口结果区的像素。分别记录设置值和首次取图所花的时间。后台桌面的自动化调用可能很慢。 |
+| `InputProbe` | 6 次串行短测，写入返回后再取图。 |
+| `InputOverlap` | 用独立线程向测试实例写入，再由主线程并行取图。用 6 次写入分别检查是否在调用返回前就已看到正确结果。 |
+| `InputTrace` | 用独立线程写入，直接读取测试进程的 CPUI 诊断输出。分别记录收到写入事件、下一条已绘制消息、像素核验和写入返回时间。 |
 
-`Display`、`Wake`、`Cycles`、`Input` 关闭测试配置的失焦隐藏。唤醒样本来自托盘回调，输入样本包括自动化和取图成本。真实快捷键、物理键盘和屏幕刷新仍需单独验证。
+显示、唤醒和输入测量关闭测试配置的失焦隐藏。输入短测仅用于诊断，不报告 P95。唤醒样本来自托盘回调，输入样本包括自动化和取图成本。真实快捷键、物理键盘和屏幕刷新仍需单独验证。
+
+如需比较构建体积，先生成普通 Release。然后执行 `python scripts/measure-build-size.py size-fat --build` 或 `python scripts/measure-build-size.py size-z --build`。前者只将链接优化改为 fat，后者只将 opt-level 改为 z。两组保留异常展开和原有功能，分别输出到 `target/size-fat` 与 `target/size-z`。省略 `--build` 可重新读取现有可执行文件与链接映射。比较时应使用同一版源码及工具链。加上 `--queries 1000000` 同时重建两组查询探针，对照应用搜索、离屏输入和滚动、百万路径的三轮 P95 与命中数。使用 `--queries 10000000` 另测千万路径，单进程私有提交量约 3 GB，依次运行。可用 `./scripts/test-desktop.ps1 -Release -SizeProfile size-z -Measure Display` 测试对应程序。普通打包脚本仍使用默认 Release。
 
 使用 `./scripts/test-desktop.ps1 -Release -MeasureMcp` 可在同一授权和索引下测量两种传输的往返耗时。脚本向四条目录项的本地样本发出 `count` 查询，条件为 `ext:rs`。每种传输测三轮，每轮预热 20 次、采样 200 次，校验每次结果，输出 P50、P95、P99。计时包含 PowerShell 客户端的序列化、传输和响应解析。样本只用于观察小目录的端到端耗时。
 

@@ -71,6 +71,18 @@ foreach($key in $dependencies){
         $base=$extra
         $matchesFiles=@(Get-ChildItem -LiteralPath $base -File -Filter 'LICENSE*' | Sort-Object Name)
     }
+    if(!$matchesFiles.Count -and $key -ceq 'alloc-stdlib v0.2.4'){
+        $revision=(Get-Content -LiteralPath (Join-Path $base '.cargo_vcs_info.json') -Raw | ConvertFrom-Json).git.sha1
+        if($revision -cne 'ae42d22078b98549e987d2f03d12df7b984fde47' -or
+           $package.repository -cne 'https://github.com/dropbox/rust-alloc-no-stdlib'){
+            throw "alloc-stdlib source changed for $key"
+        }
+        $source="$($package.repository)/tree/$revision"
+        $base=Join-Path $root 'packaging/third-party/alloc-stdlib'
+        $matchesFiles=@(Get-Item -LiteralPath "$base/LICENSE")
+        $blob=git hash-object --no-filters -- $matchesFiles[0].FullName
+        if($LASTEXITCODE -or $blob -cne 'cd496ba72eb37e83a44958358d1f89a8a28cbc15'){throw 'alloc-stdlib notice mismatch'}
+    }
     if(!$matchesFiles.Count){throw "missing notices for $key"}
     $dataSource=$null
     if($package.name -eq 'pinyin'){

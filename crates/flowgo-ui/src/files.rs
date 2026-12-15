@@ -15,6 +15,12 @@ mod panel;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Intent {
+    Studio,
+    Organize,
+    Compare,
+    Shell,
+    Tab(usize),
+    CloseTab,
     ReadText(bool),
     Query,
     Navigate(Navigation),
@@ -26,7 +32,22 @@ pub enum Intent {
     Save(Request),
 }
 
+#[derive(Default)]
+pub struct TabState {
+    key: u64,
+    request: Request,
+    origin: Option<(Request, Option<PathBuf>)>,
+    parents: Vec<Request>,
+    widths: Vec<f32>,
+    selected: Option<PathBuf>,
+    picked: Vec<Hit>,
+}
 pub struct Browser {
+    pub tabs: Vec<TabState>,
+    tab_key: u64,
+    next_key: u64,
+    restore: Vec<Hit>,
+    pub tab: usize,
     content: content::Session,
     pub request: Request,
     pub origin: Option<(Request, Option<PathBuf>)>,
@@ -44,6 +65,11 @@ pub struct Browser {
 impl Default for Browser {
     fn default() -> Self {
         Self {
+            tabs: vec![],
+            tab_key: 0,
+            next_key: 1,
+            restore: vec![],
+            tab: 0,
             content: Default::default(),
             request: Default::default(),
             origin: None,
@@ -153,8 +179,57 @@ impl Browser {
         self.preview.open = false;
         self.invalidate();
     }
+    pub fn change_tab(&mut self, index: Option<usize>) {
+        if self.tabs.is_empty() {
+            self.tabs.push(TabState::default())
+        }
+        let selected = self
+            .selected
+            .and_then(|i| self.hit(i))
+            .map(|h| h.path.clone())
+            .or_else(|| self.wanted.clone());
+        let picked = if self.result.is_some() {
+            self.batch
+                .rows
+                .iter()
+                .filter_map(|i| self.hit(*i).cloned())
+                .collect()
+        } else {
+            std::mem::take(&mut self.restore)
+        };
+        self.tabs[self.tab] = TabState {
+            key: self.tab_key,
+            request: self.request.clone(),
+            origin: self.origin.take(),
+            parents: std::mem::take(&mut self.parents),
+            widths: std::mem::take(&mut self.widths),
+            selected,
+            picked,
+        };
+        if let Some(i) = index {
+            if i == self.tabs.len() && i < 8 {
+                self.tabs.push(TabState {
+                    key: self.next_key,
+                    ..Default::default()
+                });
+                self.next_key = self.next_key.wrapping_add(1);
+            }
+            self.tab = i.min(self.tabs.len() - 1)
+        } else if self.tabs.len() > 1 {
+            self.tabs.remove(self.tab);
+            self.tab = self.tab.min(self.tabs.len() - 1)
+        }
+        let state = std::mem::take(&mut self.tabs[self.tab]);
+        self.begin(state.request, state.selected);
+        self.tab_key = state.key;
+        self.origin = state.origin;
+        self.parents = state.parents;
+        self.widths = state.widths;
+        self.restore = state.picked;
+    }
     pub fn invalidate(&mut self) {
         self.batch.clear();
+        self.restore.clear();
         self.content.clear();
         self.preview.clear();
         self.result = None;
@@ -178,6 +253,18 @@ impl Browser {
                     .and_then(|path| p.items.iter().position(|h| h.path == path))
                     .unwrap_or(0)
             });
+        if let Ok(page) = &result
+            && !self.restore.is_empty()
+        {
+            self.batch.rows.extend(
+                page.items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, h)| self.restore.contains(h).then_some(i)),
+            );
+            self.batch.anchor = self.batch.rows.first().copied();
+        }
+        self.restore.clear();
         self.result = Some(result);
     }
     pub fn hit(&self, index: usize) -> Option<&Hit> {
@@ -200,6 +287,9 @@ impl Browser {
         if self.batch.plan.is_some() {
             self.batch.review(ui, gated, false);
             return None;
+        }
+        if !gated && ui.input().command && ui.take_key(Key::Tab) {
+            return Some(Intent::Tab((self.tab + 1) % self.tabs.len().max(1)));
         }
         if p.files.enabled
             && !p.files.roots.is_empty()
@@ -295,6 +385,68 @@ impl Browser {
             tr("索引已就绪")
         };
         ui.column().fill().bg(t.background).children(|ui| {
+            ui.row()
+                .w_fill()
+                .gap(5)
+                .px(12)
+                .h(40)
+                .items_center()
+                .children(|ui| {
+                    for i in 0..self.tabs.len().max(1) {
+                        let tab = ui.button((i + 1).to_string());
+                        if (if i == self.tab {
+                            tab.primary()
+                        } else {
+                            tab.outline()
+                        })
+                        .clicked()
+                        {
+                            event = Some(Intent::Tab(i))
+                        }
+                    }
+                    if self.tabs.len() < 8 && ui.button("+").tooltip(tr("新建标签")).clicked() {
+                        event = Some(Intent::Tab(self.tabs.len().max(1)))
+                    }
+                    if self.tabs.len() > 1 && ui.button("×").clicked() {
+                        event = Some(Intent::CloseTab)
+                    }
+                    if ui.button(tr("文件工具")).outline().clicked() {
+                        event = Some(Intent::Studio)
+                    }
+                    if self.selected.is_some() || self.batch.active() {
+                        if ui.button(tr("批量整理")).outline().clicked() {
+                            event = Some(Intent::Organize)
+                        }
+                        if ui.button(tr("阅读对比")).outline().clicked() {
+                            event = Some(Intent::Compare)
+                        }
+                        if ui.button(tr("系统菜单")).outline().clicked() {
+                            event = Some(Intent::Shell)
+                        }
+                        let handle = ui
+                            .button(tr("拖出复制"))
+                            .outline()
+                            .disabled(paused || !enabled)
+                            .response();
+                        ui.drag_out(&handle, || {
+                            let ids: Vec<_> = if self.batch.active() {
+                                self.batch.rows.iter().copied().collect()
+                            } else {
+                                self.selected.into_iter().collect()
+                            };
+                            let paths = ids
+                                .into_iter()
+                                .map(|i| {
+                                    let h = page?.items.get(i)?;
+                                    (!p.files.excludes(&h.path) && files.verify_hit(h).is_ok())
+                                        .then(|| h.path.clone())
+                                })
+                                .collect::<Option<Vec<_>>>()
+                                .unwrap_or_default();
+                            cpui::DragOut::files(paths)
+                        });
+                    }
+                });
             ui.column()
                 .w_fill()
                 .p(14)
@@ -545,79 +697,81 @@ impl Browser {
                             let previous = self.selected;
                             let single = self.batch.rows.is_empty() && picked.len() == 1;
                             let high = crate::contrast::active(t);
-                            let table = ui
-                                .table(&columns, page.items.len())
-                                .row_height(34)
-                                .h_fill()
-                                .column_widths(&mut self.widths)
-                                .selected(&mut self.selected)
-                                .selection(&mut picked)
-                                .sort(&mut sort)
-                                .show(|row, i| {
-                                    let hit = &page.items[i];
-                                    let selected = if single {
-                                        previous == Some(i)
-                                    } else {
-                                        self.batch.rows.contains(&i)
-                                    };
-                                    row.cell(|ui| {
-                                        let mut marked = self.batch.rows.contains(&i);
-                                        if ui
-                                            .checkbox(&mut marked, "")
-                                            .aria_label(language::select_file(hit.name()))
-                                            .changed()
-                                        {
-                                            checkbox = Some(i);
-                                        }
-                                    });
-                                    if hit.entry.directory && !self.batch.active() {
+                            let table = ui.key(("file-tab", self.tab_key), |ui| {
+                                ui.table(&columns, page.items.len())
+                                    .row_height(34)
+                                    .h_fill()
+                                    .column_widths(&mut self.widths)
+                                    .selected(&mut self.selected)
+                                    .selection(&mut picked)
+                                    .sort(&mut sort)
+                                    .show(|row, i| {
+                                        let hit = &page.items[i];
+                                        let selected = if single {
+                                            previous == Some(i)
+                                        } else {
+                                            self.batch.rows.contains(&i)
+                                        };
                                         row.cell(|ui| {
-                                            let mut directory = |ui: &mut Ui<'_>| {
-                                                ui.row().w_fill().items_center().gap(4).children(
-                                                    |ui| {
-                                                        ui.text(hit.name())
-                                                            .w_fill()
-                                                            .text_size(13)
-                                                            .font_semibold()
-                                                            .truncate()
-                                                            .tooltip(hit.name());
-                                                        if browse::enter_button(
-                                                            ui,
-                                                            hit.name(),
-                                                            false,
-                                                        ) {
-                                                            event = Some(Intent::Navigate(
-                                                                Navigation::Enter(i),
-                                                            ));
-                                                        }
-                                                    },
-                                                );
-                                            };
-                                            if high {
-                                                high_contrast_cell(ui, selected, directory);
-                                            } else {
-                                                directory(ui);
+                                            let mut marked = self.batch.rows.contains(&i);
+                                            if ui
+                                                .checkbox(&mut marked, "")
+                                                .aria_label(language::select_file(hit.name()))
+                                                .changed()
+                                            {
+                                                checkbox = Some(i);
                                             }
                                         });
-                                    } else if high {
-                                        row.cell(|ui| {
-                                            high_contrast_cell(ui, selected, |ui| {
-                                                ui.text(hit.name())
-                                                    .w_fill()
-                                                    .text_size(13)
-                                                    .font_semibold()
-                                                    .truncate()
-                                                    .tooltip(hit.name());
-                                            })
-                                        });
-                                    } else {
-                                        row.text(hit.name())
-                                            .text_size(13)
-                                            .font_semibold()
-                                            .truncate();
-                                    }
-                                    let label =
-                                        p.files
+                                        if hit.entry.directory && !self.batch.active() {
+                                            row.cell(|ui| {
+                                                let mut directory = |ui: &mut Ui<'_>| {
+                                                    ui.row()
+                                                        .w_fill()
+                                                        .items_center()
+                                                        .gap(4)
+                                                        .children(|ui| {
+                                                            ui.text(hit.name())
+                                                                .w_fill()
+                                                                .text_size(13)
+                                                                .font_semibold()
+                                                                .truncate()
+                                                                .tooltip(hit.name());
+                                                            if browse::enter_button(
+                                                                ui,
+                                                                hit.name(),
+                                                                false,
+                                                            ) {
+                                                                event = Some(Intent::Navigate(
+                                                                    Navigation::Enter(i),
+                                                                ));
+                                                            }
+                                                        });
+                                                };
+                                                if high {
+                                                    high_contrast_cell(ui, selected, directory);
+                                                } else {
+                                                    directory(ui);
+                                                }
+                                            });
+                                        } else if high {
+                                            row.cell(|ui| {
+                                                high_contrast_cell(ui, selected, |ui| {
+                                                    ui.text(hit.name())
+                                                        .w_fill()
+                                                        .text_size(13)
+                                                        .font_semibold()
+                                                        .truncate()
+                                                        .tooltip(hit.name());
+                                                })
+                                            });
+                                        } else {
+                                            row.text(hit.name())
+                                                .text_size(13)
+                                                .font_semibold()
+                                                .truncate();
+                                        }
+                                        let label = p
+                                            .files
                                             .roots
                                             .iter()
                                             .find(|r| r.identity == hit.root)
@@ -627,40 +781,41 @@ impl Browser {
                                                 })
                                             })
                                             .unwrap_or_else(|| hit.path.display().to_string());
-                                    if high {
-                                        for value in [
-                                            label,
-                                            size(hit),
-                                            stamp(hit.entry.modified),
-                                            stamp(hit.entry.created),
-                                        ]
-                                        .into_iter()
-                                        .take(if compact { 3 } else { 4 })
-                                        {
-                                            row.cell(|ui| {
-                                                high_contrast_cell(ui, selected, |ui| {
-                                                    ui.text(&value)
-                                                        .text_size(12)
-                                                        .w_fill()
-                                                        .truncate()
-                                                        .tooltip(&value);
-                                                })
-                                            });
-                                        }
-                                    } else {
-                                        row.text(label).text_size(12).muted().truncate();
-                                        row.text(size(hit)).text_size(12).truncate();
-                                        row.text(stamp(hit.entry.modified))
-                                            .text_size(12)
-                                            .truncate();
-                                        if !compact {
-                                            row.text(stamp(hit.entry.created))
+                                        if high {
+                                            for value in [
+                                                label,
+                                                size(hit),
+                                                stamp(hit.entry.modified),
+                                                stamp(hit.entry.created),
+                                            ]
+                                            .into_iter()
+                                            .take(if compact { 3 } else { 4 })
+                                            {
+                                                row.cell(|ui| {
+                                                    high_contrast_cell(ui, selected, |ui| {
+                                                        ui.text(&value)
+                                                            .text_size(12)
+                                                            .w_fill()
+                                                            .truncate()
+                                                            .tooltip(&value);
+                                                    })
+                                                });
+                                            }
+                                        } else {
+                                            row.text(label).text_size(12).muted().truncate();
+                                            row.text(size(hit)).text_size(12).truncate();
+                                            row.text(stamp(hit.entry.modified))
                                                 .text_size(12)
                                                 .truncate();
+                                            if !compact {
+                                                row.text(stamp(hit.entry.created))
+                                                    .text_size(12)
+                                                    .truncate();
+                                            }
                                         }
-                                    }
-                                    row.tooltip(hit.path.display());
-                                });
+                                        row.tooltip(hit.path.display());
+                                    })
+                            });
                             if let Some(i) = checkbox {
                                 self.selected = Some(i);
                                 self.batch.toggle(i);

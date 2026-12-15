@@ -63,15 +63,20 @@ function Assert-FixturePage([string]$stage){
     $process=Start-Process @options
     try{
         $title="$stage flowGo"
+        $button=if($stage -eq '回退'){'确认回退'}else{$stage}
+        $required=@($title,$button)
+        if($stage -eq '安装'){$required+='在开始菜单创建快捷方式'}
+        if($stage -eq '卸载'){$required+=@('清除可重建的文件索引缓存','删除设置、收藏和历史')}
         for($i=0;$i -lt 120;$i++){
             if($process.HasExited){throw "premature exit $stage $($process.ExitCode)"}
             $window=[FlowWizard]::Wizard($process.Id)
             $labels=[FlowWizard]::Controls($process.Id,$window)
-            if($labels.ContainsKey($title)){break}
+            # The header is set before nsDialogs has created the checkboxes and button.
+            $missing=@($required | Where-Object {!$labels.ContainsKey($_)})
+            if(!$missing.Count){break}
             Start-Sleep -Milliseconds 100
         }
-        $button=if($stage -eq '回退'){'确认回退'}else{$stage}
-        if(!$labels.ContainsKey($title) -or !$labels.ContainsKey($button)){throw "missing controls for $title"}
+        if($missing.Count){throw "missing controls for $title ($($missing -join ', '))"}
         if($stage -eq '安装' -and $labels['在开始菜单创建快捷方式'] -ne 1){throw 'unexpected menu default'}
         if($stage -eq '卸载' -and ($labels['清除可重建的文件索引缓存'] -ne 0 -or
             $labels['删除设置、收藏和历史'] -ne 0)){throw 'unexpected uninstall defaults'}

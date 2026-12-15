@@ -75,6 +75,10 @@ impl Sessions {
         self.recent.push_front(key);
         self.recent.truncate(64);
     }
+    pub(super) fn associate(&mut self, stamp: ProcessStamp, id: String) {
+        self.launches.push_front((stamp, id));
+        self.launches.truncate(128);
+    }
     pub(super) fn id(&self, w: &ProgramWindow) -> Option<&str> {
         self.launches
             .iter()
@@ -103,6 +107,67 @@ impl Desktop {
         self.launcher.close_picker();
     }
 
+    pub(super) fn workspace_launch(&self, id: &str) -> Option<flowgo_actions::workspace::Launch> {
+        self.workspace_template(id, false)
+    }
+    pub(super) fn workspace_template(
+        &self,
+        id: &str,
+        dynamic: bool,
+    ) -> Option<flowgo_actions::workspace::Launch> {
+        let item = self.catalog.get(id)?;
+        if !matches!(item.destination, Destination::Program(_)) {
+            return None;
+        }
+        let r = self.resolve_window_request(item).ok()?;
+        if matches!(
+            r.program
+                .file_name()?
+                .to_str()?
+                .to_ascii_lowercase()
+                .as_str(),
+            "cmd.exe"
+                | "powershell.exe"
+                | "pwsh.exe"
+                | "wscript.exe"
+                | "cscript.exe"
+                | "mshta.exe"
+                | "rundll32.exe"
+                | "regsvr32.exe"
+                | "bash.exe"
+                | "wsl.exe"
+        ) || r.profile.policy.administrator
+            || r.profile.dynamic != dynamic
+            || (dynamic && r.profile.policy.mode == flowgo_core::launch::WindowMode::Only)
+            || !r.profile.environment.credentials.is_empty()
+        {
+            return None;
+        }
+        Some(flowgo_actions::workspace::Launch {
+            program: r.program,
+            profile: r.profile,
+        })
+    }
+    // Commands are existing fixed profiles only. Dynamic arguments, credentials and
+    // elevation never cross from the action editor into a command interpreter.
+    pub(super) fn fixed_command(&self, id: &str) -> Option<flowgo_actions::workspace::Launch> {
+        let target = self.catalog.get(id)?;
+        if !is_profile(id) || !matches!(target.destination, Destination::Program(_)) {
+            return None;
+        }
+        let r = self.resolve_window_request(target).ok()?;
+        if r.profile.policy.administrator
+            || r.profile.dynamic
+            || r.profile.arguments.is_empty()
+            || !r.profile.environment.credentials.is_empty()
+        {
+            return None;
+        }
+        Some(flowgo_actions::workspace::Launch {
+            program: r.program,
+            profile: r.profile,
+        })
+    }
     fn resolve_window_request(&self, item: &Target) -> Result<Request, String> {
         if !item.configurable
             || !self

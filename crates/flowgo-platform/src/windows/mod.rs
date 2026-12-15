@@ -1,5 +1,15 @@
 //! Windows 桌面和文件系统，所有注册的资源由持有者释放。
 mod appearance;
+mod capture;
+pub use capture::{Region, capture_region, program_icon};
+mod file_actions;
+mod recycle;
+pub use recycle::{RecycleOutcome, RecycleTarget};
+mod worker;
+pub use file_actions::{copy_checked, move_checked, publish_snapshot, shell_item};
+pub use worker::{TextSandbox, WORKER_FLAG, limit_worker};
+mod gestures;
+pub use gestures::{Gestures, cursor_display, cursor_position, foreground_context};
 pub mod clipboard;
 mod credential;
 mod desktop;
@@ -10,8 +20,10 @@ mod metrics;
 mod packages;
 mod pipe;
 mod protect;
+mod recognition;
 mod registrations;
 mod running;
+pub use recognition::{PdfOcr, ocr, ocr_pdf_pages, ocr_table, pdf_preview};
 mod shell;
 mod shortcut;
 mod startup;
@@ -20,20 +32,23 @@ mod tray;
 mod update_signature;
 pub use update_signature::verify_manifest_signature;
 mod version;
-pub use appearance::{SystemColors, VisualSettings, english_ui};
-pub use credential::set_profile_credential;
+pub use appearance::{SystemColors, VisualSettings, english_ui, set_system_backdrop};
+pub use credential::{model_credential, set_profile_credential};
 pub use desktop::{Hotkey, WorkArea, place_window, process_memory};
-pub use directory::{ChangeSignal, JournalWindow, journal_window};
+pub use directory::{
+    ChangeSignal, JournalBatch, JournalRecord, JournalWindow, journal_window, parse_usn_records,
+    read_usn_journal, usn_reason,
+};
 pub use keyboard::{KeyboardFrame, keyboard_current, keyboard_frame};
 pub use known_folders::{KnownFolder, known_folder};
 pub use metrics::process_cpu_time;
 pub use packages::{activate_package, packaged_apps, valid_package_id, verify_package};
 pub use pipe::{LocalListener, connect_local, local_pipe_ready, require_unelevated};
 pub use protect::{protect_local, unprotect_local};
-pub use registrations::{Registrations, registered_programs};
+pub use registrations::{Registrations, distributions, registered_programs};
 pub use running::running_programs;
 pub use shell::*;
 pub use shortcut::{LinkInfo, read_link};
-pub use startup::{remove_installed_startup, set_startup};
+pub use startup::{remove_installed_startup, set_startup, set_tab_host};
 pub use tray::{DesktopEvent, Tray, forward};
 pub use version::{VersionInfo, version_info};

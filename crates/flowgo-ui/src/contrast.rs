@@ -199,6 +199,33 @@ pub(crate) fn caution(t: Theme) -> (Color, Color, Color) {
     (bg, fg, edge)
 }
 
+pub(crate) fn danger_surface(t: Theme) -> (Color, Color) {
+    if active(t) {
+        return (t.surface, t.border);
+    }
+    if t.is_dark() {
+        (Color::hex(0x392224), Color::hex(0x89423b))
+    } else {
+        (Color::hex(0xfff6f5), Color::hex(0xffb4ab))
+    }
+}
+
+pub(crate) fn panel(t: Theme) -> Color {
+    if active(t) || t.is_dark() {
+        t.muted
+    } else {
+        Color::hex(0xf4f3f1)
+    }
+}
+
+pub(crate) fn hairline(t: Theme) -> Color {
+    if active(t) || t.is_dark() {
+        t.border
+    } else {
+        Color::hex(0xe3e2e0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,5 +318,44 @@ mod tests {
         });
         assert_eq!(reduced, normal.map(|t| Theme { motion: 0., ..t }));
         assert!(!active(reduced[0]) && !active(reduced[1]));
+    }
+
+    #[test]
+    fn semantic_surfaces_maintain_contrast_across_modes_and_high_contrast() {
+        let mut cases = vec![super::super::palette(false), super::super::palette(true)];
+        cases.push(
+            themes(VisualSettings {
+                contrast: Some(SystemColors {
+                    background: 0,
+                    text: 0xffffff,
+                    highlight: 0x00ffff,
+                    selected_text: 0,
+                    link: 0xffff00,
+                }),
+                reduce_motion: true,
+                accent: None,
+            })[0],
+        );
+        cases.push(
+            themes(VisualSettings {
+                contrast: Some(SystemColors {
+                    background: 0xffffff,
+                    text: 0,
+                    highlight: 0x000080,
+                    selected_text: 0xffffff,
+                    link: 0x0000ff,
+                }),
+                reduce_motion: true,
+                accent: None,
+            })[0],
+        );
+        for t in cases {
+            let (danger_bg, _) = danger_surface(t);
+            assert!(ratio(danger_bg, t.danger) >= 4.5);
+            assert!(ratio(danger_bg, t.foreground) >= 4.5);
+            let (caution_bg, caution_fg, _) = caution(t);
+            assert!(ratio(caution_bg, caution_fg) >= 4.5);
+            assert!(ratio(panel(t), t.foreground) >= 4.5);
+        }
     }
 }

@@ -1,0 +1,13 @@
+{
+  "api": 1,
+  "id": "sample.outline",
+  "version": 1,
+  "name": "Markdown 标题预览",
+  "author": "flowGo sample",
+  "keyword": "sample-outline",
+  "action": {
+    "type": "preview",
+    "extension": "md",
+    "format": "outline"
+  }
+}

@@ -2,6 +2,11 @@
 //! handles and cache as the desktop. No directory is supplied by the caller.
 #![forbid(unsafe_code)]
 
+#[path = "events/multi.rs"]
+mod multi;
+#[path = "events/tree.rs"]
+mod tree;
+
 use flowgo_core::{Generation, diagnostics::Operation, index::IndexSettings};
 use flowgo_files::{ChangeKind, Controller, FileView, Phase, authorize, query::Request};
 use flowgo_platform::windows::process_memory;
@@ -29,10 +34,16 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> io::Result<Self> {
-        let base = env::current_exe()?
-            .parent()
-            .ok_or(io::ErrorKind::InvalidInput)?
-            .join(format!("events-{}", Operation::begin().id()));
+        Self::under(
+            env::current_exe()?
+                .parent()
+                .ok_or(io::ErrorKind::InvalidInput)?,
+        )
+    }
+
+    fn under(parent: &Path) -> io::Result<Self> {
+        flowgo_platform::windows::directory_identity(parent)?;
+        let base = parent.join(format!("events-{}", Operation::begin().id()));
         fs::create_dir(&base)?;
         let files = base.join("files");
         let private = base.join("private");
@@ -137,6 +148,25 @@ impl Watch {
     }
 
     fn wait(&self, start: Instant, after: u64, expected: Option<&Path>) -> io::Result<FileView> {
+        self.wait_for_paths(start, after, expected.as_slice())
+    }
+
+    fn wait_for_paths(
+        &self,
+        start: Instant,
+        after: u64,
+        expected: &[&Path],
+    ) -> io::Result<FileView> {
+        self.wait_for_layout(start, after, expected, 2)
+    }
+
+    fn wait_for_layout(
+        &self,
+        start: Instant,
+        after: u64,
+        expected: &[&Path],
+        directories: usize,
+    ) -> io::Result<FileView> {
         loop {
             let elapsed = start.elapsed();
             if elapsed >= LIMIT {
@@ -159,10 +189,12 @@ impl Watch {
                 .map_err(io::Error::other)?;
             if !page.partial
                 && page.revision == view.revision
-                && page.total == usize::from(expected.is_some())
+                && page.total == expected.len()
                 && page.items.len() == page.total
-                && page.items.first().map(|h| h.path.as_path()) == expected
-                && view.count() == FILES + 2 + page.total
+                && expected
+                    .iter()
+                    .all(|path| page.items.iter().any(|h| h.path == *path))
+                && view.count() == FILES + directories + page.total
             {
                 return Ok(view);
             }
@@ -223,7 +255,17 @@ fn run(history: bool, rounds: usize, warmup: usize, samples: usize) -> io::Resul
                     .take_while(|c| c.sequence > sequence)
                     .filter(|c| !matches!(c.path.to_str(), Some("甲" | "乙")));
                 let change = files.next().expect("file event must be recorded");
-                assert_eq!(change.kind, kind);
+                assert_eq!(
+                    change.kind,
+                    kind,
+                    "round={round} sample={i} revision={revision} file events={:?}",
+                    view.changes
+                        .iter()
+                        .filter(|c| c.path.extension().is_some_and(|ext| ext == "tmp"))
+                        .take(3)
+                        .map(|c| (&c.kind, &c.path, c.object))
+                        .collect::<Vec<_>>()
+                );
                 assert_eq!(
                     fixture.files.join(&change.path),
                     expected.unwrap_or(&fixture.moved)
@@ -276,15 +318,230 @@ fn run(history: bool, rounds: usize, warmup: usize, samples: usize) -> io::Resul
     }
 }
 
+// NTFS can give a renamed file the birth time of a recently deleted name.
+// Keep this separate from the strict rename benchmark. Reopen from disk to
+// ensure the watcher never sees creation/deletion of the unrelated target.
+fn reused_name_probe() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    let scope = fixture.scope(true)?;
+    let old = fixture.created.strip_prefix(&fixture.files).unwrap();
+    let new = fixture.renamed.strip_prefix(&fixture.files).unwrap();
+    fixture.mutate(0)?;
+    let start = Instant::now();
+    let watcher = Watch::start(&fixture.private, &scope)?;
+    let before = watcher.wait(start, 0, Some(&fixture.created))?;
+    drop(watcher);
+    let original = &before.coverage[0].entries[old];
+    assert!(original.number.is_some() && original.created.is_some());
+    std::thread::sleep(Duration::from_millis(50));
+    fs::File::create_new(&fixture.renamed)?;
+    let removed_time = fs::metadata(&fixture.renamed)?.created()?;
+    fs::remove_file(&fixture.renamed)?;
+    fixture.mutate(1)?;
+    let start = Instant::now();
+    let watcher = Watch::start(&fixture.private, &scope)?;
+    let after = watcher.wait(start, before.revision, Some(&fixture.renamed))?;
+    let updated = &after.coverage[0].entries[new];
+    assert_eq!(updated.number, original.number);
+    assert!(updated.created.is_some() && after.gap);
+    let events: Vec<_> = after
+        .changes
+        .iter()
+        .filter(|c| c.path == old || c.path == new)
+        .map(|c| (&c.kind, c.path.as_path(), c.object))
+        .collect();
+    let from = original.number.zip(original.created);
+    let to = updated.number.zip(updated.created);
+    if from == to {
+        assert_eq!(events, [(&ChangeKind::Renamed, new, to)]);
+    } else {
+        assert_eq!(
+            events,
+            [
+                (&ChangeKind::Added, new, to),
+                (&ChangeKind::Removed, old, from)
+            ]
+        );
+    }
+    println!(
+        "stable_id=true birth_time_changed={} inherited_deleted_time={} events={:?}",
+        from != to,
+        updated.created == Some(removed_time),
+        events.iter().map(|e| e.0).collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+fn audit_restart(fixture: &Fixture, view: &FileView) -> io::Result<()> {
+    assert!(!view.cache_failed);
+    let row = &view.coverage[0];
+    assert!(row.visible() && row.watching);
+    // scan() uses ordinary enumeration without identity metadata. Compare
+    // identity separately so that the full walk also checks all other fields.
+    let mut walked = flowgo_files::scan(&fixture.files)?;
+    for (path, entry) in &mut walked {
+        entry.number = flowgo_platform::windows::history_number(&fixture.files.join(path));
+    }
+    assert_eq!(row.entries.len(), walked.len());
+    for (path, entry) in walked {
+        assert_eq!(row.entries.get(&path), Some(&entry), "mismatch at {path:?}");
+    }
+    Ok(())
+}
+
+// Restart after each mutation. An ordinary-permission fallback is an explicit
+// outcome, never evidence that the volume log was successfully replayed.
+fn restart_probe(use_journal: bool) -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    let mut scope = fixture.scope(true)?;
+    scope.use_journal = use_journal;
+    let root = &scope.roots[0].identity;
+    let before = process_memory()?;
+    let start = Instant::now();
+    let watcher = Watch::start(&fixture.private, &scope)?;
+    let first = watcher.wait(start, 0, None)?;
+    let initial = start.elapsed();
+    let after = process_memory()?;
+    let mut prior = first.journal_checkpoint(root);
+    assert!(first.changes.is_empty());
+    audit_restart(&fixture, &first)?;
+    println!(
+        "baseline requested_journal={use_journal} checkpoint={} entries={} initial_us={} working_set_B/private_commit_B before={before:?} after={after:?} walk_match=true",
+        prior.is_some(),
+        first.count(),
+        initial.as_micros(),
+    );
+    drop(first);
+    drop(watcher);
+    let mut sequence = 0;
+    for (step, operation) in STEPS.iter().enumerate() {
+        let (expected, kind) = fixture.mutate(step)?;
+        let start = Instant::now();
+        let watcher = Watch::start(&fixture.private, &scope)?;
+        let view = watcher.wait(start, 0, expected)?;
+        let elapsed = start.elapsed();
+        let memory = process_memory()?;
+        let next = view.journal_checkpoint(root);
+        let continued = prior
+            .zip(next)
+            .is_some_and(|(a, b)| a.journal_id == b.journal_id && b.next_usn > a.next_usn)
+            && !view.gap;
+        if !use_journal {
+            assert!(next.is_none());
+        }
+        if !continued {
+            assert!(view.gap, "discontinuous journal without a history gap");
+        }
+        audit_restart(&fixture, &view)?;
+        let mut fresh = view.changes.iter().filter(|v| {
+            v.sequence > sequence && v.path.extension().is_some_and(|ext| ext == "tmp")
+        });
+        let change = fresh.next().expect("missing file event");
+        assert_eq!(change.kind, kind);
+        assert_eq!(
+            fixture.files.join(&change.path),
+            expected.unwrap_or(&fixture.moved)
+        );
+        assert!(fresh.next().is_none(), "duplicate or ambiguous file event");
+        sequence = view.changes[0].sequence;
+        println!(
+            "operation={operation} restart_us={} continuous_journal={continued} gap={} entries={} sequence={sequence} memory={memory:?} walk_match=true",
+            elapsed.as_micros(),
+            view.gap,
+            view.count()
+        );
+        prior = next;
+    }
+    let start = Instant::now();
+    let watcher = Watch::start(&fixture.private, &scope)?;
+    let idle = watcher.wait(start, 0, None)?;
+    let elapsed = start.elapsed();
+    audit_restart(&fixture, &idle)?;
+    assert_eq!(idle.changes[0].sequence, sequence);
+    println!(
+        "idle_restart_us={} no_duplicate_history=true walk_match=true",
+        elapsed.as_micros()
+    );
+    Ok(())
+}
+
+fn reused_source_probe(use_journal: bool) -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    let mut scope = fixture.scope(true)?;
+    scope.use_journal = use_journal;
+    fixture.mutate(0)?;
+    let watcher = Watch::start(&fixture.private, &scope)?;
+    let before = watcher.wait(Instant::now(), 0, Some(&fixture.created))?;
+    drop(watcher);
+
+    // Both files are still alive, so this does not depend on how quickly the
+    // filesystem reuses a deleted file's number or creation time.
+    fixture.mutate(1)?;
+    fs::File::create_new(&fixture.created)?;
+    let both = [fixture.created.as_path(), fixture.renamed.as_path()];
+    let watcher = Watch::start(&fixture.private, &scope)?;
+    let after = watcher.wait_for_paths(Instant::now(), before.revision, &both)?;
+    audit_restart(&fixture, &after)?;
+    let from = fixture.created.strip_prefix(&fixture.files).unwrap();
+    let to = fixture.renamed.strip_prefix(&fixture.files).unwrap();
+    let original = &before.coverage[0].entries[from];
+    let replacement = &after.coverage[0].entries[from];
+    let moved = &after.coverage[0].entries[to];
+    assert_eq!(original.number, moved.number);
+    assert_ne!(original.number, replacement.number);
+    let history: Vec<_> = after
+        .changes
+        .iter()
+        .filter(|e| e.path == from || e.path == to)
+        .collect();
+    assert_eq!(history.len(), 2);
+    for (path, kind, entry) in [
+        (to, ChangeKind::Renamed, moved),
+        (from, ChangeKind::Added, replacement),
+    ] {
+        let event = history.iter().find(|e| e.path == path).unwrap();
+        assert_eq!(event.kind, kind);
+        assert_eq!(event.object, entry.number.zip(entry.created));
+    }
+    drop(watcher);
+    let watcher = Watch::start(&fixture.private, &scope)?;
+    let idle = watcher.wait_for_paths(Instant::now(), after.revision, &both)?;
+    assert_eq!(idle.changes, after.changes);
+    println!(
+        "reused_source=true requested_journal={use_journal} renamed=1 added=1 walk_match=true no_duplicate_history=true"
+    );
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let history = match args.as_slice() {
         [] => false,
         [mode] if mode == "history" => true,
+        [mode] if mode == "journal" => return restart_probe(true),
+        [mode] if mode == "restart" => return restart_probe(false),
+        [mode] if mode == "multi" => return multi::run(),
+        [mode] if mode == "tree" => return tree::run(),
+        [mode] if mode == "reuse" => {
+            reused_name_probe()?;
+            reused_source_probe(false)?;
+            return reused_source_probe(true);
+        }
         _ => return Err(io::ErrorKind::InvalidInput.into()),
     };
     println!("dataset=1 rounds=3 warmup={WARMUP} samples={SAMPLES} unit=us");
     run(history, 3, WARMUP, SAMPLES)
+}
+
+#[test]
+fn reused_source_distinguishes_new_identity_from_the_renamed_file() -> io::Result<()> {
+    reused_source_probe(false)?;
+    reused_source_probe(true)
+}
+
+#[test]
+fn reused_destination_is_not_paired_when_the_birth_time_changes() -> io::Result<()> {
+    reused_name_probe()
 }
 
 #[test]

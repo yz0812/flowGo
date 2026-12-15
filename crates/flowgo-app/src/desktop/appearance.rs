@@ -8,6 +8,7 @@ pub(super) struct AppearanceState {
     themes: [cpui::Theme; 2],
     source: Accent,
     changed: bool,
+    material: Option<(NonZeroIsize, u8)>,
 }
 impl Default for AppearanceState {
     fn default() -> Self {
@@ -17,6 +18,7 @@ impl Default for AppearanceState {
             themes: flowgo_ui::themes(system),
             source: Accent::Green,
             changed: false,
+            material: None,
         }
     }
 }
@@ -29,6 +31,7 @@ impl AppearanceState {
             self.system = next;
             self.themes = flowgo_ui::accent_themes(next, self.source);
             self.changed = true;
+            self.material = None;
         }
     }
     fn mode(&self, mode: Appearance) -> cpui::Appearance {
@@ -46,7 +49,7 @@ impl AppearanceState {
             }
         }
     }
-    fn colors(&self, source: Accent) -> [cpui::Theme; 2] {
+    pub(super) fn colors(&self, source: Accent) -> [cpui::Theme; 2] {
         if self.source == source {
             self.themes
         } else {
@@ -84,6 +87,23 @@ impl Desktop {
         }
         let (mode, source) = self.effective_appearance();
         let state = &mut self.appearance;
+        if window == Window::MAIN
+            && let Some(id) = handle(ui)
+        {
+            let choice = if self.read_only
+                || self.prefs.private
+                || state.system.contrast.is_some()
+                || state.system.reduce_motion
+            {
+                0
+            } else {
+                self.prefs.layout.backdrop
+            };
+            if state.material != Some((id, choice)) {
+                self.launcher.system_backdrop = windows::set_system_backdrop(id, choice);
+                state.material = Some((id, choice));
+            }
+        }
         self.settings.windows_accent = state.system.accent;
         // CPUI propagates the themes to every window after the frame.
         if std::mem::take(&mut state.changed) || state.source != source {
@@ -97,7 +117,20 @@ impl Desktop {
     pub(super) fn window(&self, title: &'static str, w: i32, h: i32) -> Options {
         let (mode, source) = self.effective_appearance();
         let [light, dark] = self.appearance.colors(source);
+        let mut fonts = cpui::FontSet::default();
+        let style = &self.prefs.layout.style;
+        if style.valid() && !self.read_only {
+            for name in [&style.latin, &style.cjk] {
+                if !name.is_empty() {
+                    fonts.ui.push(cpui::FontSpec::Name(name.clone()));
+                }
+            }
+            if !style.mono.is_empty() {
+                fonts.mono.push(cpui::FontSpec::Name(style.mono.clone()));
+            }
+        }
         Options::new(language::tr(title))
+            .fonts(fonts)
             .locale(language::locale())
             .size(w, h)
             .themes(light, dark)

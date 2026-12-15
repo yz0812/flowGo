@@ -190,7 +190,7 @@ fn run() -> io::Result<u8> {
                 let channel = if FIXTURE {
                     Channel::Preview
                 } else {
-                    Channel::Stable
+                    update::release_channel()
                 };
                 let Ok(review) = update::check(
                     Path::new(package),

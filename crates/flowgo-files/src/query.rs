@@ -135,6 +135,30 @@ impl FileView {
         ticket: &Ticket,
         mut allow: impl FnMut(&Root, &Path, &Entry) -> Result<bool, Error>,
     ) -> Result<Page, Error> {
+        self.ordered(request, clock, ticket, &mut allow, None)
+    }
+
+    /// Stream a single ordered snapshot. No page-by-page rescans or change to
+    /// the public search limit. The caller refuses partial or changed scopes.
+    pub fn visit_export(
+        &self,
+        request: &Request,
+        clock: SystemTime,
+        ticket: &Ticket,
+        mut visit: impl FnMut(Hit) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.ordered(request, clock, ticket, |_, _, _| Ok(true), Some(&mut visit))
+            .map(|_| ())
+    }
+
+    fn ordered(
+        &self,
+        request: &Request,
+        clock: SystemTime,
+        ticket: &Ticket,
+        mut allow: impl FnMut(&Root, &Path, &Entry) -> Result<bool, Error>,
+        mut export: Option<&mut dyn FnMut(Hit) -> Result<(), Error>>,
+    ) -> Result<Page, Error> {
         let start = Instant::now();
         if !ticket.current() {
             return Err(Error::Cancelled);
@@ -251,6 +275,28 @@ impl FileView {
                 .then_with(|| a.root.identity.cmp(&b.root.identity))
         };
         let total = hits.len();
+        if let Some(visit) = export.as_mut() {
+            if partial {
+                return Err(Error::Unavailable);
+            }
+            hits.sort_unstable_by(cmp);
+            self.verify_folder(request)?;
+            for m in hits {
+                if !ticket.current() {
+                    return Err(Error::Cancelled);
+                }
+                visit(Hit {
+                    root: m.root.identity.clone(),
+                    path: m.root.path.join(m.path),
+                    entry: m.entry.clone(),
+                })?;
+            }
+            return Ok(Page {
+                total,
+                revision: self.revision,
+                ..Default::default()
+            });
+        }
         let first = request.offset.min(total);
         let end = first.saturating_add(request.limit).min(total);
         if end < total {

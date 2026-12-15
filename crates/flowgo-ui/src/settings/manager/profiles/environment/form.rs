@@ -20,7 +20,7 @@ impl Profiles {
         ui.row()
             .w_fill()
             .px(14)
-            .py(6)
+            .py(7)
             .gap(12)
             .items_center()
             .children(|ui| {

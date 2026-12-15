@@ -6,7 +6,7 @@ use flowgo_core::{
     index::{IndexSettings, Root, covered},
     now,
 };
-use flowgo_platform::windows::directory_identity;
+use flowgo_platform::windows::{directory_identity, journal_window};
 use flowgo_storage::atomic_write_with;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -22,12 +22,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod incremental;
+mod journal;
+pub use journal::{
+    JournalCheckpoint, JournalEntry, JournalEvent, JournalState, ReplayOutcome, apply_journal_batch,
+};
 mod maintenance;
 pub use maintenance::clear_offline_cache;
 mod prepare;
 const CACHE: &str = "file-index-v1.cache";
 const CACHE_LIMIT: u64 = 128 * 1024 * 1024;
 const HISTORY_LIMIT: usize = 4096;
+const ROOT_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 pub fn authorize(
     path: &Path,
@@ -57,6 +63,7 @@ pub enum Phase {
     #[default]
     Waiting,
     Building,
+    CatchingUp,
     Ready,
     Paused,
     Offline,
@@ -67,6 +74,7 @@ impl Phase {
         match self {
             Self::Waiting => "待索引",
             Self::Building => "正在索引",
+            Self::CatchingUp => "正在追赶变更日志",
             Self::Ready => "已就绪",
             Self::Paused => "已暂停",
             Self::Offline => "离线或身份变更",
@@ -87,10 +95,22 @@ pub struct Coverage {
     pub entries: Arc<Snapshot>,
 }
 impl Coverage {
+    fn discard_baseline(&mut self) {
+        self.entries = Arc::default();
+        self.updated = 0;
+        self.visited = 0;
+        self.verified = false;
+        self.phase = Phase::Waiting;
+        self.watching = false;
+    }
+
     pub fn visible(&self) -> bool {
         self.verified
             && self.updated != 0
-            && matches!(self.phase, Phase::Ready | Phase::Paused | Phase::Building)
+            && matches!(
+                self.phase,
+                Phase::Ready | Phase::Paused | Phase::Building | Phase::CatchingUp
+            )
     }
 }
 
@@ -103,7 +123,7 @@ pub enum ChangeKind {
     Moved,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub object: Option<(std::num::NonZeroU64, std::time::SystemTime)>,
@@ -122,10 +142,15 @@ pub struct FileView {
     pub gap: bool,
     pub cache_failed: bool,
     sequence: u64,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    checkpoints: HashMap<String, JournalCheckpoint>,
     #[serde(skip)]
     pub(crate) names: crate::query::fast::Names,
 }
 impl FileView {
+    pub fn journal_checkpoint(&self, root_identity: &str) -> Option<JournalCheckpoint> {
+        self.checkpoints.get(root_identity).copied()
+    }
     pub fn count(&self) -> usize {
         self.coverage
             .iter()
@@ -155,13 +180,21 @@ impl FileView {
                 self.gap = true;
             }
         };
+        // A path may already have been reused when we catch up after downtime.
+        // Keep the metadata-only fallback if the filesystem lacks stable IDs.
+        let replaced = |a: &crate::Entry, b: &crate::Entry| {
+            a.directory != b.directory
+                || a.number.zip(b.number).is_some_and(|(x, y)| x != y)
+                || a.created.zip(b.created).is_some_and(|(x, y)| x != y)
+        };
+        let identity = |e: &crate::Entry| e.number.zip(e.created).map(|key| (key, e.directory));
         // Pair only unambiguous identities, independently for each verified root.
         // Never publish an old path alongside the new name.
         let unique = |snapshot: &Snapshot, other: &Snapshot| {
             let mut objects = HashMap::new();
             for (path, e) in snapshot {
-                if let Some(key) = e.number.zip(e.created)
-                    && !other.contains_key(path)
+                if let Some(key) = identity(e)
+                    && other.get(path).is_none_or(|item| replaced(e, item))
                 {
                     objects
                         .entry(key)
@@ -174,9 +207,9 @@ impl FileView {
         let removed = unique(&previous.entries, current);
         let added = unique(current, &previous.entries);
         for (path, old) in previous.entries.iter() {
-            match current.get(path) {
+            match current.get(path).filter(|new| !replaced(old, new)) {
                 None => {
-                    if !old.number.zip(old.created).is_some_and(|k| {
+                    if !identity(old).is_some_and(|k| {
                         matches!(added.get(&k), Some(Some(_)))
                             && matches!(removed.get(&k), Some(Some(_)))
                     }) {
@@ -188,8 +221,12 @@ impl FileView {
             }
         }
         for (path, new) in current {
-            if !previous.entries.contains_key(path) {
-                let old = new.number.zip(new.created).and_then(|key| {
+            if previous
+                .entries
+                .get(path)
+                .is_none_or(|old| replaced(old, new))
+            {
+                let old = identity(new).and_then(|key| {
                     added.get(&key)?.as_ref()?;
                     removed.get(&key)?.as_ref()
                 });
@@ -206,12 +243,21 @@ impl FileView {
 
 #[derive(Serialize, Deserialize)]
 struct Stored {
+    // Keep the envelope readable by older builds on rollback. They discard
+    // the new proof and walk the tree, but can still retain scoped history.
+    #[serde(default)]
+    proof_version: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    proof: Vec<u8>,
     version: u32,
     scope: IndexSettings,
     view: FileView,
 }
 fn read_cache(path: &Path, scope: &IndexSettings) -> io::Result<Option<FileView>> {
-    let file = match fs::File::open(path) {
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let file = match directory_identity(parent)
+        .and_then(|id| flowgo_platform::windows::ScopedFile::open(parent, &id, path))
+    {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
@@ -233,6 +279,33 @@ fn decode_cache(file: impl Read, scope: &IndexSettings) -> io::Result<Option<Fil
     {
         return Ok(None);
     }
+    if state.proof_version == 0 {
+        // Legacy history predates the combined seal. Keep only validated,
+        // in-scope events and require enumeration before exposing any names.
+        state.view.gap = true;
+        state.view.checkpoints.clear();
+    } else if state.proof_version != 2
+        || ((scope.history || scope.use_journal) && !incremental::trusted(&state))
+    {
+        // Do not diff against a broken baseline, even on a non-USN volume.
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    if !scope.use_journal {
+        state.view.checkpoints.clear();
+    }
+    let mut previous = None;
+    if state.view.changes.len() > HISTORY_LIMIT
+        || state.view.sequence == u64::MAX
+        || state.view.changes.iter().any(|event| {
+            event.sequence == 0
+                || event.sequence > state.view.sequence
+                || previous
+                    .replace(event.sequence)
+                    .is_some_and(|n| n <= event.sequence)
+        })
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     for (row, root) in state.view.coverage.iter_mut().zip(&scope.roots) {
         if row.root != *root
             || row
@@ -242,11 +315,20 @@ fn decode_cache(file: impl Read, scope: &IndexSettings) -> io::Result<Option<Fil
         {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        // History comparison only. Do not expose cached entries before a fresh walk.
-        row.phase = Phase::Waiting;
-        row.watching = false;
+        if state.proof_version == 0 {
+            // Hiding the old rows is not enough. diff() must also treat the
+            // first verified walk as an initial scan, including offline roots.
+            row.discard_baseline();
+        } else {
+            row.phase = Phase::Waiting;
+            row.watching = false;
+        }
     }
-    state.view.gap = true;
+    // A missing cursor, failed replay or expired journal still marks a gap.
+    state.view.gap |= scope
+        .roots
+        .iter()
+        .any(|r| !state.view.checkpoints.contains_key(&r.identity));
     let stamp = now();
     Arc::make_mut(&mut state.view.changes).retain(|e| {
         scope.history
@@ -257,6 +339,10 @@ fn decode_cache(file: impl Read, scope: &IndexSettings) -> io::Result<Option<Fil
                 .iter()
                 .any(|root| root.identity == e.root && !scope.excludes(&root.path.join(&e.path)))
     });
+    state
+        .view
+        .checkpoints
+        .retain(|id, _| scope.roots.iter().any(|root| root.identity == *id));
     Ok(Some(state.view))
 }
 
@@ -311,6 +397,8 @@ fn save_cache(
                 &mut writer,
                 &Stored {
                     version: 1,
+                    proof_version: 2,
+                    proof: incremental::seal(scope, view, ticket)?,
                     scope: scope.clone(),
                     view: view.clone(),
                 },
@@ -407,12 +495,54 @@ mod tests;
 fn current(root: &Root) -> bool {
     directory_identity(&root.path).is_ok_and(|id| id == root.identity)
 }
+
+// Pausing stops enumeration, not authorization checks. Keep each last complete
+// snapshot for comparison on resume, but never re-expose an invalidated one.
+fn check_paused(view: &mut FileView, private: &Path) -> bool {
+    let mut changed = false;
+    for row in &mut view.coverage {
+        let next = if !covered(&row.root.path, private) && current(&row.root) {
+            Phase::Paused
+        } else {
+            row.verified = false;
+            Phase::Offline
+        };
+        changed |= next != row.phase;
+        row.watching = false;
+        row.visited = row.entries.len();
+        row.phase = next;
+    }
+    if changed {
+        view.names = Default::default();
+        view.revision = view.revision.wrapping_add(1);
+    }
+    changed
+}
+
 fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &FileView)) {
     let path = private.join(CACHE);
     let private = flowgo_core::portable::data_boundary(&private);
     let mut scope = None;
     let mut view = FileView::default();
-    while let Ok(request) = rx.recv() {
+    let mut purged = vec![];
+    let mut paused_ticket: Option<Ticket> = None;
+    loop {
+        let request = if let Some(ticket) = &paused_ticket {
+            match rx.recv_timeout(ROOT_CHECK_INTERVAL) {
+                Ok(request) => request,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if ticket.current() && check_paused(&mut view, private) {
+                        publish(ticket, &view);
+                    }
+                    continue;
+                }
+            }
+        } else {
+            let Ok(request) = rx.recv() else { break };
+            request
+        };
+        paused_ticket = None;
         let Request {
             purge,
             pending,
@@ -456,26 +586,24 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                 gap: cache_error,
                 ..Default::default()
             });
+            purged = vec![false; config.roots.len()];
             scope = Some(config.clone());
+        }
+        if purge {
+            // The FIFO worker owns the cache. A superseding scan cancels
+            // enumeration and publication, never an accepted deletion.
+            purged.fill(true);
+            view.checkpoints.clear();
+            view.cache_failed = maintenance::purge(&path, &config, &view).is_err();
         }
         if !ticket.current() {
             continue;
         }
-        if purge {
-            view.cache_failed = maintenance::purge(&path, &config, &view, &ticket).is_err();
-            publish(&ticket, &view);
-        }
         if paused {
-            for c in &mut view.coverage {
-                c.watching = false;
-                c.phase = if current(&c.root) {
-                    Phase::Paused
-                } else {
-                    Phase::Offline
-                };
-            }
+            check_paused(&mut view, private);
             view.gap = true;
             publish(&ticket, &view);
+            paused_ticket = Some(ticket);
             continue;
         }
         let mut signals: Vec<_> = config
@@ -491,11 +619,19 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
             .collect();
         let mut builder = prepare::Builder::default();
         let mut dirty = vec![true; signals.len()];
+        let mut force: Vec<_> = view
+            .coverage
+            .iter()
+            .zip(&purged)
+            .map(|(c, cleared)| *cleared || c.phase == Phase::Ready)
+            .collect();
         let mut last_check = Instant::now();
         let mut last_sweep = Instant::now();
         while ticket.current() {
-            pending.mark(&config, &mut dirty);
+            pending.mark(&config, &mut dirty, &mut force);
             let mut changed = false;
+            let mut committed = false;
+            let previous_gap = view.gap;
             for (i, root) in config.roots.iter().enumerate() {
                 if !ticket.current() {
                     break;
@@ -509,6 +645,7 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                 let row = &mut view.coverage[i];
                 if covered(&root.path, private) || !current(root) {
                     signals[i] = None;
+                    row.visited = row.entries.len();
                     row.phase = Phase::Offline;
                     row.watching = false;
                     row.verified = false;
@@ -524,28 +661,48 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                 row.phase = Phase::Building;
                 row.visited = 0;
                 publish(&ticket, &view);
-                let result = walk(
-                    &root.path,
-                    config.history,
-                    |p| covered(p, private) || config.excludes(p),
-                    |n| {
-                        if n >= view.coverage[i].visited + 2048 {
-                            view.coverage[i].visited = n;
-                            publish(&ticket, &view);
-                        }
-                        ticket.current()
-                    },
-                );
+                let saved = view.journal_checkpoint(&root.identity);
+                let previous = view.coverage[i].entries.clone();
+                let result = incremental::Scan {
+                    root,
+                    scope: &config,
+                    private,
+                    ticket: &ticket,
+                }
+                .refresh(&previous, saved, force[i], |phase, n| {
+                    let row = &mut view.coverage[i];
+                    let step = if phase == Phase::CatchingUp { 8 } else { 2048 };
+                    if phase != row.phase || n >= row.visited + step {
+                        row.phase = phase;
+                        row.visited = n;
+                        publish(&ticket, &view);
+                    }
+                });
                 if !ticket.current() {
                     break;
                 }
                 view.names = Default::default();
-                if let Ok(entries) = result
+                if let Ok(incremental::Update {
+                    entries,
+                    checkpoint,
+                    gap,
+                }) = result
                     && current(root)
                 {
                     let stamp = now();
                     if config.history {
                         view.diff(i, &entries, stamp);
+                    }
+                    view.gap |= gap || (signals[i].is_none() && checkpoint.is_none());
+                    // A failed attempt must not turn a requested full rebuild
+                    // into a journal replay on the next retry.
+                    force[i] = false;
+                    purged[i] = false;
+                    committed = true;
+                    if let Some(cp) = checkpoint {
+                        view.checkpoints.insert(root.identity.clone(), cp);
+                    } else {
+                        view.checkpoints.remove(&root.identity);
                     }
                     let row = &mut view.coverage[i];
                     row.phase = Phase::Ready;
@@ -555,6 +712,9 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                     row.entries = Arc::new(entries);
                 } else {
                     let row = &mut view.coverage[i];
+                    if row.phase == Phase::CatchingUp {
+                        row.visited = row.entries.len();
+                    }
                     row.phase = Phase::Failed;
                     row.verified = false;
                     view.gap = true;
@@ -566,17 +726,22 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
             }
             if changed {
                 view.revision = view.revision.wrapping_add(1);
-                view.cache_failed = false;
-                if view.coverage.iter().all(|r| r.phase == Phase::Ready) {
-                    view.cache_failed = save_cache(&path, &config, &view, &ticket).is_err();
+                // Save completed roots even when a sibling is unavailable. Offline
+                // rows retain their last complete entries/cursor, never a half walk.
+                // Do not rewrite the same snapshot on every offline retry.
+                if committed
+                    || (!previous_gap && view.gap && view.coverage.iter().any(|c| c.updated != 0))
+                {
+                    let disk = maintenance::disk_view(&view, &purged);
+                    view.cache_failed = save_cache(&path, &config, &disk, &ticket).is_err();
                 }
                 publish(&ticket, &view);
                 builder.replace(&view, &ticket);
             }
             while !dirty.iter().any(|v| *v) && ticket.current() {
                 thread::sleep(Duration::from_millis(180));
-                pending.mark(&config, &mut dirty);
-                let retry = last_check.elapsed() >= Duration::from_secs(5);
+                pending.mark(&config, &mut dirty, &mut force);
+                let retry = last_check.elapsed() >= ROOT_CHECK_INTERVAL;
                 let sweep = last_sweep.elapsed() >= Duration::from_secs(15 * 60);
                 if retry {
                     last_check = Instant::now();
@@ -586,7 +751,24 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                 }
                 for (i, signal) in signals.iter_mut().enumerate() {
                     let row = &view.coverage[i];
-                    if sweep || (retry && (row.phase != Phase::Ready || !current(&row.root))) {
+                    force[i] |= sweep;
+                    if row.phase == Phase::Offline {
+                        // A still-absent root must not invalidate a ready sibling's
+                        // query results and name index every five seconds.
+                        if (retry || sweep)
+                            && !covered(&row.root.path, private)
+                            && current(&row.root)
+                        {
+                            dirty[i] = true;
+                        }
+                        continue;
+                    }
+                    if sweep
+                        || (retry
+                            && (row.phase != Phase::Ready
+                                || !current(&row.root)
+                                || signal.is_none()))
+                    {
                         dirty[i] = true;
                     }
                     if let Some(watcher) = signal {
@@ -595,6 +777,7 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                             Ok(false) => (),
                             Err(_) => {
                                 *signal = None;
+                                force[i] = true;
                                 dirty[i] = true;
                                 view.gap = true;
                             }

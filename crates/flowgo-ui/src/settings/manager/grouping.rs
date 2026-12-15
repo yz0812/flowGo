@@ -39,9 +39,9 @@ impl Member {
         let label = app.map_or(tr("当前来源不可用"), |a| a.target.title.as_str());
         ui.row()
             .w_fill()
-            .min_h(87)
+            .min_h(82)
             .px(14)
-            .py(9)
+            .py(6)
             .gap(10)
             .items_center()
             .when(current, |c| c.bg(t.secondary))
@@ -96,6 +96,26 @@ impl Member {
                                         .tooltip(&source);
                                 });
                         }
+                        if ui
+                            .button(if current && automatic.is_some() {
+                                tr("固定为首选")
+                            } else if current {
+                                tr("当前首选")
+                            } else {
+                                tr("设为首选")
+                            })
+                            .outline()
+                            .disabled(
+                                read_only
+                                    || (current && automatic.is_none())
+                                    || app.is_none_or(|a| a.health != super::Health::Available),
+                            )
+                            .clicked()
+                        {
+                            changed = true;
+                            preferred.clone_from(&self.id);
+                            self.selected = true;
+                        }
                     });
                     if let Some(a) = app {
                         let version = if a.metadata.version.is_empty() {
@@ -134,26 +154,6 @@ impl Member {
                         ui.text(tr("来源不可用，仍可拆分")).text_size(12).muted();
                     }
                 });
-                if ui
-                    .button(if current && automatic.is_some() {
-                        tr("固定为首选")
-                    } else if current {
-                        tr("当前首选")
-                    } else {
-                        tr("设为首选")
-                    })
-                    .outline()
-                    .disabled(
-                        read_only
-                            || (current && automatic.is_none())
-                            || app.is_none_or(|a| a.health != super::Health::Available),
-                    )
-                    .clicked()
-                {
-                    changed = true;
-                    preferred.clone_from(&self.id);
-                    self.selected = true;
-                }
             });
         changed
     }
@@ -410,7 +410,7 @@ impl Manager {
             ui.scroll().fill().children(|ui| {
                 ui.column().w_fill().px(22).py(14).gap(12).children(|ui| {
                     super::super::sources::section(ui,tr("全局版本聚合开关"),tr("只影响启动列表展示"),|ui| {
-                        ui.row().w_fill().px(14).py(10).gap(12).items_center().children(|ui| {
+                        ui.row().w_fill().px(14).py(15).gap(12).items_center().children(|ui| {
                             ui.column().w_fill().gap(4).children(|ui| {
                                 ui.text(tr("自动聚合同渠道稳定版")).text_size(13).font_semibold();
                                 ui.text(tr("同产品、公司和文件名，安装路径仅版本目录不同。手动首选优先，其次是最近使用和最新稳定版。手动拆分会保留。")).w_fill().text_size(12).muted().line_clamp(3);
@@ -421,7 +421,7 @@ impl Manager {
                         });
                     });
                     ui.column().w_fill().rounded(10).border(1,t.border).bg(t.surface).children(|ui| {
-                        ui.row().w_fill().h(48).px(14).items_center().gap(8).bg(t.muted).rounded(10).children(|ui| {
+                        ui.row().w_fill().h(60).px(14).items_center().gap(8).bg(t.muted).rounded(10).children(|ui| {
                             ui.column().w_fill().gap(3).children(|ui| {
 ui.text(language::version_list(group.rows.len())).font_semibold().text_size(13);
                                 let desc=anchor.map_or_else(||tr("原应用已移除").to_owned(),|a| {

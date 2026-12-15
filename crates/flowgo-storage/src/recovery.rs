@@ -10,31 +10,7 @@ use std::{
 
 const KEEP: usize = 5;
 
-pub(super) fn projection(p: &Preferences) -> Preferences {
-    let allowed = |id: &str| !flowgo_core::launch::is_profile(id) && !id.starts_with("temporary:");
-    let mut safe = Preferences {
-        onboarded: p.onboarded,
-        home: p.home,
-        appearance: p.appearance,
-        language: p.language,
-        accent: p.accent,
-        hide_on_blur: p.hide_on_blur,
-        shortcut: p.shortcut,
-        collection: p.collection.clone(),
-        favorites: p.favorites.clone(),
-        aliases: p.aliases.clone(),
-        alias_defaults: p.alias_defaults.clone(),
-        ..Preferences::safe_start()
-    };
-    safe.favorites.retain(|id| allowed(id));
-    safe.collection.labels.retain(|id, _| allowed(id));
-    safe.aliases.retain(|_, ids| {
-        ids.retain(|id| allowed(id));
-        !ids.is_empty()
-    });
-    safe.prune_alias_defaults();
-    safe
-}
+pub(super) use flowgo_core::recovery::projection;
 
 pub(super) fn read_local(path: &Path) -> io::Result<(Vec<u8>, SystemTime)> {
     let parent = path.parent().ok_or_else(invalid)?;

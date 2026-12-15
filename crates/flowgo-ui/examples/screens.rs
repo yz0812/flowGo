@@ -337,8 +337,17 @@ fn reports() -> Vec<flowgo_core::applications::SourceReport> {
 }
 impl App for PreferencesScreen {
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.show_with_files(ui, &Default::default());
+    }
+}
+impl PreferencesScreen {
+    fn show_with_files(&mut self, ui: &mut Ui<'_>, files: &flowgo_files::FileView) {
         if self.wizard {
-            self.guide.show(ui, true);
+            self.guide.show(
+                ui,
+                flowgo_ui::settings::HotkeyStatus::Active,
+                &self.settings.draft,
+            );
         } else {
             self.settings.show(
                 ui,
@@ -363,13 +372,16 @@ impl App for PreferencesScreen {
                     mcp: &flowgo_mcp::Registry::new(PathBuf::from(r"D:\fixture\data")),
                     server: None,
                     index_error: None,
-                    files: &Default::default(),
-                    paused: false,
+                    files,
+                    paused: files
+                        .coverage
+                        .iter()
+                        .any(|c| c.phase == flowgo_files::Phase::Paused),
                     count: 142,
                     detail: Default::default(),
                     log_failed: false,
                     dropped: 0,
-                    hotkey_ok: true,
+                    hotkey: flowgo_ui::settings::HotkeyStatus::Active,
                     read_only: self.settings.protected_start(),
                     damaged: self.settings.protected_start(),
                     level: None,
@@ -590,10 +602,74 @@ mod tools;
 #[path = "screens/version.rs"]
 mod version;
 
+fn populated_rules(app: &mut PreferencesScreen) {
+    use flowgo_core::applications::{Condition, DisplayRule, Visibility};
+    for (a, name) in app
+        .applications
+        .iter_mut()
+        .zip(["build", "pack", "sign", "lint"])
+    {
+        a.target.title = format!("{name}_tmp.exe");
+        a.program = PathBuf::from(r"D:\Tools\构建").join(&a.target.title);
+        a.target.destination = D::Program(a.program.clone());
+    }
+    app.applications[5].program = r"D:\Tools\项目甲\Scripts\deploy.exe".into();
+    app.settings.draft.display_rules = vec![
+        DisplayRule {
+            name: "隐藏构建临时工具".into(),
+            enabled: true,
+            condition: Condition::Wildcard("*_tmp.exe".into()),
+            action: Visibility::Hide,
+            expires: Some(flowgo_core::now() + 18 * 86400),
+        },
+        DisplayRule {
+            name: "显示项目甲专属脚本".into(),
+            enabled: true,
+            condition: Condition::Directory(r"D:\Tools\项目甲\Scripts".into()),
+            action: Visibility::Show,
+            expires: None,
+        },
+        DisplayRule {
+            name: "隐藏旧版终端调试器".into(),
+            enabled: false,
+            condition: Condition::Regex(r"^sterm_dbg_v[0-9]+\.exe$".into()),
+            action: Visibility::Hide,
+            expires: Some(flowgo_core::now() + 80 * 86400),
+        },
+    ]
+    .try_into()
+    .unwrap();
+    app.settings.open_display_rules(Some(0));
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all("target/screens")?;
+    if std::env::args().any(|arg| arg == "--settings-check") {
+        return appearance::settings_check();
+    }
+    if std::env::args().any(|arg| arg == "--settings-sample") {
+        appearance::render(false)?;
+        return appearance::render(true);
+    }
+    if std::env::args().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--version-matrix" | "--guide-matrix" | "--scroll-matrix"
+        )
+    }) {
+        appearance::render(false)?;
+        appearance::render(true)?;
+        appearance::render_overlays()?;
+        return appearance::language_screens();
+    }
+    if std::env::args().any(|arg| arg == "--journal-status") {
+        return appearance::journal_status();
+    }
     if std::env::args().any(|arg| arg == "--language") {
         return appearance::language_screens();
+    }
+    if std::env::args().any(|arg| arg == "--appearance-overlays") {
+        return appearance::render_overlays();
     }
     if let Some(arg) =
         std::env::args().find(|arg| matches!(arg.as_str(), "--appearance" | "--appearance-details"))
@@ -601,8 +677,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return appearance::render(arg == "--appearance-details");
     }
     if std::env::args().any(|arg| arg == "--version-page") {
-        for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
-            version::render(dark, scale)?;
+        for english in [false, true] {
+            flowgo_ui::language::set_english(english);
+            for (dark, scale) in [(false, 1.), (true, 1.5), (false, 2.)] {
+                version::render(dark, scale)?;
+            }
         }
         return Ok(());
     }
@@ -899,43 +978,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 } else if i == 28 || i == 29 {
                     single_fixture(&mut app);
                 } else if i == 22 || i == 23 {
-                    use flowgo_core::applications::{Condition, DisplayRule, Visibility};
-                    for (a, name) in app
-                        .applications
-                        .iter_mut()
-                        .zip(["build", "pack", "sign", "lint"])
-                    {
-                        a.target.title = format!("{name}_tmp.exe");
-                        a.program = PathBuf::from(r"D:\Tools\构建").join(&a.target.title);
-                        a.target.destination = D::Program(a.program.clone());
-                    }
-                    app.applications[5].program = r"D:\Tools\项目甲\Scripts\deploy.exe".into();
-                    app.settings.draft.display_rules = vec![
-                        DisplayRule {
-                            name: "隐藏构建临时工具".into(),
-                            enabled: true,
-                            condition: Condition::Wildcard("*_tmp.exe".into()),
-                            action: Visibility::Hide,
-                            expires: Some(flowgo_core::now() + 18 * 86400),
-                        },
-                        DisplayRule {
-                            name: "显示项目甲专属脚本".into(),
-                            enabled: true,
-                            condition: Condition::Directory(r"D:\Tools\项目甲\Scripts".into()),
-                            action: Visibility::Show,
-                            expires: None,
-                        },
-                        DisplayRule {
-                            name: "隐藏旧版终端调试器".into(),
-                            enabled: false,
-                            condition: Condition::Regex(r"^sterm_dbg_v[0-9]+\.exe$".into()),
-                            action: Visibility::Hide,
-                            expires: Some(flowgo_core::now() + 80 * 86400),
-                        },
-                    ]
-                    .try_into()
-                    .unwrap();
-                    app.settings.open_display_rules(Some(0));
+                    populated_rules(&mut app);
                 } else if i == 25 {
                     app.settings.page = 5;
                 } else if matches!(i, 20 | 21 | 24) {
@@ -1443,6 +1486,7 @@ fn file_screens() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 save(&surface, &format!("content-{}", scale * 100.))?;
                 screen.browser.accept_text(Ok(flowgo_files::text::Report {
+                    cached: 0,
                     files: 3,
                     bytes: 522,
                     skipped: 1,

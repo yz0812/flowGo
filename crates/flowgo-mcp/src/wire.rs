@@ -49,7 +49,7 @@ impl Registry {
             "ping" => result(id, json!({})),
             "tools/list" => result(
                 id,
-                json!({"tools":crate::tools().into_iter()
+                json!({"tools":crate::all_tools().into_iter()
                 .filter(|t|grant.enabled(t["name"].as_str().unwrap())).collect::<Vec<_>>()}),
             ),
             "tools/call" => {

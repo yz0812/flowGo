@@ -1,0 +1,12 @@
+{
+  "api": 1,
+  "id": "sample.icons",
+  "version": 1,
+  "name": "几何图标",
+  "author": "flowGo sample",
+  "keyword": "sample-icons",
+  "action": {
+    "type": "icons",
+    "symbols": "◉◆▲■★"
+  }
+}

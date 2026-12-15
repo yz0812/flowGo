@@ -122,6 +122,93 @@ pub struct Usage {
     pub count: u32,
 }
 
+/// Local font family names only. No paths or embedded font programs in profiles.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct LauncherStyle {
+    pub latin: String,
+    pub cjk: String,
+    pub mono: String,
+    pub input_size: i32,
+    pub title_size: i32,
+    pub weight: u16,
+    pub mono_paths: bool,
+    pub radius: i32,
+}
+impl Default for LauncherStyle {
+    fn default() -> Self {
+        Self {
+            latin: String::new(),
+            cjk: String::new(),
+            mono: String::new(),
+            input_size: 18,
+            title_size: 15,
+            weight: 600,
+            mono_paths: false,
+            radius: 12,
+        }
+    }
+}
+impl LauncherStyle {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+    pub fn valid(&self) -> bool {
+        (16..=21).contains(&self.input_size)
+            && (14..=17).contains(&self.title_size)
+            && matches!(self.weight, 400 | 500 | 600 | 700)
+            && matches!(self.radius, 0 | 4 | 8 | 12 | 16)
+            && [&self.latin, &self.cjk, &self.mono].iter().all(|s| {
+                s.trim() == s.as_str()
+                    && s.chars().count() <= 64
+                    && (s.is_empty() || s.chars().next().is_some_and(char::is_alphanumeric))
+                    && s.chars().all(|c| {
+                        c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '(' | ')')
+                    })
+            })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct HomeLayout {
+    #[serde(skip_serializing_if = "LauncherStyle::is_default")]
+    pub style: LauncherStyle,
+    pub icons: String,
+    pub backdrop: u8,
+    pub columns: usize,
+    pub recent: usize,
+    pub frequent: bool,
+    pub hide_favorites: bool,
+    pub no_history: bool,
+}
+impl Default for HomeLayout {
+    fn default() -> Self {
+        Self {
+            icons: String::new(),
+            style: LauncherStyle::default(),
+            backdrop: 0,
+            columns: 6,
+            recent: 3,
+            frequent: false,
+            hide_favorites: false,
+            no_history: false,
+        }
+    }
+}
+impl HomeLayout {
+    pub fn valid(&self) -> bool {
+        (4..=7).contains(&self.columns)
+            && self.recent <= 10
+            && self.icons.len() <= 32
+            && !self.icons.chars().any(char::is_control)
+            && self.backdrop <= 4
+            && self.style.valid()
+    }
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
@@ -131,6 +218,8 @@ pub struct Preferences {
     pub language: Language,
     pub accent: Accent,
     pub home: Home,
+    #[serde(skip_serializing_if = "HomeLayout::is_default")]
+    pub layout: HomeLayout,
     pub discovery: Discovery,
     pub autostart: bool,
     pub hide_on_blur: bool,
@@ -194,6 +283,7 @@ impl Default for Preferences {
             language: Language::System,
             accent: Accent::default(),
             home: Home::Grid,
+            layout: Default::default(),
             discovery: Discovery::Basic,
             autostart: false,
             hide_on_blur: true,
@@ -267,6 +357,9 @@ impl Preferences {
         }
     }
     pub fn record_success(&mut self, id: &str, at: u64) {
+        if self.layout.no_history {
+            return;
+        }
         if self.private {
             return;
         }

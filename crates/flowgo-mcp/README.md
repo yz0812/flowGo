@@ -10,6 +10,22 @@
 4. 启动服务，打开「运行配置诊断」。可复制通用、Codex、Claude Code 和 Cursor 模板。使用 stdio 时把程序名改为当前桌面程序的绝对路径。模板不会修改外部配置，具体客户端仍需单独联测。
 5. 收到逐次审核请求时核对客户端、表达式和目录，再选择允许本次或拒绝。超时自动拒绝。客户端轮换、撤权、授权根移除都会使原凭据失效。停服、切换到只读保护模式或彻底退出会撤销全部授权。
 
+## 可选的扩展查询
+
+基础八工具的名称和顺序保持不变。新客户端默认关闭下表工具，每个工具都要在授权页单独勾选。两种传输共用同一份授权和取消逻辑。
+
+| 工具 | 必填参数 | 返回范围 |
+|---|---|---|
+| `get_file_info` | path | 已授权的索引条目属性 |
+| `get_folder_tree`、`get_folder_size` | folder | 目录条目与相对深度或文件逻辑大小合计。可传 max_depth，默认 16，上限 64 |
+| `search_recent` | folder | 按修改时间倒序列出子项 |
+| `get_index_status`、`list_volumes` | 无 | 当前客户端可见的已验证根或卷 |
+| `find_duplicates` | folder | 另需正文权限，按大小和 SHA-256 分组，最多读取 128 MiB |
+| `search_documents` | folder、query | 另需正文权限，按文字查找文档，返回各文件首个匹配行。PDF 提取前 512 页文本层，按页序对前 8 个缺文字页尝试本机 OCR。PDF 命中额外返回原页码 `page` 和来源 `source`（`text` 或 `ocr`），`line` 从抽取正文第一行连续计数。未覆盖页面或命中行超过 400 字时标记 `partial`。单份文档上限 8 MiB，不读取桌面端的持久化正文索引 |
+| `search_apps`、`search_bookmarks` | query | 独立标题授权，返回最多 100 个本机已收录标题，不提供路径、网址、凭据或启动动作 |
+
+query 至少两个字符。目录查询最多处理 2000 个匹配项。遇到上限、无法完成的统计或不完整覆盖时请检查 `partial`。普通索引授权不会启用外部共享或语义库。无文件写入、应用控制或模型提交工具。
+
 ## 传输约定
 
 当前仅支持 [MCP 2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) 的单条 JSON-RPC 报文，提供 initialize、ping、tools/list、tools/call 和 notifications/cancelled。客户端需要使用已实现的协议版本。工具结果同时提供文本和 structuredContent，读取到的正文另放入独立文本块。

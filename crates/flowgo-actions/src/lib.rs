@@ -3,6 +3,7 @@
 
 pub mod batch;
 mod profile;
+pub mod workspace;
 use flowgo_core::{Destination, Target};
 use flowgo_platform::windows::shell_open;
 pub use profile::{

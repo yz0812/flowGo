@@ -1,6 +1,10 @@
 //! Explicit, per-program operations for the launcher. No window data is serialized.
 mod admin;
+mod chord;
+pub use chord::{Chord, ChordTarget};
 mod paste;
+mod selection;
+pub use selection::selected_text;
 mod search;
 pub use admin::elevate_program;
 pub use paste::PasteTarget;
@@ -41,6 +45,32 @@ use windows_sys::Win32::{
         SW_SHOWNORMAL, SetForegroundWindow, ShowWindowAsync, WM_CLOSE, WS_EX_TOOLWINDOW,
     },
 };
+
+/// Make one ordinary activation request for a visible window on the calling
+/// UI thread. A negative result means it has not been shown yet.
+pub fn activate_own_window(handle: std::num::NonZeroIsize) -> bool {
+    let hwnd = handle.get() as HWND;
+    let mut pid = 0;
+    // SAFETY: check thread and process before operating on the borrowed HWND.
+    unsafe {
+        if GetWindowThreadProcessId(hwnd, &mut pid)
+            != windows_sys::Win32::System::Threading::GetCurrentThreadId()
+            || pid != std::process::id()
+        {
+            return true;
+        }
+        if IsWindowVisible(hwnd) == 0 {
+            return false;
+        }
+        if IsIconic(hwnd) != 0 {
+            ShowWindowAsync(hwnd, SW_RESTORE);
+        }
+        if GetForegroundWindow() != hwnd {
+            SetForegroundWindow(hwnd);
+        }
+    }
+    true
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ProcessStamp {
@@ -359,6 +389,80 @@ impl ProgramWindow {
             return Err(stale());
         }
         Ok(hwnd)
+    }
+    pub fn show_as(&self, path: &Path, id: &str, state: ShowState) -> io::Result<()> {
+        let program = Program::check(path, id)?;
+        let hwnd = self.checked(&program)?;
+        // SAFETY: checked the currently selected window, owner, process and title.
+        if unsafe { ShowWindowAsync(hwnd, state.flag()) } == 0 {
+            return Err(stale());
+        }
+        Ok(())
+    }
+    pub fn set_topmost(&self, path: &Path, id: &str, on: bool) -> io::Result<()> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            HWND_NOTOPMOST, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, SetWindowPos,
+        };
+        let program = Program::check(path, id)?;
+        let hwnd = self.checked(&program)?;
+        let after = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        // SAFETY: Revalidated this specific window's owner, process, title and program.
+        // Change only the z-order, without activation or waiting for the owner thread.
+        if unsafe {
+            SetWindowPos(
+                hwnd,
+                after,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    pub fn arrange(&self, path: &Path, id: &str, display: u32, right: bool) -> io::Result<()> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+        };
+        let program = Program::check(path, id)?;
+        let hwnd = self.checked(&program)?;
+        let screens = monitors();
+        let monitor = screens
+            .get(display.saturating_sub(1) as usize)
+            .or_else(|| screens.first())
+            .ok_or_else(stale)?
+            .3;
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: checked process identity and current monitor handles. Never force focus.
+        unsafe {
+            if GetMonitorInfoW(monitor, &mut info) == 0 {
+                return Err(stale());
+            }
+            let r = info.rcWork;
+            let w = (r.right - r.left) / 2;
+            ShowWindowAsync(hwnd, SW_RESTORE);
+            if SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                r.left + if right { w } else { 0 },
+                r.top,
+                w,
+                r.bottom - r.top,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_ASYNCWINDOWPOS,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
     }
     pub fn activate(&self, program: &Path, id: &str) -> io::Result<()> {
         let program = Program::check(program, id)?;

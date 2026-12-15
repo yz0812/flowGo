@@ -1,14 +1,20 @@
 //! 由桌面实例持有的单写者文件快照；不依赖外部搜索服务。
 #![forbid(unsafe_code)]
 mod browse;
+mod documents;
+mod pdf;
+pub use pdf::{Document, PdfInfo, PdfPage, PdfSource};
 mod engine;
 mod preview;
+pub mod worker;
 pub use preview::{Child, DirectoryPreview, Preview, Thumbnail};
 pub mod query;
 mod read;
 pub mod text;
 pub use engine::{
-    Change, ChangeKind, Controller, Coverage, FileView, Phase, authorize, clear_offline_cache,
+    Change, ChangeKind, Controller, Coverage, FileView, JournalCheckpoint, JournalEntry,
+    JournalEvent, JournalState, Phase, ReplayOutcome, apply_journal_batch, authorize,
+    clear_offline_cache,
 };
 
 use flowgo_platform::windows::ChangeSignal;
@@ -45,6 +51,18 @@ fn walk(
     excluded: impl Fn(&Path) -> bool,
     mut progress: impl FnMut(usize) -> bool,
 ) -> io::Result<Snapshot> {
+    walk_matching(root, history, excluded, &mut progress, |_| true)
+}
+
+// Select changed children by enumeration under a verified parent. Never open
+// a path constructed directly from a volume journal record.
+fn walk_matching(
+    root: &Path,
+    history: bool,
+    excluded: impl Fn(&Path) -> bool,
+    progress: &mut impl FnMut(usize) -> bool,
+    include_child: impl Fn(&Path) -> bool,
+) -> io::Result<Snapshot> {
     const REPARSE: u32 = 0x400;
     let mut pending = vec![root.to_owned()];
     let mut result = Snapshot::new();
@@ -61,7 +79,7 @@ fn walk(
             }
             let child = child?;
             let path = child.path();
-            if excluded(&path) {
+            if (parent == root && !include_child(&path)) || excluded(&path) {
                 continue;
             }
             // Windows enumeration can return an older last-write time for a

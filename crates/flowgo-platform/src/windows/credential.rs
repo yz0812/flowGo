@@ -33,7 +33,12 @@ impl Drop for Record {
     }
 }
 
+#[cfg(test)]
 fn set_text(child: &mut Command, variable: &str, bytes: &[u8]) -> io::Result<()> {
+    child.env(variable, decode_text(bytes)?);
+    Ok(())
+}
+fn decode_text(bytes: &[u8]) -> io::Result<String> {
     let (pairs, tail) = bytes.as_chunks::<2>();
     if pairs.is_empty() || !tail.is_empty() {
         return Err(invalid());
@@ -47,8 +52,7 @@ fn set_text(child: &mut Command, variable: &str, bytes: &[u8]) -> io::Result<()>
         }
         text.push(ch);
     }
-    child.env(variable, text);
-    Ok(())
+    Ok(text)
 }
 
 /// Passwords are interpreted as UTF-16LE, without a terminating NUL.
@@ -67,6 +71,14 @@ pub fn set_profile_credential(
     {
         return Err(invalid());
     }
+    let text = credential(reference)?;
+    child.env(variable, text);
+    Ok(())
+}
+pub fn model_credential(reference: &str) -> io::Result<String> {
+    credential(&format!("ai-{reference}"))
+}
+fn credential(reference: &str) -> io::Result<String> {
     let name = target(reference)?;
     let mut record = ptr::null_mut();
     // SAFETY: name is terminated and record is a writable output pointer.
@@ -89,7 +101,7 @@ pub fn set_profile_credential(
     let bytes = unsafe {
         std::slice::from_raw_parts(data.CredentialBlob, data.CredentialBlobSize as usize)
     };
-    set_text(child, variable, bytes)
+    decode_text(bytes)
 }
 
 #[cfg(test)]

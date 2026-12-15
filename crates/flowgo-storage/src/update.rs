@@ -8,7 +8,33 @@ use sha2::{Digest, Sha256};
 
 // A release build must explicitly pin its publisher here. The isolated
 // installer test supplies an ephemeral key to its own helper instead.
-pub const PUBLISHER: Option<&[u8; 384]> = None;
+const fn modulus(raw: &str) -> [u8; 384] {
+    let bytes = raw.as_bytes();
+    assert!(bytes.len() == 768, "expected 3072-bit RSA public modulus");
+    let mut out = [0u8; 384];
+    let mut n = 0;
+    while n < 768 {
+        let b = bytes[n];
+        let digit = match b {
+            b'0'..=b'9' => b - b'0',
+            b'A'..=b'F' => b - b'A' + 10,
+            b'a'..=b'f' => b - b'a' + 10,
+            _ => panic!("expected hexadecimal public modulus"),
+        };
+        out[n / 2] = out[n / 2] * 16 + digit;
+        n += 1;
+    }
+    assert!(
+        out[0] & 128 != 0 && out[383] & 1 != 0,
+        "invalid RSA modulus"
+    );
+    out
+}
+const KEY: Option<[u8; 384]> = match option_env!("FLOWGO_RELEASE_MODULUS") {
+    Some(raw) => Some(modulus(raw)),
+    None => None,
+};
+pub const PUBLISHER: Option<&[u8; 384]> = KEY.as_ref();
 const MAX_INSTALLER: u64 = 40_000_000;
 const PREFIX: &[u8] = b"flowGo.windows.installer.v1\0";
 
@@ -78,6 +104,55 @@ fn small(parent: &Path, id: &str, path: &Path, limit: u64) -> io::Result<Vec<u8>
 pub enum Channel {
     Stable,
     Preview,
+}
+
+pub fn release_channel() -> Channel {
+    if option_env!("FLOWGO_RELEASE_CHANNEL") == Some("preview") {
+        Channel::Preview
+    } else {
+        Channel::Stable
+    }
+}
+
+/// A signed online notice is never sufficient to install an executable.
+/// The ordinary offline path repeats verification and hashes the actual file.
+pub fn signed_notice(
+    bytes: &[u8],
+    signature: &[u8],
+    channel: Channel,
+    publisher: &[u8; 384],
+) -> io::Result<Verification> {
+    if bytes.is_empty() || bytes.len() > 8192 {
+        return Err(invalid());
+    }
+    let sig: &[u8; 384] = signature.try_into().map_err(|_| invalid())?;
+    let stamp = Sha256::new()
+        .chain_update(PREFIX)
+        .chain_update(bytes)
+        .finalize()
+        .into();
+    if !verify_manifest_signature(publisher, &stamp, sig) {
+        return Err(invalid());
+    }
+    let info: Manifest = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    if !info.valid()
+        || info.platform != "x86_64-pc-windows-msvc"
+        || info.channel
+            != match channel {
+                Channel::Stable => "stable",
+                Channel::Preview => "preview",
+            }
+    {
+        return Err(invalid());
+    }
+    Ok(Verification {
+        version: info.version,
+        size: info.bytes,
+        trusted: true,
+        compatible: true,
+        intact: false,
+        notes: Some((info.changes, info.permissions)),
+    })
 }
 
 pub struct Checked {

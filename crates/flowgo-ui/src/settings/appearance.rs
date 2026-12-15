@@ -109,12 +109,12 @@ impl Editor {
         divider(ui);
         ui.row()
             .w_fill()
-            .px(12)
-            .h(52)
+            .px(15)
+            .h(44)
             .gap(10)
             .items_center()
             .children(|ui| {
-                ui.text(tr("自定义 HEX")).text_size(13).font_semibold();
+                ui.text(tr("自定义 HEX")).text_size(12).font_semibold();
                 let input = if self.invalid {
                     cpui::Theme {
                         border: t.danger,
@@ -128,7 +128,7 @@ impl Editor {
                 };
                 if ui.with_theme(input, |ui| {
                     ui.text_input(&mut self.hex)
-                        .w(112)
+                        .w(124)
                         .placeholder("#RRGGBB")
                         .aria_label(tr("自定义主题色"))
                         .changed()
@@ -148,7 +148,12 @@ impl Editor {
                         .muted();
                 }
                 ui.spacer();
-                if ui.button(tr("仅重置颜色")).outline().small().clicked() {
+                let reset = cpui::Theme {
+                    font_size: 13.,
+                    spacing: 6.5,
+                    ..t
+                };
+                if ui.with_theme(reset, |ui| ui.button(tr("仅重置颜色")).outline().clicked()) {
                     self.choose(Accent::Green, windows);
                 }
             });
@@ -279,7 +284,7 @@ impl Settings {
         let mut cancel = false;
         let mut event = None;
         ui.column().fill().children(|ui| {
-            ui.column().w_fill().px(24).py(12).gap(4).children(|ui| {
+            ui.column().w_fill().px(24).py(11).gap(3).children(|ui| {
                 ui.text(tr("设置中心 · 外观")).text_size(12).muted();
                 ui.text(tr("外观")).text_size(20).font_bold();
             });
@@ -340,8 +345,8 @@ impl Settings {
             }
             ui.row()
                 .w_fill()
-                .h(56)
-                .px(20)
+                .h(54)
+                .px(25)
                 .gap(10)
                 .items_center()
                 .children(|ui| {
@@ -362,14 +367,15 @@ impl Settings {
                             .muted();
                     }
                     ui.spacer();
-                    cancel = ui.button(tr("取消")).outline().clicked();
+                    let footer = cpui::Theme { spacing: 7., ..t };
+                    cancel = ui.with_theme(footer, |ui| ui.button(tr("取消")).outline().clicked());
                     let save = edit.save(
                         read_only
                             || (edit.mode, edit.source)
                                 == (self.draft.appearance, self.draft.accent),
                     );
-                    if ui
-                        .button(if edit.failed.is_some() {
+                    if ui.with_theme(footer, |ui| {
+                        ui.button(if edit.failed.is_some() {
                             tr("重试保存")
                         } else {
                             tr("保存")
@@ -377,7 +383,7 @@ impl Settings {
                         .primary()
                         .disabled(save.is_none())
                         .clicked()
-                    {
+                    }) {
                         event = save;
                     }
                 });

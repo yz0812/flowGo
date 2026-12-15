@@ -70,7 +70,7 @@ impl Settings {
         }
         ui.row()
             .w_fill()
-            .h(68)
+            .h(74)
             .px(22)
             .gap(8)
             .items_center()
@@ -86,7 +86,7 @@ impl Settings {
         divider(ui);
         ui.key("add-single-program",|ui| {
             ui.scroll().fill().children(|ui| {
-                ui.column().w_fill().px(22).py(14).gap(12).children(|ui| {
+                ui.column().w_fill().px(22).pt(8).pb(14).gap(12).children(|ui| {
                     notice(ui,tr("只添加选中的文件，不扫描所在目录，也不授予文件索引或 MCP 权限。添加时不会运行程序。"));
                     section(ui,tr("程序文件"),tr("仅限本机固定磁盘上的 EXE 文件"),|ui| {
                         ui.row().w_fill().p(12).gap(8).items_center().children(|ui| {

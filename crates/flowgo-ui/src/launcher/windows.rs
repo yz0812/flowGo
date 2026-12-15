@@ -141,13 +141,7 @@ impl Picker {
         if !locked && !gated && self.allow_new && ui.shortcut_pressed(Shortcut::command('n')) {
             event = Some(WindowAction::New);
         }
-        let (amber, wash) = if crate::contrast::active(t) {
-            (t.foreground, t.background)
-        } else if t.is_dark() {
-            (Color::hex(0xffda94), Color::hex(0x422f14))
-        } else {
-            (Color::hex(0x894509), Color::hex(0xfff4e0))
-        };
+        let (wash, amber, _) = crate::contrast::caution(t);
         ui.column()
             .fill()
             .bg(t.background)
@@ -361,14 +355,8 @@ impl Picker {
         let confirm = self.confirming == Some(index);
         let active = !locked && self.selection == Some(index);
         let mut event = None;
-        let bg = if confirm && crate::contrast::active(t) {
-            t.surface
-        } else if confirm {
-            if t.is_dark() {
-                Color::hex(0x392224)
-            } else {
-                Color::hex(0xfff6f5)
-            }
+        let bg = if confirm {
+            crate::contrast::danger_surface(t).0
         } else if locked {
             t.muted
         } else if active {
@@ -473,13 +461,7 @@ impl Picker {
                     }
                     let mut close_theme = t;
                     close_theme.foreground = t.danger;
-                    close_theme.border = if crate::contrast::active(t) {
-                        t.border
-                    } else if t.is_dark() {
-                        Color::hex(0x784948)
-                    } else {
-                        Color::hex(0xf1bdb7)
-                    };
+                    close_theme.border = crate::contrast::danger_surface(t).1;
                     if ui.with_theme(close_theme, |ui| {
                         ui.button(tr("关闭"))
                             .small()

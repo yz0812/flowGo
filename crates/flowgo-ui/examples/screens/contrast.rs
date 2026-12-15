@@ -3,7 +3,7 @@ use super::*;
 use flowgo_core::recovery::Mode;
 use flowgo_platform::windows::{SystemColors, VisualSettings};
 
-fn theme(dark: bool) -> cpui::Theme {
+pub(super) fn theme(dark: bool) -> cpui::Theme {
     let contrast = if dark {
         SystemColors {
             background: 0,

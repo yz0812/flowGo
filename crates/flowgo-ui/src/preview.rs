@@ -121,6 +121,43 @@ impl Pane {
                     .rounded(8)
                     .bg(t.muted)
                     .children(|ui| {
+                        let ext = path
+                            .extension()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or_default()
+                            .to_ascii_lowercase();
+                        if !value.is_empty()
+                            && matches!(
+                                ext.as_str(),
+                                "md" | "rs" | "ts" | "js" | "py" | "go" | "json" | "cpp" | "java"
+                            )
+                        {
+                            for line in value.lines().take(if inline { 10 } else { 80 }) {
+                                let s = line.trim_start();
+                                let label = ui.text(line).mono().text_size(12).w_fill();
+                                if ext == "md" && s.starts_with('#') {
+                                    label.font_semibold().text_color(t.accent);
+                                } else if s.starts_with("//") || s.starts_with('#') {
+                                    label.muted();
+                                } else if [
+                                    "fn ",
+                                    "pub ",
+                                    "const ",
+                                    "def ",
+                                    "class ",
+                                    "function ",
+                                    "import ",
+                                    "use ",
+                                    "let ",
+                                ]
+                                .iter()
+                                .any(|p| s.starts_with(p))
+                                {
+                                    label.text_color(t.accent);
+                                }
+                            }
+                            return;
+                        }
                         ui.text(if value.is_empty() {
                             tr("空文件")
                         } else {

@@ -1,5 +1,45 @@
 use super::*;
 use flowgo_core::{Appearance, Home, portable::DisplayProfile};
+use flowgo_ui::language;
+
+fn check_actions(ctx: &Context, case: &str, width: f32, height: f32) {
+    let labels: &[&str] = match case {
+        "main" => &["选择更新包", "使用程序目录", "选择目录"],
+        "compare" => &["用本机设置覆盖文件", "取消", "使用便携设置"],
+        "save" => &["取消", "保存显示设置"],
+        _ => &["取消", "重新选择", "安装"],
+    };
+    let tree = ctx.accessibility();
+    let mut bounds = Vec::new();
+    for &label in labels {
+        let name = language::tr(label);
+        let mut nodes = tree.nodes.iter().filter_map(|(_, n)| {
+            (n.role() == cpui::accesskit::Role::Button && n.label() == Some(name))
+                .then(|| n.bounds())
+                .flatten()
+        });
+        let rect = nodes
+            .next()
+            .unwrap_or_else(|| panic!("{case} missing {name}"));
+        assert!(nodes.next().is_none(), "{case} duplicate {name}");
+        assert!(
+            rect.x0 >= 0.
+                && rect.y0 >= 0.
+                && rect.x1 <= f64::from(width)
+                && rect.y1 <= f64::from(height)
+                && rect.x0 < rect.x1
+                && rect.y0 < rect.y1,
+            "{case} {width}x{height} {name} outside viewport: {rect:?}"
+        );
+        bounds.push(rect);
+    }
+    for pair in bounds.windows(2) {
+        assert!(
+            pair[0].y1 <= pair[1].y0 || pair[0].x1 + 6. <= pair[1].x0,
+            "{case} {width}x{height} actions overlap or changed order: {pair:?}"
+        );
+    }
+}
 
 pub(super) fn update_fixture(settings: &mut Settings, case: &str) {
     settings.portable = case == "portable";
@@ -52,13 +92,20 @@ pub(super) fn render(dark: bool, scale: f32) -> Result<(), Box<dyn std::error::E
                 rescanning: None,
             };
             let mut ctx = Context::new(palette(dark));
+            ctx.set_locale(language::locale());
             let mut surface = Offscreen::new(width, height, scale)?;
             for _ in 0..4 {
                 ctx.frame(&mut surface, &mut view);
             }
+            check_actions(&ctx, case, width, height);
+            let prefix = if language::english() {
+                "version-en"
+            } else {
+                "version"
+            };
             save(
                 &surface,
-                &format!("version-{case}-{width}-{}", scale * 100.),
+                &format!("{prefix}-{case}-{width}-{}", scale * 100.),
             )?;
         }
     }

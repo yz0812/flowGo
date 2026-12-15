@@ -4,7 +4,11 @@ use std::{
     io,
     mem::size_of,
     ptr::{null, null_mut},
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
 };
 use windows_sys::{
@@ -38,7 +42,7 @@ pub enum DesktopEvent {
     Settings,
     Show(String),
     Files(String),
-    Pause,
+    Pause(bool),
     Quit,
 }
 
@@ -47,7 +51,7 @@ struct Handler {
     request_key: String,
     wake: Box<dyn Fn(DesktopEvent)>,
     restore: u32,
-    paused: bool,
+    paused: Arc<AtomicBool>,
 }
 thread_local! {static HANDLER:RefCell<Option<Handler>>=const{RefCell::new(None)};}
 
@@ -57,6 +61,7 @@ pub struct Tray {
     pub available: bool,
     pub endpoint: usize,
     listening: bool,
+    paused: Arc<AtomicBool>,
 }
 fn notify(hwnd: HWND, op: u32) -> bool {
     // SAFETY: the non-owning window handle and shared icon remain alive for the whole call.
@@ -84,7 +89,12 @@ fn post(event: DesktopEvent) {
     });
 }
 fn menu(hwnd: HWND) {
-    let Some(labels) = HANDLER.with_borrow(|s| s.as_ref().map(|h| (h.labels)(h.paused))) else {
+    let Some((labels, paused)) = HANDLER.with_borrow(|s| {
+        s.as_ref().map(|h| {
+            let paused = h.paused.load(Ordering::Relaxed);
+            ((h.labels)(paused), paused)
+        })
+    }) else {
         return;
     };
     // SAFETY: HWND belongs to this thread. TrackPopupMenu finishes before the owned menu is freed.
@@ -116,14 +126,8 @@ fn menu(hwnd: HWND) {
     match result {
         1 => post(DesktopEvent::Wake),
         2 => post(DesktopEvent::Settings),
-        3 => {
-            HANDLER.with_borrow_mut(|s| {
-                if let Some(h) = s {
-                    h.paused = !h.paused;
-                }
-            });
-            post(DesktopEvent::Pause);
-        }
+        // The desktop acknowledges only after releasing or reacquiring the binding.
+        3 => post(DesktopEvent::Pause(!paused)),
         4 => post(DesktopEvent::Quit),
         5 => post(DesktopEvent::Files(String::new())),
         _ => (),
@@ -196,12 +200,18 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
 }
 
 impl Tray {
+    pub fn set_hotkey_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
+    }
+
     pub fn create(
         request_key: String,
         labels: fn(bool) -> [&'static str; 5],
         wake: impl Fn(DesktopEvent) + Send + 'static,
     ) -> io::Result<Self> {
         let (tx, rx) = mpsc::sync_channel(1);
+        let paused = Arc::new(AtomicBool::new(false));
+        let menu_paused = paused.clone();
         let worker = thread::Builder::new()
             .name("flowgo-tray".into())
             .spawn(move || {
@@ -243,7 +253,7 @@ impl Tray {
                         request_key,
                         wake: Box::new(wake),
                         restore,
-                        paused: false,
+                        paused: menu_paused,
                     }));
                     let available = notify(hwnd, NIM_ADD);
                     if tx
@@ -267,6 +277,7 @@ impl Tray {
             thread_id,
             endpoint,
             listening: false,
+            paused,
             available,
             worker: Some(worker),
         })
@@ -319,9 +330,12 @@ pub fn forward(endpoint: usize, key: &str, event: &DesktopEvent) -> bool {
         DesktopEvent::Settings => format!("{key}settings"),
         _ => return false,
     };
-    if endpoint == 0 || decode(text.as_bytes(), key).is_none() || !is_our_window(endpoint as HWND) {
+    if endpoint == 0 || decode(text.as_bytes(), key).is_none() {
         return false;
     }
+    let Some((pid, _peer)) = verified_receiver(endpoint as HWND) else {
+        return false;
+    };
     let data = COPYDATASTRUCT {
         dwData: 1,
         cbData: text.len() as u32,
@@ -330,6 +344,11 @@ pub fn forward(endpoint: usize, key: &str, event: &DesktopEvent) -> bool {
     let mut result = 0;
     // SAFETY: synchronous send; Windows copies the payload across process boundaries.
     unsafe {
+        // Only the validated resident instance may inherit the caller's foreground
+        // permission. Windows can decline. In that case still deliver the request.
+        if pid != std::process::id() {
+            AllowSetForegroundWindow(pid);
+        }
         SendMessageTimeoutW(
             endpoint as HWND,
             WM_COPYDATA,
@@ -343,36 +362,36 @@ pub fn forward(endpoint: usize, key: &str, event: &DesktopEvent) -> bool {
     }
 }
 
-fn is_our_window(hwnd: HWND) -> bool {
-    use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::{
-        Foundation::CloseHandle,
-        System::Threading::{
-            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
-        },
-    };
+fn verified_receiver(hwnd: HWND) -> Option<(u32, std::os::windows::io::OwnedHandle)> {
+    use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
+    use windows_sys::Win32::System::Threading::QueryFullProcessImageNameW;
     let mut pid = 0;
     let mut name = vec![0u16; 32768];
     let mut len = name.len() as u32;
-    // SAFETY: no application pointers cross processes, name has capacity for len WCHARs.
+    let mut class = [0u16; 64];
+    let mut owner = 0;
+    // SAFETY: both buffers are local and the process handle is held through delivery.
     unsafe {
         if GetWindowThreadProcessId(hwnd, &mut pid) == 0 {
-            return false;
+            return None;
         }
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() {
-            return false;
+        let peer = super::pipe::same_logon(pid).ok()?;
+        let n = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+        if n <= 0
+            || !class[..n as usize]
+                .iter()
+                .copied()
+                .eq("flowGo.Desktop.1".encode_utf16())
+            || QueryFullProcessImageNameW(peer.as_raw_handle(), 0, name.as_mut_ptr(), &mut len) == 0
+            || std::env::current_exe().ok()? != std::ffi::OsString::from_wide(&name[..len as usize])
+            || GetWindowThreadProcessId(hwnd, &mut owner) == 0
+            || owner != pid
+        {
+            return None;
         }
-        let ok = QueryFullProcessImageNameW(handle, 0, name.as_mut_ptr(), &mut len);
-        CloseHandle(handle);
-        if ok == 0 {
-            return false;
-        }
+        Some((pid, peer))
     }
-    let other = std::ffi::OsString::from_wide(&name[..len as usize]);
-    std::env::current_exe().is_ok_and(|path| path == other)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

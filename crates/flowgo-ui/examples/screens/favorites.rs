@@ -1,6 +1,6 @@
 use super::*;
 
-fn example() -> Screens {
+pub(super) fn example() -> Screens {
     let mut view = Screens::new("");
     let p = &mut view.prefs;
     p.favorites = view.launcher.results.items[..6]

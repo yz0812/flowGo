@@ -99,6 +99,71 @@ fn contents(scope: &Coverage, parent: &Path, ticket: &Ticket) -> io::Result<Dire
     Ok(result)
 }
 
+fn embedded(data: &[u8], ticket: &Ticket) -> Option<Preview> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(data)).ok()?;
+    if zip.len() > 2048 {
+        return None;
+    }
+    for name in [
+        "docProps/thumbnail.jpeg",
+        "docProps/thumbnail.jpg",
+        "docProps/thumbnail.png",
+        "Thumbnails/thumbnail.png",
+    ] {
+        if let Ok(file) = zip.by_name(name) {
+            let mut bytes = vec![];
+            file.take(1_048_577).read_to_end(&mut bytes).ok()?;
+            if bytes.len() > 1_048_576 {
+                return None;
+            }
+            return thumbnail(
+                &bytes,
+                if name.ends_with(".png") {
+                    ImageFormat::Png
+                } else {
+                    ImageFormat::Jpeg
+                },
+                ticket,
+            );
+        }
+    }
+    None
+}
+fn information(ext: &str, b: &[u8], size: u64) -> Option<Preview> {
+    let number = |i| Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?));
+    let ascii = |i, n| {
+        std::str::from_utf8(b.get(i..i + n)?)
+            .ok()
+            .filter(|s| s.bytes().all(|x| x.is_ascii_graphic() || x == 32))
+    };
+    let value = match ext {
+        "pdf" if b.starts_with(b"%PDF-") => ascii(1, 7)?.to_owned(),
+        "wav" if b.starts_with(b"RIFF") && b.get(8..16)? == b"WAVEfmt " => format!(
+            "WAVE · {} Hz · {} ch · ≈ {} s",
+            number(24)?,
+            u16::from_le_bytes(b[22..24].try_into().ok()?),
+            size.checked_div(number(28)? as u64)?
+        ),
+        "mp4" | "m4a" if b.get(4..8)? == b"ftyp" => format!("MPEG-4 · {}", ascii(8, 4)?),
+        "mp3" if b.starts_with(b"ID3") => format!("MP3 · ID3v2.{}", b.get(3)?),
+        "url" => {
+            let text = text::decode(b).ok()?.0;
+            let url = text.lines().find_map(|line| line.strip_prefix("URL="))?;
+            let (scheme, rest) = url.split_once("://")?;
+            let host = rest.split(['/', '?', '#']).next()?;
+            if !matches!(scheme, "http" | "https") || host.is_empty() || host.contains('@') {
+                return None;
+            }
+            format!("{scheme}://{host}")
+        }
+        _ => return None,
+    };
+    Some(Preview::Text {
+        value,
+        encoding: "Metadata",
+    })
+}
+
 fn plain_text(mut data: &[u8], truncated: bool) -> Option<Preview> {
     // Only remove incomplete code units exactly at the byte budget boundary.
     if truncated {
@@ -215,15 +280,19 @@ impl FileView {
                 "bmp" => Some(ImageFormat::Bmp),
                 "gif" => Some(ImageFormat::Gif),
                 "webp" => Some(ImageFormat::WebP),
-                "txt" | "md" | "rs" | "toml" | "json" | "js" | "ts" | "jsx" | "tsx" | "vue"
-                | "html" | "css" | "go" | "py" | "cpp" | "h" | "c" | "csv" | "ini" | "log"
-                | "xml" | "yaml" | "yml" | "sql" | "java" => None,
+                "mp4" | "m4a" | "wav" | "mp3" | "pdf" | "url" | "docx" | "xlsx" | "pptx"
+                | "odt" | "txt" | "md" | "rs" | "toml" | "json" | "js" | "ts" | "jsx" | "tsx"
+                | "vue" | "html" | "css" | "go" | "py" | "cpp" | "h" | "c" | "csv" | "ini"
+                | "log" | "xml" | "yaml" | "yml" | "sql" | "java" => None,
                 _ => return Ok(Preview::Properties),
             };
             if format.is_some() && hit.entry.size > IMAGE_LIMIT {
                 return Ok(Preview::Properties);
             }
-            let len = if format.is_some() {
+            let len = if format.is_some()
+                || (matches!(ext.as_str(), "docx" | "xlsx" | "pptx" | "odt")
+                    && hit.entry.size <= IMAGE_LIMIT)
+            {
                 hit.entry.size
             } else {
                 hit.entry.size.min(TEXT_LIMIT)
@@ -238,6 +307,19 @@ impl FileView {
             check(ticket)?;
             match format {
                 Some(format) => thumbnail(&data, format, ticket),
+                None if matches!(ext.as_str(), "docx" | "xlsx" | "pptx" | "odt") => {
+                    embedded(&data, ticket)
+                }
+                None if matches!(ext.as_str(), "mp4" | "m4a" | "wav" | "mp3" | "pdf" | "url") => {
+                    information(&ext, &data, hit.entry.size)
+                }
+                None if ext == "json" && hit.entry.size <= TEXT_LIMIT => {
+                    serde_json::from_slice::<serde_json::Value>(&data)
+                        .and_then(|v| serde_json::to_vec_pretty(&v))
+                        .ok()
+                        .and_then(|v| plain_text(&v, false))
+                        .or_else(|| plain_text(&data, false))
+                }
                 None => plain_text(&data, hit.entry.size > TEXT_LIMIT),
             }
             .unwrap_or(Preview::Properties)

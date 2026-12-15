@@ -44,6 +44,50 @@ fn is_english(lang_id: u16) -> bool {
     lang_id & 0x03ff == LANG_ENGLISH
 }
 
+/// Only change the current process's launcher. Reset glass margins on
+/// disable or unsupported systems so that opaque fallback stays readable.
+pub fn set_system_backdrop(id: std::num::NonZeroIsize, choice: u8) -> bool {
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        Graphics::Dwm::*,
+        UI::{Controls::MARGINS, WindowsAndMessaging::GetWindowThreadProcessId},
+    };
+    let hwnd = id.get() as HWND;
+    let mut pid = 0;
+    let kind = match choice {
+        3 => DWMSBT_MAINWINDOW,
+        4 => DWMSBT_TRANSIENTWINDOW,
+        _ => DWMSBT_NONE,
+    };
+    // SAFETY: validate the handle owner and keep the typed value and margins
+    // on the stack for the duration of the synchronous DWM calls.
+    unsafe {
+        if GetWindowThreadProcessId(hwnd, &mut pid) == 0 || pid != std::process::id() {
+            return false;
+        }
+        let set = |v: i32| {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE as u32,
+                (&raw const v).cast(),
+                size_of::<i32>() as u32,
+            ) >= 0
+        };
+        let margins = MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        };
+        if kind != DWMSBT_NONE && set(kind) && DwmExtendFrameIntoClientArea(hwnd, &margins) >= 0 {
+            return true;
+        }
+        set(DWMSBT_NONE);
+        DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default());
+        false
+    }
+}
+
 pub fn english_ui() -> bool {
     // SAFETY: read-only thread-independent query with no pointer arguments.
     is_english(unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() })

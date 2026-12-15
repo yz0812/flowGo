@@ -2,7 +2,7 @@ use super::*;
 use flowgo_actions::batch::{Operation, Phase};
 use flowgo_ui::batch::Review;
 
-fn shortcut() -> Screens {
+pub(super) fn shortcut() -> Screens {
     let files = preview::files(true);
     let mut app = Screens::new("f 项目");
     app.launcher.results.items = (0..5)
@@ -10,7 +10,7 @@ fn shortcut() -> Screens {
         .collect();
     app
 }
-fn confirmation() -> Review {
+pub(super) fn confirmation() -> Review {
     let files = preview::files(true);
     let mut plan = Review::new(
         Operation::Open,
@@ -128,9 +128,43 @@ mod tests {
         ctx.frame(&mut surface, &mut files);
         assert!(!files.browser.batch.active());
         assert_eq!(files.browser.request.input, "项目资料");
-        click(&mut ctx, &mut surface, &mut files, 224., 154.);
+        let select_row = |i| {
+            let name = files.browser.hit(i).unwrap().name();
+            let label = if flowgo_ui::language::english() {
+                format!("Select {name}")
+            } else {
+                format!("选择 {name}")
+            };
+            let tree = ctx.accessibility();
+            let rect = tree
+                .nodes
+                .iter()
+                .find_map(|(_, n)| {
+                    (n.role() == cpui::accesskit::Role::CheckBox
+                        && n.label() == Some(label.as_str()))
+                    .then(|| n.bounds())
+                    .flatten()
+                })
+                .expect("visible row checkbox");
+            assert!(
+                rect.x0 >= 0.
+                    && rect.y0 >= 0.
+                    && rect.x1 <= 1140.
+                    && rect.y1 <= 720.
+                    && rect.x1 > rect.x0
+                    && rect.y1 > rect.y0
+            );
+            (
+                (rect.x0 + rect.x1) as f32 / 2.,
+                (rect.y0 + rect.y1) as f32 / 2.,
+            )
+        };
+        let first = select_row(0);
+        let second = select_row(1);
+        assert!((second.1 - first.1 - 34.).abs() < 1.);
+        click(&mut ctx, &mut surface, &mut files, first.0, first.1);
         assert_eq!(files.browser.batch.rows, BTreeSet::from([0]));
-        click(&mut ctx, &mut surface, &mut files, 224., 188.);
+        click(&mut ctx, &mut surface, &mut files, second.0, second.1);
         assert_eq!(files.browser.batch.rows, BTreeSet::from([0, 1]));
     }
 }

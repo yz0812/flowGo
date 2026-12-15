@@ -9,15 +9,6 @@ function Assert-FlowOwner([IntPtr]$handle) {
     }
 }
 
-function Get-FlowQuantiles($values) {
-    $sorted=@($values | Sort-Object)
-    if(!$sorted.Count){throw 'missing measurements'}
-    $stats=[ordered]@{n=$sorted.Count}
-    foreach($p in 50,95,99){$stats["p"+$p+"_ms"]=$sorted[[math]::Ceiling($sorted.Count*$p/100)-1]}
-    $stats.peak_ms=$sorted[-1]
-    $stats
-}
-
 function Measure-FlowDisplay {
     $main=Find-FlowWindow 'flowGo'
     Assert-FlowOwner $main
@@ -39,7 +30,8 @@ function Measure-FlowDisplay {
         if($i -ne 5){Start-Sleep -Seconds 1}
     })
     $summary=[ordered]@{
-        rows=$rows.Count; client_px=@($size.r,$size.b)
+        rows=$rows.Count; dpi=$dpi; input_desktop=[FlowSmoke]::InputDesktop($app.Id,$main)
+        client_px=@($size.r,$size.b)
         logical_size=@([math]::Round($size.r*96/$dpi),[math]::Round($size.b*96/$dpi))
         max_private_working_set_B=($samples.private_working_set_B | Measure-Object -Maximum).Maximum
         max_private_commit_B=($samples.private_commit_B | Measure-Object -Maximum).Maximum
@@ -77,7 +69,6 @@ function Measure-FlowWake {
     $timer=[Diagnostics.Stopwatch]::StartNew()
     $resources=@(Get-FlowSample $true)
     $rows=@()
-    $stats=@()
     $misses=@()
     $visibleCount=0
     $readyCount=0
@@ -89,19 +80,33 @@ function Measure-FlowWake {
         # Target only the tray callback of this test PID. This is not a system keystroke.
         $watch=[Diagnostics.Stopwatch]::StartNew()
         if(![FlowSmoke]::PostMessage($tray,0x8032,1,0x202)){throw 'tray callback unavailable'}
+        $inputDesktop="unknown"
+        $focusDesktop="unknown"
+        $anyForeground=$false
         $seen=$null
         $enabled=$null
         $focus=$null
-        $foreground=$false
+        $foregroundMs=$null
+        $keyboardMs=$null
         while($watch.ElapsedMilliseconds -lt 2000){
             if($app.HasExited){throw 'process exited during wake'}
             if([FlowSmoke]::IsWindowVisible($main)){
-                if($null -eq $seen){$seen=[math]::Round($watch.Elapsed.TotalMilliseconds,3)}
+                if($null -eq $seen){
+                    $seen=[math]::Round($watch.Elapsed.TotalMilliseconds,3)
+                    if(!$visibilityOnly){$inputDesktop=[FlowSmoke]::InputDesktop($app.Id,$main)}
+                }
                 if($visibilityOnly){break}
+                $current=[FlowSmoke]::GetForegroundWindow()
+                if($current -ne [IntPtr]::Zero){$anyForeground=$true}
+                $foreground=$current -eq $main
+                if($foreground -and $null -eq $foregroundMs){$foregroundMs=[math]::Round($watch.Elapsed.TotalMilliseconds,3)}
                 if($edit.Current.IsEnabled -and !$edit.Current.IsOffscreen){
                     if($null -eq $enabled){$enabled=[math]::Round($watch.Elapsed.TotalMilliseconds,3)}
-                    $foreground=[FlowSmoke]::GetForegroundWindow() -eq $main
-                    if($foreground -and $edit.Current.HasKeyboardFocus){
+                    $keyboard=$edit.Current.HasKeyboardFocus
+                    if($keyboard -and $null -eq $keyboardMs){$keyboardMs=[math]::Round($watch.Elapsed.TotalMilliseconds,3)}
+                    if($foreground -and $keyboard -and [FlowSmoke]::GetForegroundWindow() -eq $main){
+                        $focusDesktop=[FlowSmoke]::InputDesktop($app.Id,$main)
+                        if($inputDesktop -ne 'active' -or $focusDesktop -ne 'active'){break}
                         $focus=[math]::Round($watch.Elapsed.TotalMilliseconds,3)
                         break
                     }
@@ -120,7 +125,9 @@ function Measure-FlowWake {
             $left=150-$watch.ElapsedMilliseconds
             if($left -gt 0){Start-Sleep -Milliseconds $left}
         }elseif($null -eq $focus){$misses+=($i+1)}
-        $rows+=[ordered]@{visible_ms=$seen; enabled_ms=$enabled; focused_ms=$focus; foreground=$foreground}
+        $rows+=[ordered]@{visible_ms=$seen; enabled_ms=$enabled; focused_ms=$focus
+            input_desktop=$inputDesktop; focus_desktop=$focusDesktop; any_foreground=$anyForeground
+            foreground=($null -ne $foregroundMs); foreground_ms=$foregroundMs; keyboard_ms=$keyboardMs}
         if([FlowSmoke]::IsWindowVisible($main)){Hide-FlowMeasuredWindow $main}
         Start-Sleep -Milliseconds 5
         if(($i+1)%100 -eq 0){
@@ -128,16 +135,7 @@ function Measure-FlowWake {
             Write-Host "completed $($i+1)/1000 isolated tray wake cycles"
         }
     }
-    for($r=0;$r -lt 3;$r++){
-        $start=220*$r+20
-        $subset=$rows[$start..($start+199)]
-        $round=[ordered]@{}
-        foreach($phase in 'visible_ms','enabled_ms','focused_ms'){
-            $observations=@($subset | ForEach-Object {if($null -ne $_[$phase]){$_[$phase]}})
-            $round[$phase]=if($observations.Count){Get-FlowQuantiles $observations}else{@{n=0}}
-        }
-        $stats+=$round
-    }
+    $stats=@(Get-FlowWakeRounds $rows)
     Start-Sleep -Seconds 10
     $last=Get-FlowSample $true
     $summary=[ordered]@{
@@ -152,7 +150,13 @@ function Measure-FlowWake {
     if($visibilityOnly){
         $method='tray callback to visible window, no UI Automation'
         foreach($name in 'enabled','focused','missed_focus'){$summary.Remove($name)}
-        foreach($round in $stats){$round.Remove('enabled_ms');$round.Remove('focused_ms')}
+        foreach($round in $stats){
+            foreach($phase in 'enabled_ms','foreground_ms','keyboard_ms','focused_ms'){$round.Remove($phase)}
+        }
+    }else{
+        Add-FlowDesktopCounts $summary $rows
+        $summary.foreground=@($rows | Where-Object { $null -ne $_.foreground_ms }).Count
+        $summary.keyboard=@($rows | Where-Object { $null -ne $_.keyboard_ms }).Count
     }
     @{summary=$summary;method=$method; samples=$rows
       every_100=$resources; released_10s=$last; missed_focus=$misses}
@@ -171,6 +175,49 @@ function Read-FlowResultPixels([IntPtr]$main,[Drawing.Graphics]$graphics) {
     }
 }
 
+# Measure SetValue and image capture against the same start instant. The
+# automation object lives entirely in the writing runspace. Only the clock
+# and the start signal cross threads, never a UIA element or a graphics DC.
+function Start-FlowInputWrite([PowerShell]$worker,[IntPtr]$main,[string]$term,$clock,$started){
+    Assert-FlowOwner $main
+    $worker.Commands.Clear()
+    $script={
+        param($window,$owner,$term,$clock,$started)
+        $ErrorActionPreference='Stop'
+        $node=[System.Windows.Automation.AutomationElement]::FromHandle($window)
+        $condition=[System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::Edit)
+        $edit=$node.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition)
+        if(!$edit -or $edit.Current.ProcessId -ne $owner -or [FlowSmoke]::Find($owner,'flowGo') -ne $window){
+            throw 'isolated launcher edit unavailable'
+        }
+        $writer=$edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        $clock.Start()
+        $started.Set()
+        $writer.SetValue($term)
+        $clock.Elapsed.TotalMilliseconds
+    }
+    [void]$worker.AddScript($script.ToString()).AddArgument($main).AddArgument($app.Id).AddArgument($term).AddArgument($clock).AddArgument($started)
+    $worker.BeginInvoke()
+}
+
+function Read-FlowInputTrace($clock) {
+    $access=$null
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    while($timer.ElapsedMilliseconds -lt 5000){
+        $line=$app.StandardError.ReadLineAsync()
+        if(!$line.Wait([math]::Max(1,5000-[int]$timer.ElapsedMilliseconds)) -or $null -eq $line.Result){break}
+        if($line.Result -match '^cpui: access SetValue .*supported=true'){
+            if($null -ne $access){throw 'multiple value changes before redraw'}
+            $access=[math]::Round($clock.Elapsed.TotalMilliseconds,3)
+        }elseif($null -ne $access -and $line.Result -match '^cpui: frame drawn=true '){
+            return @{access_ms=$access;draw_ms=[math]::Round($clock.Elapsed.TotalMilliseconds,3)}
+        }
+    }
+    throw "missing automation action or redraw in isolated trace, access_ms=$access"
+}
+
 function Measure-FlowInput {
     $main=Find-FlowWindow 'flowGo'
     Assert-FlowOwner $main
@@ -184,7 +231,15 @@ function Measure-FlowInput {
     $brushes=@()
     $rounds=@()
     $rows=@()
+    $trace=$Measure -eq 'InputTrace'
+    $overlap=$trace -or $Measure -eq 'InputOverlap'
+    $worker=$null
+    $started=$null
     try{
+        if($overlap){
+            $worker=[PowerShell]::Create()
+            $started=[Threading.ManualResetEventSlim]::new($false)
+        }
         for($i=0;$i -lt 3;$i++){
             $bitmap=[Drawing.Bitmap]::new([int](220*$scale),[int](150*$scale))
             $captures+=$bitmap
@@ -194,6 +249,7 @@ function Measure-FlowInput {
             $pilot=[Diagnostics.Stopwatch]::StartNew()
             $writer.SetValue($terms[$i])
             $setMs=$pilot.ElapsedMilliseconds
+            if($trace){[void](Read-FlowInputTrace $pilot)}
             Start-Sleep -Milliseconds 350
             Assert-FlowPreview $main 'flowGo' $labels[$i] $true
             Assert-FlowPreview $main 'flowGo' $labels[1-$i] $false
@@ -203,9 +259,11 @@ function Measure-FlowInput {
         }
         # Compare only pixels below the edit. Choose different positions on
         # multiple scanlines to distinguish the two rendered result titles.
+        # At 96 DPI a glyph can span fewer than eight alternate scanlines.
+        # Check every row, retaining at most one differing pixel per row.
         $points=@()
-        for($y=[int](80*$scale);$y -lt 145*$scale;$y+=2){
-            for($x=[int](62*$scale);$x -lt 188*$scale;$x+=2){
+        for($y=[int](80*$scale);$y -lt 145*$scale;$y++){
+            for($x=[int](62*$scale);$x -lt 188*$scale;$x++){
                 $a=$captures[0].GetPixel($x,$y).ToArgb()
                 $b=$captures[1].GetPixel($x,$y).ToArgb()
                 if($a -ne $b){
@@ -214,14 +272,31 @@ function Measure-FlowInput {
                 }
             }
         }
-        if($points.Count -lt 8){throw 'insufficient distinct pixels in reference results'}
-        for($r=1;$r -le 3;$r++){
+        if($points.Count -lt 8){throw "insufficient distinct result scanlines ($($points.Count) at scale $scale)"}
+        $probe=$Measure -eq 'InputProbe' -or $overlap
+        $roundCount=if($probe){1}else{3}
+        $warmup=if($probe){0}else{20}
+        $samples=if($probe){6}else{200}
+        for($r=1;$r -le $roundCount;$r++){
             $values=@()
-            for($i=0;$i -lt 220;$i++){
+            for($i=0;$i -lt ($warmup+$samples);$i++){
                 $choice=$i%2
-                $watch=[Diagnostics.Stopwatch]::StartNew()
-                $writer.SetValue($terms[$choice])
-                $submitted=[math]::Round($watch.Elapsed.TotalMilliseconds,3)
+                $watch=[Diagnostics.Stopwatch]::new()
+                if($overlap){
+                    $started.Reset()
+                    $job=Start-FlowInputWrite $worker $main $terms[$choice] $watch $started
+                    if(!$started.Wait(5000)){
+                        if($job.IsCompleted){[void]$worker.EndInvoke($job)}
+                        throw 'automation writer did not start'
+                    }
+                    if($trace){$timing=Read-FlowInputTrace $watch}
+                    $captureDeadline=5000
+                }else{
+                    $watch.Start()
+                    $writer.SetValue($terms[$choice])
+                    $submitted=[math]::Round($watch.Elapsed.TotalMilliseconds,3)
+                    $captureDeadline=$submitted+2000
+                }
                 $attempts=0
                 do{
                     $attempts++
@@ -235,24 +310,53 @@ function Measure-FlowInput {
                         }
                     }
                     if(!$match){Start-Sleep -Milliseconds 1}
-                }while(!$match -and ($watch.Elapsed.TotalMilliseconds-$submitted) -lt 2000)
+                }while(!$match -and $watch.Elapsed.TotalMilliseconds -lt $captureDeadline)
                 $ms=[math]::Round($watch.Elapsed.TotalMilliseconds,3)
+                if($overlap){
+                    if(!$job.AsyncWaitHandle.WaitOne(5000)){throw 'automation writer did not finish'}
+                    $result=$worker.EndInvoke($job)
+                    if($worker.HadErrors -or $result.Count -ne 1){throw 'automation write failed'}
+                    $submitted=[math]::Round([double]$result[0],3)
+                }
                 if(!$match -or $writer.Current.Value -cne $terms[$choice]){throw "result mismatch in round $r sample $i"}
-                if($i -ge 20){
+                if($i -ge $warmup){
                     $values+=$ms
-                    $rows+=@{round=$r;ms=$ms;captures=$attempts;set_ms=$submitted;first_capture_ms=$first}
+                    $row=@{round=$r;ms=$ms;captures=$attempts;set_ms=$submitted;first_capture_ms=$first}
+                    if($trace){$row+=$timing}
+                    $rows+=$row
                 }
             }
             $round=Get-FlowQuantiles $values
             $subset=@($rows | Where-Object round -eq $r)
             $round.set_value=Get-FlowQuantiles $subset.set_ms
-            $round.first_capture=Get-FlowQuantiles @($subset | ForEach-Object {[math]::Round($_.first_capture_ms-$_.set_ms,3)})
+            if($overlap){
+                $round.first_capture=Get-FlowQuantiles $subset.first_capture_ms
+                $round.matched_before_return=@($subset | Where-Object {$_.ms -lt $_.set_ms}).Count
+            }else{
+                $round.first_capture=Get-FlowQuantiles @($subset | ForEach-Object {[math]::Round($_.first_capture_ms-$_.set_ms,3)})
+            }
+            if($probe){
+                foreach($metric in $round,$round.set_value,$round.first_capture){
+                    $metric.Remove('p95_ms')
+                    $metric.Remove('p99_ms')
+                }
+            }
+            if($trace){
+                $round.access_p50_ms=(Get-FlowQuantiles $subset.access_ms).p50_ms
+                $round.draw_p50_ms=(Get-FlowQuantiles $subset.draw_ms).p50_ms
+                $round.access_to_draw_p50_ms=(Get-FlowQuantiles @($subset | ForEach-Object {[math]::Round($_.draw_ms-$_.access_ms,3)})).p50_ms
+            }
             $rounds+=$round
-            Write-Host "measured 200 input samples in round $r"
+            Write-Host "measured $samples $Measure samples in round $r"
         }
-        $summary=[ordered]@{reference_pixels=$points.Count; rounds=$rounds; warmup_per_round=20; failures=0}
-        @{summary=$summary;method='UIA value to PrintWindow result pixels, including capture';samples=$rows}
+        $summary=[ordered]@{diagnostic_only=$probe; reference_pixels=$points.Count; rounds=$rounds
+            warmup_per_round=$warmup; failures=0; input_desktop=[FlowSmoke]::InputDesktop($app.Id,$main)}
+        $method=if($overlap){'UIA write start to matching PrintWindow pixels, concurrent capture'}else{'UIA value to PrintWindow result pixels, including capture'}
+        if($trace){$method='UIA write start to CPUI access and draw trace arrival, followed by PrintWindow pixel verification'}
+        @{summary=$summary;method=$method;samples=$rows}
     }finally{
+        if($worker){$worker.Dispose()}
+        if($started){$started.Dispose()}
         foreach($item in $brushes){$item.Dispose()}
         foreach($item in $captures){$item.Dispose()}
     }

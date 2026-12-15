@@ -16,6 +16,7 @@ struct Record {
     title: String,
     full: String,
     initials: String,
+    tokens: Vec<String>,
     keywords: String,
 }
 
@@ -47,6 +48,13 @@ impl Record {
     fn new(target: Target) -> Self {
         let title = normalize(&target.title);
         let (full, initials) = romanize(&title);
+        let tokens = title
+            .split_whitespace()
+            .filter_map(|word| {
+                let py = romanize(word).0;
+                (!py.is_empty()).then_some(py)
+            })
+            .collect();
         let mut keywords = normalize(&target.keywords);
         if let D::Program(path) | D::Link(path) = &target.destination
             && let Some(name) = path.file_name().and_then(|n| n.to_str())
@@ -58,6 +66,7 @@ impl Record {
             title,
             full,
             initials,
+            tokens,
             keywords,
             target,
         }
@@ -84,8 +93,11 @@ impl Record {
                 return Some(5);
             }
             if term.len() >= 5
-                && self.full.is_ascii()
-                && near(term.as_bytes(), self.full.as_bytes())
+                && ((self.full.is_ascii() && near(term.as_bytes(), self.full.as_bytes()))
+                    || self
+                        .tokens
+                        .iter()
+                        .any(|tok| tok.is_ascii() && near(term.as_bytes(), tok.as_bytes())))
             {
                 return Some(6);
             }
@@ -162,6 +174,9 @@ impl Catalog {
     pub fn with_versions(mut self, groups: Vec<VersionFamily>) -> Self {
         self.inferred = groups;
         self
+    }
+    pub fn targets(&self) -> impl Iterator<Item = &Target> {
+        self.entries.iter().map(|r| &r.target)
     }
     pub fn get(&self, id: &str) -> Option<&Target> {
         self.by_id.get(id).map(|&i| &self.entries[i].target)
@@ -257,7 +272,8 @@ impl Catalog {
                     return warning("请在设置的功能模块中启用剪贴板历史");
                 }
                 "clip" => return Matches::default(),
-                "es" | "wf" | "p" | "s" | "tab" => {
+                "tab" => return Matches::default(),
+                "es" | "wf" | "p" | "s" => {
                     return warning("该来源尚未启用");
                 }
                 _ => (),
@@ -376,16 +392,23 @@ impl Catalog {
         let mut items: Vec<_> = p
             .favorites
             .iter()
-            .filter(|id| scope.includes(&p.collection, id))
+            .filter(|id| {
+                (!p.layout.hide_favorites || *scope != flowgo_core::favorites::Filter::All)
+                    && scope.includes(&p.collection, id)
+            })
             .filter_map(|id| self.get(id))
             .filter(&mut keep)
             .cloned()
             .collect();
         let tiles = if p.home == Home::Grid { items.len() } else { 0 };
         if !p.private && *scope == flowgo_core::favorites::Filter::All {
+            let mut recent: Vec<_> = p.history.iter().collect();
+            if p.layout.frequent {
+                recent.sort_by_key(|h| std::cmp::Reverse(h.count))
+            }
             items.extend(
-                p.history
-                    .iter()
+                recent
+                    .into_iter()
                     .filter(|h| {
                         now.saturating_sub(h.last) < 30 * 86400
                             && !p.favorite(&h.id)
@@ -393,7 +416,7 @@ impl Catalog {
                     })
                     .filter_map(|h| self.get(&h.id))
                     .filter(&mut keep)
-                    .take(3)
+                    .take(p.layout.recent.min(10))
                     .cloned(),
             );
         }
@@ -836,5 +859,74 @@ mod tests {
             r.items[0].destination,
             D::Website("https://github.com/search?q=a%26b%20%2B".into())
         );
+    }
+
+    #[test]
+    fn typo_matches_single_and_multiword_titles_without_beating_exact_alias_or_prefix() {
+        let chrome = Target::new(
+            "chrome",
+            "Google Chrome",
+            Glyph::Application,
+            D::Program("chrome.exe".into()),
+            "",
+        );
+        let c = Catalog::new(
+            ["记事本", "记事本 Plus", "微信", "向导"]
+                .into_iter()
+                .map(|s| Target::new(s, s, Glyph::Application, D::Program(s.into()), ""))
+                .chain([chrome]),
+        );
+        let mut p = Preferences::default();
+        assert_eq!(c.query("wei信", &p, 0).items[0].id, "微信");
+        assert_eq!(c.query("记shi本", &p, 0).items[0].id, "记事本");
+        assert_eq!(c.query("记 shi", &p, 0).items[0].id, "记事本");
+
+        let typo_zh: Vec<_> = c
+            .query("jishibne", &p, 0)
+            .items
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(typo_zh, ["记事本", "记事本 Plus"]);
+        assert_eq!(c.query("chorme", &p, 0).items[0].id, "chrome");
+
+        p.favorites.push("chrome".into());
+        p.aliases.insert("chorme".into(), vec!["记事本".into()]);
+        let ranked = c.query("chorme", &p, 0);
+        assert!(ranked.exact_alias);
+        assert_eq!(ranked.items[0].id, "记事本");
+        assert_eq!(ranked.items[1].id, "chrome");
+    }
+
+    #[test]
+    fn offline_home_layouts_rank_dedup_and_respect_privacy() {
+        let c = catalog();
+        let mut p = Preferences {
+            favorites: vec!["微信".into()],
+            ..Default::default()
+        };
+        p.record_success("向导", 10);
+        p.record_success("记事本", 20);
+        p.record_success("微信", 30);
+
+        p.home = Home::Grid;
+        let grid = c.query("", &p, 40);
+        assert_eq!(grid.tiles, 1);
+        let grid_ids: Vec<_> = grid.items.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(grid_ids, ["微信", "记事本", "向导"]);
+
+        p.home = Home::List;
+        let list = c.query("", &p, 40);
+        assert_eq!(list.tiles, 0);
+        let list_ids: Vec<_> = list.items.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(list_ids, ["微信", "记事本", "向导", "记事本 Plus"]);
+
+        p.private = true;
+        let private_list = c.query("", &p, 40);
+        let private_ids: Vec<_> = private_list.items.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(private_ids, ["微信", "记事本", "记事本 Plus", "向导"]);
+
+        p.home = Home::Minimal;
+        assert!(c.query("", &p, 40).items.is_empty());
     }
 }

@@ -2,6 +2,16 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
+pub fn share_cache_name(name: &str) -> bool {
+    name.strip_prefix("share-v1-")
+        .and_then(|v| v.strip_suffix(".cache"))
+        .is_some_and(|v| {
+            v.len() == 64
+                && v.bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Root {
@@ -31,6 +41,8 @@ pub struct IndexSettings {
     pub roots: Vec<Root>,
     pub excluded: Vec<PathBuf>,
     pub history: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub use_journal: bool,
 }
 
 fn normal(path: &Path) -> bool {

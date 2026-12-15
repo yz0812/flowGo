@@ -80,6 +80,13 @@ impl Editor {
             .any(|c| matches!(c.phase, Phase::Failed | Phase::Offline))
         {
             tr("部分范围不可用")
+        } else if s
+            .files
+            .coverage
+            .iter()
+            .any(|c| c.phase == Phase::CatchingUp)
+        {
+            tr("正在追赶变更日志")
         } else if s.files.coverage.len() != f.roots.len()
             || s.files.coverage.iter().any(|c| c.phase != Phase::Ready)
         {
@@ -98,24 +105,28 @@ impl Editor {
             });
             divider(ui);
             ui.scroll().fill().children(|ui|{
-                ui.column().w_fill().px(26).py(16).gap(14).children(|ui| {
+                ui.column().w_fill().px(26).py(14).gap(14).children(|ui| {
                     if let Some(e)=error {ui.text(e).text_color(t.danger).w_fill();}
                     if s.files.cache_failed {ui.text(tr("索引缓存无法写入或清理，请检查可用空间和目录权限。")).text_color(t.danger).w_fill();}
                     if s.read_only {ui.text(tr("只读模式下不能修改索引配置。")).text_color(t.danger);}
-                    ui.row().w_fill().rounded(10).bg(t.secondary).border(1,t.border).p(14).gap(10).items_center().children(|ui|{
+                    ui.row().w_fill().rounded(10).bg(t.secondary).border(1,t.border).p(11).gap(10).items_center().children(|ui|{
                         let msg=if !f.enabled {tr("索引当前已关闭。仅保留目录配置，不会在后台扫描文件。").into()}
                             else if !running {tr("请添加本机目录。应用来源不会自动加入文件索引。").into()}
                             else {crate::language::index_scope(f.roots.len(),s.files.count())};
                         ui.text(msg).w_fill().text_size(13).text_color(t.accent);
                         if !f.enabled && ui.button(tr("启用本机索引")).primary().disabled(s.read_only).clicked(){f.enabled=true;}
                     });
-                    if running {
+                    if running && !f.use_journal {
                         ui.row().w_fill().p(14).rounded(10).bg(t.muted).children(|ui| {
                             ui.text(tr("使用普通目录通知和定时对账，未读取卷日志。覆盖范围仅限下方授权目录。")).w_fill().text_size(12);
                         });
                     }
                     section(ui,tr("索引运行控制"),|ui|{ui.text(label).muted().text_size(12);},|ui| {
-                        row(ui,tr("暂停、重建与清理"),tr("清理缓存会同时关闭索引，保留目录配置"),|ui|{
+                        let journal_label = tr("使用 NTFS 增量日志");
+                        super::settings_row(ui,journal_label,tr("读取所在卷的变更记录，仅索引授权目录。不可用时自动补扫，不申请提权。"),61,|ui| {
+                            ui.switch(&mut f.use_journal,"").aria_label(journal_label);
+                        });
+                        super::settings_row(ui,tr("暂停、重建与清理"),tr("清理缓存会同时关闭索引，保留目录配置"),65,|ui|{
                             if ui.button(if s.paused {tr("继续索引")} else {tr("暂停索引")}).outline().disabled(!running || s.read_only).clicked(){
                                 event=Some(SettingEvent::IndexRun(!s.paused));
                             }
@@ -160,12 +171,30 @@ impl Editor {
                             });
                         }
                         if f.roots.is_empty() && self.pending.is_none() {
-                            ui.column().p(16).children(|ui|{ui.text(tr("未添加目录，当前没有文件访问范围。")).text_size(12).muted();});
+                            ui.column().w_fill().min_h(99).p(16).center().children(|ui|{ui.text(tr("未添加目录，当前没有文件访问范围。")).text_size(12).muted();});
                         }
                         for root in &f.roots {
                             let info=s.files.coverage.iter().find(|c|c.root.identity==root.identity);
                             let status=if let Some(c)=info{
-                                crate::language::index_progress(tr(c.phase.label()),c.visited,if c.watching {tr("目录通知")} else if c.phase==Phase::Ready {tr("定时对账")} else {tr("未监听")})
+                                if c.phase == Phase::CatchingUp {
+                                    crate::language::journal_progress(c.visited)
+                                } else if c.phase == Phase::Paused && !c.visible() {
+                                    tr("已暂停，恢复索引并核对目录后再显示结果").into()
+                                } else {
+                                    let ready = c.phase == Phase::Ready;
+                                    let mode = if ready && s.files.journal_checkpoint(&root.identity).is_some() {
+                                        tr("USN 增量")
+                                    } else if ready && f.use_journal {
+                                        if c.watching { tr("USN 已回退到目录通知") } else { tr("USN 已回退到定时对账") }
+                                    } else if c.watching {
+                                        tr("目录通知")
+                                    } else if ready {
+                                        tr("定时对账")
+                                    } else {
+                                        tr("未监听")
+                                    };
+                                    crate::language::index_progress(tr(c.phase.label()),c.visited,mode)
+                                }
                             } else {tr("未监听").into()};
                             row(ui,&root.path.display().to_string(),&format!("@{}  ·  {status}",root.alias),|ui|{
                                 if ui.button(tr("撤销授权")).outline().disabled(s.read_only).clicked(){self.confirm=Some(root.identity.clone());}

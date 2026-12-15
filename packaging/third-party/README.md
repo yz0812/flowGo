@@ -13,6 +13,7 @@
 
 | 项目 | 对应文件与核对方法 |
 |---|---|
+| alloc-stdlib 0.2.4 | Cargo 包缺少原文。随附 [LICENSE](alloc-stdlib/LICENSE) 取自[相同上游提交](https://github.com/dropbox/rust-alloc-no-stdlib/blob/ae42d22078b98549e987d2f03d12df7b984fde47/LICENSE)。脚本核对仓库、版本、提交和 Git blob。 |
 | AccessKit | 四个 Cargo 包缺少仓库根部的许可文件。[提交 f302622](https://github.com/AccessKit/accesskit/tree/f3026222559c7f5f46d8f25cb7404de68eb149f0) 和 [提交 6d0a5fe](https://github.com/AccessKit/accesskit/tree/6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8) 中三份文件的 Git 对象哈希相同。原文保存在 `accesskit/`。脚本核对包内版本来源、提交和原文哈希。 |
 | 拼音 | `pinyin` 0.11.0 使用 [pinyin-data 0.15.0](https://github.com/mozillazg/pinyin-data/tree/v0.15.0)。脚本核对包内字表和上游许可文件的 Git 对象哈希。原文在 `pinyin-data/LICENSE`。发布前还需核对字表所涉数据来源。 |
 | 安装与卸载 | 本机 w64devkit 带有修改构建的 NSIS 3.13。安装脚本选用 zlib 压缩，在 `nsis/COPYING` 保存 [v313 上游文件](https://github.com/NSIS-Dev/nsis/blob/a4ba28e60bd9e7c271cd2bfc1558889ce3355653/COPYING)。脚本核对 Git 对象哈希。更换安装工具后应核对版本、压缩组件和插件。 |

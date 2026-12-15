@@ -108,6 +108,36 @@ pub(super) fn files(narrow: bool) -> FilesScreen {
     view
 }
 
+pub(super) fn inline_preview() -> FilesScreen {
+    let mut view = files(true);
+    let source = Subject::File(view.browser.hit(0).unwrap().clone());
+    view.browser.preview.toggle();
+    view.browser.preview.begin(source.clone());
+    let listing = DirectoryPreview {
+        children: [
+            "01_需求文档",
+            "02_原型素材",
+            "项目资料清单.xlsx",
+            "项目资料说明.txt",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| Child {
+            name: name.into(),
+            size: (i >= 2).then_some(if i == 2 { 43008 } else { 6554 }),
+        })
+        .collect(),
+        directories: 4,
+        files: 10,
+        bytes: 134_637_158,
+        partial: false,
+    };
+    view.browser
+        .preview
+        .accept(&source, Ok(Preview::Directory(listing)));
+    view
+}
+
 pub(super) fn render(dark: bool, scale: f32) -> Result<(), Box<dyn std::error::Error>> {
     for (name, w, h, inline) in [
         ("preview-file", 1140., 720., false),

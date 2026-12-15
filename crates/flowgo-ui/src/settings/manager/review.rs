@@ -86,103 +86,110 @@ impl Manager {
             self.root.clear();
         }
         let t = ui.theme();
-        ui.column().w_fill().px(18).py(12).gap(9).children(|ui| {
-            ui.row().w_fill().items_center().gap(8).children(|ui| {
-                ui.text(if self.reviewing {
-                    tr("应用管理筛选与批量审核")
-                } else {
-                    tr("应用管理")
-                })
-                .text_size(18)
-                .font_bold();
-                ui.spacer();
-                if s.read_only {
-                    ui.text(tr("只读安全模式"))
-                        .text_color(t.danger)
-                        .text_size(12);
-                } else if saved {
-                    ui.text(tr("已保存")).text_color(t.accent).text_size(12);
-                }
-                if !self.reviewing && ui.button(tr("展示规则")).outline().clicked() {
-                    self.filters = Some(super::filters::RulesPage::new(p, Some(0)));
-                }
-                let button = ui
-                    .button(if self.reviewing {
-                        tr("退出批量审核")
+        ui.column()
+            .w_fill()
+            .px(18)
+            .pt(16)
+            .pb(8)
+            .gap(9)
+            .children(|ui| {
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    ui.text(if self.reviewing {
+                        tr("应用管理筛选与批量审核")
                     } else {
-                        tr("批量审核")
+                        tr("应用管理")
                     })
-                    .disabled(s.read_only || (counts[1] == 0 && !self.reviewing));
-                let clicked = if self.reviewing {
-                    button.primary().clicked()
-                } else {
-                    button.outline().clicked()
-                };
-                if clicked {
-                    self.reviewing = !self.reviewing;
-                    self.checked.clear();
-                    self.tab = 1;
-                }
-                if ui
-                    .button(if s.scanning {
-                        tr("正在刷新…")
+                    .text_size(18)
+                    .font_bold();
+                    ui.spacer();
+                    if s.read_only {
+                        ui.text(tr("只读安全模式"))
+                            .text_color(t.danger)
+                            .text_size(12);
+                    } else if saved {
+                        ui.text(tr("已保存")).text_color(t.accent).text_size(12);
+                    }
+                    if !self.reviewing && ui.button(tr("展示规则")).outline().clicked() {
+                        self.filters = Some(super::filters::RulesPage::new(p, Some(0)));
+                    }
+                    let button = ui
+                        .button(if self.reviewing {
+                            tr("退出批量审核")
+                        } else {
+                            tr("批量审核")
+                        })
+                        .disabled(s.read_only || (counts[1] == 0 && !self.reviewing));
+                    let clicked = if self.reviewing {
+                        button.primary().clicked()
                     } else {
-                        tr("手动刷新")
-                    })
-                    .disabled(s.scanning)
-                    .outline()
-                    .clicked()
-                {
-                    event = Some(SettingEvent::Rescan);
-                }
-            });
-            let previous = self.tab;
-            ui.row().w_fill().gap(5).items_center().children(|ui| {
-                if ui.window_size().0 < 950. || counts[4] >= 1000 || crate::language::english() {
-                    let filters =
-                        FILTERS.map(|(i, label)| (i, format!("{}  {}", tr(label), counts[i])));
-                    ui.select(&mut self.tab, &filters)
-                        .w(160)
-                        .aria_label(tr("应用筛选"));
-                } else {
-                    for (i, label) in FILTERS {
-                        let active = self.tab == i;
-                        let (_, r) = ui
-                            .row()
-                            .h(28)
-                            .rounded(14)
-                            .px(8)
-                            .border(1, t.border)
-                            .bg(if active { t.secondary } else { t.surface })
-                            .items_center()
-                            .children_with_response(|ui| {
-                                ui.text(format!("{} {}", tr(label), counts[i]))
-                                    .font_semibold()
-                                    .text_size(12)
-                                    .text_color(if active { t.accent } else { t.foreground });
-                            });
-                        if r.clicked() {
-                            self.tab = i;
+                        button.outline().clicked()
+                    };
+                    if clicked {
+                        self.reviewing = !self.reviewing;
+                        self.checked.clear();
+                        self.tab = 1;
+                    }
+                    if ui
+                        .button(if s.scanning {
+                            tr("正在刷新…")
+                        } else {
+                            tr("手动刷新")
+                        })
+                        .disabled(s.scanning)
+                        .outline()
+                        .clicked()
+                    {
+                        event = Some(SettingEvent::Rescan);
+                    }
+                });
+                let previous = self.tab;
+                ui.row().w_fill().gap(5).items_center().children(|ui| {
+                    if ui.window_size().0 < 950. || counts[4] >= 1000 || crate::language::english()
+                    {
+                        let filters =
+                            FILTERS.map(|(i, label)| (i, format!("{}  {}", tr(label), counts[i])));
+                        ui.select(&mut self.tab, &filters)
+                            .w(160)
+                            .aria_label(tr("应用筛选"));
+                    } else {
+                        for (i, label) in FILTERS {
+                            let active = self.tab == i;
+                            let (_, r) = ui
+                                .row()
+                                .h(28)
+                                .rounded(14)
+                                .px(8)
+                                .border(1, t.border)
+                                .bg(if active { t.secondary } else { t.surface })
+                                .items_center()
+                                .children_with_response(|ui| {
+                                    ui.text(format!("{} {}", tr(label), counts[i]))
+                                        .font_semibold()
+                                        .text_size(12)
+                                        .text_color(if active { t.accent } else { t.foreground });
+                                });
+                            if r.clicked() {
+                                self.tab = i;
+                            }
                         }
                     }
+                });
+                if previous != self.tab || s.read_only {
+                    self.reviewing = false;
+                    self.checked.clear();
                 }
+                ui.row().w_fill().items_center().gap(9).children(|ui| {
+                    ui.text_input(&mut self.filter)
+                        .aria_label(tr("应用筛选"))
+                        .w_fill()
+                        .placeholder(tr("筛选名称、分类、别名、路径或版本号…"))
+                        .icon(super::Icon::Search)
+                        .clearable();
+                    ui.select(&mut self.root, &choices)
+                        .w(156)
+                        .aria_label(tr("筛选来源目录"));
+                });
             });
-            if previous != self.tab || s.read_only {
-                self.reviewing = false;
-                self.checked.clear();
-            }
-            ui.row().w_fill().items_center().gap(9).children(|ui| {
-                ui.text_input(&mut self.filter)
-                    .aria_label(tr("应用筛选"))
-                    .w_fill()
-                    .placeholder(tr("筛选名称、分类、别名、路径或版本号…"))
-                    .icon(super::Icon::Search)
-                    .clearable();
-                ui.select(&mut self.root, &choices)
-                    .w(156)
-                    .aria_label(tr("筛选来源目录"));
-            });
-        });
         divider(ui);
         event
     }

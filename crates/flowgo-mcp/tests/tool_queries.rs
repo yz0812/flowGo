@@ -246,3 +246,202 @@ fn disabled_history_and_snapshot_unavailability_are_explicit() {
     assert!(!stats.to_string().contains("项目甲"));
     assert!(invoke(&f, id, "read_file", json!({"path":dir.join("说明.txt")})).is_ok());
 }
+
+#[test]
+fn all_eight_tools_enforce_errors_and_cancellation_matrix() {
+    let mut f = Fixture::new();
+    f.config.history = true;
+    f.registry.publish(&f.config, &f.view);
+
+    let dir = f.config.roots[0].path.clone();
+    let sibling = f.base.join("项目甲副本");
+    let missing = dir.join("missing");
+    let text_file = dir.join("说明.txt");
+
+    let (full_id, _) = f
+        .registry
+        .create(Grant {
+            name: "full".into(),
+            content: true,
+            history: true,
+            global: Global::Allow,
+            ..f.grant()
+        })
+        .unwrap();
+    let (denied_global_id, _) = f
+        .registry
+        .create(Grant {
+            name: "restricted".into(),
+            content: true,
+            history: true,
+            global: Global::Deny,
+            ..f.grant()
+        })
+        .unwrap();
+
+    for (tool, args) in [
+        ("search_in_folder", json!({"folder": dir})),
+        (
+            "search_in_folder",
+            json!({"folder": dir, "pattern": "main", "offset": -1}),
+        ),
+        (
+            "search_in_folder",
+            json!({"folder": dir, "pattern": "[", "match_regex": true}),
+        ),
+        (
+            "search_in_folder",
+            json!({"folder": dir, "pattern": "main", "exclude": "content:fn"}),
+        ),
+        ("list_folder", json!({})),
+        ("list_folder", json!({"folder": dir, "max_results": 2001})),
+        ("count", json!({})),
+        ("count", json!({"folder": dir, "exclude": 123})),
+        ("search_everywhere", json!({})),
+        (
+            "search_everywhere",
+            json!({"pattern": "main", "timeout_ms": 0}),
+        ),
+        ("index_changes", json!({"extra": true})),
+        ("index_changes", json!({"since": "not-a-timestamp"})),
+        (
+            "index_changes",
+            json!({"since": "2026-12-15T00:00:00Z", "until": "2026-12-14T00:00:00Z"}),
+        ),
+        ("read_file", json!({})),
+        (
+            "read_file",
+            json!({"path": text_file, "start_line": 1, "tail_lines": 1}),
+        ),
+        ("grep", json!({"folder": dir})),
+        ("grep", json!({"folder": dir, "pattern": "["})),
+        (
+            "grep",
+            json!({"folder": dir, "pattern": "fn", "filter": "content:fn"}),
+        ),
+        ("server_diagnostics", json!({"extra": true})),
+    ] {
+        assert_eq!(
+            invoke(&f, full_id, tool, args),
+            Err("INVALID_PARAMS"),
+            "{tool}"
+        );
+    }
+
+    for (tool, args) in [
+        (
+            "search_in_folder",
+            json!({"folder": sibling, "pattern": "main"}),
+        ),
+        ("list_folder", json!({"folder": sibling})),
+        ("count", json!({"folder": sibling})),
+        ("grep", json!({"folder": sibling, "pattern": "private"})),
+        ("read_file", json!({"path": sibling.join("main.rs")})),
+        ("index_changes", json!({"path": sibling})),
+    ] {
+        assert_eq!(
+            invoke(&f, full_id, tool, args),
+            Err("PATH_DENIED"),
+            "{tool}"
+        );
+    }
+    assert_eq!(
+        invoke(
+            &f,
+            denied_global_id,
+            "search_everywhere",
+            json!({"pattern": "main"})
+        ),
+        Err("GLOBAL_SEARCH_DISABLED")
+    );
+
+    for (tool, args) in [
+        ("list_folder", json!({"folder": missing})),
+        ("count", json!({"folder": missing})),
+        (
+            "search_in_folder",
+            json!({"folder": missing, "pattern": "main"}),
+        ),
+        ("grep", json!({"folder": missing, "pattern": "fn"})),
+    ] {
+        assert_eq!(
+            invoke(&f, full_id, tool, args),
+            Err("FOLDER_UNAVAILABLE"),
+            "{tool}"
+        );
+    }
+
+    assert_eq!(
+        invoke(&f, full_id, "index_changes", json!({"action": "deleted"})),
+        Err("HISTORY_UNAVAILABLE")
+    );
+    f.config.history = false;
+    f.registry.publish(&f.config, &f.view);
+    assert_eq!(
+        invoke(&f, full_id, "index_changes", json!({})),
+        Err("HISTORY_DISABLED")
+    );
+
+    f.config.history = true;
+    let mut unverified = f.view.clone();
+    for coverage in &mut unverified.coverage {
+        coverage.verified = false;
+    }
+    f.registry.publish(&f.config, &unverified);
+    for (tool, args) in [
+        (
+            "search_in_folder",
+            json!({"folder": dir, "pattern": "main"}),
+        ),
+        ("list_folder", json!({"folder": dir})),
+        ("count", json!({"folder": dir})),
+        ("grep", json!({"folder": dir, "pattern": "fn"})),
+        ("search_everywhere", json!({"pattern": "main"})),
+        ("index_changes", json!({})),
+    ] {
+        assert_eq!(
+            invoke(&f, full_id, tool, args),
+            Err("INDEX_NOT_READY"),
+            "{tool}"
+        );
+    }
+
+    f.config.enabled = false;
+    f.registry.publish(&f.config, &f.view);
+    for (tool, args) in [
+        (
+            "search_in_folder",
+            json!({"folder": dir, "pattern": "main"}),
+        ),
+        ("list_folder", json!({"folder": dir})),
+        ("count", json!({"folder": dir})),
+        ("grep", json!({"folder": dir, "pattern": "fn"})),
+        ("search_everywhere", json!({"pattern": "main"})),
+        ("index_changes", json!({})),
+    ] {
+        assert_eq!(
+            invoke(&f, full_id, tool, args),
+            Err("INDEX_DISABLED"),
+            "{tool}"
+        );
+    }
+    assert!(invoke(&f, full_id, "read_file", json!({"path": text_file})).is_ok());
+    assert_eq!(
+        invoke(&f, full_id, "server_diagnostics", json!({})).unwrap()["index"],
+        "off"
+    );
+
+    f.config.enabled = true;
+    f.registry.publish(&f.config, &f.view);
+    for (i, tool) in flowgo_mcp::NAMES.iter().enumerate() {
+        let req_id = format!("cancel-{i}");
+        let job = f
+            .registry
+            .begin(full_id, &req_id, tool, false, 5000)
+            .unwrap();
+        f.registry.cancel(full_id, &req_id);
+        assert_eq!(job.status().err(), Some("CANCELLED"), "{tool}");
+        assert_eq!(job.finish(None, 0), Err("CANCELLED"), "{tool}");
+    }
+    assert_eq!(f.registry.running(), 0);
+}

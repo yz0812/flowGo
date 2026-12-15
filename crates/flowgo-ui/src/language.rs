@@ -59,6 +59,15 @@ pub fn builtin_translation(title: &str) -> Option<&'static str> {
     if english() { translation(title) } else { None }
 }
 catalog! {
+"打开效率中心"=>"Open productivity hub",
+"文件工具"=>"File tools",
+"批量整理"=>"Organize",
+"阅读对比"=>"Compare",
+"系统菜单"=>"Shell menu",
+"拖出复制"=>"Drag copy",
+"新建标签"=>"New tab",
+    "快捷键已暂停，请从托盘恢复" => "Hotkey paused. Resume from the tray.",
+    "恢复失败，快捷键仍暂停。请改键或从托盘重试。" => "Still paused. Change the hotkey or retry from the tray.",
     "设置启动器和设置窗口的主题" => "Choose the theme for the launcher and settings",
     "1 字" => "1 character",
     "1 项文件" => "1 file",
@@ -637,6 +646,7 @@ catalog! {
     "仅 stdio 已启动。转发进程必须与桌面程序使用同一账户和程序文件。" => "Only stdio is running. Use the same account and executable as the desktop app.",
     "服务已停止。当前没有监听端口，也不接受 stdio 转发。" => "Stopped. No listening port or stdio forwarding.",
     "客户端配置模板" => "Client templates",
+    "配置模板预览" => "Template preview",
     "HTTP 回环模板" => "HTTP loopback",
     "stdio 管道模板" => "stdio",
     "通用" => "Generic",
@@ -1089,6 +1099,7 @@ catalog! {
     "确认绑定" => "Confirm link",
     "待索引" => "Waiting",
     "离线或身份变更" => "Offline or changed",
+    "已暂停，恢复索引并核对目录后再显示结果" => "Paused. Resume indexing to verify this folder before showing results.",
     "无法完整读取" => "Incomplete",
     "开始菜单快捷方式指向此程序" => "A Start menu shortcut points to this app",
     "已手动指定并核对文件身份" => "Added manually and verified by file ID",
@@ -1366,7 +1377,7 @@ catalog! {
     "正在逐行查找…" => "Searching line by line…",
     "按需正文查找确认（仅限本次会话）" => "Search file contents for this session?",
     "最多检查 1000 个候选，返回 200 条匹配。" => "Checks up to 1,000 candidates and returns up to 200 matches.",
-    "不建立正文索引，不将匹配内容写入磁盘。" => "No content index. Matches are never written to disk.",
+    "可复用已授权的本机正文索引。本次查询不写入匹配内容。" => "May reuse your authorized local text index. This query does not save matches.",
     "行上下文（只读）" => "Line context (read only)",
     "手动开始后，选择匹配行可在这里查看文本。" => "Start reading, then select a match to see the text.",
     "读取超时，已停止预览。" => "Preview timed out.",
@@ -1584,6 +1595,11 @@ catalog! {
     "确认添加" => "Confirm",
     "未添加目录，当前没有文件访问范围。" => "No folders added. No files are in scope.",
     "目录通知" => "Watching",
+    "使用 NTFS 增量日志" => "Use NTFS change journal",
+    "读取所在卷的变更记录，仅索引授权目录。不可用时自动补扫，不申请提权。" => "Read volume changes for approved folders only. Rescan if unavailable. No elevation.",
+    "USN 增量" => "USN updates",
+    "USN 已回退到目录通知" => "USN fallback to directory notifications",
+    "USN 已回退到定时对账" => "USN fallback to scheduled scans",
     "定时对账" => "Periodic checks",
     "未监听" => "Not watching",
     "撤销授权" => "Revoke",
@@ -1954,6 +1970,10 @@ catalog! {
     "启动配置" => "Launch profiles",
     "复制" => "Copy",
     "切换窗口" => "Switch window",
+    "浏览器标签页" => "Browser tabs",
+    "切换标签页" => "Switch tab",
+    "标签页连接已暂停" => "Tab connections paused",
+    "正在切换标签页…" => "Switching tab…",
     "默认浏览器打开" => "Open in browser",
     "筛选结果" => "Filter results",
     "复制地址" => "Copy URL",
@@ -2010,6 +2030,7 @@ catalog! {
     "已暂停" => "Paused",
     "部分目录不可用" => "Some folders unavailable",
     "正在索引" => "Indexing",
+    "正在追赶变更日志" => "Catching up on changes",
     "索引已就绪" => "Index ready",
     "文件名、@目录别名 或 ext:rs;toml" => "Name, @folder or ext:rs;toml",
     "重新检索" => "Search",
@@ -2128,7 +2149,7 @@ message!(client_rights(n:usize,rights:&str,global:&str) "{n} 个目录 · {right
 message!(client_details(name:&str,roots:&str,tools:&str) "{name} 的授权目录为 {roots}。工具为 {tools}", "{name} · Folders {roots} · Tools {tools}");
 message!(client_request(name:&str,seconds:u64) "{name} 请求全局名称搜索 · {seconds} 秒后拒绝", "{name} requests global name search · Deny in {seconds} s");
 message!(client_hide(seconds:u64) "{seconds} 秒后隐藏", "Hidden in {seconds} s");
-message!(client_tools(n:usize) "已选 {n} / 8 项", "Selected {n} / 8");
+message!(client_tools(n:usize) "已选 {n} / 18 项", "Selected {n} / 18");
 message!(client_stats(success:&str,avg:u64,p95:u64,bytes:u64) "成功率 {success}  ·  平均 {avg} ms  ·  P95 {p95} ms  ·  结果 {bytes} B", "Success {success} · Avg {avg} ms · P95 {p95} ms · Results {bytes} B");
 message!(client_error(kind:&str) "最近错误类别  {kind}", "Last error  {kind}");
 message!(client_failure(code:&str,id:&str) "最近调用失败  {code}  ·  {id}", "Last failed call  {code} · {id}");
@@ -2217,6 +2238,7 @@ message!(source_health(n:usize,errors:usize,note:&str) "{n} 项 · {errors} 个�
 message!(index_revision(n:usize,folders:usize,revision:u64) "{n} 项 · {folders} 个授权目录 · 修订 {revision}", "{n} entries · {folders} authorized folders · Rev {revision}");
 message!(index_ready(ready:usize,total:usize) "{ready}/{total} 就绪", "{ready}/{total} ready");
 message!(index_visited(n:usize,total:usize) "已检查 {n} 项 · 快照 {total} 项", "Checked {n} · Snapshot {total}");
+message!(journal_batches(n:usize,total:usize) "已读取 {n} 批 · 快照 {total} 项", "Batches read {n} · Snapshot {total}");
 message!(module_status(tools:&str,tips:&str,clips:&str,bookmarks:&str,windows:&str) "本地工具 {tools} · 智能建议 {tips} · 剪贴板历史 {clips} · 书签 {bookmarks} · 窗口搜索 {windows}", "Tools {tools} · Suggestions {tips} · Clipboard history {clips} · Bookmarks {bookmarks} · Windows {windows}");
 message!(hotkey_title(key:&str) "快捷键 · {key}", "Hotkey · {key}");
 message!(logging_left(seconds:u64) "还剩 {seconds} 秒，进入隐私模式立即停止", "{seconds} s left. Private mode stops logging.");
@@ -2315,6 +2337,7 @@ message!(offline_alias(alias:&str) "目录 @{alias} 已离线或身份发生变�
 message!(index_scope(roots:usize,entries:usize) "{roots} 个授权目录 · 已覆盖 {entries} 项 · 普通用户权限", "Authorized folders {roots} · Indexed {entries} · Standard user");
 message!(index_revoke(dir:&str) "撤销 {dir} 的授权并清理相应索引？原文件会保留。", "Revoke access to {dir} and clear its index? Original files will be kept.");
 message!(index_progress(phase:&str,n:usize,mode:&str) "{phase} · {n} 项 · {mode}", "{phase} · Entries {n} · {mode}");
+message!(journal_progress(n:usize) "正在追赶变更日志 · 已读取 {n} 批", "Catching up on changes · Batches read {n}");
 message!(folder_line(path:std::path::Display<'_>,depth:usize,info:&str) "{path} · 深度 {depth} · {info}", "{path} · Depth {depth} · {info}");
 message!(folder_depth(n:usize) "向下扫描 {n} 层", "Levels below root: {n}");
 message!(unchecked_company(name:&str) "{name}（未验证签名）", "{name} (signature unverified)");

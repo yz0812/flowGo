@@ -16,6 +16,9 @@ const FILTERS: [(&str, &str); 6] = [
 ];
 
 pub use flowgo_actions::Action;
+mod skin;
+use skin::Skin;
+pub use skin::{ICON_SLOTS, IconPack, theme_preview};
 mod clipboard;
 pub use clipboard::{ClipAction, clip_targets};
 mod directory;
@@ -32,6 +35,7 @@ pub use windows::{WindowAction, WindowRow};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Intent {
+    Studio,
     ManageFavorites,
     Category(flowgo_core::favorites::Filter),
     MoveFavorite(String, String),
@@ -77,6 +81,9 @@ struct Menu {
 
 #[derive(Default)]
 pub struct Launcher {
+    pub system_backdrop: bool,
+    pub wallpaper: Option<cpui::Bitmap>,
+    pub icons: IconPack,
     pub category: flowgo_core::favorites::Filter,
     pub query: String,
     pub selected: usize,
@@ -101,6 +108,7 @@ pub struct Launcher {
     hidden: Option<Instant>,
     scroll: bool,
     pointer: Option<(f32, f32)>,
+    columns: Option<usize>,
     filter: usize,
     page: usize,
     first_row: usize,
@@ -125,7 +133,7 @@ impl Launcher {
                 .filter(|(key, _)| {
                     matches!(
                         key.to_ascii_lowercase().as_str(),
-                        "f" | "d" | "es" | "app" | "set" | "w" | "bm" | "clip"
+                        "f" | "d" | "es" | "app" | "set" | "w" | "bm" | "tab" | "clip"
                     )
                 })
                 .map_or(self.query.as_str(), |(_, q)| q);
@@ -155,8 +163,8 @@ impl Launcher {
     }
     fn visible_index(&self, slot: usize) -> Option<usize> {
         let tiles = self.results.tiles;
-        let start = self.page * 6;
-        let shown = tiles.saturating_sub(start).min(6);
+        let start = self.page * self.columns.unwrap_or(6);
+        let shown = tiles.saturating_sub(start).min(self.columns.unwrap_or(6));
         let i = if slot < shown {
             start + slot
         } else {
@@ -190,20 +198,26 @@ impl Launcher {
             && ((self.results.require_choice && !self.results.exact_alias && !self.user_selected)
                 || (self.results.source.is_some()
                     && stable.is_none()
-                    && selected.is_some()
-                    && (self.user_selected
-                        || self.preview.open
-                        || self.menu.is_some()
-                        || self.batch.active())));
+                    && selected.is_some_and(|old| {
+                        // A browser navigation may leave an empty snapshot before
+                        // another tab matches. Even the default row must be reselected.
+                        old.id.starts_with("temporary:tab:")
+                            || self.user_selected
+                            || self.preview.open
+                            || self.menu.is_some()
+                            || self.batch.active()
+                    })));
         if stable.is_none() {
             self.user_selected = false;
             self.close_menu();
         }
         self.selected = stable.unwrap_or(0);
         if self.selected < results.tiles {
-            self.page = self.selected / 6;
+            self.page = self.selected / self.columns.unwrap_or(6);
         } else {
-            self.page = self.page.min(results.tiles.saturating_sub(1) / 6);
+            self.page = self
+                .page
+                .min(results.tiles.saturating_sub(1) / self.columns.unwrap_or(6));
         }
         if !preserve {
             self.first_row = 0;
@@ -260,7 +274,10 @@ impl Launcher {
         self.interrupt_quick();
         self.user_selected = false;
         self.results.require_choice = true;
-        self.results.warning = Some(tr("所选目标已变化，请重新选择。").into());
+        // Keep recovery instructions (e.g. reconnecting a browser) when empty.
+        if !self.results.items.is_empty() || self.results.warning.is_none() {
+            self.results.warning = Some(tr("所选目标已变化，请重新选择。").into());
+        }
     }
     fn has_suggestion(&self) -> bool {
         !self.batch.active()
@@ -319,6 +336,11 @@ impl Launcher {
         self.close_menu();
         self.pinned = false;
         if self.filter == 4
+            || self
+                .query
+                .trim_start()
+                .get(..4)
+                .is_some_and(|s| s.eq_ignore_ascii_case("tab "))
             || self
                 .query
                 .trim_start()
@@ -480,7 +502,10 @@ impl Launcher {
     }
 
     fn move_by(&mut self, by: isize) {
-        let last = self.results.items.len().saturating_sub(1);
+        if self.results.items.is_empty() {
+            return;
+        }
+        let last = self.results.items.len() - 1;
         self.selected = if self.waiting_for_choice() {
             if by < 0 { last } else { 0 }
         } else {
@@ -488,7 +513,7 @@ impl Launcher {
         };
         self.user_selected = true;
         if self.selected < self.results.tiles {
-            self.page = self.selected / 6;
+            self.page = self.selected / self.columns.unwrap_or(6);
         }
         self.scroll = true;
     }
@@ -520,6 +545,11 @@ impl Launcher {
         apps: &[flowgo_core::applications::Application],
         refresh: impl FnOnce(&str) -> Results,
     ) -> Option<Intent> {
+        let columns = p.layout.columns.clamp(4, 7);
+        if self.columns != Some(columns) {
+            self.columns = Some(columns);
+            self.page = self.selected.min(self.results.tiles.saturating_sub(1)) / columns
+        }
         let theme = ui.theme();
         let now = ui.input().time.unwrap_or_else(Instant::now);
         let edit = if p.quick_aliases.is_empty() || !self.quick.has_prefix(&self.query) {
@@ -705,6 +735,10 @@ impl Launcher {
                     return Some(Intent::Hide);
                 }
             }
+            if !menu_at_start && ui.shortcut_pressed(Shortcut::command('j')) {
+                self.interrupt_quick();
+                return Some(Intent::Studio);
+            }
             if ui.shortcut_pressed(Shortcut::command(',')) {
                 return Some(Intent::Settings);
             }
@@ -736,7 +770,9 @@ impl Launcher {
         self.pointer = ui.input().pointer;
         ui.row()
             .fill()
-            .bg(theme.background)
+            .bg(if self.system_backdrop && !p.private && !crate::contrast::active(theme) {
+                theme.background.alpha(0.78)
+            }else{skin::backdrop(theme, &p.layout)})
             .rounded(20)
             .border(1, theme.border)
             .p(1)
@@ -745,12 +781,14 @@ impl Launcher {
                 ui.column().fill().overflow_hidden().children(|ui| {
                     ui.row()
                         .w_fill()
-                        .h(if compact_header {
+                        .h(if split_header {
                             52
                         } else if self.results.directory.is_some() {
                             58
-                        } else {
+                        } else if self.home() && self.menu.is_none() {
                             64
+                        } else {
+                            56
                         })
                         .gap(12)
                         .px(16)
@@ -762,7 +800,11 @@ impl Launcher {
                             if let Some(loc) = &self.location {
                                 loc.chip(ui);
                             }
-                            let (focused, edited) = self.search_input(ui, parameters.as_ref());
+                            let (focused, edited) = self.search_input(
+                                ui,
+                                parameters.as_ref(),
+                                p.layout.style.input_size,
+                            );
                             search_focused = focused;
                             selected_text = self.selected_text().is_some();
                             changed |= edited;
@@ -776,7 +818,7 @@ impl Launcher {
                                 filter_bar(ui, &mut self.filter);
                                 changed |= self.filter != before;
                             }
-                            ui.row().gap(4).items_center().children(|ui| {
+                            ui.row().gap(6).items_center().children(|ui| {
                                 if compact_header
                                     && tool_button(ui, Icon::Close, tr("清空搜索"), false)
                                 {
@@ -825,9 +867,18 @@ impl Launcher {
                                 if matches!(
                                     flowgo_core::search::route(&self.effective_query(), p),
                                     flowgo_core::search::Route::Bookmarks(_)
+                                        | flowgo_core::search::Route::Tabs(_)
                                 ) && !self.batch.active()
                                 {
-                                    ui.text(self.results.source.unwrap_or(tr("书签范围")))
+                                    let scope = if matches!(
+                                        flowgo_core::search::route(&self.effective_query(), p),
+                                        flowgo_core::search::Route::Tabs(_)
+                                    ) {
+                                        tr("浏览器标签页")
+                                    } else {
+                                        tr("书签范围")
+                                    };
+                                    ui.text(self.results.source.unwrap_or(scope))
                                         .text_size(12)
                                         .text_color(theme.accent)
                                         .w_fill()
@@ -889,11 +940,11 @@ impl Launcher {
                         let grid = tiles > 0 && self.selected < tiles;
                         let previous = self.selected;
                         if keys.down {
-                            self.move_by(if grid { 6 } else { 1 });
+                            self.move_by(if grid { columns as _ } else { 1 });
                         }
                         if keys.up {
                             self.move_by(if (grid || self.selected == tiles) && tiles > 0 {
-                                -6
+                                -(columns as isize)
                             } else {
                                 -1
                             });
@@ -1113,20 +1164,51 @@ impl Launcher {
                                     if let Some(action) = favorites::header(ui, self, p, blocked) {
                                         intent = Some(action);
                                     }
-                                    let start = self.page * 6;
-                                    ui.grid_cols(6).w_fill().gap(8).h(88).children(|ui| {
-                                        for i in start..(start + 6).min(tiles) {
-                                            let item = &self.results.items[i];
-                                            let r = tile(ui, item, self.selected == i);
-                                            if let Some(action) =
-                                                favorites::tile_drag(ui, &r, item, blocked)
+                                    let start = self.page * columns;
+                                    ui.stack()
+                                        .w_fill()
+                                        .h(88)
+                                        .rounded(10)
+                                        .overflow_hidden()
+                                        .children(|ui| {
+                                            if !p.private
+                                                && !crate::contrast::active(theme)
+                                                && let Some(image) = &self.wallpaper
                                             {
-                                                intent = Some(action);
-                                            } else if !favorites::dragging(ui) {
-                                                respond(i, r);
+                                                ui.image(image).w(cpui::Sizing::FILL).h(88);
                                             }
-                                        }
-                                    });
+                                            ui.grid_cols(columns as _)
+                                                .w_fill()
+                                                .gap(8)
+                                                .h(88)
+                                                .children(|ui| {
+                                                    for i in start..(start + columns).min(tiles) {
+                                                        let item = &self.results.items[i];
+                                                        let icon = p.layout.icons.chars().nth(
+                                                            i % p
+                                                                .layout
+                                                                .icons
+                                                                .chars()
+                                                                .count()
+                                                                .max(1),
+                                                        );
+                                                        let r = tile(
+                                                            ui,
+                                                            item,
+                                                            self.selected == i,
+                                                            icon,
+                                                            Skin::new(p, &self.icons),
+                                                        );
+                                                        if let Some(action) = favorites::tile_drag(
+                                                            ui, &r, item, blocked,
+                                                        ) {
+                                                            intent = Some(action);
+                                                        } else if !favorites::dragging(ui) {
+                                                            respond(i, r);
+                                                        }
+                                                    }
+                                                });
+                                        });
                                 });
                             }
                             if tiles < n {
@@ -1240,6 +1322,7 @@ impl Launcher {
                                                                 || ui.input().shift
                                                                 || self.menu.is_some(),
                                                             index,
+                                                            Skin::new(p, &self.icons),
                                                         );
                                                         if action.is_some() {
                                                             intent = action;
@@ -1294,12 +1377,11 @@ impl Launcher {
                                                                             result_row(
                                                                                 ui,
                                                                                 item,
-                                                                                self.selected
-                                                                                    == index,
-                                                                                true,
-                                                                                false,
-                                                                                false,
-                                                                                None,
+                                                                                RowState {active:self.selected==index, search:true,..Default::default()},
+                                                                                Skin::new(
+                                                                                    p,
+                                                                                    &self.icons,
+                                                                                ),
                                                                             )
                                                                         };
                                                                         respond(index, r);
@@ -1335,13 +1417,8 @@ impl Launcher {
                                                     let r = result_row(
                                                         ui,
                                                         item,
-                                                        !pending && self.selected == index,
-                                                        !home,
-                                                        i == 0
-                                                            && !self.results.require_choice
-                                                            && parameters.is_none(),
-                                                        choosing,
-                                                        self.quick.name(),
+                                                        RowState {active:!pending && self.selected==index, search:!home,best:i==0 && !self.results.require_choice && parameters.is_none(), choosing, quick:self.quick.name()},
+                                                        Skin::new(p, &self.icons),
                                                     );
                                                     if home
                                                         && p.favorite(&item.id)
@@ -1445,7 +1522,14 @@ impl Launcher {
                         .get(self.selected)
                         .is_some_and(|t| t.destination == Destination::Window)
                     {
-                        tr("切换窗口")
+                        if self.results.items[self.selected]
+                            .id
+                            .starts_with("temporary:tab:")
+                        {
+                            tr("切换标签页")
+                        } else {
+                            tr("切换窗口")
+                        }
                     } else if self
                         .results
                         .items

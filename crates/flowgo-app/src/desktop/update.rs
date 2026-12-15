@@ -1,7 +1,7 @@
 //! Offline checks run on a worker. An installer can start only after a
 //! separate confirmation and a second verification of the exact manifest.
 use super::*;
-use flowgo_storage::update::{self, Channel, Checked};
+use flowgo_storage::update::{self, Checked};
 use flowgo_ui::settings::UpdateAction;
 
 #[derive(Default)]
@@ -17,7 +17,7 @@ pub(super) struct Answer {
     checked: io::Result<Checked>,
 }
 
-fn current() -> [u32; 3] {
+pub(super) fn current() -> [u32; 3] {
     [
         env!("CARGO_PKG_VERSION_MAJOR"),
         env!("CARGO_PKG_VERSION_MINOR"),
@@ -92,10 +92,13 @@ impl Desktop {
         if thread::Builder::new()
             .name("update-verification".into())
             .spawn(move || {
-                let checked =
-                    update::check(&file, current(), Channel::Stable, update::PUBLISHER, || {
-                        ticket.current()
-                    });
+                let checked = update::check(
+                    &file,
+                    current(),
+                    update::release_channel(),
+                    update::PUBLISHER,
+                    || ticket.current(),
+                );
                 let installed = ticket.current()
                     && checked.as_ref().is_ok_and(|v| v.report().accepted())
                     && installed_desktop();

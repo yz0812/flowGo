@@ -434,7 +434,7 @@ impl Settings {
         let mut event = None;
         let t = ui.theme();
         ui.column().fill().children(|ui| {
-            ui.column().w_fill().px(22).py(13).gap(9).children(|ui| {
+            ui.column().w_fill().px(22).pt(16).pb(12).gap(10).children(|ui| {
                 ui.row().w_fill().items_center().gap(8).children(|ui| {
                     ui.text(tr("应用来源与识别")).text_size(19).font_bold();
                     ui.spacer();
@@ -536,7 +536,9 @@ impl Settings {
                             !c.visible()
                                 && matches!(
                                     c.phase,
-                                    flowgo_files::Phase::Building | flowgo_files::Phase::Waiting
+                                    flowgo_files::Phase::Building
+                                        | flowgo_files::Phase::CatchingUp
+                                        | flowgo_files::Phase::Waiting
                                 )
                         });
                     let Some(on) = self.draft.source_switch(kind) else {

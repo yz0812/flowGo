@@ -22,6 +22,12 @@ impl Profiles {
         let mut entries = p.profiles_for(&owner).collect::<Vec<_>>();
         entries.sort_by_key(|(id, v)| (!p.favorite(id), &v.name));
         let title = language::profile_list(entries.len());
+        // Leave room for the variable editor while keeping both lines visible.
+        let row_height = if self.tab == LaunchTab::Environment {
+            46
+        } else {
+            54
+        };
         section(
             ui,
             &title,
@@ -42,101 +48,104 @@ impl Profiles {
                 }
                 ui.column()
                     .w_fill()
-                    .h((entries.len().min(3) * 54) as i32)
+                    .h((entries.len().min(3) * row_height) as i32)
                     .children(|ui| {
-                        ui.list(entries.len()).fill().row_height(54).show(|ui, i| {
-                            let (id, v) = entries[i];
-                            let editing = Some(id) == self.draft.id.as_deref();
-                            let aliases = p.aliases_for(id).collect::<Vec<_>>().join(tr("、"));
-                            let shared = v
-                                .environment
-                                .group
-                                .as_ref()
-                                .and_then(|id| p.environment_groups.get(id));
-                            let label = shared.map_or_else(
-                                || language::args(v.arguments.len()),
-                                |g| language::group_reference(&g.name),
-                            );
-                            let detail = format!(
-                                "{} · {} · {}",
-                                label,
-                                if aliases.is_empty() {
-                                    tr("无别名").into()
-                                } else {
-                                    language::profile_aliases(&aliases)
-                                },
-                                if v.independent {
-                                    tr("启动列表单独显示")
-                                } else {
-                                    tr("可从操作菜单启动")
-                                }
-                            );
-                            ui.column().w_fill().children(|ui| {
-                                ui.row()
-                                    .w_fill()
-                                    .h(53)
-                                    .px(14)
-                                    .gap(7)
-                                    .items_center()
-                                    .when(editing, |c| c.bg(t.secondary))
-                                    .children(|ui| {
-                                        ui.column().w_fill().gap(3).children(|ui| {
-                                            ui.row().w_fill().items_center().gap(6).children(
-                                                |ui| {
-                                                    ui.text(&v.name)
-                                                        .font_semibold()
-                                                        .text_size(13)
-                                                        .truncate()
-                                                        .tooltip(&v.name);
-                                                    if editing {
-                                                        tag(ui, tr("正在编辑"));
-                                                    }
-                                                    if ui.window_size().0 >= 900. {
-                                                        tag(
-                                                            ui,
-                                                            if v.independent {
-                                                                tr("单独显示")
-                                                            } else {
-                                                                tr("不单独显示")
-                                                            },
-                                                        );
-                                                        if p.favorite(id) {
-                                                            tag(ui, tr("已收藏"));
+                        ui.list(entries.len())
+                            .fill()
+                            .row_height(row_height as i32)
+                            .show(|ui, i| {
+                                let (id, v) = entries[i];
+                                let editing = Some(id) == self.draft.id.as_deref();
+                                let aliases = p.aliases_for(id).collect::<Vec<_>>().join(tr("、"));
+                                let shared = v
+                                    .environment
+                                    .group
+                                    .as_ref()
+                                    .and_then(|id| p.environment_groups.get(id));
+                                let label = shared.map_or_else(
+                                    || language::args(v.arguments.len()),
+                                    |g| language::group_reference(&g.name),
+                                );
+                                let detail = format!(
+                                    "{} · {} · {}",
+                                    label,
+                                    if aliases.is_empty() {
+                                        tr("无别名").into()
+                                    } else {
+                                        language::profile_aliases(&aliases)
+                                    },
+                                    if v.independent {
+                                        tr("启动列表单独显示")
+                                    } else {
+                                        tr("可从操作菜单启动")
+                                    }
+                                );
+                                ui.column().w_fill().children(|ui| {
+                                    ui.row()
+                                        .w_fill()
+                                        .h(row_height as i32 - 1)
+                                        .px(14)
+                                        .gap(7)
+                                        .items_center()
+                                        .when(editing, |c| c.bg(t.secondary))
+                                        .children(|ui| {
+                                            ui.column().w_fill().gap(3).children(|ui| {
+                                                ui.row().w_fill().items_center().gap(6).children(
+                                                    |ui| {
+                                                        ui.text(&v.name)
+                                                            .font_semibold()
+                                                            .text_size(13)
+                                                            .truncate()
+                                                            .tooltip(&v.name);
+                                                        if editing {
+                                                            tag(ui, tr("正在编辑"));
                                                         }
-                                                    }
-                                                },
-                                            );
-                                            ui.text(&detail)
-                                                .text_size(12)
-                                                .muted()
-                                                .w_fill()
-                                                .truncate()
-                                                .tooltip(&detail);
+                                                        if ui.window_size().0 >= 900. {
+                                                            tag(
+                                                                ui,
+                                                                if v.independent {
+                                                                    tr("单独显示")
+                                                                } else {
+                                                                    tr("不单独显示")
+                                                                },
+                                                            );
+                                                            if p.favorite(id) {
+                                                                tag(ui, tr("已收藏"));
+                                                            }
+                                                        }
+                                                    },
+                                                );
+                                                ui.text(&detail)
+                                                    .text_size(12)
+                                                    .muted()
+                                                    .w_fill()
+                                                    .truncate()
+                                                    .tooltip(&detail);
+                                            });
+                                            if ui.button(tr("编辑")).outline().clicked() {
+                                                self.replace(Draft::edit(id, v, p, false));
+                                            }
+                                            if ui
+                                                .button(tr("复制"))
+                                                .outline()
+                                                .disabled(locked)
+                                                .clicked()
+                                            {
+                                                self.replace(Draft::edit(id, v, p, true));
+                                            }
+                                            if ui
+                                                .button(tr("删除"))
+                                                .outline()
+                                                .disabled(locked)
+                                                .clicked()
+                                            {
+                                                self.delete = Some(id.into());
+                                                self.error = None;
+                                            }
                                         });
-                                        if ui.button(tr("编辑")).outline().clicked() {
-                                            self.replace(Draft::edit(id, v, p, false));
-                                        }
-                                        if ui
-                                            .button(tr("复制"))
-                                            .outline()
-                                            .disabled(locked)
-                                            .clicked()
-                                        {
-                                            self.replace(Draft::edit(id, v, p, true));
-                                        }
-                                        if ui
-                                            .button(tr("删除"))
-                                            .outline()
-                                            .disabled(locked)
-                                            .clicked()
-                                        {
-                                            self.delete = Some(id.into());
-                                            self.error = None;
-                                        }
-                                    });
-                                divider(ui);
+                                    divider(ui);
+                                });
                             });
-                        });
                     });
             },
         );
@@ -187,56 +196,62 @@ impl Profiles {
         divider(ui);
         ui.key(("launch-page", self.tab, self.draft.id.clone()), |ui| {
             ui.scroll().fill().children(|ui| {
-                ui.column().w_fill().px(22).py(12).gap(11).children(|ui| {
-                    if self.tab != LaunchTab::Policy {
-                        self.list(ui, p, s.read_only);
-                    }
-                    ui.column()
-                        .w_fill()
-                        .rounded(11)
-                        .border(1, t.border)
-                        .bg(t.surface)
-                        .children(|ui| {
-                            ui.row()
-                                .w_fill()
-                                .h(45)
-                                .px(14)
-                                .bg(t.muted)
-                                .rounded(10)
-                                .items_center()
-                                .gap(8)
-                                .children(|ui| {
-                                    let title = self
-                                        .draft
-                                        .id
-                                        .as_ref()
-                                        .and_then(|id| p.launch_profiles.get(id))
-                                        .map_or_else(
-                                            || tr("新建启动配置").into(),
-                                            |v| language::edit_profile(&v.name),
-                                        );
-                                    ui.text(&title)
-                                        .text_size(13)
-                                        .font_semibold()
-                                        .w_fill()
-                                        .truncate()
-                                        .tooltip(&title);
-                                    ui.segmented(&mut self.tab)
-                                        .aria_label(tr("启动配置选项"))
-                                        .children(|g| {
-                                            g.item(LaunchTab::Basic, tr("基本与参数"));
-                                            g.item(LaunchTab::Environment, tr("进程环境"));
-                                            g.item(LaunchTab::Policy, tr("窗口与权限"));
-                                        });
-                                });
-                            divider(ui);
-                            match self.tab {
-                                LaunchTab::Basic => self.draft.basic(ui),
-                                LaunchTab::Environment => self.environment(ui, p),
-                                LaunchTab::Policy => self.draft.policy(ui),
-                            }
-                        });
-                });
+                let policy = self.tab == LaunchTab::Policy;
+                ui.column()
+                    .w_fill()
+                    .px(22)
+                    .py(if policy { 15 } else { 10 })
+                    .gap(9)
+                    .children(|ui| {
+                        if self.tab != LaunchTab::Policy {
+                            self.list(ui, p, s.read_only);
+                        }
+                        ui.column()
+                            .w_fill()
+                            .rounded(11)
+                            .border(1, t.border)
+                            .bg(t.surface)
+                            .children(|ui| {
+                                ui.row()
+                                    .w_fill()
+                                    .h(45)
+                                    .px(14)
+                                    .bg(t.muted)
+                                    .rounded(10)
+                                    .items_center()
+                                    .gap(8)
+                                    .children(|ui| {
+                                        let title = self
+                                            .draft
+                                            .id
+                                            .as_ref()
+                                            .and_then(|id| p.launch_profiles.get(id))
+                                            .map_or_else(
+                                                || tr("新建启动配置").into(),
+                                                |v| language::edit_profile(&v.name),
+                                            );
+                                        ui.text(&title)
+                                            .text_size(13)
+                                            .font_semibold()
+                                            .w_fill()
+                                            .truncate()
+                                            .tooltip(&title);
+                                        ui.segmented(&mut self.tab)
+                                            .aria_label(tr("启动配置选项"))
+                                            .children(|g| {
+                                                g.item(LaunchTab::Basic, tr("基本与参数"));
+                                                g.item(LaunchTab::Environment, tr("进程环境"));
+                                                g.item(LaunchTab::Policy, tr("窗口与权限"));
+                                            });
+                                    });
+                                divider(ui);
+                                match self.tab {
+                                    LaunchTab::Basic => self.draft.basic(ui),
+                                    LaunchTab::Environment => self.environment(ui, p),
+                                    LaunchTab::Policy => self.draft.policy(ui),
+                                }
+                            });
+                    });
             });
         });
         if before.as_ref().is_some_and(|draft| draft != &self.draft) {
@@ -246,7 +261,7 @@ impl Profiles {
         divider(ui);
         ui.row()
             .w_fill()
-            .h(56)
+            .h(52)
             .px(22)
             .items_center()
             .gap(8)
@@ -383,7 +398,7 @@ impl Draft {
         {
             self.cwd = path.to_string_lossy().into_owned();
         }
-        let gap = if self.profile.dynamic { 6 } else { 10 };
+        let gap = if self.profile.dynamic { 6 } else { 8 };
         ui.column().w_fill().px(14).py(gap + 2).gap(gap).children(|ui| {
             ui.row().w_fill().gap(12).children(|ui| {
                 input(ui, tr("显示名称"), &mut self.profile.name, tr("例如 项目甲工作区"));
@@ -439,7 +454,7 @@ impl Draft {
             WindowMode::Choose => tr("先显示窗口列表，可按标题或已知项目路径筛选。"),
             WindowMode::Only => tr("只切换已有窗口。没有窗口时停止，不启动新进程。"),
         };
-        settings_row(ui, tr("已有窗口"), help, 71, |ui| {
+        settings_row(ui, tr("已有窗口"), help, 69, |ui| {
             ui.select(
                 &mut policy.mode,
                 &[

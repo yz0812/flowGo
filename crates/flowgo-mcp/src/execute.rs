@@ -16,6 +16,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+pub(crate) mod extra;
 mod text;
 
 #[derive(Debug)]
@@ -50,7 +51,7 @@ fn valid_text(s: &str) -> bool {
 fn normalize(name: &str, args: &Value) -> Result<Value> {
     static SCHEMAS: OnceLock<Vec<Value>> = OnceLock::new();
     let tool = SCHEMAS
-        .get_or_init(crate::tools)
+        .get_or_init(crate::all_tools)
         .iter()
         .find(|t| t["name"] == name)
         .ok_or("UNKNOWN_TOOL")?;
@@ -143,6 +144,9 @@ impl Registry {
 impl Call {
     fn execute(&self, tool: &str, a: &Value, content: bool) -> Result<Output> {
         self.status()?;
+        if crate::EXTRA.contains(&tool) {
+            return self.extra(tool, a);
+        }
         if tool == "server_diagnostics" {
             let stats = self.stats()?;
             let index = if !self.index.enabled {
@@ -158,7 +162,7 @@ impl Call {
                 "index":index,"roots_ready":self.coverage_count(),"history":self.index.history && self.grant.history,
                 "global_search":match self.grant.global {Global::Allow=>"allow",Global::Ask=>"ask",Global::Deny=>"deny"},
                 "calls":stats.calls,"succeeded":stats.succeeded,"denied":stats.denied,"last_error":stats.last_error,
-                "average_ms":stats.average_ms(),"p95_ms":stats.p95_ms(),"bytes":stats.bytes,"by_tool":stats.by_tool}).into());
+                "average_ms":stats.average_ms(),"p95_ms":stats.p95_ms(),"bytes":stats.bytes,"by_tool":stats.by_tool,"additional_calls":stats.by_extra}).into());
         }
         if tool == "read_file" {
             return self.read(a);

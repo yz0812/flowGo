@@ -1,0 +1,11 @@
+{
+  "api": 1,
+  "id": "sample.signed",
+  "version": 4,
+  "name": "签名样例",
+  "author": "flowGo sample",
+  "keyword": "sample-signed",
+  "action": {
+    "type": "trim"
+  }
+}

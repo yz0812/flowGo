@@ -1,0 +1,58 @@
+[
+  {
+    "api": 1,
+    "id": "sample.text",
+    "version": 1,
+    "name": "大写转换",
+    "author": "flowGo sample",
+    "keyword": "sample-upper",
+    "action": {
+      "type": "uppercase"
+    }
+  },
+  {
+    "api": 1,
+    "id": "sample.text",
+    "version": 2,
+    "name": "网页查询示例",
+    "author": "flowGo sample",
+    "keyword": "sample-upper",
+    "action": {
+      "type": "web",
+      "origin": "https://example.com",
+      "parameter": "q"
+    }
+  },
+  {
+    "api": 1,
+    "id": "sample.icons",
+    "version": 1,
+    "name": "几何图标",
+    "author": "flowGo sample",
+    "keyword": "sample-icons",
+    "action": {
+      "type": "icons",
+      "symbols": "◉◆▲■★"
+    }
+  },
+  {
+    "api": 1,
+    "id": "sample.theme",
+    "version": 1,
+    "name": "靛蓝列表",
+    "author": "flowGo sample",
+    "keyword": "sample-indigo",
+    "action": {
+      "type": "theme",
+      "profile": {
+        "display": {
+          "appearance": "Light",
+          "home": "List",
+          "hide_on_blur": true
+        },
+        "language": "SimplifiedChinese",
+        "accent": "Indigo"
+      }
+    }
+  }
+]

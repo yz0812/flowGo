@@ -53,6 +53,7 @@ impl Browser {
         let mut clear = false;
         let mut changed = false;
         let mut settings = false;
+        let mut tab = None;
         if !gated && ui.take_key(Key::Escape) {
             if state.running {
                 clear = true;
@@ -61,6 +62,32 @@ impl Browser {
             }
         }
         ui.column().fill().bg(t.background).children(|ui| {
+            ui.row()
+                .w_fill()
+                .gap(5)
+                .px(12)
+                .h(40)
+                .items_center()
+                .children(|ui| {
+                    for i in 0..self.tabs.len().max(1) {
+                        let b = ui.button((i + 1).to_string());
+                        if (if i == self.tab {
+                            b.primary()
+                        } else {
+                            b.outline()
+                        })
+                        .clicked()
+                        {
+                            tab = Some(Intent::Tab(i))
+                        }
+                    }
+                    if self.tabs.len() < 8 && ui.button("+").tooltip(tr("新建标签")).clicked() {
+                        tab = Some(Intent::Tab(self.tabs.len().max(1)))
+                    }
+                    if self.tabs.len() > 1 && ui.button("×").clicked() {
+                        tab = Some(Intent::CloseTab)
+                    }
+                });
             ui.column()
                 .w_fill()
                 .p(14)
@@ -201,6 +228,19 @@ impl Browser {
                             ))
                             .w_fill()
                             .text_size(12);
+                            if report.cached > 0 {
+                                ui.text(format!(
+                                    "{} · {}",
+                                    if language::english() {
+                                        "From local text index"
+                                    } else {
+                                        "复用本机正文索引"
+                                    },
+                                    report.cached
+                                ))
+                                .text_size(12)
+                                .muted();
+                            }
                             if report.truncated {
                                 ui.text(tr("已达预算或候选上限，结果不完整。"))
                                     .text_color(t.danger)
@@ -265,7 +305,7 @@ impl Browser {
                                                     .w_fill()
                                                     .text_size(13);
                                                     ui.text(tr(
-                                                        "不建立正文索引，不将匹配内容写入磁盘。",
+                                                        "可复用已授权的本机正文索引。本次查询不写入匹配内容。",
                                                     ))
                                                     .w_fill()
                                                     .text_size(13);
@@ -322,6 +362,9 @@ impl Browser {
                 }
             });
         });
+        if tab.is_some() {
+            return tab;
+        }
         if cancel {
             self.request.input = spec.map(|s| s.filter.input).unwrap_or_default();
         }

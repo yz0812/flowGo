@@ -28,13 +28,16 @@ impl Commands {
     }
 }
 impl Pending {
-    pub(super) fn mark(&self, scope: &IndexSettings, dirty: &mut [bool]) {
+    pub(super) fn mark(&self, scope: &IndexSettings, dirty: &mut [bool], force: &mut [bool]) {
         let mut pending = self.0.lock().unwrap();
         if pending.is_empty() {
             return;
         }
-        for (root, flag) in scope.roots.iter().zip(dirty) {
-            *flag |= root.drive().is_some_and(|drive| pending.contains(&drive));
+        for ((root, flag), rebuild) in scope.roots.iter().zip(dirty).zip(force) {
+            if root.drive().is_some_and(|drive| pending.contains(&drive)) {
+                *flag = true;
+                *rebuild = true;
+            }
         }
         pending.clear();
     }
@@ -51,15 +54,7 @@ impl Controller {
 
 /// Only purge disposable on-disk snapshots. Keep the live comparison baseline,
 /// change sequence and allowed history, including while indexing is paused.
-pub(super) fn purge(
-    path: &Path,
-    config: &IndexSettings,
-    view: &FileView,
-    ticket: &Ticket,
-) -> io::Result<()> {
-    if !ticket.current() {
-        return Err(io::ErrorKind::Interrupted.into());
-    }
+pub(super) fn purge(path: &Path, config: &IndexSettings, view: &FileView) -> io::Result<()> {
     if !config.history {
         return if clear(path) {
             Ok(())
@@ -67,17 +62,29 @@ pub(super) fn purge(
             Err(io::ErrorKind::PermissionDenied.into())
         };
     }
-    let mut empty = view.clone();
-    empty.gap = true;
-    for row in &mut empty.coverage {
-        row.entries = Arc::default();
-        row.updated = 0;
-        row.visited = 0;
-        row.verified = false;
-        row.phase = Phase::Waiting;
-        row.watching = false;
+    save_cache(
+        path,
+        config,
+        &disk_view(view, &vec![true; view.coverage.len()]),
+        // This bounded history-only write must finish even on desktop shutdown.
+        &Generation::default().begin(),
+    )
+}
+
+/// Live snapshots may still be needed to compare a returning root. After a
+/// cache purge, never write such a baseline back until a full scan succeeds.
+pub(super) fn disk_view(view: &FileView, purged: &[bool]) -> FileView {
+    assert_eq!(view.coverage.len(), purged.len());
+    let mut disk = view.clone();
+    disk.cache_failed = false;
+    for (row, &clear) in disk.coverage.iter_mut().zip(purged) {
+        if clear {
+            disk.gap = true;
+            disk.checkpoints.remove(&row.root.identity);
+            row.discard_baseline();
+        }
     }
-    save_cache(path, config, &empty, ticket)
+    disk
 }
 
 /// The caller holds the desktop lock. Do not scan paths from settings during
@@ -87,6 +94,17 @@ pub fn clear_offline_cache(root: &Path, prefs: &flowgo_core::Preferences) -> io:
     use flowgo_platform::windows::ScopedFile;
     let path = root.join(CACHE);
     let id = directory_identity(root)?;
+    for item in fs::read_dir(root)? {
+        let item = item?;
+        if item
+            .file_name()
+            .to_str()
+            .is_some_and(flowgo_core::index::share_cache_name)
+        {
+            drop(ScopedFile::open(root, &id, &item.path())?);
+            fs::remove_file(item.path())?;
+        }
+    }
     let file = match ScopedFile::open(root, &id, &path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -99,7 +117,7 @@ pub fn clear_offline_cache(root: &Path, prefs: &flowgo_core::Preferences) -> io:
     if directory_identity(root)? != id {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    purge(&path, &prefs.files, &view, &Generation::default().begin())
+    purge(&path, &prefs.files, &view)
 }
 
 #[cfg(test)]
@@ -165,6 +183,7 @@ mod tests {
         assert!(path.exists());
         save_cache(&path, &prefs.files, &view, &Generation::default().begin())?;
         fs::hard_link(&path, root.join("shared"))?;
+        assert!(read_cache(&path, &prefs.files).is_err());
         assert!(clear_offline_cache(&root, &prefs).is_err());
         fs::remove_file(root.join("shared"))?;
         clear_offline_cache(&root, &prefs)?;
@@ -194,10 +213,12 @@ mod tests {
         commands.schedule(&scope, b'C').unwrap();
         commands.schedule(&scope, b'C').unwrap();
         let mut dirty = [false, false, false, true];
-        pending.mark(&scope, &mut dirty);
+        let mut force = [false; 4];
+        pending.mark(&scope, &mut dirty, &mut force);
+        assert_eq!(force, [true, false, true, false]);
         assert_eq!(dirty, [true, false, true, true]);
         dirty.fill(false);
-        pending.mark(&scope, &mut dirty);
+        pending.mark(&scope, &mut dirty, &mut force);
         assert_eq!(dirty, [false; 4]);
         commands.schedule(&scope, b'D').unwrap();
         let mut revoked = scope.clone();
@@ -205,7 +226,7 @@ mod tests {
         let current = commands.replace(&revoked, false);
         assert!(commands.schedule(&scope, b'D').is_err());
         assert!(commands.schedule(&revoked, b'D').is_err());
-        current.mark(&revoked, &mut dirty);
+        current.mark(&revoked, &mut dirty, &mut force);
         assert_eq!(dirty, [false; 4]);
         commands.replace(&revoked, true);
         assert!(commands.schedule(&revoked, b'C').is_err());

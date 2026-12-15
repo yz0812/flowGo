@@ -1,3 +1,6 @@
+mod streams;
+pub use streams::CopyGuard;
+
 use std::{
     ffi::OsStr,
     fs::File,
@@ -162,6 +165,10 @@ pub fn directory_identity(path: &Path) -> io::Result<String> {
     identity(path, true)
 }
 
+/// For explicit, names-only external scopes. Never use this as a local access grant.
+pub fn external_directory_identity(path: &Path) -> io::Result<String> {
+    identity(path, true).map(|id| format!("external:{id}"))
+}
 fn identity(path: &Path, directory: bool) -> io::Result<String> {
     let file = File::options()
         .access_mode(FILE_READ_ATTRIBUTES)
@@ -201,7 +208,7 @@ pub(super) fn identity_from_info(
     ))
 }
 
-fn final_name(file: &File) -> io::Result<std::path::PathBuf> {
+pub(super) fn final_name(file: &File) -> io::Result<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
     let mut data = vec![0_u16; 32768];
@@ -221,6 +228,21 @@ fn final_name(file: &File) -> io::Result<std::path::PathBuf> {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok(std::ffi::OsString::from_wide(&data[4..n]).into())
+}
+
+/// Hold the directory and its ancestors during a multi-step local file operation.
+pub struct PinnedDirectory {
+    _parents: Vec<File>,
+}
+impl PinnedDirectory {
+    pub fn open(path: &Path, expected: &str) -> io::Result<Self> {
+        if path.parent().is_none() || !fixed_path(path) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(Self {
+            _parents: pin_parents(path, expected, &path.join("leaf"))?,
+        })
+    }
 }
 
 /// Keep the verified object and its non-reparse ancestors open through the read.
@@ -257,7 +279,7 @@ impl ScopedFile {
     }
 }
 
-fn pin_parents(root: &Path, expected: &str, path: &Path) -> io::Result<Vec<File>> {
+pub(super) fn pin_parents(root: &Path, expected: &str, path: &Path) -> io::Result<Vec<File>> {
     use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
     let deny = || io::Error::from(io::ErrorKind::PermissionDenied);
     let mut parents = Vec::new();

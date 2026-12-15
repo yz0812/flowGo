@@ -1,6 +1,160 @@
 use super::*;
 
 #[test]
+fn history_and_baseline_are_bound_even_without_a_journal() -> io::Result<()> {
+    let root = Root {
+        identity: "dir:local".into(),
+        path: r"C:\example".into(),
+        alias: "example".into(),
+    };
+    let scope = IndexSettings {
+        enabled: true,
+        history: true,
+        roots: vec![root.clone()],
+        ..Default::default()
+    };
+    let change = Change {
+        root: root.identity.clone(),
+        object: None,
+        sequence: 3,
+        observed: now(),
+        path: "item.txt".into(),
+        kind: ChangeKind::Added,
+    };
+    let view = FileView {
+        coverage: vec![Coverage {
+            root,
+            phase: Phase::Ready,
+            watching: true,
+            verified: true,
+            visited: 0,
+            entries: Arc::default(),
+            updated: now(),
+        }],
+        sequence: change.sequence,
+        changes: Arc::new(VecDeque::from([change])),
+        ..Default::default()
+    };
+    let mut raw = serde_json::to_value(Stored {
+        version: 1,
+        proof_version: 2,
+        scope: scope.clone(),
+        proof: incremental::seal(&scope, &view, &Generation::default().begin())?,
+        view: view.clone(),
+    })?;
+    let decode =
+        |raw: &serde_json::Value| decode_cache(serde_json::to_vec(raw)?.as_slice(), &scope);
+    assert_eq!(decode(&raw)?.unwrap().changes, view.changes);
+    for (field, replacement) in [
+        ("/view/sequence", 4.into()),
+        ("/view/revision", 1.into()),
+        ("/view/changes/0/path", "other.txt".into()),
+        ("/view/changes/0/kind", "Removed".into()),
+        ("/view/coverage/0/updated", 0.into()),
+        ("/view/gap", true.into()),
+        ("/proof", serde_json::json!([])),
+    ] {
+        let mut modified = raw.clone();
+        *modified.pointer_mut(field).unwrap() = replacement;
+        assert_eq!(
+            decode(&modified).unwrap_err().kind(),
+            io::ErrorKind::InvalidData,
+            "{field}"
+        );
+    }
+    raw.as_object_mut().unwrap().remove("proof_version");
+    raw.as_object_mut().unwrap().remove("proof");
+    raw["view"]["coverage"][0]["entries"]["stale.txt"] =
+        serde_json::json!({"directory":false,"size":1,"attributes":0});
+    let mut legacy = decode(&raw)?.unwrap();
+    assert!(legacy.gap && !legacy.coverage[0].visible());
+    // Do not turn an unverified old baseline into a new removal event.
+    legacy.diff(0, &Snapshot::new(), now());
+    assert_eq!(legacy.changes, view.changes);
+    assert!(legacy.coverage[0].entries.is_empty());
+    assert_eq!(legacy.coverage[0].updated, 0);
+    let events = raw["view"]["changes"].as_array_mut().unwrap();
+    events.push(events[0].clone());
+    assert!(decode(&raw).is_err());
+    Ok(())
+}
+
+#[test]
+fn queued_purge_survives_pause_or_shutdown_without_publishing_cancelled_work() -> io::Result<()> {
+    let base = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+    let private = base.join("private");
+    let dir = base.join("source");
+    fs::create_dir_all(&private)?;
+    fs::create_dir(&dir)?;
+    let file = dir.join("kept.txt");
+    fs::write(&file, "source")?;
+    let path = private.join(CACHE);
+    let mut scope = IndexSettings {
+        enabled: true,
+        ..Default::default()
+    };
+    scope.roots.push(authorize(&dir, "test", &scope, &private)?);
+    let mut purged = vec![];
+    for history in [false, true] {
+        scope.history = history;
+        let engine = Controller::start(private.clone(), || {})?;
+        engine.configure(scope.clone(), false)?;
+        let mut baseline = wait(&engine, |v| v.count() == 1);
+        drop(engine);
+        if history {
+            baseline.diff(0, &Snapshot::new(), now());
+            assert_eq!(baseline.changes.len(), 1);
+        }
+        for pause in [false, true] {
+            let generation = Generation::default();
+            let ticket = generation.begin();
+            save_cache(&path, &scope, &baseline, &ticket)?;
+            // Queue the requests before starting the worker. No timing race
+            // between dispatching the clear and replacing its scan ticket.
+            let (tx, rx) = mpsc::channel();
+            let request = |purge, ticket| Request {
+                purge,
+                pending: Default::default(),
+                scope: scope.clone(),
+                paused: !purge,
+                ticket,
+            };
+            tx.send(request(true, ticket)).unwrap();
+            if pause {
+                tx.send(request(false, generation.begin())).unwrap();
+            } else {
+                generation.cancel();
+            }
+            drop(tx);
+            let published = std::cell::Cell::new(false);
+            run(private.clone(), &rx, |ticket, view| {
+                assert!(ticket.current());
+                assert_eq!(view.coverage[0].phase, Phase::Paused);
+                assert_eq!(view.count(), 0);
+                published.set(true);
+            });
+            assert_eq!(published.get(), pause);
+            if history {
+                let cached = read_cache(&path, &scope)?.unwrap();
+                assert_eq!(cached.changes, baseline.changes);
+                assert_eq!(cached.sequence, baseline.sequence);
+                purged.push(cached.coverage[0].entries.is_empty() && cached.gap);
+            } else {
+                purged.push(!path.exists());
+            }
+        }
+    }
+    assert_eq!(fs::read(&file)?, b"source");
+    fs::remove_file(file)?;
+    fs::remove_file(path)?;
+    for folder in [dir, private, base] {
+        fs::remove_dir(folder)?;
+    }
+    assert_eq!(purged, [true; 4]);
+    Ok(())
+}
+
+#[test]
 fn cache_writes_stop_before_quota_and_never_retry_cancelled_tasks() {
     let generation = Generation::default();
     let ticket = generation.begin();
@@ -219,4 +373,98 @@ fn portable_and_installed_instances_exclude_all_private_state() -> io::Result<()
     }
     assert!(base.is_absolute() && base.parent() == Some(std::env::temp_dir().as_path()));
     fs::remove_dir_all(base)
+}
+
+#[test]
+fn history_tracks_swaps_overwrites_and_ambiguous_links() {
+    use crate::Entry;
+    use std::{num::NonZeroU64, time::UNIX_EPOCH};
+    let snapshot = |items: &[(&str, u64, u64)]| -> Snapshot {
+        items
+            .iter()
+            .map(|&(path, number, birth)| {
+                (
+                    PathBuf::from(path),
+                    Entry {
+                        number: NonZeroU64::new(number),
+                        created: Some(UNIX_EPOCH + Duration::from_secs(birth)),
+                        size: 1,
+                        modified: None,
+                        attributes: 0,
+                        directory: false,
+                    },
+                )
+            })
+            .collect()
+    };
+    let before = snapshot(&[
+        ("left", 1, 1),
+        ("right", 2, 1),
+        ("target", 3, 1),
+        ("dir/source", 4, 1),
+        ("link1", 5, 1),
+        ("link2", 5, 1),
+        ("same-number", 6, 1),
+        ("edited", 7, 1),
+        ("kind", 8, 1),
+    ]);
+    let mut after = snapshot(&[
+        ("left", 2, 1),
+        ("right", 1, 1),
+        ("target", 4, 1),
+        ("new1", 5, 1),
+        ("new2", 5, 1),
+        ("same-number", 6, 2),
+        ("edited", 7, 1),
+        ("kind", 8, 1),
+    ]);
+    after.get_mut(Path::new("edited")).unwrap().size = 2;
+    after.get_mut(Path::new("kind")).unwrap().directory = true;
+    let mut view = FileView::default();
+    view.coverage.push(Coverage {
+        root: Root {
+            identity: "local".into(),
+            path: r"C:\sample".into(),
+            alias: "test".into(),
+        },
+        phase: Phase::Ready,
+        watching: true,
+        verified: true,
+        visited: before.len(),
+        updated: 1,
+        entries: Arc::new(before),
+    });
+    view.diff(0, &after, 2);
+    use ChangeKind::*;
+    let expected = [
+        ("left", Renamed, 2),
+        ("right", Renamed, 1),
+        ("target", Removed, 3),
+        ("target", Moved, 4),
+        ("link1", Removed, 5),
+        ("link2", Removed, 5),
+        ("new1", Added, 5),
+        ("new2", Added, 5),
+        ("same-number", Removed, 6),
+        ("same-number", Added, 6),
+        ("edited", Modified, 7),
+        ("kind", Removed, 8),
+        ("kind", Added, 8),
+    ];
+    assert_eq!(view.changes.len(), expected.len());
+    for (path, kind, number) in expected {
+        let change = view
+            .changes
+            .iter()
+            .find(|e| e.path == Path::new(path) && e.kind == kind)
+            .unwrap();
+        let object = change.object.unwrap();
+        assert_eq!(object.0.get(), number);
+        if path == "same-number" {
+            assert_eq!(
+                object.1,
+                UNIX_EPOCH + Duration::from_secs(if kind == Added { 2 } else { 1 })
+            );
+        }
+    }
 }

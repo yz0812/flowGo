@@ -118,6 +118,17 @@ fn load_preferences(store: &Store, log: &Log, safe: bool) -> (Preferences, Optio
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(result) = desktop::tabs::native_host() {
+        return Ok(result?);
+    }
+    if env::args_os().len() == 2
+        && env::args_os().nth(1).as_deref()
+            == Some(std::ffi::OsStr::new(flowgo_files::worker::FLAG))
+    {
+        std::panic::set_hook(Box::new(|_| {}));
+        return Ok(flowgo_files::worker::serve()?);
+    }
+    flowgo_files::worker::enable();
     if env::args_os().len() == 2
         && env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp-stdio"))
     {

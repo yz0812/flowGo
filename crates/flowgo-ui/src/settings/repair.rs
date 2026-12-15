@@ -227,14 +227,8 @@ impl Repair {
                                                         t.border
                                                     },
                                                 )
-                                                .bg(if invalid && crate::contrast::active(t) {
-                                                    t.background
-                                                } else if invalid {
-                                                    cpui::Color::hex(if t.is_dark() {
-                                                        0x432626
-                                                    } else {
-                                                        0xffeded
-                                                    })
+                                                .bg(if invalid {
+                                                    crate::contrast::danger_surface(t).0
                                                 } else if active {
                                                     t.secondary
                                                 } else {

@@ -406,4 +406,60 @@ mod tests {
         fs::remove_file(path)?;
         fs::remove_dir(dir)
     }
+
+    #[test]
+    fn concurrent_logging_is_bounded_and_flushes_cleanly_on_drop() -> io::Result<()> {
+        let dir = temp();
+        let log = Log::open(dir.clone());
+        log.configure(true, false);
+        log.detail(Some(Level::Debug));
+
+        let mut handles = Vec::new();
+        for t in 0..4 {
+            let writer = log.writer();
+            handles.push(thread::spawn(move || {
+                for i in 0..20 {
+                    let level = match (t + i) % 4 {
+                        0 => Level::Error,
+                        1 => Level::Warn,
+                        2 => Level::Info,
+                        _ => Level::Debug,
+                    };
+                    writer.record(Event {
+                        operation: Operation::begin(),
+                        module: Module::Index,
+                        level,
+                        stage: Stage::Scan,
+                        elapsed_ms: (i as u64) + 1,
+                        code: (level == Level::Error).then_some(Code::IndexFallback),
+                        os_error: (level == Level::Error).then_some(5),
+                    });
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert!(!log.status().0);
+
+        let start = Instant::now();
+        drop(log);
+        assert!(start.elapsed() < Duration::from_secs(1));
+
+        let path = dir.join(format!("flowgo-{}-0.jsonl", now() / DAILY));
+        let raw = fs::read_to_string(&path)?;
+        assert!(!raw.contains(&dir.to_string_lossy().to_string()));
+        let mut error_count = 0usize;
+        for line in raw.lines() {
+            let value: serde_json::Value = serde_json::from_str(line)?;
+            assert_eq!(value.as_object().unwrap().len(), 10);
+            if value["level"] == "Error" {
+                assert_eq!(value["event"], "IndexFallback");
+                error_count += 1;
+            }
+        }
+        assert!(error_count > 0);
+        fs::remove_file(path)?;
+        fs::remove_dir(dir)
+    }
 }

@@ -1,0 +1,13 @@
+{
+  "api": 1,
+  "id": "sample.text",
+  "version": 2,
+  "name": "网页查询示例",
+  "author": "flowGo sample",
+  "keyword": "sample-upper",
+  "action": {
+    "type": "web",
+    "origin": "https://example.com",
+    "parameter": "q"
+  }
+}

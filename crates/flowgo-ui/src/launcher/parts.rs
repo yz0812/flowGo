@@ -44,20 +44,25 @@ pub(super) fn filter_bar(ui: &mut Ui<'_>, active: &mut usize) {
 }
 
 pub(super) fn tool_button(ui: &mut Ui<'_>, icon: Icon, title: &str, active: bool) -> bool {
-    let t = ui.theme();
+    let t = cpui::Theme {
+        control_height: 28.,
+        ..ui.theme()
+    };
     ui.column()
-        .size(32, 32)
+        .size(t.control_height, t.control_height)
         .rounded(8)
         .when(active, |c| c.bg(t.secondary))
         .center()
         .children(|ui| {
-            ui.button(title)
-                .icon(icon)
-                .icon_only()
-                .ghost()
-                .tooltip(title)
-                .aria_label(title)
-                .clicked()
+            ui.with_theme(t, |ui| {
+                ui.button(title)
+                    .icon(icon)
+                    .icon_only()
+                    .ghost()
+                    .tooltip(title)
+                    .aria_label(title)
+                    .clicked()
+            })
         })
 }
 
@@ -71,9 +76,14 @@ pub(super) fn heading(ui: &mut Ui<'_>, label: &str) {
     });
 }
 
-fn badge(ui: &mut Ui<'_>, item: &Target, small: bool) {
+fn badge(ui: &mut Ui<'_>, item: &Target, small: bool, skin: Skin<'_>) {
     let t = ui.theme();
     let glyph = item.glyph;
+    if let Some(image) = skin.icon(glyph, t) {
+        let side = if small { 32 } else { 40 };
+        ui.image(image).size(side, side);
+        return;
+    }
     let (icon, bg, fg) = match glyph {
         Glyph::Folder | Glyph::Download => (
             if glyph == Glyph::Folder {
@@ -104,6 +114,8 @@ fn badge(ui: &mut Ui<'_>, item: &Target, small: bool) {
     let size = if small { 32 } else { 40 };
     let (icon, bg, fg) = if item.destination == Destination::Bookmark {
         (Icon::Bookmark, t.secondary, t.accent)
+    } else if item.id.starts_with("temporary:tab:") {
+        (Icon::Globe, t.secondary, t.accent)
     } else if item.destination == Destination::Window {
         (Icon::WindowRestore, t.secondary, t.accent)
     } else if item.profile_owner.is_some() {
@@ -131,12 +143,18 @@ fn badge(ui: &mut Ui<'_>, item: &Target, small: bool) {
         });
 }
 
-pub(super) fn tile(ui: &mut Ui<'_>, item: &Target, active: bool) -> Response {
+pub(super) fn tile(
+    ui: &mut Ui<'_>,
+    item: &Target,
+    active: bool,
+    icon: Option<char>,
+    skin: Skin<'_>,
+) -> Response {
     let t = crate::contrast::selected(ui.theme(), active);
     ui.column()
         .w_fill()
         .h(88)
-        .rounded(12)
+        .rounded(skin.style.radius)
         .gap(6)
         .center()
         .when(active, |c| c.bg(t.secondary).border(2, t.accent))
@@ -146,11 +164,18 @@ pub(super) fn tile(ui: &mut Ui<'_>, item: &Target, active: bool) -> Response {
         })
         .children_with_response(|ui| {
             ui.with_theme(t, |ui| {
-                badge(ui, item, false);
+                if let Some(symbol) = icon
+                    && !crate::contrast::active(t)
+                    && skin.icon(item.glyph, t).is_none()
+                {
+                    ui.text(symbol.to_string()).text_size(26);
+                } else {
+                    badge(ui, item, false, skin);
+                }
                 ui.text(&item.title)
-                    .text_size(12)
-                    .line_height(16)
-                    .font_semibold()
+                    .text_size(skin.style.title_size - 3)
+                    .line_height(18)
+                    .font_weight(cpui::FontWeight(skin.style.weight))
                     .truncate();
             })
         })
@@ -163,6 +188,7 @@ pub(super) fn bookmark_row(
     active: bool,
     blocked: bool,
     index: usize,
+    skin: Skin<'_>,
 ) -> (Response, Option<Intent>) {
     let t = crate::contrast::selected(ui.theme(), active);
     let mut action = None;
@@ -173,18 +199,18 @@ pub(super) fn bookmark_row(
         .px(12)
         .gap(10)
         .items_center()
-        .rounded(10)
+        .rounded(skin.style.radius.min(10))
         .when(active, |c| c.bg(t.secondary).border(1, t.accent))
         .when(!active, |c| {
             c.bg(t.surface).border(1, t.border).hover(|s| s.bg(t.muted))
         })
         .children_with_response(|ui| {
             ui.with_theme(t, |ui| {
-                badge(ui, item, true);
+                badge(ui, item, true, skin);
                 ui.column().w_fill().gap(2).children(|ui| {
                     ui.text(&item.title)
-                        .text_size(14)
-                        .font_semibold()
+                        .text_size(skin.style.title_size - 1)
+                        .font_weight(cpui::FontWeight(skin.style.weight))
                         .w_fill()
                         .truncate()
                         .tooltip(&item.title);
@@ -226,20 +252,32 @@ pub(super) fn bookmark_row(
     (response, action)
 }
 
+#[derive(Default)]
+pub(super) struct RowState<'a> {
+    pub active: bool,
+    pub search: bool,
+    pub best: bool,
+    pub choosing: bool,
+    pub quick: Option<&'a str>,
+}
 pub(super) fn result_row(
     ui: &mut Ui<'_>,
     item: &Target,
-    active: bool,
-    search: bool,
-    best: bool,
-    choosing: bool,
-    quick: Option<&str>,
+    row: RowState<'_>,
+    skin: Skin<'_>,
 ) -> Response {
+    let RowState {
+        active,
+        search,
+        best,
+        choosing,
+        quick,
+    } = row;
     let t = crate::contrast::selected(ui.theme(), active);
     ui.row()
         .w_fill()
         .h(48)
-        .rounded(12)
+        .rounded(skin.style.radius)
         .px(13)
         .gap(12)
         .items_center()
@@ -253,14 +291,16 @@ pub(super) fn result_row(
                 if best && quick.is_some() {
                     crate::app_initials(ui, &item.title, 32);
                 } else {
-                    badge(ui, item, true);
+                    badge(ui, item, true, skin);
                 }
                 if item.id == "temporary:web"
                     && let Destination::Website(url) = &item.destination
                     && url.starts_with("https://github.com/search?")
                 {
                     ui.column().w_fill().gap(2).children(|ui| {
-                        ui.text(tr("搜索 GitHub")).text_size(14).font_semibold();
+                        ui.text(tr("搜索 GitHub"))
+                            .text_size(skin.style.title_size - 1)
+                            .font_weight(cpui::FontWeight(skin.style.weight));
                         ui.text(url)
                             .mono()
                             .text_size(12)
@@ -275,21 +315,32 @@ pub(super) fn result_row(
                     return;
                 }
                 if item.destination == Destination::Window {
+                    let tab = item.id.starts_with("temporary:tab:");
                     ui.column().w_fill().gap(2).children(|ui| {
                         ui.text(&item.title)
                             .w_fill()
                             .truncate()
-                            .font_semibold()
-                            .text_size(14)
+                            .font_weight(cpui::FontWeight(skin.style.weight))
+                            .text_size(skin.style.title_size - 1)
                             .tooltip(&item.title);
-                        ui.text(item.keywords.split_whitespace().next().unwrap_or(""))
-                            .muted()
-                            .text_size(12)
-                            .truncate()
-                            .w_fill();
+                        ui.text(if tab {
+                            item.keywords.as_str()
+                        } else {
+                            item.keywords.split_whitespace().next().unwrap_or("")
+                        })
+                        .muted()
+                        .text_size(12)
+                        .truncate()
+                        .w_fill();
                     });
                     ui.text(tr("运行中")).text_size(12).text_color(t.accent);
-                    ui.text(tr("切换窗口")).text_size(12).muted();
+                    ui.text(tr(if tab {
+                        "切换标签页"
+                    } else {
+                        "切换窗口"
+                    }))
+                    .text_size(12)
+                    .muted();
                     if active {
                         keycap(ui, "Enter");
                     }
@@ -298,14 +349,15 @@ pub(super) fn result_row(
                 if item.id.starts_with("temporary:file:") {
                     ui.column().w_fill().gap(2).children(|ui| {
                         ui.text(&item.title)
-                            .text_size(14)
-                            .font_semibold()
+                            .text_size(skin.style.title_size - 1)
+                            .font_weight(cpui::FontWeight(skin.style.weight))
                             .truncate()
                             .w_fill();
                         if active
                             && let Some(parent) = item.destination.path().and_then(|p| p.parent())
                         {
                             ui.text(parent.display())
+                                .font(skin.path())
                                 .text_size(12)
                                 .muted()
                                 .truncate()
@@ -337,9 +389,9 @@ pub(super) fn result_row(
                     .overflow_hidden()
                     .children(|ui| {
                         ui.text(&item.title)
-                            .text_size(15)
+                            .text_size(skin.style.title_size)
                             .line_height(22)
-                            .font_semibold()
+                            .font_weight(cpui::FontWeight(skin.style.weight))
                             .truncate();
                         if let Some(owner) = &item.profile_owner
                             && search
@@ -353,6 +405,7 @@ pub(super) fn result_row(
                                 .tooltip(&label);
                         } else if let Some(path) = path {
                             ui.text(path.display())
+                                .font(skin.path())
                                 .text_size(12)
                                 .muted()
                                 .w_fill()
@@ -408,11 +461,7 @@ pub(super) fn keycap(ui: &mut Ui<'_>, key: &str) {
         .h(22)
         .px(8)
         .items_center()
-        .bg(if t.is_dark() || crate::contrast::active(t) {
-            t.muted
-        } else {
-            Color::hex(0xf4f3f1)
-        })
+        .bg(crate::contrast::panel(t))
         .border(1, t.border)
         .rounded(6)
         .children(|ui| {
@@ -533,7 +582,9 @@ pub(super) fn action_menu(
     }
     let mut actions = vec![(
         Action::Open,
-        if item.destination == Destination::Window {
+        if item.id.starts_with("temporary:tab:") {
+            "切换标签页"
+        } else if item.destination == Destination::Window {
             "切换窗口"
         } else if item.destination == Destination::Bookmark {
             "默认浏览器打开"

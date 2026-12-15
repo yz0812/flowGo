@@ -34,6 +34,7 @@ pub struct Grant {
     pub history: bool,
     pub global: Global,
     pub tools: [bool; 8],
+    pub extra: [bool; 10],
 }
 impl Default for Grant {
     fn default() -> Self {
@@ -44,6 +45,7 @@ impl Default for Grant {
             content: false,
             history: false,
             global: Global::Deny,
+            extra: [false; 10],
             tools: [true, true, true, false, false, false, false, true],
         }
     }
@@ -54,6 +56,10 @@ impl Grant {
             .iter()
             .position(|n| *n == tool)
             .is_some_and(|i| self.tools[i])
+            || crate::EXTRA
+                .iter()
+                .position(|n| *n == tool)
+                .is_some_and(|i| self.extra[i])
     }
     fn permits(&self, tool: &str, body: bool) -> Result<()> {
         let category = access(tool).ok_or("UNKNOWN_TOOL")?;
@@ -70,7 +76,9 @@ impl Grant {
             Access::Content if !self.content => return Err("PATH_DENIED"),
             _ => (),
         }
-        if (body && !self.content) || (tool == "grep" && !self.names) {
+        if (body && !self.content)
+            || (matches!(tool, "grep" | "find_duplicates" | "search_documents") && !self.names)
+        {
             return Err("PATH_DENIED");
         }
         Ok(())
@@ -104,6 +112,7 @@ pub struct Stats {
     pub last_error: Option<&'static str>,
     pub last_failure: Option<(&'static str, Operation)>,
     pub by_tool: [u64; 8],
+    pub by_extra: [u64; 10],
     elapsed: u64,
     recent: VecDeque<u64>,
 }
@@ -134,6 +143,8 @@ impl Stats {
         }
         if let Some(i) = NAMES.iter().position(|n| *n == tool) {
             self.by_tool[i] += 1;
+        } else if let Some(i) = crate::EXTRA.iter().position(|n| *n == tool) {
+            self.by_extra[i] += 1;
         }
         self.bytes += bytes as u64;
         self.elapsed += ms;
@@ -162,6 +173,7 @@ struct Task {
 }
 #[derive(Default)]
 struct State {
+    titles: [Arc<Vec<String>>; 2],
     diagnostics: Option<Arc<dyn Diagnostics>>,
     review_waker: Option<Arc<dyn Fn() + Send + Sync>>,
     accounts: BTreeMap<Client, Account>,
@@ -283,6 +295,18 @@ impl Registry {
     pub fn running(&self) -> usize {
         self.lock().running.len()
     }
+    pub fn publish_titles(&self, bookmarks: bool, rows: Vec<String>) {
+        let mut s = self.lock();
+        let idx = usize::from(bookmarks);
+        if *s.titles[idx] != rows {
+            for ((id, _), task) in &s.running {
+                if s.accounts.get(id).is_some_and(|a| a.grant.extra[7 + idx]) {
+                    task.generation.cancel()
+                }
+            }
+            s.titles[idx] = Arc::new(rows);
+        }
+    }
     pub fn publish(&self, index: &IndexSettings, view: &FileView) {
         let mut s = self.lock();
         let next = if index.valid() {
@@ -316,7 +340,7 @@ impl Registry {
             || s.accounts
                 .values()
                 .any(|a| a.grant.name.eq_ignore_ascii_case(&grant.name))
-            || !grant.tools.iter().any(|v| *v)
+            || !grant.tools.iter().chain(&grant.extra).any(|v| *v)
             || grant.roots.is_empty()
             || grant.roots.iter().enumerate().any(|(i, r)| {
                 !s.index.roots.contains(r)
@@ -471,6 +495,10 @@ pub struct Call {
     recorded: bool,
 }
 impl Call {
+    pub(crate) fn titles(&self, tool: &str) -> Result<Arc<Vec<String>>> {
+        self.status()?;
+        Ok(self.registry.lock().titles[usize::from(tool == "search_bookmarks")].clone())
+    }
     pub fn status(&self) -> Result<()> {
         if Instant::now() >= self.end {
             Err("TIMEOUT")

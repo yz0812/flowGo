@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "flowGo 标签页",
+  "description": "仅在本机配对期间查找并切换已打开的普通网页标签。",
+  "version": "1.0.3",
+  "permissions": [
+    "nativeMessaging"
+  ],
+  "optional_permissions": [
+    "tabs"
+  ],
+  "incognito": "not_allowed",
+  "action": {
+    "default_title": "flowGo 标签页",
+    "default_popup": "popup.html"
+  },
+  "minimum_chrome_version": "105",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuZVg7joi87tkD6FRn5b6HhrDB2NLFPV+c8mTFeU1TBbulgEYFILqzQKVeOnwTv3e916WNDC4iJUyVDB5ufGguNyxK3Rx36PSTOeNoQVwOBdRmG64e5vT9qBy9/Vn/9UWcHybHX5NKfE/5JtCV8QPetBXdZ2rv0DC6PR3yJqsX5e6gQsbEEPjJ7YC2xRQk9N1rPyjpviaG/9pLh5Clo7Vk+zpvJoWtc051Za+odF2XV8b21gqsE99EK+6NQB81M6NG3JT9GF/1dKGeXTItkxjbDsvJ2mBdv3uxbQyJ4AlFYyxAaJ2SBS7na/DWqWxgGan1wrTnBBlBWJQwQl2QOjMEQIDAQAB",
+  "background": {
+    "service_worker": "bridge.js"
+  }
+}

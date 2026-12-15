@@ -96,37 +96,31 @@ impl Directory {
             })
             .children_with_response(|ui| {
                 ui.with_theme(t, |ui| {
+                    let badge_bg = if open || crate::contrast::active(t) {
+                        t.accent
+                    } else {
+                        Color::hex(color)
+                    };
+                    let badge_fg = if open || crate::contrast::active(t) {
+                        t.accent_foreground
+                    } else {
+                        crate::contrast::readable(badge_bg, Color::hex(0xffffff))
+                    };
                     ui.column()
                         .size(30, 30)
                         .rounded(8)
                         .center()
-                        .bg(if open || crate::contrast::active(t) {
-                            t.accent
-                        } else {
-                            Color::hex(color)
-                        })
+                        .bg(badge_bg)
                         .children(|ui| {
                             if open {
-                                ui.icon(Icon::Folder)
-                                    .size(17)
-                                    .text_color(t.accent_foreground);
+                                ui.icon(Icon::Folder).size(17).text_color(badge_fg);
                             } else if abbr.is_empty() {
-                                ui.icon(Icon::FileText).size(16).text_color(
-                                    if crate::contrast::active(t) {
-                                        t.accent_foreground
-                                    } else {
-                                        Color::hex(0xffffff)
-                                    },
-                                );
+                                ui.icon(Icon::FileText).size(16).text_color(badge_fg);
                             } else {
                                 ui.text(abbr.chars().take(3).collect::<String>())
                                     .text_size(11)
                                     .font_bold()
-                                    .text_color(if crate::contrast::active(t) {
-                                        t.accent_foreground
-                                    } else {
-                                        Color::hex(0xffffff)
-                                    });
+                                    .text_color(badge_fg);
                             }
                         });
                     ui.column().w_fill().gap(2).children(|ui| {
@@ -163,6 +157,7 @@ impl Directory {
 pub(super) fn problem(ui: &mut Ui<'_>, message: &str) -> bool {
     let t = ui.theme();
     let mut settings = false;
+    let (bg, edge) = crate::contrast::danger_surface(t);
     ui.column().fill().center().children(|ui| {
         ui.row()
             .w_fill()
@@ -172,19 +167,8 @@ pub(super) fn problem(ui: &mut Ui<'_>, message: &str) -> bool {
             .items_center()
             .gap(11)
             .rounded(10)
-            .bg(if crate::contrast::active(t) {
-                t.surface
-            } else {
-                Color::hex(if t.is_dark() { 0x392224 } else { 0xfff6f5 })
-            })
-            .border(
-                1,
-                if crate::contrast::active(t) {
-                    t.border
-                } else {
-                    Color::hex(if t.is_dark() { 0x89423b } else { 0xffb4ab })
-                },
-            )
+            .bg(bg)
+            .border(1, edge)
             .children(|ui| {
                 ui.icon(Icon::Alert).size(19).text_color(t.danger);
                 ui.column().w_fill().gap(4).children(|ui| {

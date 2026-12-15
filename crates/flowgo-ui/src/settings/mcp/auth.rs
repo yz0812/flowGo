@@ -1,11 +1,33 @@
 use super::*;
+use cpui::Response;
+
+// CPUI normally cycles through visible controls. The authorization form is a
+// single scrollable sequence, including controls hidden by its fixed footer.
+// Collect enabled responses for the current Tab press only. A pending review
+// can vanish at any time, so never retain response IDs between frames.
+fn advance_tab(ui: &mut Ui<'_>, order: &[Response]) {
+    if order.is_empty() || !ui.key_pressed(Key::Tab) {
+        return;
+    }
+    let index = order.iter().position(Response::focused);
+    let next = match (index, ui.input().shift) {
+        (None, false) => 0,
+        (None, true) => order.len() - 1,
+        (Some(i), false) => (i + 1) % order.len(),
+        (Some(i), true) => (i + order.len() - 1) % order.len(),
+    };
+    // Focus before consuming Tab so the keyboard focus ring stays visible.
+    ui.focus(&order[next]);
+    ui.take_key(Key::Tab);
+}
+
 impl Editor {
     pub(super) fn reveal(&mut self, key: String) {
         self.reset();
         self.page = McpPage::Authorization;
         self.key = Some((key, Instant::now() + Duration::from_secs(60)));
     }
-    pub(super) fn review(&self, ui: &mut Ui<'_>, r: &Registry) {
+    pub(super) fn review(&self, ui: &mut Ui<'_>, r: &Registry, stop: &mut impl FnMut(Response)) {
         let Some(pending) = r.pending() else {
             return;
         };
@@ -37,10 +59,14 @@ impl Editor {
                         .muted()
                         .text_size(12)
                         .w_fill();
-                    if ui.button(tr("拒绝")).outline().clicked() {
+                    let action = ui.button(tr("拒绝")).outline().response();
+                    stop(action);
+                    if action.clicked() {
                         r.answer(pending.id, false);
                     }
-                    if ui.button(tr("允许本次")).primary().clicked() {
+                    let allow = ui.button(tr("允许本次")).primary().response();
+                    stop(allow);
+                    if allow.clicked() {
                         r.answer(pending.id, true);
                     }
                 });
@@ -60,7 +86,14 @@ impl Editor {
         if s.server.is_some() {
             ui.request_repaint_after(Duration::from_millis(400));
         }
+        let tab = ui.input().preedit.is_empty() && ui.key_pressed(Key::Tab);
         ui.column().fill().bg(t.background).children(|ui| {
+            let mut order = Vec::new();
+            let mut stop = |response| {
+                if tab {
+                    order.push(response);
+                }
+            };
             ui.row()
                 .w_fill()
                 .h(72)
@@ -73,7 +106,9 @@ impl Editor {
                         .w_fill()
                         .muted()
                         .text_size(12);
-                    if ui.button(tr("返回服务管理")).outline().clicked() {
+                    let back = ui.button(tr("返回服务管理")).outline().response();
+                    stop(back);
+                    if back.clicked() {
                         self.reset();
                     }
                 });
@@ -127,8 +162,8 @@ impl Editor {
             }
             ui.scroll().fill().children(|ui| {
                 ui.column().w_fill().px(24).py(14).gap(12).children(|ui| {
-                    self.review(ui, s.mcp);
-                    self.form(ui, index);
+                    self.review(ui, s.mcp, &mut stop);
+                    self.form(ui, index, &mut stop);
                 });
             });
             divider(ui);
@@ -142,7 +177,7 @@ impl Editor {
                     let grant = &self.grant;
                     let incomplete = grant.name.trim().is_empty()
                         || grant.roots.is_empty()
-                        || !grant.tools.iter().any(|t| *t);
+                        || !grant.tools.iter().chain(&grant.extra).any(|t| *t);
                     let hint = if !self.notice.is_empty() {
                         &self.notice
                     } else if index.roots.is_empty() {
@@ -153,12 +188,15 @@ impl Editor {
                         tr("本次会话有效。凭据仅显示一次，复制后立即隐藏。")
                     };
                     ui.text(hint).w_fill().text_size(12).muted().line_clamp(2);
-                    if ui
+                    let create = ui
                         .button(tr("生成一次凭据"))
                         .primary()
                         .disabled(s.read_only || incomplete)
-                        .clicked()
-                    {
+                        .response();
+                    if !s.read_only && !incomplete {
+                        stop(create);
+                    }
+                    if create.clicked() {
                         match s.mcp.create(grant.clone()) {
                             Ok((_, key)) => self.reveal(key),
                             Err(_) => {
@@ -168,9 +206,10 @@ impl Editor {
                         }
                     }
                 });
+            advance_tab(ui, &order);
         });
     }
-    fn form(&mut self, ui: &mut Ui<'_>, index: &IndexSettings) {
+    fn form(&mut self, ui: &mut Ui<'_>, index: &IndexSettings, stop: &mut impl FnMut(Response)) {
         let g = &mut self.grant;
         g.roots.retain(|r| index.roots.contains(r));
         section(
@@ -185,11 +224,14 @@ impl Editor {
                     tr("客户端名称"),
                     tr("用于区分本机调用方"),
                     |ui| {
-                        ui.text_input(&mut g.name)
-                            .w(240)
-                            .max_length(48)
-                            .placeholder(tr("输入名称"))
-                            .aria_label(tr("客户端名称"));
+                        stop(
+                            ui.text_input(&mut g.name)
+                                .w(240)
+                                .max_length(48)
+                                .placeholder(tr("输入名称"))
+                                .aria_label(tr("客户端名称"))
+                                .response(),
+                        );
                     },
                 );
                 divider(ui);
@@ -203,11 +245,12 @@ impl Editor {
                         for r in &index.roots {
                             let mut selected = g.roots.contains(r);
                             let path = r.path.display().to_string();
-                            if ui
+                            let directory = ui
                                 .checkbox(&mut selected, &path)
                                 .aria_label(&path)
-                                .changed()
-                            {
+                                .response();
+                            stop(directory);
+                            if directory.changed() {
                                 if selected {
                                     g.roots.push(r.clone());
                                 } else {
@@ -218,39 +261,44 @@ impl Editor {
                     });
                 }
                 divider(ui);
-                toggle(
-                    ui,
-                    tr("目录名称权限"),
-                    tr("允许查询名称、路径与文件属性"),
-                    &mut g.names,
-                );
-                divider(ui);
-                toggle(
-                    ui,
-                    tr("正文权限"),
-                    tr("允许读取文本。grep 和正文计数还需要名称权限。"),
-                    &mut g.content,
-                );
-                divider(ui);
-                toggle(
-                    ui,
-                    tr("索引变更历史权限"),
-                    tr("仅返回当前仍可核验的授权路径"),
-                    &mut g.history,
-                );
-                divider(ui);
+                for (label, hint, value) in [
+                    ("目录名称权限", "允许查询名称、路径与文件属性", &mut g.names),
+                    (
+                        "正文权限",
+                        "允许读取文本。grep 和正文计数还需要名称权限。",
+                        &mut g.content,
+                    ),
+                    (
+                        "索引变更历史权限",
+                        "仅返回当前仍可核验的授权路径",
+                        &mut g.history,
+                    ),
+                ] {
+                    row(ui, tr(label), tr(hint), |ui| {
+                        stop(ui.switch(value, "").aria_label(tr(label)).response());
+                    });
+                    divider(ui);
+                }
                 row(
                     ui,
                     tr("全局名称搜索"),
                     tr("仅在勾选的目录内查名。逐次审核超时自动拒绝。"),
                     |ui| {
+                        let current = g.global;
                         ui.segmented(&mut g.global)
                             .aria_label(tr("全局名称搜索"))
                             .small()
                             .children(|group| {
-                                group.item(Global::Deny, tr("拒绝"));
-                                group.item(Global::Ask, tr("逐次审核"));
-                                group.item(Global::Allow, tr("允许"));
+                                for (value, label) in [
+                                    (Global::Deny, "拒绝"),
+                                    (Global::Ask, "逐次审核"),
+                                    (Global::Allow, "允许"),
+                                ] {
+                                    let item = group.item(value, tr(label)).response();
+                                    if value == current {
+                                        stop(item);
+                                    }
+                                }
                             });
                     },
                 );
@@ -272,8 +320,22 @@ impl Editor {
         for (i, a) in allowed.iter().enumerate() {
             g.tools[i] &= a;
         }
-        let selected = g.tools.iter().filter(|on| **on).count();
-        let columns = if ui.available_width() < 810. { 2 } else { 4 };
+        let permissions = [
+            g.names,
+            g.names,
+            g.names,
+            g.names,
+            g.names,
+            g.names,
+            g.names && g.content,
+            true,
+            true,
+            g.names && g.content,
+        ];
+        for (flag, allowed) in g.extra.iter_mut().zip(permissions) {
+            *flag &= allowed
+        }
+        let selected = g.tools.iter().chain(&g.extra).filter(|on| **on).count();
         section(
             ui,
             tr("允许使用的工具"),
@@ -284,19 +346,41 @@ impl Editor {
             },
             |ui| {
                 ui.column().w_fill().p(12).gap(8).children(|ui| {
-                    for from in (0..8).step_by(columns) {
-                        ui.row().w_fill().gap(8).children(|ui| {
-                            for i in from..from + columns {
-                                ui.row().w_fill().h(30).items_center().children(|ui| {
-                                    ui.checkbox(&mut g.tools[i], NAMES[i])
-                                        .disabled(!allowed[i])
-                                        .aria_label(NAMES[i]);
-                                });
-                            }
-                        });
-                    }
+                    ui.text(if language::english() {
+                        "Optional tools · Apps and bookmarks expose titles only"
+                    } else {
+                        "额外授权 · 应用和书签仅返回标题"
+                    })
+                    .muted();
+                    tool_rows(ui, &mut g.extra, permissions, flowgo_mcp::EXTRA, stop);
+                    tool_rows(ui, &mut g.tools, allowed, NAMES, stop);
                 });
             },
         );
+    }
+}
+
+fn tool_rows<const N: usize>(
+    ui: &mut Ui<'_>,
+    selected: &mut [bool; N],
+    allowed: [bool; N],
+    names: [&str; N],
+    stop: &mut impl FnMut(Response),
+) {
+    for from in (0..N).step_by(2) {
+        ui.row().w_fill().gap(8).children(|ui| {
+            for i in from..(from + 2).min(N) {
+                ui.row().w_fill().h(30).items_center().children(|ui| {
+                    let tool = ui
+                        .checkbox(&mut selected[i], names[i])
+                        .disabled(!allowed[i])
+                        .aria_label(names[i])
+                        .response();
+                    if allowed[i] {
+                        stop(tool);
+                    }
+                });
+            }
+        });
     }
 }

@@ -52,6 +52,58 @@ impl Drop for Key {
     }
 }
 
+/// Read only distribution display names. Never invoke wsl.exe or inspect guest files.
+pub fn distributions() -> Vec<String> {
+    let mut names = Vec::new();
+    let mut h = null_mut();
+    // SAFETY: fixed user hive and read-only path. Each output has an explicit capacity.
+    unsafe {
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Lxss"),
+            0,
+            KEY_READ,
+            &mut h,
+        ) != ERROR_SUCCESS
+        {
+            return names;
+        }
+        let key = Key(h);
+        for i in 0..128 {
+            let mut sub = [0u16; 256];
+            let mut len = 255;
+            if RegEnumKeyExW(
+                key.0,
+                i,
+                sub.as_mut_ptr(),
+                &mut len,
+                null(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            ) != ERROR_SUCCESS
+            {
+                break;
+            }
+            let mut data = [0u16; 256];
+            let mut bytes = 512;
+            if RegGetValueW(
+                key.0,
+                sub.as_ptr(),
+                w!("DistributionName"),
+                RRF_RT_REG_SZ,
+                null_mut(),
+                data.as_mut_ptr().cast(),
+                &mut bytes,
+            ) == ERROR_SUCCESS
+                && bytes >= 2
+            {
+                names.push(String::from_utf16_lossy(&data[..bytes as usize / 2 - 1]));
+            }
+        }
+    }
+    names
+}
 pub fn registered_programs(current: impl Fn() -> bool) -> Registrations {
     let mut result = Registrations::default();
     let mut data = vec![0u16; 32768];

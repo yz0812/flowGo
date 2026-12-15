@@ -294,10 +294,15 @@ impl Overview {
             );
             for c in &s.files.coverage {
                 divider(ui);
+                let progress = if c.phase == flowgo_files::Phase::CatchingUp {
+                    language::journal_batches(c.visited, c.entries.len())
+                } else {
+                    language::index_visited(c.visited, c.entries.len())
+                };
                 settings_row(
                     ui,
                     &format!("@{} · {}", c.root.alias, c.root.path.display()),
-                    &language::index_visited(c.visited, c.entries.len()),
+                    &progress,
                     50,
                     |ui| {
                         ui.text(tr(c.phase.label())).text_size(12);
@@ -334,7 +339,9 @@ impl Overview {
             });
             divider(ui);
             let title = language::hotkey_title(p.shortcut.label());
-            let state = if s.hotkey_ok {
+            let state = if let Some(note) = s.hotkey.pause_notice() {
+                note
+            } else if s.hotkey == crate::settings::HotkeyStatus::Active {
                 tr("已注册")
             } else {
                 tr("未注册，请检查冲突")

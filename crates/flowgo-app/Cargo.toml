@@ -10,12 +10,18 @@ installer-fixture = []
 
 [dependencies]
 chrono = "0.4"
-image = { version = "=0.25.10", default-features = false, features = ["png"] }
+image = { version = "=0.25.10", default-features = false, features = ["png", "ico"] }
 flowgo-core.workspace = true
 flowgo-files.workspace = true
 flowgo-mcp.workspace = true
 flowgo-storage.workspace = true
 serde_json.workspace = true
+serde.workspace = true
+sha2 = "0.10"
+zip = { version = "4", default-features = false, features = ["deflate"] }
+url = "2"
+ureq = { version = "3", features = ["json"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
 cpui.workspace = true
 flowgo-platform.workspace = true
 flowgo-actions.workspace = true

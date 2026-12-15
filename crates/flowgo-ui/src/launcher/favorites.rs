@@ -53,7 +53,7 @@ pub(super) fn header(
 ) -> Option<Intent> {
     let t = ui.theme();
     let tiles = view.results.tiles;
-    let pages = tiles.div_ceil(6);
+    let pages = tiles.div_ceil(p.layout.columns.clamp(4, 7));
     let mut intent = None;
     ui.row()
         .w_fill()
@@ -147,7 +147,7 @@ pub(super) fn header(
                     } else {
                         (view.page + 1).min(pages - 1)
                     };
-                    view.selected = view.page * 6;
+                    view.selected = view.page * p.layout.columns.clamp(4, 7);
                     view.focus = true;
                 }
             } else if tiles > 1 && ui.window_size().0 >= 670. {

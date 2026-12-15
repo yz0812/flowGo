@@ -73,7 +73,8 @@ fn parse(bytes: &[u8]) -> io::Result<Document> {
     // A stale or conflicting grant never invalidates otherwise readable settings.
     doc.preferences.prune_quick();
     let p = &doc.preferences;
-    if !p.files.valid()
+    if !p.layout.valid()
+        || !p.files.valid()
         || !p.bookmarks.valid()
         || !p.clipboard.valid()
         || !p.collection.valid(&p.favorites)
@@ -140,28 +141,64 @@ pub fn atomic_write_with(
     result
 }
 
+/// Publish a completed export without replacing a destination created during the write.
+pub fn export_new(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+    current: impl Fn() -> bool,
+) -> io::Result<()> {
+    use flowgo_platform::windows;
+    let parent = path.parent().ok_or_else(invalid)?;
+    let dir = windows::directory_identity(parent)?;
+    if !windows::fixed_path(path) || path.try_exists()? || !current() {
+        return Err(invalid());
+    }
+    let _directory = windows::PinnedDirectory::open(parent, &dir)?;
+    let tmp = parent.join(format!(".flowgo-{}.tmp", Uuid::new_v4()));
+    let mut f = File::create_new(&tmp)?;
+    let id = windows::file_identity(&tmp);
+    let cleanup_id = id.as_ref().ok().cloned();
+    let written = id.and_then(|id| {
+        write(&mut f)?;
+        f.sync_all()?;
+        Ok(id)
+    });
+    drop(f);
+    let result = written.and_then(|id| {
+        if !current() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        windows::move_checked(&tmp, &id, &dir, path, &dir)
+    });
+    if result.is_err() && cleanup_id.is_some_and(|id| windows::file_identity(&tmp).ok() == Some(id))
+    {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+
 pub struct Store {
     path: PathBuf,
 }
 
 /// Include only the explicitly portable portion of preferences. A future field
 /// cannot enter the export by default.
+fn exportable(id: &str) -> bool {
+    matches!(
+        id,
+        "explorer"
+            | "terminal"
+            | "notepad"
+            | "calculator"
+            | "paint"
+            | "settings"
+            | "snip"
+            | "downloads"
+    ) || id.strip_prefix("app:").is_some_and(|s| {
+        s.len() >= 40 && s.len() <= 80 && s.chars().all(|c| c.is_ascii_hexdigit() || c == ':')
+    })
+}
 pub fn export_settings(p: &Preferences, path: &Path) -> io::Result<()> {
-    fn allowed(id: &str) -> bool {
-        matches!(
-            id,
-            "explorer"
-                | "terminal"
-                | "notepad"
-                | "calculator"
-                | "paint"
-                | "settings"
-                | "snip"
-                | "downloads"
-        ) || id.strip_prefix("app:").is_some_and(|s| {
-            s.len() >= 40 && s.len() <= 80 && s.chars().all(|c| c.is_ascii_hexdigit() || c == ':')
-        })
-    }
     if !path.is_absolute()
         || !path
             .extension()
@@ -176,7 +213,7 @@ pub fn export_settings(p: &Preferences, path: &Path) -> io::Result<()> {
             if key.contains(['/', '\\', ':']) || key.chars().any(char::is_control) {
                 return None;
             }
-            let ids: Vec<_> = values.iter().filter(|id| allowed(id)).collect();
+            let ids: Vec<_> = values.iter().filter(|id| exportable(id)).collect();
             (!ids.is_empty()).then_some((key, ids))
         })
         .collect::<std::collections::BTreeMap<_, _>>();
@@ -190,12 +227,12 @@ pub fn export_settings(p: &Preferences, path: &Path) -> io::Result<()> {
         })
         .collect::<std::collections::BTreeMap<_, _>>();
     let mut collection = p.collection.clone();
-    collection.labels.retain(|id, _| allowed(id));
+    collection.labels.retain(|id, _| exportable(id));
     let payload = serde_json::json!({
         "collection":collection,
         "format":"flowGo-settings","version":1,"appearance":p.appearance,"accent":p.accent,"language":p.language,"home":p.home,
         "shortcut":p.shortcut,"hide_on_blur":p.hide_on_blur,"private":p.private,"errors":p.errors,
-        "favorites":p.favorites.iter().filter(|id|allowed(id)).collect::<Vec<_>>(),"aliases":aliases,"alias_defaults":alias_defaults
+        "favorites":p.favorites.iter().filter(|id|exportable(id)).collect::<Vec<_>>(),"aliases":aliases,"alias_defaults":alias_defaults
     });
     let bytes = serde_json::to_vec_pretty(&payload)?;
     let mut file = File::create_new(path)?;
@@ -205,6 +242,111 @@ pub fn export_settings(p: &Preferences, path: &Path) -> io::Result<()> {
         let _ = fs::remove_file(path);
     }
     result
+}
+
+/// Accept only the existing version-one export projection. Merge new bindings
+/// without changing local choices, grants, credentials or history.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Export {
+    format: String,
+    version: u32,
+    appearance: flowgo_core::Appearance,
+    accent: flowgo_core::Accent,
+    language: flowgo_core::Language,
+    home: flowgo_core::Home,
+    hide_on_blur: bool,
+    #[serde(rename = "private")]
+    _private: bool,
+    #[serde(rename = "errors")]
+    _errors: bool,
+    #[serde(rename = "shortcut")]
+    _shortcut: flowgo_core::Shortcut,
+    favorites: Vec<String>,
+    aliases: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(rename = "alias_defaults")]
+    _defaults: std::collections::BTreeMap<String, String>,
+    collection: flowgo_core::favorites::Collection,
+}
+pub fn import_settings(p: &Preferences, bytes: &[u8]) -> io::Result<(Preferences, usize)> {
+    if bytes.len() > MAX_BYTES as usize {
+        return Err(invalid());
+    }
+    let input: Export = serde_json::from_slice(bytes)?;
+    if input.version != 1
+        || input.format != "flowGo-settings"
+        || !input.collection.valid(&input.favorites)
+        || !input
+            .favorites
+            .iter()
+            .chain(input.aliases.values().flatten())
+            .all(|id| exportable(id))
+    {
+        return Err(invalid());
+    }
+    let mut result = p.clone();
+    result.appearance = input.appearance;
+    result.home = input.home;
+    result.accent = input.accent;
+    result.language = input.language;
+    result.hide_on_blur = input.hide_on_blur;
+    let mut conflicts = 0;
+    for group in input.collection.groups {
+        if !result
+            .collection
+            .groups
+            .iter()
+            .any(|g| g.to_lowercase() == group.to_lowercase())
+        {
+            result.collection.groups.push(group)
+        }
+    }
+    for id in input.favorites {
+        if result.favorite(&id) {
+            conflicts += 1;
+            continue;
+        }
+        if let Some(label) = input.collection.labels.get(&id) {
+            let mut label = label.clone();
+            if let Some(existing) = result
+                .collection
+                .groups
+                .iter()
+                .find(|g| g.to_lowercase() == label.category.to_lowercase())
+            {
+                label.category = existing.clone()
+            }
+            result.collection.labels.insert(id.clone(), label);
+        }
+        result.favorites.push(id);
+    }
+    for (alias, ids) in input.aliases {
+        if alias != alias.to_lowercase()
+            || !flowgo_core::quick::valid_alias(&alias)
+            || ids.is_empty()
+        {
+            return Err(invalid());
+        }
+        if result.aliases.contains_key(&alias)
+            || result.parameter_aliases.contains_key(&alias)
+            || result
+                .quick_aliases
+                .keys()
+                .any(|name| name.starts_with(&alias) || alias.starts_with(name))
+        {
+            conflicts += 1;
+            continue;
+        }
+        result.aliases.insert(alias, ids);
+    }
+    let checked = parse(&serde_json::to_vec(&Document {
+        version: 1,
+        preferences: result.clone(),
+    })?)?;
+    if checked.preferences != result {
+        return Err(invalid());
+    }
+    Ok((result, conflicts))
 }
 
 impl Store {

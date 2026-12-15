@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>{name} · flowGo</title>
+<style>
+:root {{font: 16px/1.65 system-ui,"Microsoft YaHei",sans-serif; color: #183c38; background: #f5f6f1}}
+body {{max-width: 1100px; margin: auto; padding: 0 5vw 60px}}
+header,footer {{display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; padding: 24px 0; align-items: center}}
+header {{border-bottom: 1px solid #c6d6cb}}
+strong {{font: 700 24px/1 system-ui; letter-spacing: -.05em}}
+b {{font-size: 14px; color: #4b7067}}
+section {{margin: 48px 0; max-width: 760px}}
+h1 {{font-size: clamp(30px,5vw,48px); line-height: 1.25; margin: 0 0 18px; letter-spacing: -.02em}}
+p {{color: #465e5c}}
+a {{display: inline-block; border-radius: 8px; padding: 10px 19px; background: #106556; color: white; text-decoration: none}}
+a:hover {{background: #0b473c}}
+:focus-visible {{outline: 3px solid #c87816; outline-offset: 4px}}
+small {{display: block; margin-top: 14px; color: #506461}}
+main {{display: grid; grid-template-columns: repeat(auto-fit,minmax(min(285px,100%),1fr)); gap: 16px; margin: 20px 0}}
+article {{padding: 22px; background: white; border-radius: 16px; border: 1px solid #d9e3dc}}
+article span {{font-size: 14px; color: #126557; background: #e0f4ec; border-radius: 6px; padding: 4px 9px}}
+article h2 {{font-size: 21px; margin: 18px 0 4px}}
+article p {{margin: 0; font-size: 14px}}
+code {{font-size: 13px; color: #345c57; overflow-wrap: anywhere}}
+details {{border-top: 1px solid #d8e5e0; padding-top: 14px; margin-top: 20px}}
+summary {{font-size: 14px; color: #116552; cursor: pointer}}
+footer {{color: #536963; font-size: 14px}}
+</style>
+</head>
+<body>
+<header><strong>flowGo</strong><b>扩展目录 · r{revision}</b></header>
+<section>
+<h1>{name}</h1>
+<p>复制下方链接，在 flowGo 的「效率中心 → 扩展中心」粘贴 HTTPS 地址，点击「连接上述地址 · 获取目录和更新」。离线使用时，可下载文件后点击「读取本机目录文件」。</p>
+<a href="catalog.json" download>下载签名目录 ↓</a>
+<small>请通过独立渠道核对目录和发布者的公钥指纹。应用吊销记录及安装扩展均需单独确认。</small>
+</section>
+<b>共 {count} 个包</b>
+<main>
+{cards}
+</main>
+<footer><span>有效期至 {expires}</span><span>吊销发布者 {revoked} 个 · 下架版本 {withdrawn} 个</span></footer>
+</body>
+</html>

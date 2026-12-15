@@ -10,11 +10,6 @@ mod diagnostics;
 fn row(ui: &mut Ui<'_>, label: &str, desc: &str, content: impl FnOnce(&mut Ui<'_>)) {
     super::settings_row(ui, label, desc, 55, content);
 }
-fn toggle(ui: &mut Ui<'_>, label: &str, desc: &str, value: &mut bool) {
-    row(ui, label, desc, |ui| {
-        ui.switch(value, "").aria_label(label);
-    });
-}
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
 pub enum McpPage {
@@ -198,7 +193,7 @@ impl Editor {
         ui.column().fill().children(|ui| {
             ui.row()
                 .w_fill()
-                .h(78)
+                .h(80)
                 .px(26)
                 .items_center()
                 .gap(10)
@@ -256,21 +251,26 @@ impl Editor {
                 event = self.confirm(ui, s.mcp, action);
             }
             ui.scroll().fill().children(|ui| {
-                ui.column().w_fill().px(26).py(16).gap(14).children(|ui| {
-                    self.review(ui, s.mcp);
-                    if s.read_only {
-                        ui.text(tr("只读模式下不能启动服务或新增授权。"))
-                            .text_color(t.danger);
-                    }
-                    if !self.notice.is_empty() {
-                        ui.text(&self.notice).w_fill().text_size(12).line_clamp(3);
-                    }
-                    if diagnostic {
-                        self.diagnostics(ui, s);
-                    } else {
-                        self.management(ui, s);
-                    }
-                });
+                ui.column()
+                    .w_fill()
+                    .px(26)
+                    .py(if diagnostic { 9 } else { 14 })
+                    .gap(14)
+                    .children(|ui| {
+                        self.review(ui, s.mcp, &mut |_| {});
+                        if s.read_only {
+                            ui.text(tr("只读模式下不能启动服务或新增授权。"))
+                                .text_color(t.danger);
+                        }
+                        if !self.notice.is_empty() {
+                            ui.text(&self.notice).w_fill().text_size(12).line_clamp(3);
+                        }
+                        if diagnostic {
+                            self.diagnostics(ui, s);
+                        } else {
+                            self.management(ui, s);
+                        }
+                    });
             });
         });
         event
@@ -328,7 +328,7 @@ impl Editor {
                 divider(ui);
                 if self.mode != Transport::Stdio {
                     let address = self.address();
-                    row(ui, tr("本机回环端点"), &address, |ui| {
+                    super::settings_row(ui, tr("本机回环端点"), &address, 66, |ui| {
                         if !running {
                             ui.text_input(&mut self.port)
                                 .w(72)
@@ -416,6 +416,12 @@ impl Editor {
                     if g.history {
                         rights.push(tr("历史"));
                     }
+                    if g.extra[7] {
+                        rights.push("search_apps")
+                    }
+                    if g.extra[8] {
+                        rights.push("search_bookmarks")
+                    }
                     let global = match g.global {
                         Global::Deny => tr("拒绝"),
                         Global::Ask => tr("逐次审核"),
@@ -438,6 +444,7 @@ impl Editor {
                                         .join(tr("、")),
                                     &NAMES
                                         .iter()
+                                        .chain(&flowgo_mcp::EXTRA)
                                         .copied()
                                         .filter(|n| g.enabled(n))
                                         .collect::<Vec<_>>()
