@@ -13,6 +13,7 @@ use flowgo_core::search::normalize;
 
 struct Record {
     target: Target,
+    shared_program: bool,
     title: String,
     full: String,
     initials: String,
@@ -69,6 +70,7 @@ impl Record {
             tokens,
             keywords,
             target,
+            shared_program: false,
         }
     }
     fn matches(&self, term: &str, py: &str) -> Option<u8> {
@@ -168,6 +170,21 @@ impl Catalog {
                 .by_id
                 .insert(target.id.clone(), catalog.entries.len());
             catalog.entries.push(Record::new(target));
+        }
+        // Query results visit each id once. Only paths with multiple bindings
+        // need a second check against the current arguments and launch profiles.
+        let mut programs = HashMap::new();
+        let mut shared = vec![false; catalog.entries.len()];
+        for (i, record) in catalog.entries.iter().enumerate() {
+            if let D::Program(path) = &record.target.destination
+                && let Some(previous) = programs.insert(path.as_path(), i)
+            {
+                shared[previous] = true;
+                shared[i] = true;
+            }
+        }
+        for (record, repeated) in catalog.entries.iter_mut().zip(shared) {
+            record.shared_program = repeated;
         }
         catalog
     }
@@ -336,15 +353,19 @@ impl Catalog {
                     fixed.unwrap_or(usize::MAX),
                 )
             };
-            hits.push((score, &t.title, &t.id, t));
+            hits.push((score, record));
         }
-        hits.sort_unstable_by_key(|v| (v.0, std::cmp::Reverse(v.3.folder_weight), v.1, v.2));
-        let mut items: Vec<_> = hits
-            .into_iter()
-            .map(|x| x.3)
-            .filter(distinct(p))
-            .cloned()
-            .collect();
+        hits.sort_unstable_by_key(|(score, record)| {
+            let t = &record.target;
+            (*score, std::cmp::Reverse(t.folder_weight), &t.title, &t.id)
+        });
+        let mut keep = distinct(p);
+        let mut items = Vec::with_capacity(hits.len());
+        for (_, record) in hits {
+            if !record.shared_program || keep(&&record.target) {
+                items.push(record.target.clone());
+            }
+        }
         if kind != ">" && aliases.is_none() {
             fold_groups(&mut items, p, &self.inferred, 0, term, now);
         }
@@ -600,6 +621,36 @@ mod tests {
         assert_eq!(c.query("", &p, 2).items.len(), 4);
         assert_eq!(c.query("demo", &p, 2).items.len(), 3);
     }
+    #[test]
+    fn repeated_program_paths_respect_rank_and_live_arguments() {
+        let app = |id: &str, path: &str| {
+            Target::new(id, "demo", Glyph::Application, D::Program(path.into()), "")
+        };
+        let catalog = Catalog::new([
+            app("a", r"C:\tools\app.exe"),
+            app("b", "C:/tools/app.exe"),
+            app("c", r"C:\tools\app.exe"),
+            app("d", r"D:\tools\app.exe"),
+            app("d", r"E:\ignored.exe"),
+        ]);
+        let ids = |p: &Preferences| {
+            catalog
+                .query("demo", p, 0)
+                .items
+                .into_iter()
+                .map(|item| item.id)
+                .collect::<Vec<_>>()
+        };
+        let mut prefs = Preferences::default();
+        assert_eq!(ids(&prefs), ["a", "d"]);
+        prefs.aliases.insert("demo".into(), vec!["c".into()]);
+        assert_eq!(ids(&prefs), ["c", "d"]);
+        prefs.arguments.insert("a".into(), vec!["--private".into()]);
+        assert_eq!(ids(&prefs), ["c", "a", "d"]);
+        prefs.arguments.clear();
+        assert_eq!(ids(&prefs), ["c", "d"]);
+    }
+
     #[test]
     fn folder_weight_only_breaks_ties_after_alias_favorite_and_match_rank() {
         use flowgo_core::applications::FolderWeight;
