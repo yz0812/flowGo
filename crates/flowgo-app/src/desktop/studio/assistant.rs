@@ -831,7 +831,7 @@ impl Studio {
         if button(ui, "查找动作与设置", "Suggest actions and settings") {
             self.task.stop();
             self.output = [
-                ("快捷键 热键 唤醒 hotkey", "设置 → 常规"),
+                ("快捷键 热键 唤醒 hotkey", "设置 → 快捷键"),
                 ("历史 剪贴板 clipboard", "设置 → 功能模块 → 剪贴板"),
                 ("应用 配置 启动 app", "设置 → 应用管理"),
                 ("别名 alias", "设置 → 搜索与启动"),

@@ -1,23 +1,138 @@
-//! Native operations are scoped to the caller's desktop and process. No keyboard hooks.
-use std::{io, mem::size_of, num::NonZeroIsize, ptr::null_mut, sync::mpsc, thread};
+//! Native operations are scoped to the caller's desktop and process. Global hotkeys use
+//! `RegisterHotKey` by default and only install a targeted `WH_KEYBOARD_LL` override hook
+//! when explicitly enabled for a conflicting hotkey; no keystrokes are retained or logged.
+use std::{
+    cell::RefCell, io, mem::size_of, num::NonZeroIsize, ptr::null, ptr::null_mut, rc::Rc,
+    sync::mpsc, thread,
+};
 use windows_sys::Win32::{
-    Foundation::{HWND, POINT},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
     Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
     System::{
+        LibraryLoader::GetModuleHandleW,
         ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
         Threading::{GetCurrentProcess, GetCurrentThreadId},
     },
     UI::{
         HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
         Input::KeyboardAndMouse::{
-            MOD_ALT, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_SPACE,
+            GetAsyncKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+            RegisterHotKey, UnregisterHotKey, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
+            VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE,
         },
         WindowsAndMessaging::{
-            GetCursorPos, GetMessageW, GetWindowThreadProcessId, MSG, PM_NOREMOVE, PeekMessageW,
-            PostThreadMessageW, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WM_HOTKEY, WM_QUIT,
+            CallNextHookEx, GetCursorPos, GetMessageW, GetWindowThreadProcessId, HC_ACTION, HHOOK,
+            KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, LLKHF_INJECTED, MSG, PM_NOREMOVE, PeekMessageW,
+            PostThreadMessageW, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, SetWindowsHookExW,
+            UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_QUIT,
+            WM_SYSKEYDOWN, WM_SYSKEYUP,
         },
     },
 };
+
+struct OverrideHook {
+    hook: HHOOK,
+    modifiers: u32,
+    key: u32,
+    pressed: bool,
+    wake: Rc<dyn Fn()>,
+}
+
+thread_local! {
+    static OVERRIDE_HOOK: RefCell<Option<OverrideHook>> = const { RefCell::new(None) };
+}
+
+fn is_modifier_vk(vk: u32) -> bool {
+    matches!(
+        vk as u16,
+        VK_SHIFT
+            | VK_CONTROL
+            | VK_MENU
+            | VK_LSHIFT
+            | VK_RSHIFT
+            | VK_LCONTROL
+            | VK_RCONTROL
+            | VK_LMENU
+            | VK_RMENU
+            | VK_LWIN
+            | VK_RWIN
+    )
+}
+
+fn current_modifiers(flags: u32) -> u32 {
+    let mut mods = 0u32;
+    // SAFETY: read-only physical modifier state check; no keystrokes are stored or injected.
+    unsafe {
+        if GetAsyncKeyState(VK_MENU as i32) < 0 || (flags & LLKHF_ALTDOWN) != 0 {
+            mods |= MOD_ALT;
+        }
+        if GetAsyncKeyState(VK_CONTROL as i32) < 0 {
+            mods |= MOD_CONTROL;
+        }
+        if GetAsyncKeyState(VK_SHIFT as i32) < 0 {
+            mods |= MOD_SHIFT;
+        }
+        if GetAsyncKeyState(VK_LWIN as i32) < 0 || GetAsyncKeyState(VK_RWIN as i32) < 0 {
+            mods |= MOD_WIN;
+        }
+    }
+    mods
+}
+
+unsafe extern "system" fn override_hook_proc(
+    code: i32,
+    w_param: WPARAM,
+    l_param: LPARAM,
+) -> LRESULT {
+    if code != HC_ACTION as i32 || l_param == 0 {
+        // SAFETY: forward unhandled hook callbacks unchanged.
+        return unsafe { CallNextHookEx(null_mut(), code, w_param, l_param) };
+    }
+    // SAFETY: Windows guarantees `l_param` points to a valid `KBDLLHOOKSTRUCT` for `HC_ACTION`.
+    let kb = unsafe { &*(l_param as *const KBDLLHOOKSTRUCT) };
+    if (kb.flags & LLKHF_INJECTED) != 0 {
+        // SAFETY: forward injected input unchanged.
+        return unsafe { CallNextHookEx(null_mut(), code, w_param, l_param) };
+    }
+    let msg = w_param as u32;
+    if !matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP) {
+        // SAFETY: forward non-key transition messages unchanged.
+        return unsafe { CallNextHookEx(null_mut(), code, w_param, l_param) };
+    }
+    let mods = if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
+        current_modifiers(kb.flags)
+    } else {
+        0
+    };
+    let (hook, suppress, wake) = OVERRIDE_HOOK.with_borrow_mut(|slot| {
+        let Some(state) = slot.as_mut() else {
+            return (null_mut(), false, None);
+        };
+        let hook = state.hook;
+        if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
+            if kb.vkCode == state.key && mods == state.modifiers {
+                let fire = !state.pressed;
+                state.pressed = true;
+                return (hook, true, fire.then(|| state.wake.clone()));
+            }
+            if !is_modifier_vk(kb.vkCode) {
+                state.pressed = false;
+            }
+        } else if kb.vkCode == state.key && state.pressed {
+            state.pressed = false;
+            return (hook, true, None);
+        }
+        (hook, false, None)
+    });
+    if let Some(wake) = wake {
+        wake();
+    }
+    if suppress {
+        return 1;
+    }
+    // SAFETY: `CallNextHookEx` completes the chain after releasing the thread-local borrow.
+    unsafe { CallNextHookEx(hook, code, w_param, l_param) }
+}
 
 /// A registration and its blocking message pump. Receiving notifications never
 /// requires a visible window; failed registration does not own the binding.
@@ -56,6 +171,56 @@ impl Hotkey {
                         }
                     }
                     UnregisterHotKey(null_mut(), 1);
+                }
+            })?;
+        match rx.recv().map_err(io::Error::other)? {
+            Ok(thread_id) => Ok(Self {
+                thread_id,
+                worker: Some(worker),
+            }),
+            Err(e) => {
+                let _ = worker.join();
+                Err(e)
+            }
+        }
+    }
+
+    /// Targeted low-level override for a chord already registered by another app.
+    pub fn register_override(
+        modifiers: u32,
+        key: u32,
+        wake: impl Fn() + Send + 'static,
+    ) -> io::Result<Self> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let worker = thread::Builder::new()
+            .name("launcher-hotkey-override".into())
+            .spawn(move || {
+                let mut msg = MSG::default();
+                // SAFETY: this thread owns its queue, hook handle, and thread-local state.
+                unsafe {
+                    PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
+                    let hook = SetWindowsHookExW(
+                        WH_KEYBOARD_LL,
+                        Some(override_hook_proc),
+                        GetModuleHandleW(null()),
+                        0,
+                    );
+                    if hook.is_null() {
+                        let _ = tx.send(Err(io::Error::last_os_error()));
+                        return;
+                    }
+                    OVERRIDE_HOOK.replace(Some(OverrideHook {
+                        hook,
+                        modifiers,
+                        key,
+                        pressed: false,
+                        wake: Rc::new(wake),
+                    }));
+                    if tx.send(Ok(GetCurrentThreadId())).is_ok() {
+                        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {}
+                    }
+                    OVERRIDE_HOOK.replace(None);
+                    UnhookWindowsHookEx(hook);
                 }
             })?;
         match rx.recv().map_err(io::Error::other)? {
@@ -182,5 +347,17 @@ mod tests {
         assert!(register().is_err());
         drop(guard);
         drop(register().unwrap());
+    }
+
+    #[test]
+    fn override_hook_installs_and_unhooks_cleanly_while_hotkey_is_occupied() {
+        let occupied = Hotkey::register(MOD_ALT | MOD_CONTROL | MOD_SHIFT, VK_F24.into(), || {})
+            .expect("standard registration should succeed");
+        assert!(Hotkey::register(MOD_ALT | MOD_CONTROL | MOD_SHIFT, VK_F24.into(), || {}).is_err());
+        let override_hook =
+            Hotkey::register_override(MOD_ALT | MOD_CONTROL | MOD_SHIFT, VK_F24.into(), || {})
+                .expect("override hook should install while hotkey is occupied");
+        drop(override_hook);
+        drop(occupied);
     }
 }

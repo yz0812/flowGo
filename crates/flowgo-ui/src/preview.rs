@@ -37,7 +37,7 @@ pub struct Pane {
 }
 
 pub(crate) fn hotkey(p: &Preferences) -> &'static str {
-    if p.shortcut == flowgo_core::Shortcut::CtrlSpace {
+    if p.launcher_hotkey() == flowgo_core::Shortcut::CtrlSpace.chord() {
         "Ctrl+Shift+Space"
     } else {
         "Ctrl+Space"
@@ -46,11 +46,13 @@ pub(crate) fn hotkey(p: &Preferences) -> &'static str {
 
 pub(crate) fn pressed(ui: &mut Ui<'_>, p: &Preferences) -> bool {
     let key = Shortcut::command(Key::Space);
-    ui.shortcut_pressed(if p.shortcut == flowgo_core::Shortcut::CtrlSpace {
-        key.shift()
-    } else {
-        key
-    })
+    ui.shortcut_pressed(
+        if p.launcher_hotkey() == flowgo_core::Shortcut::CtrlSpace.chord() {
+            key.shift()
+        } else {
+            key
+        },
+    )
 }
 
 impl Pane {

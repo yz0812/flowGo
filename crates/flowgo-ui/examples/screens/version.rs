@@ -90,6 +90,7 @@ pub(super) fn render(dark: bool, scale: f32) -> Result<(), Box<dyn std::error::E
                 applications: vec![],
                 reports: vec![],
                 rescanning: None,
+                hotkey_status: flowgo_ui::settings::HotkeyStatus::Active,
             };
             let mut ctx = Context::new(palette(dark));
             ctx.set_locale(language::locale());

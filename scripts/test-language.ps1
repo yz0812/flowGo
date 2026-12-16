@@ -1,4 +1,4 @@
-# Use only the isolated windows and configuration from test-desktop.ps1.
+﻿# Use only the isolated windows and configuration from test-desktop.ps1.
 # Read only the popup of the isolated desktop. No shell icon lookup or global input.
 function Assert-FlowTray([string[]]$Expected) {
     $tray=[IntPtr][long]((Get-Content -LiteralPath "$root/flowGo/desktop.endpoint" -Raw).Split(' ')[0])
@@ -32,7 +32,7 @@ function Test-LanguageDisplays {
         if($dpi -le 0){throw 'Missing settings DPI'}
         $seen+=$dpi
         Assert-FlowPreview $settings $en 'Search Settings' $true
-        Assert-FlowPreview $settings $en 'Global hotkey' $true
+        Assert-FlowPreview $settings $en 'Hide when unfocused' $true
         Assert-LanguageQuery '微信'
         Save-FlowWindow $settings "english-display-$i-$dpi"
         $i++
@@ -83,7 +83,10 @@ try {
     Assert-FlowPreview $settings $zh '保存失败，已保留原配置 · SaveFailed · ' $true
 } finally {$lock.Dispose()}
 Invoke-FlowButton $settings '重试保存'
+Assert-FlowPreview $settings $en 'Hide when unfocused' $true
+Invoke-FlowButton $settings 'Shortcuts'
 Assert-FlowPreview $settings $en 'Global hotkey' $true
+Invoke-FlowButton $settings 'General'
 Invoke-FlowButton $settings 'Collapse language options'
 Assert-FlowPreview $settings $en 'Follow system' $false
 Assert-FlowPreview $settings $en 'Open guide' $true

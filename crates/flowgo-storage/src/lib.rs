@@ -74,6 +74,7 @@ fn parse(bytes: &[u8]) -> io::Result<Document> {
     doc.preferences.prune_quick();
     let p = &doc.preferences;
     if !p.layout.valid()
+        || !p.hotkeys.valid(p.shortcut)
         || !p.files.valid()
         || !p.bookmarks.valid()
         || !p.clipboard.valid()
@@ -409,6 +410,7 @@ impl Store {
             home: old.home,
             hide_on_blur: old.hide_on_blur,
             shortcut: old.shortcut,
+            hotkeys: old.hotkeys,
             favorites: old.favorites,
             collection: old.collection,
             aliases: old.aliases,
@@ -886,5 +888,39 @@ mod tests {
         }
         fs::remove_dir(dir.join("config"))?;
         fs::remove_dir(dir)
+    }
+
+    #[test]
+    fn hotkeys_roundtrip_and_rejects_invalid_or_duplicate_bindings() -> io::Result<()> {
+        use flowgo_core::hotkeys::{HotkeyChord, HotkeySlot, VK_F8, VK_SPACE};
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let store = Store::new(&dir);
+        let default_json = serde_json::to_string(&Preferences::default())?;
+        assert!(!default_json.contains("hotkeys"));
+
+        let mut p = Preferences::default();
+        p.set_hotkey_chord(
+            HotkeySlot::Launcher,
+            Some(HotkeyChord::new(true, true, false, VK_SPACE)),
+        );
+        p.set_hotkey_chord(
+            HotkeySlot::Files,
+            Some(HotkeyChord::new(true, false, true, b'F'.into())),
+        );
+        p.hotkeys.set_override(HotkeySlot::Launcher, true);
+        p.hotkeys.studio = Some(HotkeyChord::new(false, true, false, VK_F8));
+        store.save(&p)?;
+        assert_eq!(store.load()?, p);
+
+        let mut dup = p.clone();
+        dup.hotkeys.clipboard = dup.hotkeys.files;
+        assert!(store.save(&dup).is_err());
+
+        let mut orphan_override = p.clone();
+        orphan_override.hotkeys.clipboard = None;
+        orphan_override.hotkeys.clipboard_override = true;
+        assert!(store.save(&orphan_override).is_err());
+
+        fs::remove_dir_all(dir)
     }
 }

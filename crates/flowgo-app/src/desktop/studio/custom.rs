@@ -271,8 +271,12 @@ impl Studio {
         let mut command = None;
         match action.target {
             Destination::Keys => {
-                if windows::tasks::Chord::parse(id)
-                    == windows::tasks::Chord::parse(d.prefs.shortcut.label())
+                let parsed = windows::tasks::Chord::parse(id);
+                if parsed.is_some()
+                    && flowgo_core::hotkeys::HotkeySlot::ALL
+                        .into_iter()
+                        .filter_map(|slot| d.prefs.hotkey_chord(slot))
+                        .any(|chord| windows::tasks::Chord::parse(&chord.label()) == parsed)
                 {
                     return Err(l(
                         "不能使用 flowGo 当前的唤醒快捷键。",

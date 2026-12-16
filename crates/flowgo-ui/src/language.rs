@@ -2010,6 +2010,65 @@ catalog! {
     "恢复快捷键" => "Resume hotkey",
     "暂停快捷键" => "Pause hotkey",
     "彻底退出" => "Quit",
+    "快捷键" => "Shortcuts",
+    "统一管理全局唤醒热键、冲突覆盖与常用快捷键" => "Manage global hotkeys, conflict overrides and in-app shortcuts",
+    "管理语言、开机启动与窗口行为" => "Manage language, startup and window behavior",
+    "设置 → 快捷键" => "Settings → Shortcuts",
+    "全局快捷键" => "Global shortcuts",
+    "唤醒主搜索" => "Toggle launcher",
+    "全局文件搜索" => "Global file search",
+    "随时直接打开文件搜索窗口" => "Open File Search from any window",
+    "全局剪贴板历史" => "Global clipboard history",
+    "随时打开剪贴板历史记录" => "Open clipboard history from any window",
+    "全局效率中心" => "Global Studio",
+    "随时打开效率中心面板" => "Open Studio from any window",
+    "已启用 · 按下快捷键可呼出或收起 flowGo" => "Active · Show or hide flowGo from any window",
+    "已生效" => "Active",
+    "已通过覆盖模式生效 · 已接管冲突快捷键" => "Active via override · Taking over conflicting shortcut",
+    "已覆盖生效" => "Active (override)",
+    "当前被其他软件占用 · 关闭占用软件后可重新检测，或直接覆盖占用" => "In use by another app · Retry after closing it, or use Force override",
+    "被其他软件占用" => "In use by another app",
+    "恢复失败 · 当前被其他软件占用" => "Resume failed · In use by another app",
+    "已暂停 · 点击上方按钮或从托盘恢复" => "Paused · Resume above or from the tray",
+    "未设置" => "Not set",
+    "已注册（覆盖模式）" => "Registered (override)",
+    "重新检测" => "Retry",
+    "覆盖占用" => "Force override",
+    "切换回标准模式" => "Use standard mode",
+    "恢复原键" => "Revert",
+    "自定义录键" => "Record",
+    "设置快捷键" => "Set shortcut",
+    "按下组合键…" => "Press keys…",
+    "清除" => "Clear",
+    "恢复默认快捷键" => "Reset shortcuts",
+    "暂停全局快捷键" => "Pause global hotkeys",
+    "恢复全局快捷键" => "Resume global hotkeys",
+    "覆盖绑定" => "Override",
+    "交换快捷键" => "Swap",
+    "更多触发方式" => "More triggers",
+    "在效率中心配置双击 Ctrl/Shift/Alt、鼠标手势与屏幕边角触发" => "Configure double-tap modifier keys, mouse gestures and screen edges in Studio",
+    "点击右侧按钮后直接按下组合键，按 Esc 取消；可选快捷键按 Backspace 可清除。" => "Click a button and press a key combination. Press Esc to cancel, or Backspace to clear optional shortcuts.",
+    "请至少包含 Ctrl 或 Alt 修饰键，且不要使用 Alt+F4 等系统保留快捷键。" => "Include Ctrl or Alt, and avoid reserved system shortcuts such as Alt+F4.",
+    "该快捷键与主唤醒快捷键相同，且当前项未绑定可交换的按键，请更换组合键。" => "This shortcut is already used by Toggle launcher. Choose another combination.",
+    "覆盖模式通过低级键盘监听优先响应，不会记录任何按键；聚焦管理员权限窗口时受 Windows 安全限制可能无法触发。" => "Override mode intercepts only the configured shortcut without logging keys. Elevated windows may block it under Windows UIPI.",
+    "启动器内快捷键" => "Launcher shortcuts",
+    "文件搜索与窗口快捷键" => "File search & window shortcuts",
+    "打开操作菜单" => "Open action menu",
+    "收藏或取消收藏" => "Toggle favorite",
+    "打开文件搜索" => "Open file search",
+    "开关预览面板" => "Toggle preview pane",
+    "固定或取消固定窗口" => "Pin or unpin window",
+    "打开设置窗口" => "Open settings",
+    "打开效率中心或查找资料" => "Open Studio / find documents",
+    "复制路径或内容" => "Copy path or text",
+    "快速选择第 1–9 项" => "Quick-select item 1–9",
+    "返回上一级、清空搜索或隐藏窗口" => "Go back, clear search or hide window",
+    "多选模式或管理启动配置" => "Multi-select or manage launch profiles",
+    "保存当前文件搜索" => "Save current file search",
+    "切换文件搜索标签页" => "Switch file search tab",
+    "进入选中文件夹" => "Enter selected folder",
+    "新建窗口（窗口选择器）" => "New window (window picker)",
+    "回填至原编辑框" => "Paste back to previous text box",
     "常规" => "General",
     "外观" => "Appearance",
     "首页布局" => "Home Layout",
@@ -2444,6 +2503,37 @@ message!(index_visited(n:usize,total:usize) "已检查 {n} 项 · 快照 {total}
 message!(journal_batches(n:usize,total:usize) "已读取 {n} 批 · 快照 {total} 项", "Batches read {n} · Snapshot {total}");
 message!(module_status(tools:&str,tips:&str,clips:&str,bookmarks:&str,windows:&str) "本地工具 {tools} · 智能建议 {tips} · 剪贴板历史 {clips} · 书签 {bookmarks} · 窗口搜索 {windows}", "Tools {tools} · Suggestions {tips} · Clipboard history {clips} · Bookmarks {bookmarks} · Windows {windows}");
 message!(hotkey_title(key:&str) "快捷键 · {key}", "Hotkey · {key}");
+message!(hotkey_conflict_startup(key:&str) "快捷键 {key} 已被其他软件占用。若该软件已退出请点击「重新检测」，或使用「覆盖占用」/更换其他快捷键。", "Hotkey {key} is in use by another app. Click Retry if that app has exited, use Force override, or pick another shortcut.");
+message!(hotkey_conflict_switch(key:&str) "快捷键 {key} 已被其他软件占用，已保留原设置。可关闭占用软件后重试，或点击「覆盖占用」。", "Hotkey {key} is in use by another app. Previous shortcut kept. Close that app and retry, or click Force override.");
+message!(hotkey_conflict_still_busy(key:&str) "快捷键 {key} 仍被其他软件占用，请确认该软件已完全退出后重试，或点击「覆盖占用」。", "Hotkey {key} is still in use by another app. Exit that app and retry, or click Force override.");
+message!(hotkey_active_notice(key:&str) "快捷键 {key} 已生效。", "Hotkey {key} is now active.");
+message!(hotkey_override_notice(key:&str) "已通过覆盖模式接管快捷键 {key}。", "Hotkey {key} is now active via override mode.");
+message!(hotkey_standard_notice(key:&str) "快捷键 {key} 已切换回标准模式。", "Hotkey {key} switched back to standard mode.");
+message!(hotkey_override_failed(key:&str) "无法接管快捷键 {key}，请更换其他快捷键或稍后重试。", "Could not override hotkey {key}. Choose another shortcut or try again.");
+message!(hotkey_internal_conflict(key:&str,owner:&str) "快捷键 {key} 已被「{owner}」使用，是否覆盖原绑定？", "Shortcut {key} is already assigned to “{owner}”. Override it?");
+message!(hotkey_internal_swap(key:&str,owner:&str) "快捷键 {key} 已被「{owner}」使用，是否与当前项交换？", "Shortcut {key} is already assigned to “{owner}”. Swap them?");
+message!(hotkey_custom_option(key:&str) "自定义 ({key})", "Custom ({key})");
+pub fn hotkey_conflict_startup_msg(key: &str) -> String {
+    hotkey_conflict_startup(key)
+}
+pub fn hotkey_conflict_switch_msg(key: &str) -> String {
+    hotkey_conflict_switch(key)
+}
+pub fn hotkey_conflict_still_busy_msg(key: &str) -> String {
+    hotkey_conflict_still_busy(key)
+}
+pub fn hotkey_active_msg(key: &str) -> String {
+    hotkey_active_notice(key)
+}
+pub fn hotkey_override_msg(key: &str) -> String {
+    hotkey_override_notice(key)
+}
+pub fn hotkey_standard_msg(key: &str) -> String {
+    hotkey_standard_notice(key)
+}
+pub fn hotkey_override_failed_msg(key: &str) -> String {
+    hotkey_override_failed(key)
+}
 message!(logging_left(seconds:u64) "还剩 {seconds} 秒，进入隐私模式立即停止", "{seconds} s left. Private mode stops logging.");
 message!(drive_roots(drive:char,n:usize) "{drive} 盘 · {n} 个授权目录", "Drive {drive} · Authorized folders {n}");
 message!(rebuild_request(drive:char) "已请求重建 {drive} 盘的授权目录。", "Rebuild requested for authorized folders on drive {drive}.");

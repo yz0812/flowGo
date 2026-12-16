@@ -37,13 +37,25 @@ fn patch(p: &mut Preferences, a: &Value) -> Result<()> {
         )+}
     }
     assign!(
-        "appearance"=>p.appearance,"language"=>p.language,"shortcut"=>p.shortcut,
+        "appearance"=>p.appearance,"language"=>p.language,
         "autostart"=>p.autostart,"hide_on_blur"=>p.hide_on_blur,"home"=>p.home,
         "columns"=>p.layout.columns,"recent"=>p.layout.recent,"frequent"=>p.layout.frequent,
         "hide_favorites"=>p.layout.hide_favorites,"no_history"=>p.layout.no_history,
         "files"=>p.search.files,"grouped"=>p.search.grouped,"smart_ranking"=>p.search.smart_ranking,
         "windows"=>p.search.windows,"window_scope"=>p.search.window_scope,
     );
+    if let Some(v) = a.get("shortcut") {
+        let shortcut: Shortcut = serde_json::from_value(v.clone()).map_err(|_| INVALID)?;
+        let next_chord = shortcut.chord();
+        if let Some(owner) =
+            p.conflicting_hotkey_slot(flowgo_core::hotkeys::HotkeySlot::Launcher, next_chord)
+        {
+            let previous = p.launcher_hotkey();
+            p.set_hotkey_chord(owner, Some(previous));
+        }
+        p.set_hotkey_chord(flowgo_core::hotkeys::HotkeySlot::Launcher, Some(next_chord));
+        supplied = true;
+    }
     if let Some(color) = a.get("accent") {
         let text = color.as_str().ok_or(INVALID)?;
         p.accent = if text.starts_with('#') {
@@ -53,7 +65,7 @@ fn patch(p: &mut Preferences, a: &Value) -> Result<()> {
         };
         supplied = true;
     }
-    if !supplied || !p.layout.valid() {
+    if !supplied || !p.layout.valid() || !p.hotkeys.valid(p.shortcut) {
         return Err(INVALID);
     }
     Ok(())
@@ -261,7 +273,7 @@ impl Desktop {
                     return Err("PORTABLE_MODE");
                 }
                 let sensitive = p.autostart != next.autostart
-                    || p.shortcut != next.shortcut
+                    || p.launcher_hotkey() != next.launcher_hotkey()
                     || p.layout.no_history != next.layout.no_history
                     || p.search.windows != next.search.windows
                     || p.search.window_scope != next.search.window_scope;
