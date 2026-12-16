@@ -149,21 +149,13 @@ fn metric(ui: &mut Ui<'_>, label: &str, value: &str, detail: &str) {
         .rounded(8)
         .border(1, t.border)
         .children(|ui| {
-            ui.text(label)
-                .text_size(12)
-                .muted()
-                .w_fill()
-                .truncate();
+            ui.text(label).text_size(12).muted().w_fill().truncate();
             ui.text(value)
                 .font_semibold()
                 .text_size(14)
                 .w_fill()
                 .truncate();
-            ui.text(detail)
-                .text_size(12)
-                .muted()
-                .w_fill()
-                .truncate();
+            ui.text(detail).text_size(12).muted().w_fill().truncate();
         });
 }
 

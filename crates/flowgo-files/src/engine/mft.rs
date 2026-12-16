@@ -123,10 +123,7 @@ fn add_links(
     }
     for (parent, name) in std::iter::once(first).chain(links) {
         if valid_name(&name) {
-            children
-                .entry(parent)
-                .or_default()
-                .push((name, entry));
+            children.entry(parent).or_default().push((name, entry));
         }
     }
 }
@@ -282,9 +279,17 @@ mod tests {
         let file = &result.get(Path::new("original")).unwrap();
         assert_eq!(file, &result.get(Path::new(r"子目录\副本.txt")).unwrap());
         assert_eq!(file.number, None);
-        assert_eq!(result.get(Path::new(r"子目录\visible")).unwrap().number, None);
         assert_eq!(
-            result.get(Path::new(r"子目录\single")).unwrap().number.unwrap().get(),
+            result.get(Path::new(r"子目录\visible")).unwrap().number,
+            None
+        );
+        assert_eq!(
+            result
+                .get(Path::new(r"子目录\single"))
+                .unwrap()
+                .number
+                .unwrap()
+                .get(),
             FILE + 1
         );
         assert_eq!(file.size, 1 << 34);

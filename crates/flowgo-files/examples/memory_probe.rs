@@ -38,7 +38,11 @@ fn mb(n: isize) -> String {
 }
 fn mark(label: &str, base: (isize, isize)) -> (isize, isize) {
     let (l, b) = (LIVE.load(Ordering::Relaxed), BLOCKS.load(Ordering::Relaxed));
-    println!("{label:<28} heap {:>10}  blocks {:>10}", mb(l - base.0), b - base.1);
+    println!(
+        "{label:<28} heap {:>10}  blocks {:>10}",
+        mb(l - base.0),
+        b - base.1
+    );
     (l, b)
 }
 
@@ -54,7 +58,11 @@ fn main() {
     let file = std::io::BufReader::new(std::fs::File::open(path).unwrap());
     let json = std::io::BufReader::new(flate2::bufread::GzDecoder::new(file));
     let mut view = serde_json::from_reader::<_, Stored>(json).unwrap().view;
-    println!("decode {:?}, peak {}", t.elapsed(), mb(PEAK.load(Ordering::Relaxed) as isize));
+    println!(
+        "decode {:?}, peak {}",
+        t.elapsed(),
+        mb(PEAK.load(Ordering::Relaxed) as isize)
+    );
     for c in &mut view.coverage {
         c.verified = true;
         c.phase = Phase::Ready;
@@ -64,7 +72,14 @@ fn main() {
     let after = mark("snapshot", zero);
     println!("  per row {:.1} B", (after.0 - zero.0) as f64 / rows as f64);
     let ticket = flowgo_core::Generation::default().begin();
-    for term in ["flowgo", "*.rs", "path:windows\\system32 dll", "ext:jpg", "py:wj", "size:>1mb"] {
+    for term in [
+        "flowgo",
+        "*.rs",
+        "path:windows\\system32 dll",
+        "ext:jpg",
+        "py:wj",
+        "size:>1mb",
+    ] {
         let t = Instant::now();
         let req = flowgo_files::query::Request {
             input: term.into(),

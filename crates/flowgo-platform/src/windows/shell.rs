@@ -263,10 +263,7 @@ impl ScopedFile {
     pub fn open(root: &Path, expected: &str, path: &Path) -> io::Result<Self> {
         let deny = || io::Error::from(io::ErrorKind::PermissionDenied);
         let relative = path.strip_prefix(root).map_err(|_| deny())?;
-        if relative.as_os_str().is_empty()
-            || !fixed_path(path)
-            || !fixed_path(root)
-        {
+        if relative.as_os_str().is_empty() || !fixed_path(path) || !fixed_path(root) {
             return Err(deny());
         }
         let parents = pin_parents(root, expected, path)?;

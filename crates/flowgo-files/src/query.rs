@@ -369,7 +369,14 @@ impl FileView {
                     if item.ordinal % CHECK == 0 && !ticket.current() {
                         return std::ops::ControlFlow::Break(Err::<(), _>(Error::Cancelled));
                     }
-                    match accept(&expr, &range.root, item.text, item.path, item.entry, &mut full) {
+                    match accept(
+                        &expr,
+                        &range.root,
+                        item.text,
+                        item.path,
+                        item.entry,
+                        &mut full,
+                    ) {
                         None => best.partial = true,
                         Some(false) => (),
                         Some(true) => match allow(&range.root, item.path, item.entry) {
@@ -415,24 +422,33 @@ impl FileView {
                     let Some((range, rows)) = jobs.get(n) else {
                         break;
                     };
-                    let flow = range.entries.visit_ordinals(rows.clone(), with_paths, |item| {
-                        if item.ordinal % CHECK == 0 && !ticket.current() {
-                            return std::ops::ControlFlow::Break(());
-                        }
-                        match accept(&expr, &range.root, item.text, item.path, item.entry, &mut full) {
-                            None => best.partial = true,
-                            Some(false) => (),
-                            Some(true) => best.push(Match {
-                                root: &range.root,
-                                entries: &range.entries,
-                                ordinal: item.ordinal,
-                                name: item.name,
-                                entry: *item.entry,
-                                path: keep_path.then(|| item.path.to_owned()),
-                            }),
-                        }
-                        std::ops::ControlFlow::Continue(())
-                    });
+                    let flow = range
+                        .entries
+                        .visit_ordinals(rows.clone(), with_paths, |item| {
+                            if item.ordinal % CHECK == 0 && !ticket.current() {
+                                return std::ops::ControlFlow::Break(());
+                            }
+                            match accept(
+                                &expr,
+                                &range.root,
+                                item.text,
+                                item.path,
+                                item.entry,
+                                &mut full,
+                            ) {
+                                None => best.partial = true,
+                                Some(false) => (),
+                                Some(true) => best.push(Match {
+                                    root: &range.root,
+                                    entries: &range.entries,
+                                    ordinal: item.ordinal,
+                                    name: item.name,
+                                    entry: *item.entry,
+                                    path: keep_path.then(|| item.path.to_owned()),
+                                }),
+                            }
+                            std::ops::ControlFlow::Continue(())
+                        });
                     if flow.is_break() {
                         return None;
                     }

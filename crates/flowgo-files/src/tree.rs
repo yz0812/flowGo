@@ -52,12 +52,7 @@ fn pack_time(t: Option<SystemTime>) -> u64 {
 
 fn unpack_time(v: u64) -> Option<SystemTime> {
     let ticks = v.checked_sub(1)?;
-    let span = |n: u64| {
-        Duration::new(
-            n / TICKS_PER_SECOND,
-            (n % TICKS_PER_SECOND * 100) as u32,
-        )
-    };
+    let span = |n: u64| Duration::new(n / TICKS_PER_SECOND, (n % TICKS_PER_SECOND * 100) as u32);
     if ticks >= UNIX_TICKS {
         UNIX_EPOCH.checked_add(span(ticks - UNIX_TICKS))
     } else {
@@ -147,9 +142,7 @@ impl Dir {
         if self.odd.is_empty() {
             return None;
         }
-        self.odd
-            .binary_search_by_key(&(i as u32), |(s, _)| *s)
-            .ok()
+        self.odd.binary_search_by_key(&(i as u32), |(s, _)| *s).ok()
     }
     /// The name of slot `i` when it is valid UTF-8, without revalidating.
     fn text(&self, i: usize) -> Option<&str> {
@@ -508,8 +501,7 @@ impl Snapshot {
                 return 0;
             };
             let removed = if comps.len() == 1 {
-                dir.sub_mut(i)
-                    .map_or(0, |d| std::mem::take(d).count)
+                dir.sub_mut(i).map_or(0, |d| std::mem::take(d).count)
             } else {
                 dir.sub_mut(i).map_or(0, |d| go(d, &comps[1..]))
             };

@@ -302,11 +302,7 @@ impl Settings {
                 } else {
                     tr("设置中心 · 外观")
                 };
-                ui.text(caption)
-                    .text_size(12)
-                    .muted()
-                    .w_fill()
-                    .truncate();
+                ui.text(caption).text_size(12).muted().w_fill().truncate();
                 ui.text(tr("外观")).text_size(20).font_semibold();
             });
             divider(ui);

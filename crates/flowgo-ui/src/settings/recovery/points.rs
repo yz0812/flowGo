@@ -105,7 +105,11 @@ impl Settings {
                     }
                     ui.column().w_fill().gap(2).children(|ui| {
                         ui.text(tr("隐私与诊断 · 数据恢复")).text_size(12).muted();
-                        ui.text(title).font_semibold().text_size(20).w_fill().truncate();
+                        ui.text(title)
+                            .font_semibold()
+                            .text_size(20)
+                            .w_fill()
+                            .truncate();
                     });
                     if s.read_only {
                         ui.text(tr("只读安全模式"))

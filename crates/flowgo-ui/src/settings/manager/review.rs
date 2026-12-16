@@ -298,20 +298,12 @@ impl Manager {
                 });
             });
             let reason = evidence::explanation(app);
-            ui.text(reason)
-                .w_fill()
-                .text_size(12)
-                .muted()
-                .line_clamp(2);
+            ui.text(reason).w_fill().text_size(12).muted().line_clamp(2);
             let path = match &app.target.destination {
                 Destination::Packaged(value) => value.as_str(),
                 _ => app.program.to_str().unwrap_or(tr("未提供")),
             };
-            ui.text(path)
-                .w_fill()
-                .text_size(11)
-                .mono()
-                .truncate();
+            ui.text(path).w_fill().text_size(11).mono().truncate();
         });
     }
 }

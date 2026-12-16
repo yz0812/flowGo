@@ -151,11 +151,7 @@ fn tools(ui: &mut Ui<'_>, stats: Option<&Stats>) {
                                 .border(1, t.border)
                                 .items_center()
                                 .children(|ui| {
-                                    ui.text(name)
-                                        .mono()
-                                        .text_size(12)
-                                        .w_fill()
-                                        .truncate();
+                                    ui.text(name).mono().text_size(12).w_fill().truncate();
                                     let label = stats.map_or_else(
                                         || {
                                             labels

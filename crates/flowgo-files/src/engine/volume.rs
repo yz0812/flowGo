@@ -36,9 +36,10 @@ impl Parents {
             if let Some(e) = old
                 && e.directory
                 && let Some(id) = e.number
-                && dirs.remove(&id.get()) == Some(ORPHAN) {
-                    orphans.remove(&id.get());
-                }
+                && dirs.remove(&id.get()) == Some(ORPHAN)
+            {
+                orphans.remove(&id.get());
+            }
             if let Some(e) = new
                 && e.directory
                 && let Some(id) = e.number
@@ -260,7 +261,6 @@ fn refresh_parent(
         e.created = meta.created().ok();
         e.attributes = meta.file_attributes();
         if next.get(parent) != Some(e) {
-
             next.insert(parent, e);
         }
     }

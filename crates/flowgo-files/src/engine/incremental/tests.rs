@@ -117,7 +117,12 @@ fn split_directory_moves_across_the_boundary_use_only_authorized_names() -> io::
     };
     let full = || walk(&dir, true, |p| scan.excluded(p), |_| true);
     let mut previous = full()?;
-    let file_ref = previous.get(Path::new("inside")).unwrap().number.unwrap().get();
+    let file_ref = previous
+        .get(Path::new("inside"))
+        .unwrap()
+        .number
+        .unwrap()
+        .get();
     let mut cp = JournalCheckpoint {
         journal_id: 8,
         next_usn: 31,
@@ -680,7 +685,12 @@ fn replay_matches_a_walk_after_move_rename_exclusion_and_delete() -> io::Result<
         || Ok(advanced),
     )?;
     assert_eq!(replayed.checkpoint.unwrap().next_usn, 30);
-    let file_ref = entry.get(Path::new("dest/renamed.txt")).unwrap().number.unwrap().get();
+    let file_ref = entry
+        .get(Path::new("dest/renamed.txt"))
+        .unwrap()
+        .number
+        .unwrap()
+        .get();
     let writes = |file_ref| JournalBatch {
         next_usn: advanced.end,
         records: vec![JournalRecord {

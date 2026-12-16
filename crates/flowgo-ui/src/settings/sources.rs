@@ -321,20 +321,14 @@ fn folder_display(
                             (label, display.as_ref()),
                         ] {
                             ui.row().w_fill().gap(8).children(|ui| {
-                                ui.text(title)
-                                    .w(104)
-                                    .text_size(12)
-                                    .muted()
-                                    .truncate();
-                                ui.text(text)
-                                    .w_fill()
-                                    .text_size(12)
-                                    .truncate()
-                                    .text_color(if title == label {
+                                ui.text(title).w(104).text_size(12).muted().truncate();
+                                ui.text(text).w_fill().text_size(12).truncate().text_color(
+                                    if title == label {
                                         crate::accent_text(t)
                                     } else {
                                         t.foreground
-                                    });
+                                    },
+                                );
                             });
                         }
                     });
@@ -586,11 +580,7 @@ impl Settings {
                                     ui.text(tr(kind.label())).text_size(13).font_semibold();
                                     ui.text(tr(state)).text_size(12).text_color(color);
                                 });
-                                ui.text(&desc)
-                                    .text_size(12)
-                                    .muted()
-                                    .w_fill()
-                                    .truncate();
+                                ui.text(&desc).text_size(12).muted().w_fill().truncate();
                             });
                             crate::toggle::switch(ui, on)
                                 .disabled(s.read_only || (indexed && basic))

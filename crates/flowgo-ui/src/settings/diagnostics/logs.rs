@@ -54,10 +54,7 @@ fn row(ui: &mut Ui<'_>, item: &Entry, narrow: bool) {
         .gap(6)
         .items_center()
         .children(|ui| {
-            ui.text(&time)
-                .mono()
-                .w(108)
-                .text_size(12);
+            ui.text(&time).mono().w(108).text_size(12);
             ui.text(tr(module(item.module))).w(57).text_size(12);
             ui.text(level(item.level))
                 .w(48)
@@ -69,18 +66,10 @@ fn row(ui: &mut Ui<'_>, item: &Entry, narrow: bool) {
                     crate::accent_text(t)
                 });
             if !narrow {
-                ui.text(format!("{:?}", item.stage))
-                    .w(80)
-                    .text_size(12);
+                ui.text(format!("{:?}", item.stage)).w(80).text_size(12);
             }
-            ui.text(&details)
-                .w_fill()
-                .truncate()
-                .text_size(12);
-            ui.text(&item.operation[..10])
-                .mono()
-                .w(84)
-                .text_size(12);
+            ui.text(&details).w_fill().truncate().text_size(12);
+            ui.text(&item.operation[..10]).mono().w(84).text_size(12);
         });
 }
 impl Logs {

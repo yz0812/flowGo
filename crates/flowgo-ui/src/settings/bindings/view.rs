@@ -56,10 +56,7 @@ fn identity(
     }
     ui.column().w_fill().gap(3).children(|ui| {
         ui.row().w_fill().gap(6).items_center().children(|ui| {
-            ui.text(&info.0)
-                .font_semibold()
-                .text_size(13)
-                .truncate();
+            ui.text(&info.0).font_semibold().text_size(13).truncate();
             if !tag.is_empty() {
                 ui.row()
                     .bg(t.secondary)
@@ -71,11 +68,7 @@ fn identity(
                     });
             }
         });
-        ui.text(&info.1)
-            .text_size(12)
-            .muted()
-            .w_fill()
-            .truncate();
+        ui.text(&info.1).text_size(12).muted().w_fill().truncate();
     });
 }
 impl Decision {

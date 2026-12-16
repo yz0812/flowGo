@@ -134,8 +134,7 @@ impl FileView {
                 && hit
                     .path
                     .strip_prefix(&c.root.path)
-                    .is_ok_and(|p| c.entries.get(p) == Some(hit.entry)
-)
+                    .is_ok_and(|p| c.entries.get(p) == Some(hit.entry))
         })
     }
     pub fn selected_file(&self, path: &std::path::Path) -> io::Result<Hit> {

@@ -387,9 +387,5 @@ fn pattern(term: &str, mode: &str) -> Result<Expr, &'static str> {
         .nest_limit(32)
         .build()
         .map_err(|_| "模式错误或正则表达式过于复杂")?;
-    Ok(if path {
-        Expr::Path(re)
-    } else {
-        Expr::Name(re)
-    })
+    Ok(if path { Expr::Path(re) } else { Expr::Name(re) })
 }

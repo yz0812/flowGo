@@ -21,10 +21,7 @@ fn field(ui: &mut Ui<'_>, label: &str, value: &str) {
     };
     ui.row().w_fill().gap(10).children(|ui| {
         ui.text(label).w(120).text_size(12).muted();
-        ui.text(value)
-            .w_fill()
-            .text_size(12)
-            .line_clamp(3);
+        ui.text(value).w_fill().text_size(12).line_clamp(3);
     });
 }
 

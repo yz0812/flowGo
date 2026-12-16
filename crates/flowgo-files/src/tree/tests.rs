@@ -44,10 +44,7 @@ fn random_path(rng: &mut Rng) -> PathBuf {
 fn assert_same(tree: &Snapshot, reference: &Reference) {
     assert_eq!(tree.len(), reference.len());
     let ours: Vec<_> = tree.iter().collect();
-    let theirs: Vec<_> = reference
-        .iter()
-        .map(|(p, e)| (p.clone(), *e))
-        .collect();
+    let theirs: Vec<_> = reference.iter().map(|(p, e)| (p.clone(), *e)).collect();
     assert_eq!(ours, theirs);
     // Rebuilt keys must keep the exact spelling (separator) of the old keys.
     for ((a, _), (b, _)) in ours.iter().zip(&theirs) {
@@ -66,10 +63,7 @@ fn assert_same(tree: &Snapshot, reference: &Reference) {
         .map(|(i, (p, e))| (i, p, e))
         .collect();
     assert_eq!(visited, expected);
-    let names: Vec<_> = tree
-        .names()
-        .map(|(i, n, e)| (i, n.to_owned(), e))
-        .collect();
+    let names: Vec<_> = tree.names().map(|(i, n, e)| (i, n.to_owned(), e)).collect();
     let expected: Vec<_> = expected
         .iter()
         .map(|(i, p, e)| (*i, p.file_name().unwrap().to_owned(), *e))
@@ -161,10 +155,7 @@ fn matches_ordered_map_under_random_edits() {
             }
         }
         assert_same(&tree, &reference);
-        let rebuilt: Snapshot = reference
-            .iter()
-            .map(|(p, e)| (p.clone(), *e))
-            .collect();
+        let rebuilt: Snapshot = reference.iter().map(|(p, e)| (p.clone(), *e)).collect();
         assert!(rebuilt == tree);
         assert_same(&rebuilt, &reference);
         // Out of order input revisits directories; their nodes are merged.
@@ -301,10 +292,7 @@ fn non_unicode_names_round_trip_in_order() {
         Some(entry(2, false))
     );
     assert_eq!(tree.len(), 3);
-    let built: Snapshot = reference
-        .iter()
-        .map(|(p, e)| (p.clone(), *e))
-        .collect();
+    let built: Snapshot = reference.iter().map(|(p, e)| (p.clone(), *e)).collect();
     assert_eq!(built.keys().collect::<Vec<_>>(), theirs);
 }
 
