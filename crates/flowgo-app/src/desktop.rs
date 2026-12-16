@@ -903,6 +903,9 @@ impl Desktop {
                 .transparent(true),
         );
     }
+    pub fn open_mcp_settings(&mut self) {
+        self.settings.open_mcp(flowgo_ui::settings::McpPage::Manage);
+    }
     fn open_settings(&mut self, app: &mut AppControl<'_>) {
         if self.active && !self.launcher.pinned && self.prefs.hide_on_blur {
             self.hide(true);
@@ -2355,6 +2358,12 @@ impl Desktop {
                     self.settings.clear_bookmark_form();
                 }
             }
+            Some(SettingEvent::McpRestartStandard) => match windows::relaunch_standard_mcp() {
+                Ok(()) => ui.quit(),
+                Err(_) => self
+                    .settings
+                    .mcp_notice(tr("无法自动重启。请从托盘退出，再用普通权限打开 flowGo。").into()),
+            },
             Some(SettingEvent::McpStart { port, stdio })
                 if !self.read_only && self.server.is_none() =>
             {
@@ -2373,8 +2382,16 @@ impl Desktop {
                     Err(e) => {
                         let message = match e.kind() {
                             io::ErrorKind::AddrInUse => tr("端口已被占用，请更换端口"),
+                            io::ErrorKind::PermissionDenied if e.raw_os_error() == Some(10013) => {
+                                tr("系统拒绝绑定端口，请更换本机端口。")
+                            }
+                            io::ErrorKind::PermissionDenied
+                                if stdio && e.raw_os_error().is_some() =>
+                            {
+                                tr("管道被占用或拒绝访问，请关闭其他实例或改用 HTTP。")
+                            }
                             io::ErrorKind::PermissionDenied => {
-                                tr("请使用普通用户权限，并检查端口或管道是否可用")
+                                tr("无法验证普通用户身份，请退出后以普通权限打开 flowGo。")
                             }
                             _ => tr("无法启动本机服务，请检查端口与传输方式"),
                         };

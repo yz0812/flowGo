@@ -539,6 +539,8 @@ if($Measure){
 }
 if($Mcp){
     $envTest.Remove('CPUI_TRACE')
+    $envTest['CODEX_HOME']=Join-Path $root '.codex'
+    $envTest['CLAUDE_CONFIG_DIR']=$root
     . "$PSScriptRoot/test-mcp.ps1"
 }
 $initial=if($Files){'--files'}elseif($Tools -or ($InstalledFixture -and $migrating)){'--settings'}else{'--show'}
@@ -566,7 +568,19 @@ try{
         if($Portable){Assert-FlowPortable $settings $false}
         Invoke-FlowButton $settings '启用本机索引'
         for($i=0;$i -lt 50 -and !(Test-Path -LiteralPath $cache);$i++){Start-Sleep -Milliseconds 120}
-        $index=(Get-Content -Raw -LiteralPath $cache | ConvertFrom-Json -AsHashtable).view.coverage[0]
+        $manifest=Get-Content -Raw -LiteralPath $cache | ConvertFrom-Json -AsHashtable
+        if($Mcp -and $manifest.version -eq 2){
+            $index=$manifest.coverage[0]
+            $expectedEntries=if($McpLoad){10005}else{4}
+            $segment=Join-Path "$root/flowGo/file-index-v2" $index.segment
+            if($index.phase -ne 'Ready' -or $index.visited -ne $expectedEntries -or
+                !(Test-Path -LiteralPath $segment) -or $manifest.scope.excluded -notcontains (Join-Path $root 'Project/target')){
+                throw 'MCP index scope mismatch'
+            }
+            Test-FlowMcp $settings
+            return
+        }
+        $index=$manifest.view.coverage[0]
         if($Portable){
             if($index.entries.Count -ne 6 -or !$index.entries.ContainsKey('PortableFixture\PortableFixture.exe') -or $index.entries.ContainsKey('target\ExcludedFixture.exe')){throw 'portable index boundaries'}
             Assert-FlowPortable $settings $true

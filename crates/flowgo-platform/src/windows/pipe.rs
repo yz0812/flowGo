@@ -17,8 +17,8 @@ use windows_sys::Win32::{
         ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING, HANDLE, INVALID_HANDLE_VALUE,
     },
     Security::{
-        EqualSid, GetTokenInformation, TOKEN_QUERY, TOKEN_STATISTICS, TOKEN_USER, TokenElevation,
-        TokenStatistics, TokenUser,
+        EqualSid, GetTokenInformation, TOKEN_LINKED_TOKEN, TOKEN_QUERY, TOKEN_STATISTICS,
+        TOKEN_USER, TokenElevation, TokenLinkedToken, TokenStatistics, TokenUser,
     },
     Storage::FileSystem::{
         FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
@@ -63,6 +63,65 @@ pub fn is_elevated() -> bool {
     identity(std::process::id())
         .and_then(|(_, token)| token_info(token.as_raw_handle(), &mut [0; 64]))
         .is_ok_and(|info| info.2 != 0)
+}
+
+/// Restart the same executable with this user's filtered UAC token.
+pub fn relaunch_standard_mcp() -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessWithTokenW, PROCESS_INFORMATION, STARTUPINFOW,
+    };
+    let (_, current) = identity(std::process::id())?;
+    let mut pair = TOKEN_LINKED_TOKEN::default();
+    // SAFETY: the output buffer is sized for TokenLinkedToken. On success we own the handle.
+    let linked = unsafe {
+        if GetTokenInformation(
+            current.as_raw_handle(),
+            TokenLinkedToken,
+            (&raw mut pair).cast(),
+            size_of_val(&pair) as u32,
+            &mut 0,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        OwnedHandle::from_raw_handle(pair.LinkedToken)
+    };
+    if token_info(linked.as_raw_handle(), &mut [0; 64])?.2 != 0 {
+        return Err(denial());
+    }
+    let path: Vec<u16> = env::current_exe()?
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
+    let mut args: Vec<_> = "flowgo.exe --relaunch-mcp\0".encode_utf16().collect();
+    let start = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut child = PROCESS_INFORMATION::default();
+    // SAFETY: the explicit image path and writable command line are NUL terminated.
+    // Both returned handles are ours, the new process continues independently.
+    unsafe {
+        if CreateProcessWithTokenW(
+            linked.as_raw_handle(),
+            0,
+            path.as_ptr(),
+            args.as_mut_ptr(),
+            0,
+            null(),
+            null(),
+            &start,
+            &mut child,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        drop(OwnedHandle::from_raw_handle(child.hThread));
+        drop(OwnedHandle::from_raw_handle(child.hProcess));
+    }
+    Ok(())
 }
 
 pub fn require_unelevated() -> io::Result<()> {

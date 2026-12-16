@@ -11,7 +11,7 @@ function Set-FlowControl([IntPtr]$window,[string]$label,[string]$value){
             if(!$control.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)){continue}
             $pattern.SetValue($value)
         }elseif($control.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$pattern)){
-            $pattern.Toggle()
+            try { $pattern.Toggle() } catch {throw "Toggle failed for $label at $($MyInvocation.ScriptLineNumber)"}
         }elseif($control.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$pattern)){
             $pattern.Select()
         }elseif($control.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)){
@@ -145,7 +145,8 @@ function Test-FlowMcp([IntPtr]$settings){
     Wait-FlowResult {
         if(Test-Path -LiteralPath $cache){
             $stored=Get-Content -Raw -LiteralPath $cache | ConvertFrom-Json -AsHashtable
-            $stored.scope.history -and $stored.view.coverage[0].phase -eq 'Ready'
+            $coverage=if($stored.version -eq 2){$stored.coverage[0]}else{$stored.view.coverage[0]}
+            $stored.scope.history -and $coverage.phase -eq 'Ready'
         }
     }
     Invoke-FlowButton $settings 'MCP'
@@ -153,13 +154,29 @@ function Test-FlowMcp([IntPtr]$settings){
     Set-FlowControl $settings '两者'
     Invoke-FlowButton $settings '启动服务'
     if(!(Get-FlowControls $settings | Where-Object { $_.Current.Name -eq '停止服务' })){throw 'server did not start'}
+    Invoke-FlowButton $settings '安装到 AI Agent'
+    $labels = Get-FlowControls $settings | ForEach-Object { $_.Current.Name }
+    Save-FlowWindow $settings 'mcp-install'
+    $configs=@('.codex/config.toml','.claude.json','.cursor/mcp.json')
+    for($i=0;$i -lt $configs.Count;$i++){
+        $path=[IO.Path]::GetFullPath((Join-Path $root $configs[$i]))
+        if($labels -notcontains $path){throw 'Refusing to install outside the fixture'}
+        Invoke-FlowButton $settings '安装' $i
+        $config=Get-Content -LiteralPath $path -Raw
+        if(!$config.Contains("http://127.0.0.1:$port/mcp") -or !$config.Contains('FLOWGO_MCP_TOKEN')){
+            throw 'Missing endpoint or credential reference'
+        }
+    }
+    $labels = Get-FlowControls $settings | ForEach-Object { $_.Current.Name }
+    foreach($client in 'Codex','Claude Code','Cursor'){
+        if($labels -notcontains $client){throw "Missing install target $client"}
+    }
+    Invoke-FlowButton $settings '返回服务管理'
     Invoke-FlowButton $settings '创建授权'
     Set-FlowControl $settings '客户端名称' 'fixture'
-    Set-FlowControl $settings (Join-Path $root 'Project')
+    Set-FlowControl $settings '文件搜索'
+    Set-FlowControl $settings '正文权限'
     Set-FlowControl $settings '逐次审核'
-    Set-FlowControl $settings 'search_everywhere'
-    Set-FlowControl $settings '索引变更历史权限'
-    Set-FlowControl $settings 'index_changes'
     Invoke-FlowButton $settings '生成一次凭据'
     $key=Get-FlowControls $settings | ForEach-Object { $_.Current.Name } | Where-Object { $_ -cmatch '^fg_[0-9a-f]{64}$' } | Select-Object -First 1
     if(!$key){throw 'fixture key unavailable'}
@@ -196,7 +213,7 @@ function Test-FlowMcp([IntPtr]$settings){
             if($answer.result.isError -ne $false -or $answer.result.structuredContent.count -ne 10000){
                 throw 'large fixture missing rows or counted the excluded subtree'
             }
-            Write-Output "MCP dataset=10000 Chinese=2500 excluded=1 entries=$($index.entries.Count) history=true"
+            Write-Output "MCP dataset=10000 Chinese=2500 excluded=1 entries=$expectedEntries history=true"
         }
         if($MeasureMcp){
             Measure-FlowTransport 'HTTP' {

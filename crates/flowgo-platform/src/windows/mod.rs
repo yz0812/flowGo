@@ -46,7 +46,10 @@ pub use metrics::process_cpu_time;
 pub use packages::{
     activate_package, package_icon, packaged_apps, valid_package_id, verify_package,
 };
-pub use pipe::{LocalListener, connect_local, is_elevated, local_pipe_ready, require_unelevated};
+pub use pipe::{
+    LocalListener, connect_local, is_elevated, local_pipe_ready, relaunch_standard_mcp,
+    require_unelevated,
+};
 pub use protect::{protect_local, unprotect_local};
 pub use registrations::{Registrations, SettingsSupport, distributions, registered_programs};
 pub use running::running_programs;

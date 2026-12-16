@@ -125,6 +125,7 @@ pub enum SettingEvent {
         stdio: bool,
     },
     McpStop,
+    McpRestartStandard,
     IndexExclude(Vec<PathBuf>),
     IndexRun(bool),
     LocateApp(PathBuf),
@@ -418,7 +419,8 @@ impl Settings {
             || self.hotkeys.recording.is_some()
             || self.hotkeys.internal_conflict.is_some()
             || self.page == 5
-            || (self.page == 7 && self.mcp.page == McpPage::Authorization)
+            || (self.page == 7
+                && matches!(self.mcp.page, McpPage::Authorization | McpPage::Install))
             || !self.alias.is_empty()
     }
     pub fn for_prefs(p: &Preferences) -> Self {
@@ -433,6 +435,10 @@ impl Settings {
         }
         if self.page != 5 {
             self.close_app_usage();
+        }
+        if self.page == 7 && self.mcp.page == McpPage::Install {
+            self.mcp.install_page(ui, &status);
+            return None;
         }
         if self.page == 7 && self.mcp.page == McpPage::Authorization {
             self.mcp.authorize(ui, &status, &self.draft.files);

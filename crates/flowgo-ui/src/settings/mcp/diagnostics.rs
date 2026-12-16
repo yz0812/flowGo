@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::json;
 
-fn configuration(client: usize, stdio: bool, url: &str) -> String {
+pub(super) fn configuration(client: usize, stdio: bool, url: &str) -> String {
     let exe = std::env::current_exe()
         .ok()
         .and_then(|p| p.into_os_string().into_string().ok())
