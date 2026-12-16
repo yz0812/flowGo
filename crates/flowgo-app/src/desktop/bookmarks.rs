@@ -249,6 +249,7 @@ mod tests {
         let hit = Catalog::matching_bookmarks(
             desktop.bookmarks.catalogs().iter().map(Arc::as_ref),
             "示例",
+            desktop.prefs.search.match_mode,
             1,
             || true,
         )

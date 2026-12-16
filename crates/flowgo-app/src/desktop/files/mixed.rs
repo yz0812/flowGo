@@ -316,6 +316,7 @@ impl Desktop {
         } else {
             let search = q.term.clone();
             let exclusive = q.scope == Scope::Bookmarks;
+            let mode = self.prefs.search.match_mode;
             let limit = if exclusive { 256 } else { 32 };
             q.waiting_bookmarks = mixed
                 .bookmarks
@@ -323,6 +324,7 @@ impl Desktop {
                     let rows = Catalog::matching_bookmarks(
                         catalogs.iter().map(Arc::as_ref),
                         &search,
+                        mode,
                         limit + 1,
                         || ticket.current(),
                     );
@@ -477,7 +479,8 @@ impl Desktop {
                         let mut hits: BTreeMap<_, _> =
                             hits.into_iter().map(|hit| (hit.id(), hit)).collect();
                         let candidates = hits.values().map(|hit| self.window_target(hit));
-                        let mut ranked = matching_windows(&q.term, candidates);
+                        let mut ranked =
+                            matching_windows(&q.term, candidates, self.prefs.search.match_mode);
                         if q.scope == Scope::Mixed {
                             ranked.truncate(32);
                         }

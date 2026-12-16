@@ -74,6 +74,7 @@ fn approved_and_immediate_edits_use_the_real_store() -> io::Result<()> {
             .collect::<Vec<_>>()
     );
     assert!(initial["settings"].get("folders").is_none());
+    assert_eq!(initial["settings"]["match_mode"], "Strict");
     let preview = call(
         &mut d,
         "update_settings",
@@ -96,12 +97,16 @@ fn approved_and_immediate_edits_use_the_real_store() -> io::Result<()> {
     let changed = call(
         &mut d,
         "update_settings",
-        json!({"columns":5,"appearance":"Dark","accent":"#0294ab","windows":true}),
+        json!({"columns":5,"appearance":"Dark","accent":"#0294ab","windows":true,"match_mode":"Relaxed"}),
     );
     assert_eq!(changed["applied"], true);
     assert_eq!(d.prefs.layout.columns, 5);
     assert_eq!(d.prefs.accent, Accent::Custom([2, 148, 171]));
     assert!(d.prefs.search.windows);
+    assert_eq!(
+        d.prefs.search.match_mode,
+        flowgo_core::search::MatchMode::Relaxed
+    );
     assert_eq!(
         invoke(
             &mut d,

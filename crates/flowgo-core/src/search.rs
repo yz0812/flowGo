@@ -2,6 +2,13 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MatchMode {
+    #[default]
+    Strict,
+    Relaxed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WindowScope {
     #[default]
     Included,
@@ -11,6 +18,7 @@ pub enum WindowScope {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SearchOptions {
+    pub match_mode: MatchMode,
     pub files: bool,
     pub grouped: bool,
     pub smart_ranking: bool,
@@ -20,6 +28,7 @@ pub struct SearchOptions {
 impl Default for SearchOptions {
     fn default() -> Self {
         Self {
+            match_mode: MatchMode::Strict,
             files: true,
             grouped: true,
             smart_ranking: true,

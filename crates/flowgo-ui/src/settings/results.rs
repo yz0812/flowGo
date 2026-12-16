@@ -1,7 +1,7 @@
 //! Main-search preferences. File grants and window-title access are independent.
 use super::{Preferences, Ui, divider, group, row, toggle};
 use crate::language::tr;
-use flowgo_core::search::WindowScope;
+use flowgo_core::search::{MatchMode, WindowScope};
 
 fn choice<T: Copy + Eq>(ui: &mut Ui<'_>, selected: &mut T, items: [(T, &str); 2], disabled: bool) {
     ui.row().items_center().gap(4).children(|ui| {
@@ -24,6 +24,26 @@ fn choice<T: Copy + Eq>(ui: &mut Ui<'_>, selected: &mut T, items: [(T, &str); 2]
 pub(super) fn show(ui: &mut Ui<'_>, draft: &mut Preferences) {
     let p = &mut draft.search;
     group(ui, tr("普通搜索"), |ui| {
+        row(
+            ui,
+            tr("匹配模式"),
+            match p.match_mode {
+                MatchMode::Strict => tr("输入满 4 个字母且没有直接匹配时，最多可跳过 2 个字符。"),
+                MatchMode::Relaxed => tr("输入满 3 个字母即可按顺序匹配，字母间隔不限。"),
+            },
+            |ui| {
+                choice(
+                    ui,
+                    &mut p.match_mode,
+                    [
+                        (MatchMode::Strict, tr("严格")),
+                        (MatchMode::Relaxed, tr("宽松")),
+                    ],
+                    false,
+                );
+            },
+        );
+        divider(ui);
         toggle(
             ui,
             tr("显示匹配的文件和文件夹"),

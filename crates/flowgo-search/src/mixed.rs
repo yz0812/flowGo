@@ -62,13 +62,11 @@ pub struct Ordered {
     pub groups: Vec<Group>,
 }
 
-fn score(record: &Record, words: &[(&str, String)]) -> Option<u8> {
-    words.iter().try_fold(0u8, |worst, (term, py)| {
-        record.matches(term, py).map(|value| worst.max(value))
-    })
-}
-
-pub fn matching_windows(input: &str, candidates: impl IntoIterator<Item = Target>) -> Vec<Target> {
+pub fn matching_windows(
+    input: &str,
+    candidates: impl IntoIterator<Item = Target>,
+    mode: MatchMode,
+) -> Vec<Target> {
     let input = normalize(input);
     let words = input
         .split_whitespace()
@@ -78,8 +76,9 @@ pub fn matching_windows(input: &str, candidates: impl IntoIterator<Item = Target
         .into_iter()
         .filter(|t| matches!(t.destination, D::Window))
         .map(Record::new)
-        .filter_map(|r| Some((score(&r, &words)?, r.target)))
+        .filter_map(|r| Some((r.score(&words, mode)?, r.target)))
         .collect();
+    prefer_direct(mode, &mut matches, |(rank, _)| *rank <= LAST_DIRECT);
     matches.sort_by_key(|v| v.0);
     matches.into_iter().map(|v| v.1).collect()
 }
@@ -90,6 +89,7 @@ impl Catalog {
     pub fn matching_bookmarks<'a>(
         catalogs: impl IntoIterator<Item = &'a Self>,
         term: &str,
+        mode: MatchMode,
         limit: usize,
         current: impl Fn() -> bool,
     ) -> Vec<Target> {
@@ -108,11 +108,12 @@ impl Catalog {
                 return vec![];
             }
             if entry.target.destination == D::Bookmark
-                && let Some(rank) = score(entry, &words)
+                && let Some(rank) = entry.score(&words, mode)
             {
                 matches.push((rank, &entry.target));
             }
         }
+        prefer_direct(mode, &mut matches, |(rank, _)| *rank <= LAST_DIRECT);
         matches.sort_by_key(|pair| pair.0);
         matches
             .into_iter()
@@ -152,6 +153,7 @@ pub fn merge(
             {
                 continue;
             }
+            let mut direct = true;
             let band = if aliases.is_some_and(|ids| ids.contains(&item.id)) {
                 0
             } else if item.id.starts_with("temporary:suggest:")
@@ -160,8 +162,11 @@ pub fn merge(
                 1
             } else {
                 let record = Record::new(item.clone());
-                let rank = score(&record, &words).unwrap_or(8);
-                if prefs.favorite(&item.id) && rank <= 4 {
+                let score = record.score(&words, prefs.search.match_mode);
+                // Tool rows can be supplied independently of title matching.
+                direct = score.is_none_or(|rank| rank <= LAST_DIRECT);
+                let rank = score.unwrap_or(8);
+                if prefs.favorite(&item.id) && rank <= LAST_DIRECT {
                     2
                 } else if source == 0 && rank <= 2 {
                     // Exact local keywords (e.g. 时间) beat file-name prefixes.
@@ -171,9 +176,10 @@ pub fn merge(
                     6 + rank
                 }
             };
-            ranked.push(((band, source, index), item));
+            ranked.push(((band, source, index), item, direct));
         }
     }
+    prefer_direct(prefs.search.match_mode, &mut ranked, |row| row.2);
     ranked.sort_unstable_by_key(|e| e.0);
     let mut groups = vec![];
     if prefs.search.grouped
@@ -193,7 +199,7 @@ pub fn merge(
             label: "最佳匹配",
         });
         ranked[best..].sort_by_key(|e| category(e.1));
-        for (pos, (_, item)) in ranked.iter().enumerate().skip(best) {
+        for (pos, (_, item, _)) in ranked.iter().enumerate().skip(best) {
             let label = LABELS[category(item)];
             if let Some(last) = groups.last_mut()
                 && last.label == label
@@ -209,7 +215,7 @@ pub fn merge(
         }
     }
     Ordered {
-        items: ranked.into_iter().map(|(_, t)| t.clone()).collect(),
+        items: ranked.into_iter().map(|(_, t, _)| t.clone()).collect(),
         groups,
     }
 }
@@ -312,6 +318,31 @@ mod tests {
     }
 
     #[test]
+    fn mixed_and_scoped_sources_follow_the_same_mode() {
+        let window = target("w", "SearchIndexer", D::Window);
+        let bookmarks = Catalog::new([target("b", "Application Verifier (X64)", D::Bookmark)]);
+        let local = [target("app", "NexBrowser", D::Program("nex.exe".into()))];
+        let fuzzy = [target("win", "Nex-Browser", D::Window)];
+        let mut prefs = Preferences::default();
+        for mode in [MatchMode::Strict, MatchMode::Relaxed] {
+            prefs.search.match_mode = mode;
+            let relaxed = mode == MatchMode::Relaxed;
+            assert_eq!(
+                matching_windows("nex", [window.clone()], mode).len(),
+                usize::from(relaxed)
+            );
+            assert_eq!(
+                Catalog::matching_bookmarks([&bookmarks], "nex", mode, 8, || true).len(),
+                usize::from(relaxed)
+            );
+            let merged = merge("nexb", &prefs, &local, &[], &fuzzy, &[]);
+            assert_eq!(merged.items.len(), if relaxed { 2 } else { 1 });
+            assert_eq!(merged.items[0].id, "app");
+            assert_eq!(merged.groups.is_empty(), !relaxed);
+        }
+    }
+
+    #[test]
     fn bookmark_scope_uses_only_redacted_records_and_keeps_distinct_sources() {
         let mut a = target("temporary:bookmark:a", "设计文档", D::Bookmark);
         a.keywords = "sample.invalid · Edge · 资料".into();
@@ -319,19 +350,20 @@ mod tests {
         b.keywords = "sample.invalid · Chrome · 工作".into();
         let other = target("app", "设计文档", D::Settings);
         let catalog = Catalog::new([a.clone(), b.clone(), other.clone()]);
-        let items = Catalog::matching_bookmarks([&catalog], "sjwd", 8, || true);
+        let mode = MatchMode::Strict;
+        let items = Catalog::matching_bookmarks([&catalog], "sjwd", mode, 8, || true);
         assert_eq!(items, [a, b.clone()]);
         assert_eq!(
-            Catalog::matching_bookmarks([&catalog], "sample 工作", 8, || true),
+            Catalog::matching_bookmarks([&catalog], "sample 工作", mode, 8, || true),
             [b]
         );
-        assert!(Catalog::matching_bookmarks([&catalog], "sjwd", 8, || false).is_empty());
+        assert!(Catalog::matching_bookmarks([&catalog], "sjwd", mode, 8, || false).is_empty());
         assert_eq!(
-            Catalog::matching_bookmarks([&catalog], "", 1, || true).len(),
+            Catalog::matching_bookmarks([&catalog], "", mode, 1, || true).len(),
             1
         );
         assert!(
-            Catalog::matching_bookmarks([&catalog], "https://sample.invalid", 8, || true)
+            Catalog::matching_bookmarks([&catalog], "https://sample.invalid", mode, 8, || true)
                 .is_empty()
         );
         let merged = merge("设计", &Preferences::default(), &[other], &[], &[], &items);
@@ -343,9 +375,13 @@ mod tests {
         let mut w = target("temporary:window:a", "合成终端 — 会话", D::Window);
         w.keywords = "sample.exe 项目甲".into();
         for term in ["", "ｓａｍｐｌｅ", "会话", "sample 项目", "hczd", "hecheng"] {
-            assert_eq!(matching_windows(term, [w.clone()]), [w.clone()], "{term}");
+            assert_eq!(
+                matching_windows(term, [w.clone()], MatchMode::Strict),
+                [w.clone()],
+                "{term}"
+            );
         }
         assert!(!w.persistent());
-        assert!(matching_windows("无关", [w]).is_empty());
+        assert!(matching_windows("无关", [w], MatchMode::Strict).is_empty());
     }
 }

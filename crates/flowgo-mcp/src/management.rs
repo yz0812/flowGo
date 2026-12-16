@@ -26,6 +26,7 @@ pub fn settings_schema() -> Value {
         "frequent":flag, "hide_favorites":flag, "no_history":flag,
         "files":{"type":"boolean","description":"Include indexed files in ordinary search. Does not change indexing."},
         "grouped":flag, "smart_ranking":flag, "windows":flag,
+        "match_mode":{"type":"string","enum":["Strict","Relaxed"],"description":"Strict limits fuzzy matches. Relaxed allows gaps for queries of three or more characters."},
         "window_scope":{"type":"string","enum":["Included","CurrentUser"]}
     })
 }

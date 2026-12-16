@@ -20,7 +20,7 @@ fn settings(p: &Preferences) -> Value {
         "home":p.home,"columns":p.layout.columns,"recent":p.layout.recent,
         "frequent":p.layout.frequent,"hide_favorites":p.layout.hide_favorites,
         "no_history":p.layout.no_history,"files":p.search.files,"grouped":p.search.grouped,
-        "smart_ranking":p.search.smart_ranking,"windows":p.search.windows,
+        "match_mode":p.search.match_mode,"smart_ranking":p.search.smart_ranking,"windows":p.search.windows,
         "window_scope":p.search.window_scope
     })
 }
@@ -42,6 +42,7 @@ fn patch(p: &mut Preferences, a: &Value) -> Result<()> {
         "columns"=>p.layout.columns,"recent"=>p.layout.recent,"frequent"=>p.layout.frequent,
         "hide_favorites"=>p.layout.hide_favorites,"no_history"=>p.layout.no_history,
         "files"=>p.search.files,"grouped"=>p.search.grouped,"smart_ranking"=>p.search.smart_ranking,
+        "match_mode"=>p.search.match_mode,
         "windows"=>p.search.windows,"window_scope"=>p.search.window_scope,
     );
     if let Some(v) = a.get("shortcut") {
@@ -346,6 +347,7 @@ impl Desktop {
                     "autostart" => tr("开机启动"),
                     "shortcut" => tr("唤醒快捷键"),
                     "windows" => tr("窗口检索"),
+                    "match_mode" => tr("匹配模式"),
                     "window_scope" => tr("检索范围"),
                     "no_history" => tr("停用使用历史"),
                     "aliases" => tr("管理普通别名"),

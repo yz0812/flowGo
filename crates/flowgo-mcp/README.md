@@ -30,7 +30,7 @@
 
 - 常规与外观支持 `appearance`、`accent`、`language`、`hide_on_blur`、`shortcut`、`autostart`。
 - 首页支持 `home`、`columns`、`recent`、`frequent`、`hide_favorites`、`no_history`。
-- 搜索支持 `files`、`grouped`、`smart_ranking`、`windows`、`window_scope`。`files` 只影响普通搜索结果中的文件显示。
+- 搜索支持 `files`、`grouped`、`match_mode`、`smart_ranking`、`windows`、`window_scope`。`match_mode` 可选 `Strict`（默认）或 `Relaxed`。`files` 只影响普通搜索结果中的文件显示。
 
 `shortcut`、`autostart`、`no_history`、`windows`、`window_scope` 和普通别名变更均需在桌面确认，30 秒未确认会拒绝整次请求。客户端应预留至少 35 秒。预览不会注册热键或改动系统，实际保存仍可能因热键占用等原因失败。
 

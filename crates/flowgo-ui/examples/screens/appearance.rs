@@ -1324,6 +1324,38 @@ fn home_layout_rows_accept_clicks_across_their_width() {
 }
 
 #[test]
+fn search_match_mode_buttons_change_only_the_mode() {
+    use flowgo_core::search::MatchMode;
+    let mut prefs = Preferences::default();
+    let mut view = fixture_for(&prefs);
+    view.settings.page = 8;
+    let mut ctx = Context::new(palette(false));
+    let mut surface = Offscreen::new(780., 500., 1.).unwrap();
+    for _ in 0..4 {
+        ctx.frame(&mut surface, &mut view);
+    }
+    assert_eq!(view.settings.draft.search.match_mode, MatchMode::Strict);
+    for (label, mode) in [("宽松", MatchMode::Relaxed), ("严格", MatchMode::Strict)] {
+        let rect = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(flowgo_ui::language::tr(label)))
+            .and_then(|(_, n)| n.bounds())
+            .unwrap();
+        click(
+            &mut ctx,
+            &mut surface,
+            &mut view,
+            ((rect.x0 + rect.x1) / 2.) as f32,
+            ((rect.y0 + rect.y1) / 2.) as f32,
+        );
+        prefs.search.match_mode = mode;
+        assert_eq!(view.settings.draft.search, prefs.search);
+    }
+}
+
+#[test]
 fn hovering_window_search_label_keeps_description_visible() {
     let mut view = fixture_for(&Preferences::default());
     view.settings.page = 8;

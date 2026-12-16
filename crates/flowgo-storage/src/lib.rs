@@ -669,6 +669,23 @@ mod tests {
     }
 
     #[test]
+    fn legacy_search_defaults_to_strict_and_mode_survives_restart() -> io::Result<()> {
+        use flowgo_core::search::MatchMode;
+        let mut p =
+            parse(br#"{"version":1,"preferences":{"search":{"grouped":false}}}"#)?.preferences;
+        assert_eq!(p.search.match_mode, MatchMode::Strict);
+        assert!(!p.search.grouped);
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let store = Store::new(&dir);
+        for mode in [MatchMode::Relaxed, MatchMode::Strict] {
+            p.search.match_mode = mode;
+            store.save(&p)?;
+            assert_eq!(store.load()?.search, p.search);
+        }
+        fs::remove_dir_all(dir)
+    }
+
+    #[test]
     fn language_defaults_and_local_restore_do_not_change_user_text() -> io::Result<()> {
         use flowgo_core::Language;
         let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());

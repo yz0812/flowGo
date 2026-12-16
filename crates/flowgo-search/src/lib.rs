@@ -10,7 +10,16 @@ pub mod mixed;
 mod ranking;
 mod tools;
 type Label = fn(&'static str) -> &'static str;
-use flowgo_core::search::normalize;
+use flowgo_core::search::{MatchMode, normalize};
+
+// Names, pinyin and keywords occupy ranks 0–4. Higher ranks are fallbacks.
+const LAST_DIRECT: u8 = 4;
+
+fn prefer_direct<T>(mode: MatchMode, hits: &mut Vec<T>, direct: impl Fn(&T) -> bool) {
+    if mode == MatchMode::Strict && hits.iter().any(&direct) {
+        hits.retain(direct);
+    }
+}
 
 struct Record {
     target: Target,
@@ -87,7 +96,13 @@ impl Record {
             shared_program: false,
         }
     }
-    fn matches(&self, term: &str, py: &str) -> Option<u8> {
+    fn score(&self, words: &[(&str, String)], mode: MatchMode) -> Option<u8> {
+        words.iter().try_fold(0u8, |worst, (term, py)| {
+            self.matches(term, py, mode).map(|rank| worst.max(rank))
+        })
+    }
+
+    fn matches(&self, term: &str, py: &str, mode: MatchMode) -> Option<u8> {
         if self.title == term {
             return Some(0);
         }
@@ -117,16 +132,16 @@ impl Record {
             return Some(3);
         }
         if self.full.contains(py) || self.initials.contains(py) || self.keywords.contains(term) {
-            return Some(4);
+            return Some(LAST_DIRECT);
         }
-        if matches!(self.target.destination, D::SystemAction(_)) {
+        if matches!(self.target.destination, D::SystemAction(_))
+            || mode == MatchMode::Strict
+                && (self.target.path_command || term.chars().nth(3).is_none())
+        {
             return None;
         }
-        if term.len() >= 3 && term.is_ascii() {
-            let mut seq = self.full.chars();
-            if term.chars().all(|wanted| seq.by_ref().any(|c| c == wanted)) {
-                return Some(5);
-            }
+        if term.len() >= 3 && term.is_ascii() && subsequence(&self.full, term, mode) {
+            return Some(5);
         }
         if py.is_ascii() && (4..=64).contains(&py.len()) {
             return std::iter::once(&self.full)
@@ -146,6 +161,22 @@ impl Record {
         None
     }
 }
+
+fn subsequence(text: &str, term: &str, mode: MatchMode) -> bool {
+    if mode == MatchMode::Relaxed {
+        let mut seq = text.chars();
+        return term.chars().all(|wanted| seq.by_ref().any(|c| c == wanted));
+    }
+    // Each ASCII term may skip two characters in total. Try every start so
+    // an earlier, distant occurrence cannot hide a later compact match.
+    const MAX_SKIPS: usize = 2;
+    text.match_indices(term.as_bytes()[0] as char)
+        .any(|(start, _)| {
+            let mut seq = text[start..].chars().take(term.len() + MAX_SKIPS);
+            term.chars().all(|wanted| seq.by_ref().any(|c| c == wanted))
+        })
+}
+
 fn near(a: &[u8], b: &[u8]) -> bool {
     if a.len().abs_diff(b.len()) > 1 {
         return false;
@@ -378,24 +409,32 @@ impl Catalog {
             if bound.is_none() && !p.listed(&t.id) {
                 continue;
             }
-            let score = if let Some(i) = bound {
-                (0, i, 0)
+            let (priority, rank, position) = if let Some(i) = bound {
+                (0, 0, i)
             } else {
-                let Some(rank) = words.iter().try_fold(0u8, |rank, (w, py)| {
-                    record.matches(w, py).map(|r| r.max(rank))
-                }) else {
+                let Some(rank) = record.score(&words, p.search.match_mode) else {
                     continue;
                 };
                 let fixed = p.favorites.iter().position(|s| s == &t.id);
                 (
-                    if fixed.is_some() && rank <= 4 { 1 } else { 2 },
-                    rank as usize,
+                    if fixed.is_some() && rank <= LAST_DIRECT {
+                        1
+                    } else {
+                        2
+                    },
+                    rank,
                     fixed.unwrap_or(usize::MAX),
                 )
             };
             let affinity = usage.get(t.id.as_str()).copied().unwrap_or_default();
-            hits.push(((score, std::cmp::Reverse(affinity)), record));
+            hits.push((
+                (priority, rank, position, std::cmp::Reverse(affinity)),
+                record,
+            ));
         }
+        prefer_direct(p.search.match_mode, &mut hits, |((_, rank, ..), _)| {
+            *rank <= LAST_DIRECT
+        });
         hits.sort_unstable_by_key(|(score, record)| {
             let t = &record.target;
             (*score, std::cmp::Reverse(t.folder_weight), &t.title, &t.id)
@@ -1016,6 +1055,78 @@ mod tests {
     }
 
     #[test]
+    fn nex_keeps_contiguous_matches_by_default_and_restores_legacy_order_when_relaxed() {
+        let names = [
+            "NexBrowser",
+            "wlanext",
+            "Application Verifier (X64)",
+            "CustomInstallExec",
+            "LegacyNetUXHost",
+            "LicenseManagerShellext",
+            "SangforPWEx",
+            "SearchIndexer",
+        ];
+        let catalog = Catalog::new(names.map(|name| {
+            let mut app = Target::new(
+                name,
+                name,
+                Glyph::Application,
+                D::Program(format!("{name}.exe").into()),
+                "",
+            );
+            app.path_command = !matches!(
+                name,
+                "NexBrowser" | "Application Verifier (X64)" | "SangforPWEx"
+            );
+            app
+        }));
+        let query = |term: &str, p: &Preferences| {
+            catalog
+                .query(term, p, 0)
+                .items
+                .into_iter()
+                .map(|t| t.id)
+                .collect::<Vec<_>>()
+        };
+        let mut p = Preferences::default();
+        assert_eq!(query("nex", &p), names[..2]);
+        assert_eq!(query("ＮＥＸ", &p), names[..2]);
+        assert_eq!(query(">nex", &p), ["wlanext"]);
+        let weak = Catalog::new([catalog.get("SangforPWEx").unwrap().clone()]);
+        assert!(weak.query("nex", &p, 0).items.is_empty());
+        p.search.match_mode = MatchMode::Relaxed;
+        assert_eq!(query("nex", &p), names);
+        assert_eq!(query(">nex", &p).len(), 5);
+    }
+
+    #[test]
+    fn strict_fallback_limits_skips_per_word_and_excludes_path_commands() {
+        let make =
+            |name: &str| Target::new(name, name, Glyph::Application, D::Program(name.into()), "");
+        let mut command = make("a-bc-d");
+        command.path_command = true;
+        let catalog = Catalog::new([
+            make("a long abc-d"),
+            make("ab--cd"),
+            make("a---bcd"),
+            command,
+        ]);
+        let mut p = Preferences::default();
+        let items = catalog.query("abcd", &p, 0).items;
+        assert_eq!(
+            items.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["a long abc-d", "ab--cd"]
+        );
+        assert!(catalog.query(">abcd", &p, 0).items.is_empty());
+        assert_eq!(catalog.query(">bc-", &p, 0).items[0].id, "a-bc-d");
+        let combined = Catalog::new([make("abcd editor"), make("abc-d editor")]);
+        assert_eq!(combined.query("abcd edi", &p, 0).items.len(), 1);
+        p.search.match_mode = MatchMode::Relaxed;
+        assert_eq!(catalog.query("abcd", &p, 0).items.len(), 4);
+        assert_eq!(combined.query("abcd edi", &p, 0).items.len(), 2);
+    }
+
+    #[test]
     fn shorthand_and_typo_matching_only_promote_relevant_programs() {
         let c = Catalog::new(
             [
@@ -1072,6 +1183,11 @@ mod tests {
 
         p.favorites.push("chrome".into());
         p.aliases.insert("chorme".into(), vec!["记事本".into()]);
+        let strict = c.query("chorme", &p, 0);
+        assert!(strict.exact_alias);
+        assert_eq!(strict.items.len(), 1);
+        assert_eq!(strict.items[0].id, "记事本");
+        p.search.match_mode = MatchMode::Relaxed;
         let ranked = c.query("chorme", &p, 0);
         assert!(ranked.exact_alias);
         assert_eq!(ranked.items[0].id, "记事本");
