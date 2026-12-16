@@ -163,12 +163,23 @@ impl Editor {
                             if !f.excluded.is_empty() { divider(ui); }
                         }
                         let mut remove=None;
-                        for (i,path) in f.excluded.iter().enumerate(){
-                            if i > 0 {
-                                divider(ui);
-                            }
-                            row(ui,&path.display().to_string(),tr("不索引此目录及其子目录"),|ui|{
-                                if ui.button(tr("移除排除")).outline().disabled(s.read_only).clicked(){remove=Some(i);}
+                        if !f.excluded.is_empty() {
+                            const VISIBLE_ROWS: i32 = 5;
+                            let list = if f.excluded.len() > VISIBLE_ROWS as usize {
+                                // 每行 72，行间分隔线 1。
+                                ui.scroll().h(VISIBLE_ROWS * 72 + VISIBLE_ROWS - 1)
+                            } else {
+                                ui.column()
+                            };
+                            list.w_fill().children(|ui| {
+                                for (i,path) in f.excluded.iter().enumerate(){
+                                    if i > 0 {
+                                        divider(ui);
+                                    }
+                                    row(ui,&path.display().to_string(),tr("不索引此目录及其子目录"),|ui|{
+                                        if ui.button(tr("移除排除")).outline().disabled(s.read_only).clicked(){remove=Some(i);}
+                                    });
+                                }
                             });
                         }
                         if let Some(i)=remove {f.excluded.remove(i);}
