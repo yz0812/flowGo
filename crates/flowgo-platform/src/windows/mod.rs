@@ -52,6 +52,9 @@ pub use registrations::{Registrations, SettingsSupport, distributions, registere
 pub use running::running_programs;
 pub use shell::*;
 pub use shortcut::{LinkInfo, read_link};
-pub use startup::{remove_installed_startup, set_startup, set_tab_host};
+pub use startup::{
+    current_startup_registered, enable_installed_startup, remove_installed_startup, set_startup,
+    set_tab_host,
+};
 pub use tray::{DesktopEvent, Tray, forward};
 pub use version::{VersionInfo, version_info};

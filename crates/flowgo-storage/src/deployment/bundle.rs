@@ -77,7 +77,12 @@ impl Bundle {
 
     pub(super) fn stage(&self, path: &Path) -> io::Result<()> {
         fs::create_dir(path)?;
+        self.populate(path)
+    }
+
+    pub(super) fn populate(&self, path: &Path) -> io::Result<()> {
         let id = directory_identity(path)?;
+        let _pin = PinnedDirectory::open(path, &id)?;
         for ((name, _), bytes) in FILES.iter().zip(&self.bytes) {
             write_new(&path.join(name), bytes)?;
         }
@@ -135,6 +140,10 @@ fn marker(path: &Path) -> io::Result<Release> {
 
 pub(super) fn installed(path: &Path) -> io::Result<Option<Release>> {
     if !exists(path)? {
+        return Ok(None);
+    }
+    directory_identity(path)?;
+    if fs::read_dir(path)?.next().is_none() {
         return Ok(None);
     }
     Ok(Some(Bundle::read(path)?.release))

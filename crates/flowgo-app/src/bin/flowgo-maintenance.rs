@@ -3,7 +3,8 @@
 #![windows_subsystem = "windows"]
 
 use flowgo_platform::windows::{ScopedFile, directory_identity, require_unelevated};
-use flowgo_storage::deployment::{Bundle, Cleanup, Deployment, Release};
+use flowgo_storage::Store;
+use flowgo_storage::deployment::{Bundle, Cleanup, Deployment, Release, validate_install_dir};
 use std::{
     env,
     fs::File,
@@ -21,6 +22,50 @@ fn invalid() -> io::Error {
 struct Folders {
     local: PathBuf,
     menu: Option<PathBuf>,
+    desktop: Option<PathBuf>,
+}
+
+impl Folders {
+    fn default_dir(&self) -> PathBuf {
+        self.local.join("Programs").join("flowGo")
+    }
+
+    #[cfg(feature = "installer-fixture")]
+    fn custom_dir(&self) -> PathBuf {
+        self.local
+            .with_file_name("Custom Path")
+            .join("中文目录")
+            .join("flowGo")
+    }
+
+    fn destination(&self, source: &Path) -> io::Result<PathBuf> {
+        let bytes = checked_bytes(source, "destination.txt")?;
+        let bytes = bytes.strip_prefix(&[0xff, 0xfe]).ok_or_else(invalid)?;
+        let (pairs, tail) = bytes.as_chunks::<2>();
+        if !tail.is_empty() || pairs.is_empty() || pairs.len() > 200 {
+            return Err(invalid());
+        }
+        let path = char::decode_utf16(pairs.iter().copied().map(u16::from_le_bytes))
+            .collect::<Result<String, _>>()
+            .map_err(|_| invalid())?;
+        if path.chars().any(char::is_control) {
+            return Err(invalid());
+        }
+        let target = PathBuf::from(path);
+        #[cfg(feature = "installer-fixture")]
+        if target != self.default_dir() && target != self.custom_dir() {
+            return Err(invalid());
+        }
+        validate_install_dir(&self.local, &target)?;
+        Ok(target)
+    }
+
+    fn open(&self) -> io::Result<Deployment> {
+        #[cfg(feature = "installer-fixture")]
+        return Deployment::open_scoped(&self.local, &self.custom_dir());
+        #[cfg(not(feature = "installer-fixture"))]
+        Deployment::open(&self.local)
+    }
 }
 
 #[cfg(not(feature = "installer-fixture"))]
@@ -32,6 +77,7 @@ fn folders() -> io::Result<Folders> {
     Ok(Folders {
         local,
         menu: known_folder(KnownFolder::Programs).map(PathBuf::from),
+        desktop: known_folder(KnownFolder::Desktop).map(PathBuf::from),
     })
 }
 
@@ -58,6 +104,7 @@ fn folders() -> io::Result<Folders> {
     Ok(Folders {
         local: dir.join("Local"),
         menu: Some(dir.join("TestMenu")),
+        desktop: Some(dir.join("TestDesktop")),
     })
 }
 
@@ -113,10 +160,13 @@ fn clear_startup(program: &Path) -> io::Result<()> {
 // Fixture builds have no path to the real startup registration.
 #[cfg(feature = "installer-fixture")]
 fn clear_startup(program: &Path) -> io::Result<()> {
-    let local = folders()?.local;
-    if program != local.join("Programs/flowGo/flowgo.exe") {
+    let dirs = folders()?;
+    if program != dirs.default_dir().join("flowgo.exe")
+        && program != dirs.custom_dir().join("flowgo.exe")
+    {
         return Err(invalid());
     }
+    let local = dirs.local;
     let sample = "TestStartup";
     let expected = format!("\"{}\" --background", program.display());
     match checked_bytes(&local, sample) {
@@ -124,6 +174,68 @@ fn clear_startup(program: &Path) -> io::Result<()> {
         Ok(_) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
+    }
+}
+
+fn enable_startup(folders: &Folders, deployment: &Deployment) -> io::Result<()> {
+    let store = Store::new(&folders.local.join("flowGo"));
+    let mut prefs = store.load_or_else(flowgo_app::new_desktop_preferences)?;
+    let program = deployment.install_dir().join("flowgo.exe");
+    #[cfg(not(feature = "installer-fixture"))]
+    flowgo_platform::windows::enable_installed_startup(&program)?;
+    #[cfg(feature = "installer-fixture")]
+    File::create_new(folders.local.join("TestStartup"))?
+        .write_all(format!("\"{}\" --background", program.display()).as_bytes())?;
+    prefs.autostart = true;
+    if let Err(err) = store.save(&prefs) {
+        clear_startup(&program)?;
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// The three independent checkboxes are passed as bits, never as paths or commands.
+struct Choices {
+    menu: bool,
+    desktop: bool,
+    startup: bool,
+}
+
+impl Choices {
+    fn parse(op: &str) -> io::Result<Self> {
+        let flags = op.strip_prefix("install-").ok_or_else(invalid)?;
+        let [menu, desktop, startup] = flags.as_bytes() else {
+            return Err(invalid());
+        };
+        if !flags.bytes().all(|b| matches!(b, b'0' | b'1')) {
+            return Err(invalid());
+        }
+        Ok(Self {
+            menu: *menu == b'1',
+            desktop: *desktop == b'1',
+            startup: *startup == b'1',
+        })
+    }
+
+    fn apply(&self, dirs: &Folders, deployment: &Deployment, source: &Path) -> u8 {
+        let link = source.join("flowGo.lnk");
+        let menu_ok = !self.menu
+            || dirs
+                .menu
+                .as_ref()
+                .is_some_and(|dir| deployment.add_shortcut(dir, &link).is_ok());
+        let desktop_ok = !self.desktop
+            || dirs
+                .desktop
+                .as_ref()
+                .is_some_and(|dir| deployment.add_desktop_shortcut(dir, &link).is_ok());
+        let startup_ok = !self.startup || enable_startup(dirs, deployment).is_ok();
+        match (menu_ok && desktop_ok, startup_ok) {
+            (true, true) => 0,
+            (false, true) => 16,
+            (true, false) => 20,
+            (false, false) => 21,
+        }
     }
 }
 
@@ -145,32 +257,40 @@ fn run() -> io::Result<u8> {
     let executable = env::current_exe()?;
     let source = executable.parent().ok_or_else(invalid)?;
     directory_identity(source)?;
+    if op == "validate" {
+        return Ok(if folders.destination(source).is_ok() {
+            0
+        } else {
+            19
+        });
+    }
     // The first preview can be cancelled without creating any app directories.
     let fresh = op == "preview"
         && !folders.local.join("flowGo").try_exists()?
-        && !folders.local.join("Programs/flowGo").try_exists()?;
-    let mut session = if fresh {
-        None
-    } else {
-        Some(Deployment::open(&folders.local)?)
-    };
+        && !folders.default_dir().try_exists()?;
+    let mut session = if fresh { None } else { Some(folders.open()?) };
     let (current, previous) = if let Some(deployment) = &session {
         (deployment.current()?, deployment.previous()?)
     } else {
         (None, None)
     };
-    let state = serde_json::to_vec(&(&current, &previous))?;
+    let directory = session
+        .as_ref()
+        .map_or_else(|| folders.default_dir(), |d| d.install_dir().to_owned());
+    let state = serde_json::to_vec(&(&current, &previous, &directory))?;
     if op == "preview" {
         let show = |r: &Option<Release>| r.as_ref().map(Release::label).unwrap_or_default();
         let rollback =
             matches!((&current,&previous),(Some(live),Some(old)) if old.version < live.version);
         let ini = format!(
-            "[versions]\r\ncurrent={}\r\nprevious={}\r\nrollback={}\r\n",
+            "\u{feff}[versions]\r\ncurrent={}\r\nprevious={}\r\nrollback={}\r\ndirectory={}\r\n",
             show(&current),
             show(&previous),
-            u8::from(rollback)
+            u8::from(rollback),
+            directory.display()
         );
-        File::create_new(source.join("summary.ini"))?.write_all(ini.as_bytes())?;
+        let ini: Vec<u8> = ini.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        File::create_new(source.join("summary.ini"))?.write_all(&ini)?;
         File::create_new(source.join("preview.json"))?.write_all(&state)?;
         return Ok(0);
     }
@@ -179,10 +299,21 @@ fn run() -> io::Result<u8> {
         return Err(invalid());
     }
     match op {
-        "install" | "install-menu" => {
+        op if op == "install" || op.starts_with("install-") => {
             if current.as_ref().is_some_and(|r| r.version >= version) {
                 return Ok(17);
             }
+            let initial = if current.is_none() {
+                let choices = Choices::parse(op)?;
+                let Ok(target) = folders.destination(source) else {
+                    return Ok(19);
+                };
+                Some((target, choices))
+            } else if op == "install" {
+                None
+            } else {
+                return Err(invalid());
+            };
             let program = option_env!("FLOWGO_PACKAGE_PROGRAM").ok_or_else(invalid)?;
             let notices = option_env!("FLOWGO_PACKAGE_NOTICES").ok_or_else(invalid)?;
             let verified = if let Some(prior) = &current {
@@ -209,18 +340,12 @@ fn run() -> io::Result<u8> {
                 None
             };
             let bundle = Bundle::from_installer(source, version, program, notices)?;
+            if let Some((target, choices)) = initial {
+                deployment.install_at(&target, bundle)?;
+                return Ok(choices.apply(&folders, deployment, source));
+            }
             deployment.install(current.as_ref(), bundle)?;
             drop(verified);
-            if op == "install-menu"
-                && current.is_none()
-                && !folders.menu.is_some_and(|menu| {
-                    deployment
-                        .add_shortcut(&menu, &source.join("flowGo.lnk"))
-                        .is_ok()
-                })
-            {
-                return Ok(16);
-            }
         }
         "rollback" => {
             if !FIXTURE {
@@ -246,10 +371,13 @@ fn run() -> io::Result<u8> {
                 flowgo_files::clear_offline_cache,
                 clear_startup,
             )?;
-            if !folders
+            let menu_ok = folders
                 .menu
-                .is_some_and(|menu| deployment.remove_shortcut(&menu).is_ok())
-            {
+                .is_some_and(|menu| deployment.remove_shortcut(&menu).is_ok());
+            let desktop_ok = folders
+                .desktop
+                .is_some_and(|dir| deployment.remove_desktop_shortcut(&dir).is_ok());
+            if !menu_ok || !desktop_ok {
                 return Ok(16);
             }
         }
@@ -275,6 +403,25 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn setup_choices_are_independent_and_strictly_bounded() {
+        for flags in ["000", "001", "010", "011", "100", "101", "110", "111"] {
+            let choice = Choices::parse(&format!("install-{flags}")).unwrap();
+            assert_eq!(choice.menu, flags.starts_with('1'));
+            assert_eq!(choice.desktop, flags.as_bytes()[1] == b'1');
+            assert_eq!(choice.startup, flags.ends_with('1'));
+        }
+        for op in [
+            "install",
+            "install-menu",
+            "install-10",
+            "install-1011",
+            "install-10x",
+        ] {
+            assert!(Choices::parse(op).is_err());
+        }
+    }
+
     #[test]
     fn versions_are_canonical_and_production_builds_are_pinned() {
         assert!(version(env!("CARGO_PKG_VERSION")).is_ok());

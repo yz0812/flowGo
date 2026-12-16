@@ -15,6 +15,7 @@ $local=Join-Path $folder 'Local'
 $live=Join-Path $local 'Programs/flowGo'
 $data=Join-Path $local 'flowGo'
 $menu=Join-Path $folder 'TestMenu/flowGo.lnk'
+$desktop=Join-Path $folder 'TestDesktop/flowGo.lnk'
 $settings=Join-Path $data 'config/settings.json'
 $marker=Join-Path $live 'flowgo-release.json'
 $archive=Join-Path $data 'maintenance/previous'
@@ -51,14 +52,20 @@ function Assert-InstalledProgram([string]$label,[string]$expectedProgram="$folde
         if((Get-FileHash -LiteralPath "$live/$name").Hash -ne $state.files[$index]){throw "bad digest for $name"}
         $index++
     }
-    if(!(Test-Path -LiteralPath $menu) -or $state.files[0] -ne (Get-FileHash -LiteralPath $expectedProgram).Hash){
-        throw 'missing shortcut or unexpected program'
+    if($state.files[0] -ne (Get-FileHash -LiteralPath $expectedProgram).Hash){throw 'unexpected program'}
+    $shell=New-Object -ComObject WScript.Shell
+    foreach($path in $menu,$desktop){
+        if(!(Test-Path -LiteralPath $path)){throw "missing shortcut $path"}
+        $link=$shell.CreateShortcut($path)
+        if($link.TargetPath -ne (Join-Path $live 'flowgo.exe') -or $link.Arguments -cne '--show'){
+            throw "wrong shortcut destination $path"
+        }
     }
 }
 if(!$BeforeFirstLaunch){
     . "$PSScriptRoot/test-installer-pages.ps1"
     Assert-FixturePage '安装'
-    if((Test-Path $data) -or (Test-Path $live) -or (Test-Path $menu)){throw 'cancelled setup created application files'}
+    if((Test-Path $data) -or (Test-Path $live) -or (Test-Path $menu) -or (Test-Path $desktop)){throw 'cancelled setup created application files'}
 }
 if($BaselineProgram){
     # The previous executable is packaged, checked and restored, never launched.
@@ -119,8 +126,9 @@ if($BaselineProgram){
     }
     return
 }
-Invoke-IsolatedMaintenance setup-a
+Assert-FixturePage '安装' -Complete
 Assert-InstalledProgram $version
+if((Test-Path "$local/TestStartup") -or (Test-Path "$data/desktop.endpoint")){throw 'unexpected startup after install'}
 ./scripts/test-desktop.ps1 -Release -InstalledFixture $folder
 $original=(Get-FileHash -LiteralPath $settings).Hash
 $initial=(Get-FileHash -LiteralPath $marker).Hash
@@ -176,10 +184,28 @@ function Set-FixtureStartup([string]$value) {
 Set-FixtureStartup $command
 Invoke-IsolatedMaintenance Uninstall
 $kept=(Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json).preferences
-if((Test-Path $live) -or (Test-Path $menu) -or (Test-Path $archive) -or (Test-Path $startup) -or
+if((Test-Path $live) -or (Test-Path $menu) -or (Test-Path $desktop) -or (Test-Path $archive) -or (Test-Path $startup) -or
    $kept.autostart -or !$kept.private -or $kept.home -ne $oldHome){
     throw 'default removal did not preserve settings or left a program behind'
 }
+# A new custom install may choose startup without changing any other setting.
+$defaultLive=$live
+$live=Join-Path $folder 'Custom Path/中文目录/flowGo'
+$marker=Join-Path $live 'flowgo-release.json'
+Assert-FixturePage '安装' -Complete -Custom
+Assert-InstalledProgram $version
+$registered='"'+(Join-Path $live 'flowgo.exe')+'" --background'
+if((Test-Path $defaultLive) -or (Get-Content $startup -Raw) -cne $registered -or
+    !(Get-Content $settings -Raw | ConvertFrom-Json).preferences.autostart){throw 'custom installation failed'}
+Invoke-IsolatedMaintenance setup-b
+Assert-InstalledProgram $next
+Invoke-IsolatedMaintenance Uninstall 0 '/ROLLBACK'
+Assert-InstalledProgram $version
+Invoke-IsolatedMaintenance Uninstall
+if((Test-Path $startup) -or (Test-Path $live) -or (Test-Path $desktop) -or (Test-Path $menu) -or
+    (Get-Content $settings -Raw | ConvertFrom-Json).preferences.autostart){throw 'custom uninstall failed'}
+$live=$defaultLive
+$marker=Join-Path $live 'flowgo-release.json'
 Invoke-IsolatedMaintenance setup-a
 Assert-InstalledProgram $version
 $keep=(Get-FileHash -LiteralPath $settings).Hash
@@ -194,9 +220,11 @@ Invoke-IsolatedMaintenance setup-a
 Assert-InstalledProgram $version
 Set-Content -LiteralPath "$data/config/user.txt" -Value 'unrelated' -NoNewline
 Set-Content -LiteralPath $menu -Value 'changed' -NoNewline
+Set-Content -LiteralPath $desktop -Value 'edited desktop link' -NoNewline
 Set-FixtureStartup $edited
 Invoke-IsolatedMaintenance Uninstall 0 '/TESTDATA'
 if((Test-Path $live) -or (Test-Path $settings) -or (Test-Path "$data/config/settings.previous") -or
+    (Get-Content $desktop -Raw) -cne 'edited desktop link' -or
     (Get-Content $startup -Raw) -cne $edited -or (Get-Content "$data/config/user.txt" -Raw) -cne 'unrelated' -or (Get-Content $menu -Raw) -cne 'changed'){
     throw 'personal data cleanup removed unrelated content or retained managed data'
 }

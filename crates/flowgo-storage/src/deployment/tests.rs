@@ -158,6 +158,7 @@ fn uninstall_options_are_explicit_and_never_follow_indexed_paths() -> io::Result
             "config/settings.json",
             "config/settings.previous",
             "applications-v1.cache",
+            "settings-position-v1.cache",
             "logs/flowgo-13000-0.jsonl",
             "clipboard-v1/0123456789abcdef0123456789abcdef.clip",
             "quarantine/settings-broken-0123456789abcdef0123456789abcdef.bin",
@@ -531,4 +532,169 @@ fn journal_must_match_an_owned_directory_and_the_complete_record() -> io::Result
     assert_eq!(read(&work.join("staged/flowgo.exe"))?, b"other");
     assert_eq!(deploy.current()?, Some(a));
     Ok(())
+}
+
+#[test]
+fn default_empty_directory_and_existing_parent_case_are_supported() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let default = f.0.join("Programs").join("flowGo");
+    fs::create_dir_all(&default)?;
+    let mut d = f.open()?;
+    assert_eq!(d.install_dir().as_os_str(), default.as_os_str());
+    assert!(d.current()?.is_none());
+    d.install_at(&default, f.bundle(1)?)?;
+    assert!(d.current()?.is_some());
+    let f = Fixture::new()?;
+    fs::create_dir(f.0.join("Tools"))?;
+    let chosen = f.0.join("tools/New Folder/flowGo");
+    validate_install_dir(&f.0, &chosen)?;
+    let mut d = f.open()?;
+    d.install_at(&chosen, f.bundle(1)?)?;
+    assert_eq!(d.install_dir(), f.0.join("Tools/New Folder/flowGo"));
+    assert!(matches_installation(
+        &f.0,
+        &chosen.join("flowgo.exe"),
+        [0, 1, 1]
+    ));
+    Ok(())
+}
+
+#[test]
+fn custom_path_preflight_does_not_write_and_refuses_conflicts() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let target = f.0.join("中文 程序/子目录/flowGo");
+    validate_install_dir(&f.0, &target)?;
+    assert!(!f.0.join("中文 程序").exists());
+    for invalid in [
+        PathBuf::from(r"relative\flowGo"),
+        PathBuf::from(r"\\server\share\flowGo"),
+        f.0.join("..\\flowGo"),
+        f.0.join("nul.txt/flowGo"),
+        f.0.join("wrong-name"),
+        f.0.join("flowGo"),
+        f.0.join("FLOWGO/cache/flowGo"),
+        f.0.join("Programs/flowGo/other/flowGo"),
+        f.0.join("folder./flowGo"),
+    ] {
+        assert!(validate_install_dir(&f.0, &invalid).is_err(), "{invalid:?}");
+    }
+    fs::create_dir_all(&target)?;
+    let mine = target.join("mine.txt");
+    fs::write(&mine, "keep")?;
+    assert!(validate_install_dir(&f.0, &target).is_err());
+    let mut d = f.open()?;
+    assert!(d.install_at(&target, f.bundle(1)?).is_err());
+    assert_eq!(read(&mine)?, b"keep");
+    fs::remove_file(mine)?;
+    d.install_at(&target, f.bundle(1)?)?;
+    assert_eq!(d.install_dir(), target);
+    assert!(!d.install_dir().to_string_lossy().contains('/'));
+    assert!(
+        d.install_at(&f.0.join("other/flowGo"), f.bundle(2)?)
+            .is_err()
+    );
+    assert!(matches_installation(
+        &f.0,
+        &target.join("flowgo.exe"),
+        [0, 1, 1]
+    ));
+    drop(d);
+    assert_eq!(f.open()?.install_dir(), target);
+    assert!(Deployment::open_scoped(&f.0, &f.0.join("only/flowGo")).is_err());
+    fs::rename(&target, f.0.join("renamed"))?;
+    fs::create_dir(&target)?;
+    assert!(f.open().is_err());
+    assert!(!matches_installation(
+        &f.0,
+        &target.join("flowgo.exe"),
+        [0, 1, 1]
+    ));
+    Ok(())
+}
+
+#[test]
+fn scoped_install_and_interrupted_publication_recover_only_the_chosen_tree() -> io::Result<()> {
+    for published in [false, true] {
+        let f = Fixture::new()?;
+        let target = f.0.join("Custom Path").join("flowGo");
+        let open = || Deployment::open_scoped(&f.0, &target);
+        let mut d = open()?;
+        assert!(
+            d.install_at(&f.0.join("outside/flowGo"), f.bundle(1)?)
+                .is_err()
+        );
+        assert!(!f.0.join("outside").exists());
+        d.install_at(&target, f.bundle(1)?)?;
+        let old = d.current()?.unwrap();
+        let new = f.bundle(2)?;
+        let work = d.prepare(Some(old.clone()), &new, None)?;
+        let (stage, backup) = d.swap_paths(&work);
+        fs::rename(&target, &backup)?;
+        if published {
+            fs::rename(&stage, &target)?;
+        }
+        drop(d);
+        assert!(Deployment::open_scoped(&f.0, &f.0.join("wrong/flowGo")).is_err());
+        let after = open()?;
+        assert_eq!(after.install_dir(), target);
+        assert_eq!(after.previous()?, published.then_some(old.clone()));
+        assert_eq!(
+            after.current()?,
+            Some(if published { new.release } else { old })
+        );
+        assert!(!work.exists() && !backup.exists() && !stage.exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn custom_install_upgrade_rollback_and_uninstall_across_volumes() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let build = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("target");
+    let parent = build.join(format!("deploy-test-{}", Uuid::new_v4().simple()));
+    let target = parent.join("自定义 路径").join("flowGo");
+    let mut d = f.open()?;
+    d.install_at(&target, f.bundle(1)?)?;
+    let first = d.current()?.unwrap();
+    let prefs = Preferences {
+        autostart: true,
+        ..Default::default()
+    };
+    d.store.save(&prefs)?;
+    drop(d);
+    let mut d = f.open()?;
+    assert_eq!(d.install_dir(), target);
+    let second = f.update(&mut d, 2)?;
+    assert_eq!(d.previous()?, Some(first.clone()));
+    assert!(d.state.join("previous/program/flowgo.exe").is_file());
+    drop(d);
+    let mut d = f.open()?;
+    d.rollback(&second, &first)?;
+    assert_eq!(d.current()?, Some(first.clone()));
+    assert_eq!(d.store.load()?, prefs);
+    drop(d);
+    let mut d = f.open()?;
+    d.uninstall(
+        &first,
+        Cleanup::Keep,
+        |_, _| panic!(),
+        |program| {
+            assert_eq!(program, target.join("flowgo.exe"));
+            Ok(())
+        },
+    )?;
+    assert!(!target.exists());
+    assert!(d.store.path.exists());
+    assert!(d.current()?.is_none());
+    assert_eq!(d.install_dir(), target);
+    drop(d);
+    assert_eq!(f.open()?.install_dir(), f.0.join("Programs").join("flowGo"));
+    assert_eq!(parent.parent(), Some(build.as_path()));
+    fs::remove_dir(target.parent().unwrap())?;
+    fs::remove_dir(parent)
 }

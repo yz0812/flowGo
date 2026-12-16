@@ -17,6 +17,8 @@ struct Removal {
     program: Release,
     directory: String,
     previous: Option<Snapshot>,
+    #[serde(default)]
+    custom: bool,
 }
 
 fn generated_id(name: &str, prefix: &str, suffix: &str) -> bool {
@@ -42,6 +44,7 @@ fn data_files(root: &Path) -> io::Result<Vec<PathBuf>> {
     for name in [
         "applications-v1.cache",
         "file-index-v1.cache",
+        "settings-position-v1.cache",
         "studio-v1.dat",
         "desktop.endpoint",
     ] {
@@ -92,6 +95,18 @@ fn data_files(root: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 impl Deployment {
+    fn removal_dir(&self, id: &str) -> PathBuf {
+        if self.custom() {
+            // The file ID is a digest input, never a path component from a journal.
+            self.live.with_file_name(format!(
+                ".flowgo-uninstall-{}",
+                &digest(id.as_bytes())[..32]
+            ))
+        } else {
+            self.state.join("uninstalling")
+        }
+    }
+
     pub fn uninstall(
         &mut self,
         expected: &Release,
@@ -108,9 +123,10 @@ impl Deployment {
             program: expected.clone(),
             directory: directory_identity(&self.live)?,
             previous: self.backup()?,
+            custom: self.custom(),
         };
         let root = self.state.parent().ok_or_else(invalid)?;
-        let target = self.state.join("uninstalling");
+        let target = self.removal_dir(&removal.directory);
         if exists(&target)? {
             return Err(invalid());
         }
@@ -163,10 +179,20 @@ impl Deployment {
             return Ok(());
         }
         let plan: Removal = serde_json::from_slice(&read(&marker)?).map_err(|_| invalid())?;
-        let target = self.state.join("uninstalling");
+        if plan.custom != self.custom() {
+            // A crash after clearing the custom location must not replay against the default.
+            if plan.custom && Location::load(&self.state)?.is_none() {
+                return remove(&marker);
+            }
+            return Err(invalid());
+        }
+        let target = self.removal_dir(&plan.directory);
         let previous = self.state.join("previous");
         if exists(&target)? {
-            if exists(&self.live)? || directory_identity(&target)? != plan.directory {
+            if exists(&self.live)?
+                || directory_identity(&target)? != plan.directory
+                || self.custom() && !Location::load(&self.state)?.is_some_and(|r| r.owns(&target))
+            {
                 return Err(invalid());
             }
             if let Some(old) = plan.previous {
@@ -183,6 +209,9 @@ impl Deployment {
             }
         } else if exists(&previous)? {
             return Err(invalid());
+        }
+        if self.custom() && !exists(&self.live)? {
+            Location::clear(&self.state)?;
         }
         remove(&marker)
     }

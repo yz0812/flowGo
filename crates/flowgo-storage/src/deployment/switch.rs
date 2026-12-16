@@ -18,13 +18,38 @@ fn fingerprint(p: &Preferences) -> io::Result<String> {
 struct Switch {
     id: String,
     directory: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    destination: Option<Location>,
     original: Option<Snapshot>,
     previous: Option<Snapshot>,
     target: Release,
     restore: Option<Restore>,
 }
 
+pub(super) fn pending_location(state: &Path) -> io::Result<Option<Location>> {
+    let marker = state.join("pending.json");
+    if !exists(&marker)? {
+        return Ok(None);
+    }
+    let plan: Switch = serde_json::from_slice(&read(&marker)?).map_err(|_| invalid())?;
+    Ok(plan.destination)
+}
+
 impl Deployment {
+    // Keep journals, presentation data and previous versions under LocalAppData.
+    // Only the two directories being renamed need to live on the program volume.
+    pub(super) fn swap_paths(&self, work: &Path) -> (PathBuf, PathBuf) {
+        if self.custom() {
+            let id = work.file_name().unwrap().to_string_lossy();
+            (
+                self.live.with_file_name(format!(".flowgo-{id}-staged")),
+                self.live.with_file_name(format!(".flowgo-{id}-old")),
+            )
+        } else {
+            (work.join("staged"), work.join("before/program"))
+        }
+    }
+
     pub(super) fn switch(
         &self,
         original: Option<Release>,
@@ -33,10 +58,15 @@ impl Deployment {
     ) -> io::Result<()> {
         let result = (|| {
             let work = self.prepare(original, &payload, restore)?;
+            let (stage, old) = self.swap_paths(&work);
             if exists(&work.join("before"))? {
-                fs::rename(&self.live, work.join("before/program"))?;
+                fs::rename(&self.live, old)?;
+            } else if exists(&self.live)? {
+                // Only an empty, non-reparse destination may be consumed on first install.
+                only_names(&self.live, &[])?;
+                fs::remove_dir(&self.live)?;
             }
-            fs::rename(work.join("staged"), &self.live)
+            fs::rename(stage, &self.live)
         })();
         self.reconcile()?;
         result
@@ -72,9 +102,18 @@ impl Deployment {
         let id = Uuid::new_v4().simple().to_string();
         let work = self.state.join(&id);
         fs::create_dir(&work)?;
+        let (stage, old_program) = self.swap_paths(&work);
+        if exists(&old_program)? {
+            return Err(invalid());
+        }
+        fs::create_dir(&stage)?;
         let plan = Switch {
             id,
             directory: directory_identity(&work)?,
+            destination: self
+                .custom()
+                .then(|| Location::staged(&self.live, &stage))
+                .transpose()?,
             original: original.map(|program| Snapshot {
                 program,
                 preferences: digest(&bytes),
@@ -84,15 +123,23 @@ impl Deployment {
             restore,
         };
         let record = work.join("record.json");
-        let stage = work.join("staged");
         let before = work.join("before");
         let result = (|| {
             let encoded = serde_json::to_vec(&plan)?;
             write_new(&record, &encoded)?;
             if let Some(old) = &plan.original {
                 old.save(&before, &bytes)?;
+                if self.custom() {
+                    // A verified copy, not a cross-volume rename. The actual old directory
+                    // stays on its own volume until the swap has durably committed.
+                    let source = Bundle::read(&self.live)?;
+                    if source.release != old.program {
+                        return Err(invalid());
+                    }
+                    source.stage(&before.join("program"))?;
+                }
             }
-            payload.stage(&stage)?;
+            payload.populate(&stage)?;
             if self.current()? != plan.original.as_ref().map(|s| s.program.clone())
                 || self.store.load()? != prefs
                 || self.backup()? != plan.previous
@@ -105,7 +152,9 @@ impl Deployment {
         })();
         if let Err(e) = result {
             // Nothing has moved. Leave any unexpected content for inspection.
-            let _ = bundle::discard(&stage, &plan.target);
+            if plan.destination.as_ref().is_none_or(|d| d.owns(&stage)) {
+                let _ = bundle::discard(&stage, &plan.target);
+            }
             if let Some(old) = &plan.original {
                 let _ = old.discard(&before);
             }
@@ -149,6 +198,11 @@ impl Deployment {
         let encoded = read(&marker)?;
         let plan: Switch = serde_json::from_slice(&encoded).map_err(|_| invalid())?;
         if plan.id.len() != 32
+            || self.custom() != plan.destination.is_some()
+            || plan
+                .destination
+                .as_ref()
+                .is_some_and(|d| d.path != self.live)
             || !plan
                 .id
                 .bytes()
@@ -169,11 +223,26 @@ impl Deployment {
         }
         only_names(&work, &["record.json", "before", "staged", "retired"])?;
         let before = work.join("before");
-        let old_program = before.join("program");
-        let staged = work.join("staged");
+        let (staged, old_program) = self.swap_paths(&work);
         let previous = self.state.join("previous");
         let retired = work.join("retired");
-        let live = self.current()?;
+        let live = installed(&self.live)?;
+        if let Some(destination) = &plan.destination {
+            if exists(&staged)? && !destination.owns(&staged)
+                || live.as_ref() == Some(&plan.target) && !destination.matches(&self.live)
+            {
+                return Err(invalid());
+            }
+            if exists(&old_program)? {
+                let original = Location::load(&self.state)?.ok_or_else(invalid)?;
+                if plan.original.is_none()
+                    || original.path != self.live
+                    || !original.owns(&old_program)
+                {
+                    return Err(invalid());
+                }
+            }
+        }
         if live.as_ref() == Some(&plan.target) {
             if exists(&staged)? {
                 return Err(invalid());
@@ -217,13 +286,21 @@ impl Deployment {
             } else if exists(&retired)? {
                 return Err(invalid());
             }
+            if let Some(destination) = &plan.destination {
+                if let Some(old) = &plan.original {
+                    bundle::discard(&old_program, &old.program)?;
+                }
+                destination.save(&self.state)?;
+            }
         } else {
             if exists(&retired)? {
                 return Err(invalid());
             }
             if let Some(old) = &plan.original {
                 if live.is_none() {
-                    if Snapshot::load(&before)?.0 != *old {
+                    if Snapshot::load(&before)?.0 != *old
+                        || self.custom() && Bundle::read(&old_program)?.release != old.program
+                    {
                         return Err(invalid());
                     }
                     fs::rename(&old_program, &self.live)?;

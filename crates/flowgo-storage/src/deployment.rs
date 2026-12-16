@@ -2,13 +2,16 @@
 //! the same local-file checks as configuration recovery. Only recognized
 //! program files move. Indexed directories are never traversed.
 use super::*;
-use flowgo_platform::windows::{ScopedFile, directory_identity};
+use flowgo_platform::windows::{PinnedDirectory, ScopedFile, directory_identity};
 
 mod bundle;
+mod location;
 mod switch;
 mod uninstall;
 pub use bundle::{Bundle, Release};
 use bundle::{digest, installed};
+pub use location::validate_install_dir;
+use location::{Location, same_path};
 pub use uninstall::Cleanup;
 #[cfg(test)]
 mod tests;
@@ -24,8 +27,15 @@ fn exists(path: &Path) -> io::Result<bool> {
 /// Read only, while the desktop owns the instance lock. A developer build,
 /// a portable copy or a partial installation cannot initiate an upgrade.
 pub fn matches_installation(local: &Path, program: &Path, version: [u32; 3]) -> bool {
-    let live = local.join("Programs/flowGo");
-    program == live.join("flowgo.exe")
+    let state = local.join("flowGo/maintenance");
+    let live = match Location::load(&state) {
+        Ok(Some(record)) if record.check(local, None).is_ok() && record.matches(&record.path) => {
+            record.path
+        }
+        Ok(None) => location::default_dir(local),
+        _ => return false,
+    };
+    same_path(program, &live.join("flowgo.exe"))
         && installed(&live).is_ok_and(|r| r.is_some_and(|r| r.version == version))
 }
 
@@ -33,40 +43,51 @@ pub fn matches_installation(local: &Path, program: &Path, version: [u32; 3]) -> 
 // Neither install nor uninstall overwrites an existing or user-edited link.
 impl Deployment {
     pub fn add_shortcut(&self, folder: &Path, source: &Path) -> io::Result<()> {
-        let expected = self.live.join("flowgo.exe");
+        self.add_link(folder, source, "menu.sha256")
+    }
+    pub fn add_desktop_shortcut(&self, folder: &Path, source: &Path) -> io::Result<()> {
+        self.add_link(folder, source, "desktop.sha256")
+    }
+    fn check_link(&self, path: &Path) -> io::Result<()> {
+        let link = flowgo_platform::windows::read_link(path)?;
+        if !same_path(&link.program, &self.live.join("flowgo.exe"))
+            || link.elevated
+            || !matches!(link.arguments.as_str(), "" | "--show")
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+    fn add_link(&self, folder: &Path, source: &Path, marker: &str) -> io::Result<()> {
         if self.current()?.is_none() {
             return Err(invalid());
         }
         let bytes = read(source)?;
-        let link = flowgo_platform::windows::read_link(source)?;
-        if link.program != expected
-            || link.elevated
-            || !link.arguments.is_empty()
-            || read(source)? != bytes
-        {
+        self.check_link(source)?;
+        if read(source)? != bytes {
             return Err(invalid());
         }
-        directory_identity(folder)?;
+        let _pin = PinnedDirectory::open(folder, &directory_identity(folder)?)?;
         let path = folder.join("flowGo.lnk");
         write_new(&path, &bytes)?;
-        atomic_write(&self.state.join("menu.sha256"), digest(&bytes).as_bytes())
+        atomic_write(&self.state.join(marker), digest(&bytes).as_bytes())
     }
 
     pub fn remove_shortcut(&self, folder: &Path) -> io::Result<()> {
-        let marker = self.state.join("menu.sha256");
+        self.remove_link(folder, "menu.sha256")
+    }
+    pub fn remove_desktop_shortcut(&self, folder: &Path) -> io::Result<()> {
+        self.remove_link(folder, "desktop.sha256")
+    }
+    fn remove_link(&self, folder: &Path, name: &str) -> io::Result<()> {
+        let marker = self.state.join(name);
         if !exists(&marker)? {
             return Ok(());
         }
-        directory_identity(folder)?;
+        let _pin = PinnedDirectory::open(folder, &directory_identity(folder)?)?;
         let path = folder.join("flowGo.lnk");
         if exists(&path)? && digest(&read(&path)?).as_bytes() == read(&marker)? {
-            let link = flowgo_platform::windows::read_link(&path)?;
-            if link.program != self.live.join("flowgo.exe")
-                || link.elevated
-                || !link.arguments.is_empty()
-            {
-                return Err(invalid());
-            }
+            self.check_link(&path)?;
             remove(&path)?;
         }
         remove(&marker)
@@ -165,6 +186,9 @@ impl Snapshot {
 /// and compare the displayed release before applying an operation.
 pub struct Deployment {
     _lock: Instance,
+    _state_pin: PinnedDirectory,
+    parent_pin: Option<PinnedDirectory>,
+    allowed_custom: Option<PathBuf>,
     store: Store,
     live: PathBuf,
     state: PathBuf,
@@ -172,18 +196,34 @@ pub struct Deployment {
 
 impl Deployment {
     pub fn open(local: &Path) -> io::Result<Self> {
+        Self::open_inner(local, None)
+    }
+
+    /// An installer fixture may address only its default and its designated test path.
+    pub fn open_scoped(local: &Path, allowed_custom: &Path) -> io::Result<Self> {
+        Self::open_inner(local, Some(allowed_custom))
+    }
+
+    fn open_inner(local: &Path, allowed: Option<&Path>) -> io::Result<Self> {
         directory_identity(local)?;
         let data = local.join("flowGo");
+        let state = data.join("maintenance");
+        if allowed.is_some() && exists(&state)? {
+            // In fixture mode reject redirected journals even before creating a lock file.
+            location::resolve(local, &state, allowed)?;
+        }
         ensure(&data)?;
         let lock = Instance::acquire(&data)?.ok_or(io::ErrorKind::WouldBlock)?;
-        let programs = local.join("Programs");
-        ensure(&programs)?;
-        let state = data.join("maintenance");
         ensure(&state)?;
-        let this = Self {
+        let state_pin = PinnedDirectory::open(&state, &directory_identity(&state)?)?;
+        let live = location::resolve(local, &state, allowed)?;
+        let mut this = Self {
             _lock: lock,
+            _state_pin: state_pin,
+            parent_pin: location::pin_parent(&live, true)?,
+            allowed_custom: allowed.map(Path::to_owned),
             store: Store::new(&data),
-            live: programs.join("flowGo"),
+            live,
             state,
         };
         if exists(&this.state.join("pending.json"))? && exists(&this.state.join("removal.json"))? {
@@ -191,10 +231,26 @@ impl Deployment {
         }
         this.reconcile()?;
         this.finish_removal()?;
+        if this.custom() && Location::load(&this.state)?.is_none() {
+            // Interrupted initial install or completed uninstall: forget the old choice.
+            this.live = location::default_dir(local);
+            this.parent_pin = location::pin_parent(&this.live, true)?;
+        }
         Ok(this)
     }
 
+    pub fn install_dir(&self) -> &Path {
+        &self.live
+    }
+
     pub fn current(&self) -> io::Result<Option<Release>> {
+        if self.custom() {
+            match Location::load(&self.state)? {
+                Some(record) if record.matches(&self.live) => (),
+                None if installed(&self.live)?.is_none() => return Ok(None),
+                _ => return Err(invalid()),
+            }
+        }
         installed(&self.live)
     }
     pub fn previous(&self) -> io::Result<Option<Release>> {

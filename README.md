@@ -76,6 +76,8 @@ cargo build --release --locked --bin flowgo
 
 在 Windows x64 使用 `./scripts/build-installer.ps1` 构建当前用户安装包，使用 `./scripts/test-installer.ps1` 在独立目录验证安装、升级、离线回退与卸载。在「设置 → 版本与便携 → 选择更新包」可离线检查安装文件、版本、渠道和清单签名。当前预览未配置可信发布者，安装按钮保持禁用。详见[构建条件、默认设置和迁移说明](packaging/windows/README.md)。
 
+初装可点「浏览」选择其他固定磁盘上的可写目录，程序和用户数据分开存放。默认创建桌面和开始菜单快捷方式，开机自动启动可选。安装完成后点「立即体验」即可打开 flowGo。要更换安装位置，请先彻底退出，在 Windows「设置 → 应用 → 已安装的应用」卸载 flowGo，保留个人数据，再选择新的安装位置。
+
 ## 便携版
 
 用 `./scripts/build-portable.ps1` 生成独立 ZIP，运行 `./scripts/test-portable.ps1` 可验证解压、设置差异预览、确认和重启。保留 `flowgo-portable.exe` 文件名。便携版不修改开机启动，配置、索引与授权在本机单独保存。在「设置 → 版本与便携」可手动保存或应用外观、首页和失焦隐藏，详见[便携版说明](packaging/windows/PORTABLE.md)。

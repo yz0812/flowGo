@@ -462,7 +462,10 @@ impl Guide {
                 if self.draft.onboarded {
                     ui.close_window();
                 } else {
-                    save = Some(saved.skip_onboarding());
+                    let mut skipped = saved.skip_onboarding();
+                    skipped.autostart = saved.autostart
+                        && flowgo_platform::windows::current_startup_registered().unwrap_or(false);
+                    save = Some(skipped);
                 }
             }
             ui.spacer();
