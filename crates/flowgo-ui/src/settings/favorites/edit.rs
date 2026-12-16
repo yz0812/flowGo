@@ -40,7 +40,7 @@ impl Edit {
                             ui.text(if missing {tr("目标不可用或来源未启用")} else {tr("当前可用")}).text_color(if missing {t.danger}else{crate::accent_text(t)}).text_size(12);
                             ui.text(language::favorite_original(old.unwrap_or(&self.id))).w_fill().truncate().font_semibold();
                             if let Some(path)=location(s,&self.id){
-                                ui.text(&path).mono().text_size(12).muted().w_fill().truncate().tooltip(&path);
+                                ui.text(&path).mono().text_size(12).muted().w_fill().truncate();
                             }
                             if let Some(e)=self.error {ui.text(tr(e)).text_color(t.danger).w_fill();}
                             if self.repair {

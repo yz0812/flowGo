@@ -53,7 +53,7 @@ fn compare(view: &FileView, scope: &IndexSettings) -> io::Result<()> {
             "visible path mismatch"
         );
         for (path, entry) in actual {
-            let indexed = &row.entries[&path];
+            let indexed = &row.entries.get(&path).unwrap();
             assert_eq!(
                 (indexed.directory, indexed.size),
                 (entry.directory, entry.size)

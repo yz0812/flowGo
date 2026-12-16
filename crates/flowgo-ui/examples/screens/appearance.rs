@@ -1324,6 +1324,39 @@ fn home_layout_rows_accept_clicks_across_their_width() {
 }
 
 #[test]
+fn hovering_window_search_label_keeps_description_visible() {
+    let mut view = fixture_for(&Preferences::default());
+    view.settings.page = 8;
+    let mut ctx = Context::new(palette(false));
+    let mut surface = Offscreen::new(1000., 720., 1.).unwrap();
+    for _ in 0..4 {
+        ctx.frame(&mut surface, &mut view);
+    }
+    let label = flowgo_ui::language::tr("按标题和程序查找窗口");
+    let rect = ctx
+        .accessibility()
+        .nodes
+        .iter()
+        .find(|(_, n)| n.value() == Some(label))
+        .and_then(|(_, n)| n.bounds())
+        .unwrap();
+    let x = rect.x0 as usize;
+    let y = rect.y1 as usize;
+    let before = surface.snapshot().pixels.to_vec();
+    ctx.input.pointer = Some((rect.x0 as f32 + 20., rect.y0 as f32 + 8.));
+    let start = Instant::now();
+    for ms in [0, 50, 300, 600] {
+        ctx.input.time = Some(start + std::time::Duration::from_millis(ms));
+        ctx.frame(&mut surface, &mut view);
+    }
+    let after = surface.snapshot();
+    for row in y..y + 30 {
+        let i = row * 1000 + x;
+        assert!(before[i..i + 240] == after.pixels[i..i + 240]);
+    }
+}
+
+#[test]
 fn narrow_settings_scroll_reaches_controls_below_the_fold() {
     // Track individual nodes, including controls with the same translated label.
     for (theme, scale) in [

@@ -1463,7 +1463,7 @@ fn file_screens() -> Result<(), Box<dyn std::error::Error>> {
                             .map(|h| {
                                 (
                                     h.path.strip_prefix(&root.path).unwrap().to_owned(),
-                                    h.entry.clone(),
+                                    h.entry,
                                 )
                             })
                             .collect(),

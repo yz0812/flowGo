@@ -8,7 +8,6 @@ use std::{
     time::{Instant, SystemTime},
 };
 
-pub(crate) mod fast;
 mod suggest;
 mod syntax;
 
@@ -102,8 +101,35 @@ impl std::error::Error for Error {}
 
 struct Match<'a> {
     root: &'a Root,
-    path: &'a Path,
-    entry: &'a Entry,
+    entries: &'a crate::Snapshot,
+    /// Position in `entries`; within one snapshot this is path order. In a
+    /// folder view it is the child position, which is also path order.
+    ordinal: usize,
+    name: &'a std::ffi::OsStr,
+    entry: Entry,
+    /// Kept for exports and folder views, which know their paths anyway.
+    path: Option<PathBuf>,
+}
+impl Match<'_> {
+    fn relative(&self) -> PathBuf {
+        match &self.path {
+            Some(p) => p.clone(),
+            None => self
+                .entries
+                .nth(self.ordinal)
+                .map(|(p, _)| p)
+                .unwrap_or_default(),
+        }
+    }
+    fn cmp_path(&self, other: &Self) -> std::cmp::Ordering {
+        self.root.path.cmp(&other.root.path).then_with(|| {
+            if std::ptr::eq(self.entries, other.entries) {
+                self.ordinal.cmp(&other.ordinal)
+            } else {
+                self.relative().cmp(&other.relative())
+            }
+        })
+    }
 }
 fn compare<T: Ord>(a: Option<T>, b: Option<T>, rev: bool) -> std::cmp::Ordering {
     match (a, b) {
@@ -114,6 +140,43 @@ fn compare<T: Ord>(a: Option<T>, b: Option<T>, rev: bool) -> std::cmp::Ordering 
         _ => std::cmp::Ordering::Equal,
     }
 }
+
+/// Rows per parallel work item. Small enough to balance uneven roots,
+/// large enough that skipping to the start stays negligible.
+const CHUNK: usize = if cfg!(test) { 1 << 6 } else { 1 << 17 };
+const CHECK: usize = 4096;
+
+/// The best `keep` matches seen so far, plus a count of all of them.
+/// Memory stays bounded by about twice the requested window.
+struct Best<'a, F> {
+    keep: Option<usize>,
+    cmp: F,
+    items: Vec<Match<'a>>,
+    total: usize,
+    partial: bool,
+}
+impl<'a, F: Fn(&Match<'a>, &Match<'a>) -> std::cmp::Ordering> Best<'a, F> {
+    fn push(&mut self, m: Match<'a>) {
+        self.total += 1;
+        self.items.push(m);
+        if let Some(k) = self.keep
+            && self.items.len() > 2 * k.max(64)
+        {
+            self.trim(k);
+        }
+    }
+    fn trim(&mut self, k: usize) {
+        if self.items.len() > k {
+            if k > 0 {
+                self.items.select_nth_unstable_by(k - 1, &self.cmp);
+            }
+            self.items.truncate(k);
+        }
+    }
+}
+
+type Allow<'f> = &'f mut dyn FnMut(&Root, &Path, &Entry) -> Result<bool, Error>;
+
 impl FileView {
     pub fn search(
         &self,
@@ -121,10 +184,7 @@ impl FileView {
         clock: SystemTime,
         ticket: &Ticket,
     ) -> Result<Page, Error> {
-        if let Some(page) = fast::search(self, request, clock, ticket) {
-            return Ok(page);
-        }
-        self.search_filtered(request, clock, ticket, |_, _, _| Ok(true))
+        self.ordered(request, clock, ticket, None, None)
     }
 
     /// Additional caller policy is evaluated before aggregation, ordering and pagination.
@@ -135,7 +195,7 @@ impl FileView {
         ticket: &Ticket,
         mut allow: impl FnMut(&Root, &Path, &Entry) -> Result<bool, Error>,
     ) -> Result<Page, Error> {
-        self.ordered(request, clock, ticket, &mut allow, None)
+        self.ordered(request, clock, ticket, Some(&mut allow), None)
     }
 
     /// Stream a single ordered snapshot. No page-by-page rescans or change to
@@ -147,7 +207,7 @@ impl FileView {
         ticket: &Ticket,
         mut visit: impl FnMut(Hit) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        self.ordered(request, clock, ticket, |_, _, _| Ok(true), Some(&mut visit))
+        self.ordered(request, clock, ticket, None, Some(&mut visit))
             .map(|_| ())
     }
 
@@ -156,7 +216,7 @@ impl FileView {
         request: &Request,
         clock: SystemTime,
         ticket: &Ticket,
-        mut allow: impl FnMut(&Root, &Path, &Entry) -> Result<bool, Error>,
+        mut allow: Option<Allow<'_>>,
         mut export: Option<&mut dyn FnMut(Hit) -> Result<(), Error>>,
     ) -> Result<Page, Error> {
         let start = Instant::now();
@@ -170,9 +230,8 @@ impl FileView {
         let (alias, expr) = syntax::parse(&request.input, clock)?;
         let today = chrono::DateTime::<chrono::Local>::from(clock).date_naive();
         let absolute = expr.needs_path();
-        let mut hits = vec![];
         let mut roots = 0;
-        let mut usable = 0;
+        let mut usable = Vec::new();
         let mut partial = false;
         for range in &self.coverage {
             if alias
@@ -187,71 +246,19 @@ impl FileView {
             }
             roots += 1;
             partial |= range.phase != Phase::Ready;
-            if !range.visible() {
-                continue;
-            }
-            usable += 1;
-            let parent = request.folder.as_ref().map(|v| v.relative.as_path());
-            let start_path = parent.unwrap_or_else(|| Path::new(""));
-            for (path, entry) in range.entries.range::<_, Path>((
-                std::ops::Bound::Excluded(start_path),
-                std::ops::Bound::Unbounded,
-            )) {
-                if !ticket.current() {
-                    return Err(Error::Cancelled);
-                }
-                if let Some(parent) = parent {
-                    if !path.starts_with(parent) {
-                        break;
-                    }
-                    if path.parent() != Some(parent) {
-                        continue;
-                    }
-                }
-                if entry.size < request.min_bytes {
-                    continue;
-                }
-                if request.modified_days != 0
-                    && !entry.modified.is_some_and(|t| {
-                        let days = (today
-                            - chrono::DateTime::<chrono::Local>::from(t).date_naive())
-                        .num_days();
-                        (0..i64::from(request.modified_days)).contains(&days)
-                    })
-                {
-                    continue;
-                }
-                let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-                    partial = true;
-                    continue;
-                };
-                let full = absolute.then(|| range.root.path.join(path));
-                if includes(request.category, name, entry)
-                    && expr.test(name, full.as_deref().unwrap_or(path), entry)
-                    && allow(&range.root, path, entry)?
-                {
-                    hits.push(Match {
-                        root: &range.root,
-                        path,
-                        entry,
-                    });
-                }
+            if range.visible() {
+                usable.push(range);
             }
         }
         if roots == 0 {
             return Err(Error::UnknownRoot);
         }
-        if usable == 0 {
+        if usable.is_empty() {
             return Err(Error::Unavailable);
         }
         let cmp = |a: &Match<'_>, b: &Match<'_>| {
             let rev = request.reverse;
-            let path = || {
-                a.root
-                    .path
-                    .cmp(&b.root.path)
-                    .then_with(|| a.path.cmp(b.path))
-            };
+            let path = || a.cmp_path(b);
             if request.folder.is_some()
                 && request.sort == Sort::Name
                 && a.entry.directory != b.entry.directory
@@ -259,7 +266,7 @@ impl FileView {
                 return b.entry.directory.cmp(&a.entry.directory);
             }
             let primary = match request.sort {
-                Sort::Name => compare(a.path.file_name(), b.path.file_name(), rev),
+                Sort::Name => compare(Some(a.name), Some(b.name), rev),
                 Sort::Size => compare(
                     (!a.entry.directory).then_some(a.entry.size),
                     (!b.entry.directory).then_some(b.entry.size),
@@ -274,7 +281,193 @@ impl FileView {
                 .then_with(path)
                 .then_with(|| a.root.identity.cmp(&b.root.identity))
         };
-        let total = hits.len();
+        // Everything the filter needs except the caller policy.
+        let accept = |expr: &syntax::Expr,
+                      root: &Root,
+                      name: Option<&str>,
+                      path: &Path,
+                      entry: &Entry,
+                      full: &mut PathBuf| {
+            if entry.size < request.min_bytes {
+                return Some(false);
+            }
+            if request.modified_days != 0
+                && !entry.modified.is_some_and(|t| {
+                    let days = (today - chrono::DateTime::<chrono::Local>::from(t).date_naive())
+                        .num_days();
+                    (0..i64::from(request.modified_days)).contains(&days)
+                })
+            {
+                return Some(false);
+            }
+            // None: a name that cannot be matched, which makes the page partial.
+            let name = name?;
+            if !includes(request.category, name, entry) {
+                return Some(false);
+            }
+            let path = if absolute {
+                full.as_mut_os_string().clear();
+                full.push(&root.path);
+                full.push(path);
+                full.as_path()
+            } else {
+                path
+            };
+            Some(expr.test(name, path, entry))
+        };
+        let with_paths = absolute || export.is_some();
+        let keep = if export.is_some() {
+            None
+        } else {
+            Some(request.offset.saturating_add(request.limit))
+        };
+        let new_best = || Best {
+            keep,
+            cmp,
+            items: Vec::new(),
+            total: 0,
+            partial: false,
+        };
+        let keep_path = export.is_some();
+        let mut best = new_best();
+        let mut full = PathBuf::new();
+
+        if let Some(folder) = &request.folder {
+            // One level only: enumerate the folder's children directly.
+            for range in &usable {
+                let parent = folder.relative.as_path();
+                for (i, (name, entry)) in range.entries.children(parent).enumerate() {
+                    if i % CHECK == 0 && !ticket.current() {
+                        return Err(Error::Cancelled);
+                    }
+                    let path = parent.join(name);
+                    match accept(&expr, &range.root, name.to_str(), &path, &entry, &mut full) {
+                        None => best.partial = true,
+                        Some(false) => (),
+                        Some(true) => {
+                            if let Some(allow) = allow.as_deref_mut()
+                                && !allow(&range.root, &path, &entry)?
+                            {
+                                continue;
+                            }
+                            best.push(Match {
+                                root: &range.root,
+                                entries: &range.entries,
+                                ordinal: i,
+                                name,
+                                entry,
+                                path: Some(path),
+                            });
+                        }
+                    }
+                }
+            }
+        } else if let Some(allow) = allow {
+            // Caller policy is FnMut: evaluate it on one thread, in order.
+            for range in &usable {
+                let flow = range.entries.visit(|item| {
+                    if item.ordinal % CHECK == 0 && !ticket.current() {
+                        return std::ops::ControlFlow::Break(Err::<(), _>(Error::Cancelled));
+                    }
+                    match accept(&expr, &range.root, item.text, item.path, item.entry, &mut full) {
+                        None => best.partial = true,
+                        Some(false) => (),
+                        Some(true) => match allow(&range.root, item.path, item.entry) {
+                            Ok(true) => best.push(Match {
+                                root: &range.root,
+                                entries: &range.entries,
+                                ordinal: item.ordinal,
+                                name: item.name,
+                                entry: *item.entry,
+                                path: keep_path.then(|| item.path.to_owned()),
+                            }),
+                            Ok(false) => (),
+                            Err(e) => return std::ops::ControlFlow::Break(Err(e)),
+                        },
+                    }
+                    std::ops::ControlFlow::Continue(())
+                });
+                if let std::ops::ControlFlow::Break(Err(e)) = flow {
+                    return Err(e);
+                }
+            }
+        } else {
+            // Unrestricted: scan fixed ordinal chunks of every root in parallel.
+            let jobs: Vec<_> = usable
+                .iter()
+                .flat_map(|range| {
+                    (0..range.entries.len())
+                        .step_by(CHUNK)
+                        .map(move |lo| (*range, lo..(lo + CHUNK).min(range.entries.len())))
+                })
+                .collect();
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let workers = std::thread::available_parallelism()
+                .map_or(1, |n| n.get().clamp(1, 16))
+                .min(jobs.len().max(1));
+            let work = || {
+                let mut best = new_best();
+                let mut full = PathBuf::new();
+                // A private regex cache per worker; a shared one is contended.
+                let expr = expr.clone();
+                loop {
+                    let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((range, rows)) = jobs.get(n) else {
+                        break;
+                    };
+                    let flow = range.entries.visit_ordinals(rows.clone(), with_paths, |item| {
+                        if item.ordinal % CHECK == 0 && !ticket.current() {
+                            return std::ops::ControlFlow::Break(());
+                        }
+                        match accept(&expr, &range.root, item.text, item.path, item.entry, &mut full) {
+                            None => best.partial = true,
+                            Some(false) => (),
+                            Some(true) => best.push(Match {
+                                root: &range.root,
+                                entries: &range.entries,
+                                ordinal: item.ordinal,
+                                name: item.name,
+                                entry: *item.entry,
+                                path: keep_path.then(|| item.path.to_owned()),
+                            }),
+                        }
+                        std::ops::ControlFlow::Continue(())
+                    });
+                    if flow.is_break() {
+                        return None;
+                    }
+                }
+                Some(best)
+            };
+            let parts = std::thread::scope(|scope| {
+                let handles: Vec<_> = (1..workers)
+                    .filter_map(|_| {
+                        std::thread::Builder::new()
+                            .name("flowgo-match".into())
+                            .spawn_scoped(scope, work)
+                            .ok()
+                    })
+                    .collect();
+                let mut parts = vec![work()];
+                parts.extend(handles.into_iter().map(|h| h.join().ok().flatten()));
+                parts
+            });
+            for part in parts {
+                let part = part.ok_or(Error::Cancelled)?;
+                best.total += part.total;
+                best.partial |= part.partial;
+                best.items.extend(part.items);
+                if let Some(k) = keep {
+                    best.trim(k);
+                }
+            }
+        }
+        if !ticket.current() {
+            return Err(Error::Cancelled);
+        }
+        partial |= best.partial;
+        let total = best.total;
+        let mut hits = best.items;
         if let Some(visit) = export.as_mut() {
             if partial {
                 return Err(Error::Unavailable);
@@ -287,8 +480,8 @@ impl FileView {
                 }
                 visit(Hit {
                     root: m.root.identity.clone(),
-                    path: m.root.path.join(m.path),
-                    entry: m.entry.clone(),
+                    path: m.root.path.join(m.relative()),
+                    entry: m.entry,
                 })?;
             }
             return Ok(Page {
@@ -297,9 +490,9 @@ impl FileView {
                 ..Default::default()
             });
         }
-        let first = request.offset.min(total);
-        let end = first.saturating_add(request.limit).min(total);
-        if end < total {
+        let first = request.offset.min(hits.len());
+        let end = first.saturating_add(request.limit).min(hits.len());
+        if end < hits.len() {
             hits.select_nth_unstable_by(end, cmp);
         }
         if first != 0 && first < end {
@@ -315,8 +508,8 @@ impl FileView {
             .iter()
             .map(|m| Hit {
                 root: m.root.identity.clone(),
-                path: m.root.path.join(m.path),
-                entry: m.entry.clone(),
+                path: m.root.path.join(m.relative()),
+                entry: m.entry,
             })
             .collect();
         Ok(Page {

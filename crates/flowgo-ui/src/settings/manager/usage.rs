@@ -153,20 +153,17 @@ fn metric(ui: &mut Ui<'_>, label: &str, value: &str, detail: &str) {
                 .text_size(12)
                 .muted()
                 .w_fill()
-                .truncate()
-                .tooltip(label);
+                .truncate();
             ui.text(value)
                 .font_semibold()
                 .text_size(14)
                 .w_fill()
-                .truncate()
-                .tooltip(value);
+                .truncate();
             ui.text(detail)
                 .text_size(12)
                 .muted()
                 .w_fill()
-                .truncate()
-                .tooltip(detail);
+                .truncate();
         });
 }
 
@@ -273,7 +270,7 @@ impl UsagePage {
             ui.row().w_fill().px(14).py(9).items_center().gap(8).bg(t.muted).rounded(10).children(|ui|{
                 ui.column().w_fill().gap(3).children(|ui|{
                     ui.text(tr("程序目录占用统计")).text_size(13).font_semibold();
-                    ui.text(&status).text_size(12).w_fill().line_clamp(2).tooltip(&status).text_color(if matches!(self.state,Measurement::Failed(_)){t.danger}else{t.muted_foreground});
+                    ui.text(&status).text_size(12).w_fill().line_clamp(2).text_color(if matches!(self.state,Measurement::Failed(_)){t.danger}else{t.muted_foreground});
                 });
                 if ui.button(tr("取消统计")).outline().disabled(!pending).clicked() {self.cancel();}
                 if ui.button(if done {tr("重新统计")} else {tr("统计目录")}).primary().disabled(pending||!available).clicked() {
@@ -326,8 +323,7 @@ impl Manager {
                             .text_size(20)
                             .font_semibold()
                             .w_fill()
-                            .truncate()
-                            .tooltip(display_name.as_ref());
+                            .truncate();
                         ui.text(tr("应用管理 · 使用记录与目录占用"))
                             .text_size(12)
                             .muted();

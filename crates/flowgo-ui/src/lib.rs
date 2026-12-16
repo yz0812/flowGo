@@ -68,7 +68,12 @@ fn logo(ui: &mut cpui::Ui<'_>, size: i32, private: bool) {
     ui.image(embedded_logo()).size(size, size);
 }
 
-pub fn window_bar(ui: &mut cpui::Ui<'_>, title: &str, subtitle: Option<&str>) {
+pub fn window_bar(
+    ui: &mut cpui::Ui<'_>,
+    title: &str,
+    subtitle: Option<&str>,
+    show_tooltips: bool,
+) {
     let t = ui.theme();
     let maximized = ui.window_maximized();
     let controls = cpui::Theme {
@@ -110,7 +115,7 @@ pub fn window_bar(ui: &mut cpui::Ui<'_>, title: &str, subtitle: Option<&str>) {
                             .icon(cpui::IconName::Minus)
                             .icon_only()
                             .ghost()
-                            .tooltip(min_label)
+                            .when(show_tooltips, |b| b.tooltip(min_label))
                             .aria_label(min_label)
                             .clicked()
                         {
@@ -130,7 +135,7 @@ pub fn window_bar(ui: &mut cpui::Ui<'_>, title: &str, subtitle: Option<&str>) {
                             })
                             .icon_only()
                             .ghost()
-                            .tooltip(max_label)
+                            .when(show_tooltips, |b| b.tooltip(max_label))
                             .aria_label(max_label)
                             .maximize_button()
                             .clicked()
@@ -145,7 +150,7 @@ pub fn window_bar(ui: &mut cpui::Ui<'_>, title: &str, subtitle: Option<&str>) {
                             .icon(cpui::IconName::Close)
                             .icon_only()
                             .ghost()
-                            .tooltip(close_label)
+                            .when(show_tooltips, |b| b.tooltip(close_label))
                             .aria_label(close_label)
                             .clicked()
                         {

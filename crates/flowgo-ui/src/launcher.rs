@@ -463,6 +463,15 @@ impl Launcher {
     pub fn height(&self, p: &Preferences) -> i32 {
         self.height_for(p, crate::WIDTH)
     }
+    fn split_header(&self, parameters: bool) -> bool {
+        self.location.is_none()
+            && self.menu.is_none()
+            && ((!self.home() && !parameters)
+                || self.results.require_choice
+                || self.results.source.is_some()
+                || self.quick.waiting()
+                || self.batch.active())
+    }
     pub fn height_for(&self, p: &Preferences, width: i32) -> i32 {
         if self.tools.is_some() {
             return 530;
@@ -484,7 +493,11 @@ impl Launcher {
         if self.has_suggestion() {
             h += 48;
         }
-        if self.results.source.is_some() && self.menu.is_none() {
+        let parameters = self.parameter_input(p);
+        // The countdown already reserves room for its two-row header.
+        if self.split_header(parameters.is_some())
+            && (!self.quick.waiting() || self.results.source.is_some())
+        {
             h += 16;
         }
         if self.quick.waiting() {
@@ -541,7 +554,7 @@ impl Launcher {
         if self.location.is_some() {
             h = (198 + rows * 52).max(370);
         }
-        if let Some(scope) = self.parameter_input(p) {
+        if let Some(scope) = parameters {
             h = if scope.target.is_none() { 442 } else { h + 32 };
         }
         if self.menu.is_some() {
@@ -808,13 +821,7 @@ impl Launcher {
             }
         }
         let parameters = self.parameter_header(p);
-        let split_header = self.location.is_none()
-            && (self.results.require_choice
-                || self.results.source.is_some()
-                || self.quick.waiting()
-                || self.batch.active()
-                || (self.preview.open && !self.home() && parameters.is_none()))
-            && self.menu.is_none();
+        let split_header = self.split_header(parameters.is_some());
         let side = self.preview.open && ui.window_size().0 >= 1039.;
         let inline = self.preview.open && !side;
         let compact_header = split_header
@@ -866,16 +873,6 @@ impl Launcher {
                             search_focused = focused;
                             selected_text = self.selected_text().is_some();
                             changed |= edited;
-                            if parameters.is_none()
-                                && self.location.is_none()
-                                && !compact_header
-                                && !self.home()
-                                && self.menu.is_none()
-                            {
-                                let before = self.filter;
-                                filter_bar(ui, &mut self.filter);
-                                changed |= self.filter != before;
-                            }
                             ui.row().gap(6).items_center().children(|ui| {
                                 if compact_header
                                     && tool_button(ui, Icon::Close, tr("清空搜索"), false)
@@ -1289,7 +1286,11 @@ impl Launcher {
                                     }
                                     let grouped =
                                         !self.results.groups.is_empty() && !self.batch.active();
-                                    let list = ui.list(n - tiles).fill();
+                                    let list = ui
+                                        .list(n - tiles)
+                                        .fill()
+                                        .scrollbar(cpui::Scrollbar::Scroll)
+                                        .scrollbar_gutter();
                                     let list = if grouped || suggestion {
                                         list.estimated_row_height(60)
                                     } else {

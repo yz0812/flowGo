@@ -134,7 +134,7 @@ fn current_hit(view: &FileView, hit: &Hit) -> bool {
                 .strip_prefix(&row.root.path)
                 .ok()
                 .and_then(|rel| row.entries.get(rel))
-                == Some(&hit.entry)
+                == Some(hit.entry)
     })
 }
 
@@ -587,7 +587,7 @@ mod tests {
     fn indexed() -> Coverage {
         let mut entries = Snapshot::new();
         entries.insert(
-            "cmd.exe".into(),
+            "cmd.exe",
             Entry {
                 number: None,
                 directory: false,
@@ -670,7 +670,7 @@ mod tests {
             };
             row.phase = Phase::Building;
             row.verified = false;
-            let mut entry = row.entries.values().next().unwrap().clone();
+            let mut entry = row.entries.values().next().unwrap();
             entry.directory = true;
             row.entries = Arc::new(
                 [(PathBuf::from(format!(r"target\{term}{suffix}")), entry)]

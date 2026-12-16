@@ -132,7 +132,7 @@ fn build(
         let h = Hit {
             path,
             root: id.clone(),
-            entry: entry.clone(),
+            entry,
         };
         let identity = windows::history_number(&h.path);
         let doc = if let Some(existing) = prior.iter().find(|d| d.hit == h)

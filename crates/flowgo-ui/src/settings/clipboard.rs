@@ -124,7 +124,7 @@ impl Settings {
                                             ui.key(i,|ui|{
                                                 ui.row().w_fill().gap(8).items_center().children(|ui|{
                                                     let label=path.display().to_string();
-                                                    ui.text(&label).w_fill().text_size(12).truncate().tooltip(&label);
+                                                    ui.text(&label).w_fill().text_size(12).truncate();
                                                     if ui.button(tr("移除")).small().outline().disabled(locked).clicked(){remove=Some(i);}
                                                 });
                                             });

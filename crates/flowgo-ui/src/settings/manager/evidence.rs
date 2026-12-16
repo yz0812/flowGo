@@ -24,8 +24,7 @@ fn field(ui: &mut Ui<'_>, label: &str, value: &str) {
         ui.text(value)
             .w_fill()
             .text_size(12)
-            .line_clamp(3)
-            .tooltip(value);
+            .line_clamp(3);
     });
 }
 
@@ -165,14 +164,12 @@ fn source_choices(
                                     .text_size(13)
                                     .font_semibold()
                                     .w_fill()
-                                    .truncate()
-                                    .tooltip(&name);
+                                    .truncate();
                                 ui.text(path.as_ref())
                                     .text_size(12)
                                     .mono()
                                     .w_fill()
-                                    .line_clamp(2)
-                                    .tooltip(path.as_ref());
+                                    .line_clamp(2);
                                 if !eligible
                                     && matches!(src.entry(), Some(super::Destination::Link(_)))
                                     && p.arguments.contains_key(id)
@@ -273,8 +270,7 @@ impl Manager {
                             .font_semibold()
                             .text_size(20)
                             .w_fill()
-                            .truncate()
-                            .tooltip(display_name.as_ref());
+                            .truncate();
                         ui.text(status)
                             .text_size(12)
                             .text_color(if state == AppState::Included {
@@ -287,8 +283,7 @@ impl Manager {
                         .mono()
                         .text_size(12)
                         .w_fill()
-                        .truncate()
-                        .tooltip(program.as_ref());
+                        .truncate();
                 });
                 if ui.button(tr("返回应用管理")).outline().clicked() {
                     self.tab = TABS.iter().position(|(v, _)| *v == state).unwrap_or(0);

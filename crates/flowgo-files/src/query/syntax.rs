@@ -12,7 +12,7 @@ pub(super) enum Expr {
     Name(Regex),
     // A literal with no separator can be matched against the parent and
     // file name independently. A wildcard may span their boundary.
-    Path(Regex, bool),
+    Path(Regex),
     FolderPath(String),
     Kind(Category),
     Extension(Vec<String>),
@@ -36,7 +36,7 @@ impl Expr {
             Self::Any(parts) => parts.iter().any(|e| e.test(name, path, entry)),
             Self::Not(expr) => !expr.test(name, path, entry),
             Self::Name(re) => re.is_match(name),
-            Self::Path(re, _) => re.is_match(&path.to_string_lossy()),
+            Self::Path(re) => re.is_match(&path.to_string_lossy()),
             Self::FolderPath(dir) => path
                 .to_string_lossy()
                 .replace('/', r"\")
@@ -44,16 +44,35 @@ impl Expr {
                 .starts_with(dir),
             Self::Kind(k) => super::includes(*k, name, entry),
             Self::Extension(list) => {
+                // The extension of the key is the extension of its name.
                 !entry.directory
-                    && path
+                    && Path::new(name)
                         .extension()
                         .and_then(|s| s.to_str())
-                        .is_some_and(|s| list.iter().any(|ext| ext == &s.to_lowercase()))
+                        .is_some_and(|s| {
+                            if s.is_ascii() {
+                                list.iter().any(|ext| ext.eq_ignore_ascii_case(s))
+                            } else {
+                                let lower = s.to_lowercase();
+                                list.contains(&lower)
+                            }
+                        })
             }
             Self::Roman(term, initials) => {
-                let mut roman = String::new();
-                romanize(name, *initials, &mut roman);
-                roman.contains(term)
+                if name.is_ascii() {
+                    // ASCII has no pinyin; romanizing only lowercases it.
+                    return contains_ascii_lowercase(name, term);
+                }
+                thread_local! {
+                    static ROMAN: std::cell::RefCell<String> = const {
+                        std::cell::RefCell::new(String::new())
+                    };
+                }
+                ROMAN.with_borrow_mut(|roman| {
+                    roman.clear();
+                    romanize(name, *initials, roman);
+                    roman.contains(term.as_str())
+                })
             }
             Self::Size(a, b) => !entry.directory && (*a..=*b).contains(&entry.size),
             Self::Date(a, b, created) => {
@@ -67,6 +86,19 @@ impl Expr {
         }
     }
 }
+/// `haystack.to_lowercase().contains(needle)` for an ASCII haystack.
+fn contains_ascii_lowercase(haystack: &str, needle: &str) -> bool {
+    let (h, n) = (haystack.as_bytes(), needle.as_bytes());
+    if n.is_empty() {
+        return true;
+    }
+    if !needle.is_ascii() || n.len() > h.len() {
+        return false;
+    }
+    h.windows(n.len())
+        .any(|w| w.iter().zip(n).all(|(a, b)| a.to_ascii_lowercase() == *b))
+}
+
 pub(super) fn romanize(name: &str, initials: bool, output: &mut String) {
     for c in name.chars() {
         if let Some(py) = c.to_pinyin() {
@@ -335,7 +367,6 @@ fn pattern(term: &str, mode: &str) -> Result<Expr, &'static str> {
         return Ok(Expr::FolderPath(root));
     }
     let wild = !regex && text.contains(['*', '?']);
-    let component = !wild && !text.contains(['\\', '/']);
     let mut expr = if regex {
         text
     } else {
@@ -357,7 +388,7 @@ fn pattern(term: &str, mode: &str) -> Result<Expr, &'static str> {
         .build()
         .map_err(|_| "模式错误或正则表达式过于复杂")?;
     Ok(if path {
-        Expr::Path(re, component)
+        Expr::Path(re)
     } else {
         Expr::Name(re)
     })

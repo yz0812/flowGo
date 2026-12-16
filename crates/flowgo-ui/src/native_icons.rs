@@ -13,8 +13,7 @@ use std::{
 #[derive(Default)]
 struct Cache(RefCell<Option<Worker>>);
 
-// CPUI renders all desktop windows on the same thread. Each visible row
-// requests only its own image, and all surfaces share the bounded worker.
+// Startup prefetch and all CPUI windows share the same UI thread and worker.
 thread_local! { static CACHE: Cache = Cache::default(); }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -170,21 +169,28 @@ impl Cache {
 
 // Preload only adjacent rows; leave queue capacity for visible requests.
 pub(crate) fn prefetch(ui: &Ui<'_>, dest: &Destination, side: i32) {
-    if crate::contrast::active(ui.theme()) {
+    prefetch_at(ui.theme(), ui.scale_factor(), dest, side);
+}
+
+pub(crate) fn prefetch_at(theme: cpui::Theme, scale: f32, dest: &Destination, side: i32) {
+    if crate::contrast::active(theme) {
         return;
     }
+    let Some(source) = Source::from_destination(dest) else {
+        return;
+    };
     CACHE.with(|cache| {
         let mut state = cache.0.borrow_mut();
+        if state.is_none() {
+            *state = Worker::start();
+        }
         let Some(worker) = state.as_mut() else {
             return;
         };
         if worker.pending.len() >= 12 {
             return;
         }
-        let Some(source) = Source::from_destination(dest) else {
-            return;
-        };
-        let request = (source, physical_size(side, ui.scale_factor()));
+        let request = (source, physical_size(side, scale));
         if !worker.ready.contains_key(&request)
             && !worker.pending.contains(&request)
             && worker.requests.try_send(request.clone()).is_ok()
@@ -192,6 +198,13 @@ pub(crate) fn prefetch(ui: &Ui<'_>, dest: &Destination, side: i32) {
             worker.pending.insert(request);
         }
     });
+}
+
+pub(crate) fn tile_image(ui: &mut Ui<'_>, dest: &Destination, side: i32) -> Option<Bitmap> {
+    if crate::contrast::active(ui.theme()) {
+        return None;
+    }
+    CACHE.with(|cache| cache.get(ui, Source::from_destination(dest)?, side))
 }
 
 fn draw(ui: &mut Ui<'_>, source: Source, side: i32) {
@@ -248,6 +261,26 @@ pub(crate) fn file(ui: &mut Ui<'_>, path: &Path, directory: bool, side: i32) {
         },
         side,
     );
+}
+
+#[test]
+fn cold_prefetch_loads_once_at_monitor_scale_before_first_frame() {
+    let path = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("explorer.exe");
+    let dest = Destination::Program(path.clone());
+    for _ in 0..2 {
+        prefetch_at(cpui::Theme::light(), 2., &dest, 28);
+    }
+    CACHE.with(|cache| {
+        let worker = cache.0.take().unwrap();
+        drop(worker.requests);
+        let (key, image) = worker.results.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(key, (Source::Program(path), 56));
+        assert!(image.is_some());
+        assert!(matches!(
+            worker.results.recv_timeout(Duration::from_secs(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+    });
 }
 
 #[test]

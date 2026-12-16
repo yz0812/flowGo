@@ -157,8 +157,7 @@ impl Settings {
                     ui.text(note)
                         .w_fill()
                         .text_size(12)
-                        .truncate()
-                        .tooltip(note);
+                        .truncate();
                 }
                 if view.preview {
                     event = view.preview_ui(ui, &mut back);

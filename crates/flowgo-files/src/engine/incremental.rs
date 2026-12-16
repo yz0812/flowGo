@@ -73,8 +73,8 @@ pub(super) struct Update {
 }
 
 #[derive(Default)]
-struct ChangedChildren<'a> {
-    names: BTreeSet<&'a str>,
+struct ChangedChildren {
+    names: BTreeSet<String>,
     unnamed: HashSet<u64>,
 }
 
@@ -231,13 +231,13 @@ impl Scan<'_> {
         let root_ref = history_number(&self.root.path)
             .ok_or(io::ErrorKind::InvalidData)?
             .get();
-        dirs.insert(root_ref, Path::new(""));
+        dirs.insert(root_ref, PathBuf::new());
         for (path, entry) in previous {
             if !self.ticket.current() {
                 return Err(io::ErrorKind::Interrupted.into());
             }
             let id = entry.number.ok_or(io::ErrorKind::InvalidData)?.get();
-            if entry.directory && dirs.insert(id, path.as_path()).is_some() {
+            if entry.directory && dirs.insert(id, path).is_some() {
                 return Err(io::ErrorKind::InvalidData.into());
             }
         }
@@ -323,7 +323,7 @@ impl Scan<'_> {
         previous: &Snapshot,
         start: JournalCheckpoint,
         root_ref: u64,
-        dirs: &HashMap<u64, &Path>,
+        dirs: &HashMap<u64, PathBuf>,
         batch: JournalBatch,
         touched: &HashSet<u64>,
     ) -> io::Result<Snapshot> {
@@ -350,7 +350,7 @@ impl Scan<'_> {
             if rec.file_name.is_empty() {
                 children.unnamed.insert(rec.file_ref);
             } else {
-                children.names.insert(&rec.file_name);
+                children.names.insert(rec.file_name.clone());
             }
             if rec.parent_ref != root_ref {
                 state
@@ -383,7 +383,7 @@ impl Scan<'_> {
                     .is_some_and(|id| children.unnamed.contains(&id.get()))
                 {
                     // Retire the previous path even when the file was deleted or moved.
-                    children.names.insert(name);
+                    children.names.insert(name.to_owned());
                 } else if !children.names.contains(name) {
                     // At least one indexed path with this identity would otherwise
                     // retain stale metadata or an entire moved subtree.
@@ -427,17 +427,11 @@ impl Scan<'_> {
             for name in &names {
                 let path = parent.join(name);
                 if next.remove(&path).is_some_and(|e| e.directory) {
-                    let old = next.clone();
-                    for (child, _) in old
-                        .range::<_, PathBuf>(&path..)
-                        .take_while(|(p, _)| p.starts_with(&path))
-                    {
-                        next.remove(child);
-                    }
+                    next.remove_subtree(&path);
                 }
             }
             next.extend(additions.into_iter().map(|(p, e)| (parent.join(p), e)));
-            if let Some(entry) = next.get_mut(parent) {
+            if let Some(mut entry) = next.get(parent) {
                 let meta = fs::symlink_metadata(&base)?;
                 if history_number(&base) != entry.number {
                     return Err(io::ErrorKind::InvalidData.into());
@@ -445,7 +439,9 @@ impl Scan<'_> {
                 entry.modified = meta.modified().ok();
                 entry.created = meta.created().ok();
                 entry.attributes = std::os::windows::fs::MetadataExt::file_attributes(&meta);
+                next.insert(parent, entry);
             }
+
         }
         Ok(next)
     }

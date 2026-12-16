@@ -37,7 +37,7 @@ fn hit(view: &FileView, name: &str) -> Hit {
     Hit {
         path: scope.root.path.join(name),
         root: scope.root.identity.clone(),
-        entry: scope.entries[Path::new(name)].clone(),
+        entry: scope.entries.get(Path::new(name)).unwrap(),
     }
 }
 

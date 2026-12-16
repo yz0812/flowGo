@@ -343,7 +343,7 @@ impl Call {
                                         .entries
                                         .get(r)
                                 })
-                                .is_some_and(|e| ex.matches(p, e))
+                                .is_some_and(|e| ex.matches(p, &e))
                         }
                     })
                 })
@@ -446,7 +446,7 @@ impl Call {
                     .file_name()
                     .is_some_and(|n| n.to_string_lossy().to_lowercase().contains(&name))
                 || !c.entries.get(&change.path).is_some_and(|e| {
-                    e.number.zip(e.created) == change.object && visible(&p, &c.root, e)
+                    e.number.zip(e.created) == change.object && visible(&p, &c.root, &e)
                 })
                 || flowgo_platform::windows::history_number(&p) != Some(number)
                 || std::fs::symlink_metadata(&p).and_then(|m| m.created()).ok() != Some(created)

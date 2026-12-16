@@ -653,6 +653,19 @@ fn combine(watches: &[Watch], p: &Preferences) -> Batch {
 }
 
 /// Subscribe before enumeration. A cancelled sweep cannot publish an incomplete snapshot.
+/// Change notifications carry no file names, so any write below a tracked
+/// tree (a database or log under Program Files) looks like an app change.
+/// Coalesce them: a scope waits in proportion to the cost of its last walk.
+const REFRESH_MIN: Duration = Duration::from_secs(2);
+const REFRESH_MAX: Duration = Duration::from_secs(60);
+const REFRESH_FACTOR: u32 = 20;
+
+fn refresh_gap(elapsed: Duration) -> Duration {
+    elapsed
+        .saturating_mul(REFRESH_FACTOR)
+        .clamp(REFRESH_MIN, REFRESH_MAX)
+}
+
 pub fn monitor(p: &Preferences, ticket: &Ticket, emit: impl FnMut(Batch) -> bool) {
     monitor_sources(p, ticket, None, emit);
 }
@@ -677,15 +690,26 @@ pub fn monitor_sources(
             watch
         })
         .collect();
-    let mut dirty = (0..watches.len()).collect();
+    let mut dirty: HashSet<usize> = (0..watches.len()).collect();
+    // Scopes changed during their cool-down, refreshed once it expires.
+    let mut waiting = HashSet::new();
+    let mut next_allowed = vec![Instant::now(); watches.len()];
     let mut retry = 0;
     let mut intervals = 0;
     let mut requested = None;
     let needs_watch = watches.iter().any(|w| w.scope.rule.track);
     let poll = Duration::from_millis(250);
     loop {
+        let started = Instant::now();
+        let refreshed: Vec<_> = dirty.iter().copied().collect();
         if refresh(&mut watches, &mut dirty, p, ticket).is_none() || !ticket.current() {
             return;
+        }
+        let finished = Instant::now();
+        let gap = refresh_gap(finished - started);
+        for i in refreshed {
+            waiting.remove(&i);
+            next_allowed[i] = finished + gap;
         }
         let mut batch = combine(&watches, p);
         batch.requested = requested.take();
@@ -726,7 +750,7 @@ pub fn monitor_sources(
                 if let Some(signal) = &mut watch.signal {
                     match signal.changed(Duration::ZERO) {
                         Ok(true) => {
-                            dirty.insert(i);
+                            waiting.insert(i);
                         }
                         Ok(false) => (),
                         Err(_) => {
@@ -743,6 +767,14 @@ pub fn monitor_sources(
                     dirty.insert(i);
                 }
             }
+            let now = Instant::now();
+            waiting.retain(|&i| {
+                let due = now >= next_allowed[i];
+                if due {
+                    dirty.insert(i);
+                }
+                !due
+            });
         }
         if !ticket.current() {
             return;
@@ -753,6 +785,18 @@ pub fn monitor_sources(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refresh_gap_scales_with_walk_cost() {
+        assert_eq!(refresh_gap(Duration::ZERO), REFRESH_MIN);
+        assert_eq!(refresh_gap(Duration::from_millis(50)), REFRESH_MIN);
+        assert_eq!(
+            refresh_gap(Duration::from_millis(500)),
+            Duration::from_secs(10)
+        );
+        assert_eq!(refresh_gap(Duration::from_secs(30)), REFRESH_MAX);
+        assert_eq!(refresh_gap(Duration::MAX), REFRESH_MAX);
+    }
     #[test]
     fn missing_path_is_skipped_but_explicit_folder_failure_is_reported() {
         let root = env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());

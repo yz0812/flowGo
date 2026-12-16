@@ -32,11 +32,20 @@ pub use journal::{
 };
 mod maintenance;
 pub use maintenance::clear_offline_cache;
-mod prepare;
 const CACHE: &str = "file-index-v1.cache";
 const HISTORY_LIMIT: usize = 4096;
 const JOURNAL_POLL: Duration = Duration::from_secs(1);
 const CACHE_INTERVAL: Duration = Duration::from_secs(120);
+const CACHE_INTERVAL_MAX: Duration = Duration::from_secs(20 * 60);
+
+/// Serializing the whole view costs time proportional to its rows, so large
+/// indexes coalesce busy volume writes for longer.
+fn cache_interval(entries: usize) -> Duration {
+    let millions = entries.div_ceil(1_000_000).max(1) as u32;
+    CACHE_INTERVAL
+        .saturating_mul(millions)
+        .min(CACHE_INTERVAL_MAX)
+}
 const ROOT_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Discover readable fixed volumes using the same validation as manual grants.
@@ -164,8 +173,6 @@ pub struct FileView {
     sequence: u64,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     checkpoints: HashMap<String, JournalCheckpoint>,
-    #[serde(skip)]
-    pub(crate) names: crate::query::fast::Names,
 }
 impl FileView {
     pub fn journal_checkpoint(&self, root_identity: &str) -> Option<JournalCheckpoint> {
@@ -202,50 +209,63 @@ impl FileView {
         };
         // A path may already have been reused when we catch up after downtime.
         // Keep the metadata-only fallback if the filesystem lacks stable IDs.
-        let replaced = |a: &crate::Entry, b: &crate::Entry| {
+        let replaced = |a: crate::Entry, b: crate::Entry| {
             a.directory != b.directory
                 || a.number.zip(b.number).is_some_and(|(x, y)| x != y)
                 || a.created.zip(b.created).is_some_and(|(x, y)| x != y)
         };
-        let identity = |e: &crate::Entry| e.number.zip(e.created).map(|key| (key, e.directory));
+        let identity = |e: crate::Entry| e.number.zip(e.created).map(|key| (key, e.directory));
+        // Only keys whose entries differ can produce an event. The structural
+        // diff skips every directory both snapshots share, so the cost follows
+        // the change, not the size of the root.
+        let mut changed = Vec::new();
+        let _ = previous.entries.diff(current, |path, old, new| {
+            changed.push((path.to_owned(), old.copied(), new.copied()));
+            std::ops::ControlFlow::<()>::Continue(())
+        });
         // Pair only unambiguous identities, independently for each verified root.
         // Never publish an old path alongside the new name.
-        let unique = |snapshot: &Snapshot, other: &Snapshot| {
+        let unique = |side: fn(&Pair) -> (Option<crate::Entry>, Option<crate::Entry>)| {
             let mut objects = HashMap::new();
-            for (path, e) in snapshot {
-                if let Some(key) = identity(e)
-                    && other.get(path).is_none_or(|item| replaced(e, item))
+            for item in &changed {
+                let (this, other) = side(item);
+                if let Some(e) = this
+                    && let Some(key) = identity(e)
+                    && other.is_none_or(|o| replaced(e, o))
                 {
                     objects
                         .entry(key)
-                        .and_modify(|p| *p = None)
-                        .or_insert_with(|| Some(path.clone()));
+                        .and_modify(|p: &mut Option<&Path>| *p = None)
+                        .or_insert_with(|| Some(item.0.as_path()));
                 }
             }
             objects
         };
-        let removed = unique(&previous.entries, current);
-        let added = unique(current, &previous.entries);
-        for (path, old) in previous.entries.iter() {
-            match current.get(path).filter(|new| !replaced(old, new)) {
+        type Pair = (PathBuf, Option<crate::Entry>, Option<crate::Entry>);
+        let removed = unique(|(_, old, new)| (*old, *new));
+        let added = unique(|(_, old, new)| (*new, *old));
+        for (path, old, new) in &changed {
+            let Some(old) = *old else {
+                continue;
+            };
+            match new.filter(|new| !replaced(old, *new)) {
                 None => {
                     if !identity(old).is_some_and(|k| {
                         matches!(added.get(&k), Some(Some(_)))
                             && matches!(removed.get(&k), Some(Some(_)))
                     }) {
-                        append(path, ChangeKind::Removed, old);
+                        append(path, ChangeKind::Removed, &old);
                     }
                 }
-                Some(new) if old != new => append(path, ChangeKind::Modified, new),
+                Some(new) if old != new => append(path, ChangeKind::Modified, &new),
                 _ => (),
             }
         }
-        for (path, new) in current {
-            if previous
-                .entries
-                .get(path)
-                .is_none_or(|old| replaced(old, new))
-            {
+        for (path, old, new) in &changed {
+            let Some(new) = *new else {
+                continue;
+            };
+            if old.is_none_or(|old| replaced(old, new)) {
                 let old = identity(new).and_then(|key| {
                     added.get(&key)?.as_ref()?;
                     removed.get(&key)?.as_ref()
@@ -255,7 +275,7 @@ impl FileView {
                     Some(_) => ChangeKind::Moved,
                     None => ChangeKind::Added,
                 };
-                append(path, kind, new);
+                append(path, kind, &new);
             }
         }
     }
@@ -333,7 +353,7 @@ fn decode_cache(file: impl Read, scope: &IndexSettings) -> io::Result<Option<Fil
             || row
                 .entries
                 .keys()
-                .any(|p| !relative(p) || scope.excludes(&root.path.join(p)))
+                .any(|p| !relative(&p) || scope.excludes(&root.path.join(&p)))
         {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -397,6 +417,11 @@ impl<W: Write> Write for CacheWriter<'_, W> {
     fn flush(&mut self) -> io::Result<()> {
         self.writer.flush()
     }
+}
+fn too_large(result: &io::Result<()>) -> bool {
+    result
+        .as_ref()
+        .is_err_and(|e| e.kind() == io::ErrorKind::FileTooLarge)
 }
 fn save_cache(
     path: &Path,
@@ -527,7 +552,6 @@ fn check_paused(view: &mut FileView, private: &Path) -> bool {
         row.phase = next;
     }
     if changed {
-        view.names = Default::default();
         view.revision = view.revision.wrapping_add(1);
     }
     changed
@@ -631,7 +655,6 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                 }
             })
             .collect();
-        let mut builder = prepare::Builder::default();
         let mut dirty = vec![true; signals.len()];
         let mut force: Vec<_> = view
             .coverage
@@ -644,6 +667,9 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
         let mut last_poll = Instant::now();
         let mut last_save: Option<Instant> = None;
         let mut pending_save = false;
+        // An oversized view fails the same way on every retry. Keep the last
+        // sealed cache and stop rewriting until the scope changes.
+        let mut oversized = false;
         let has_volumes = config.roots.iter().any(|r| r.path.parent().is_none());
         let mut last_check = Instant::now();
         let mut last_scan = vec![Instant::now(); signals.len()];
@@ -691,7 +717,6 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                     row.phase = Phase::Offline;
                     row.watching = false;
                     row.verified = false;
-                    view.names = Default::default();
                     view.gap = true;
                     changed = true;
                     continue;
@@ -780,7 +805,6 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                     row.verified = false;
                     view.gap = true;
                 }
-                view.names = Default::default();
                 last_scan[i] = Instant::now();
                 changed = true;
             }
@@ -794,29 +818,35 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                 // Do not rewrite the same snapshot on every offline retry.
                 pending_save |= committed
                     || (!previous_gap && view.gap && view.coverage.iter().any(|c| c.updated != 0));
-                if pending_save && (!has_volumes || last_save.is_none()) {
+                if pending_save && !oversized && (!has_volumes || last_save.is_none()) {
                     let disk = maintenance::disk_view(
                         &view,
                         &purged,
                         config.history || config.use_journal,
                     );
-                    view.cache_failed = save_cache(&path, &config, &disk, &ticket).is_err();
+                    let result = save_cache(&path, &config, &disk, &ticket);
+                    oversized = too_large(&result);
+                    view.cache_failed = result.is_err();
                     last_save = Some(Instant::now());
                     pending_save = false;
                 }
                 publish(&ticket, &view);
-                builder.replace(&view, &ticket);
             }
             while !dirty.iter().any(|v| *v) && ticket.current() {
                 // A sealed snapshot from an earlier cursor remains recoverable.
                 // Coalesce busy volume writes, including the final quiet interval.
-                if pending_save && last_save.is_some_and(|t| t.elapsed() >= CACHE_INTERVAL) {
+                if pending_save
+                    && !oversized
+                    && last_save.is_some_and(|t| t.elapsed() >= cache_interval(view.count()))
+                {
                     let disk = maintenance::disk_view(
                         &view,
                         &purged,
                         config.history || config.use_journal,
                     );
-                    let failed = save_cache(&path, &config, &disk, &ticket).is_err();
+                    let result = save_cache(&path, &config, &disk, &ticket);
+                    oversized = too_large(&result);
+                    let failed = result.is_err();
                     if view.cache_failed != failed {
                         view.cache_failed = failed;
                         publish(&ticket, &view);

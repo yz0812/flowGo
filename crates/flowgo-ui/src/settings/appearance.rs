@@ -306,8 +306,7 @@ impl Settings {
                     .text_size(12)
                     .muted()
                     .w_fill()
-                    .truncate()
-                    .tooltip(caption);
+                    .truncate();
                 ui.text(tr("外观")).text_size(20).font_semibold();
             });
             divider(ui);
@@ -381,8 +380,7 @@ impl Settings {
                             .text_size(12)
                             .text_color(t.danger)
                             .w_fill()
-                            .truncate()
-                            .tooltip(err);
+                            .truncate();
                     } else if self.saved {
                         ui.text(tr("已保存"))
                             .text_size(12)

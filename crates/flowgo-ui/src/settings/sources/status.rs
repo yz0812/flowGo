@@ -138,8 +138,7 @@ fn source_row(
                             .font_semibold()
                             .text_size(13)
                             .w_fill()
-                            .truncate()
-                            .tooltip(name);
+                            .truncate();
                     });
                     ui.column()
                         .px(5)
@@ -160,8 +159,7 @@ fn source_row(
                             .text_size(12)
                             .muted()
                             .w_fill()
-                            .truncate()
-                            .tooltip(&*root);
+                            .truncate();
                     }
                 });
                 let info = language::source_stats(&age(r.refreshed), r.entries, r.errors);
@@ -169,8 +167,7 @@ fn source_row(
                     .text_size(12)
                     .muted()
                     .w_fill()
-                    .truncate()
-                    .tooltip(&info);
+                    .truncate();
                 let note = if scanning {
                     tr("正在核对当前来源，其他来源会保留上次扫描结果。").to_string()
                 } else {
@@ -180,7 +177,6 @@ fn source_row(
                     .text_size(12)
                     .w_fill()
                     .truncate()
-                    .tooltip(&note)
                     .text_color(if problem(r) && !scanning {
                         t.danger
                     } else {

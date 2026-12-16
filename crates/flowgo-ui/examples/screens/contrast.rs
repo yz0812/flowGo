@@ -44,7 +44,7 @@ pub(super) fn files() -> FilesScreen {
                 .map(|h| {
                     (
                         h.path.strip_prefix(&root.path).unwrap().to_owned(),
-                        h.entry.clone(),
+                        h.entry,
                     )
                 })
                 .collect(),

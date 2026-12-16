@@ -107,7 +107,7 @@ impl Settings {
                                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                                     let path = page.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| tr("尚未选择文件").into());
                                     ui.column().w_fill().bg(t.muted).rounded(8).p(9).children(|ui| {
-                                        ui.text(&path).mono().text_size(12).w_fill().truncate().tooltip(&path);
+                                        ui.text(&path).mono().text_size(12).w_fill().truncate();
                                     });
                                     if ui.button(tr("选择书签文件")).outline().disabled(!active).clicked() {
                                         ui.show_file_dialog("bookmark-file", FileDialog::open_file());

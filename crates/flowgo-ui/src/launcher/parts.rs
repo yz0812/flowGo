@@ -79,13 +79,37 @@ pub(super) fn heading(ui: &mut Ui<'_>, label: &str) {
     });
 }
 
+const TILE_ICON_SIZE: i32 = 28;
+
+impl Launcher {
+    pub fn prefetch_home_icons(&self, p: &Preferences, theme: cpui::Theme, scale: f32) {
+        let skin = Skin::new(p, &self.icons, &self.results.window_icons);
+        let count = self.results.tiles.min(p.layout.columns.clamp(4, 7));
+        for item in self.results.items.iter().take(count) {
+            if !p.layout.icons.is_empty() && skin.icon(item.glyph, theme).is_none() {
+                continue;
+            }
+            let dest = self
+                .results
+                .window_icons
+                .get(&item.id)
+                .unwrap_or(&item.destination);
+            crate::native_icons::prefetch_at(theme, scale, dest, TILE_ICON_SIZE);
+        }
+    }
+}
+
 fn badge(ui: &mut Ui<'_>, item: &Target, small: bool, skin: Skin<'_>) {
     let t = ui.theme();
     let glyph = item.glyph;
-    let side = if small { 24 } else { 28 };
+    let side = if small { 24 } else { TILE_ICON_SIZE };
     if let Some(windows) = skin.native {
         let dest = windows.get(&item.id).unwrap_or(&item.destination);
-        if crate::native_icons::destination(ui, dest, side) {
+        if small && crate::native_icons::destination(ui, dest, side) {
+            return;
+        }
+        if !small && let Some(image) = crate::native_icons::tile_image(ui, dest, side) {
+            ui.image(&image).size(side, side);
             return;
         }
     }

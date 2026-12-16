@@ -95,7 +95,7 @@ pub(super) fn files(narrow: bool) -> FilesScreen {
         entries: std::sync::Arc::new(
             items
                 .iter()
-                .map(|h| (PathBuf::from(h.name()), h.entry.clone()))
+                .map(|h| (PathBuf::from(h.name()), h.entry))
                 .collect(),
         ),
     });

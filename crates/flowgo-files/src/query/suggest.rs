@@ -5,7 +5,7 @@ use flowgo_core::search::normalize;
 use std::{collections::HashSet, time::Duration};
 
 const LIMIT: usize = 48;
-type Ranked<'a> = ((u8, String, PathBuf), &'a str, &'a Entry);
+type Ranked<'a> = ((u8, String, PathBuf), &'a str, Entry);
 
 impl FileView {
     pub fn suggest(
@@ -39,7 +39,7 @@ impl FileView {
             }
             ready = true;
             let mut ascii = String::new();
-            for (i, candidate) in self.suggestion_names(scope).enumerate() {
+            for (i, name, entry) in scope.entries.names() {
                 if i % 128 == 0 {
                     if !ticket.current() {
                         return Err(Error::Cancelled);
@@ -49,7 +49,9 @@ impl FileView {
                         break 'roots;
                     }
                 }
-                let name = candidate.name;
+                let Some(name) = name.to_str() else {
+                    continue;
+                };
                 let unicode;
                 let lower = if name.is_ascii() {
                     if name.len() < longest {
@@ -87,7 +89,7 @@ impl FileView {
                         continue;
                     }
                 }
-                let Some((path, entry)) = candidate.resolve(scope) else {
+                let Some((path, _)) = scope.entries.nth(i) else {
                     continue;
                 };
                 let full = scope.root.path.join(path);
@@ -114,7 +116,7 @@ impl FileView {
             .map(|((_, _, path), root, entry)| Hit {
                 path,
                 root: root.to_owned(),
-                entry: entry.clone(),
+                entry,
             })
             .collect();
         page.elapsed_ms = start.elapsed().as_millis();
@@ -146,10 +148,10 @@ mod tests {
         };
         let mut entries = Snapshot::new();
         for i in 0..160 {
-            entries.insert(format!("a-{i:03}-term.txt").into(), entry.clone());
+            entries.insert(format!("a-{i:03}-term.txt"), entry);
         }
-        entries.insert("Term".into(), entry.clone());
-        entries.insert("term.exe".into(), entry);
+        entries.insert("Term", entry);
+        entries.insert("term.exe", entry);
         // One covered entry ranks near the top and one falls below the cutoff.
         let excluded = [root.path.join("term.exe"), root.path.join("a-159-term.txt")]
             .into_iter()

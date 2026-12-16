@@ -126,7 +126,7 @@ fn add_links(
             children
                 .entry(parent)
                 .or_default()
-                .push((name, entry.clone()));
+                .push((name, entry));
         }
     }
 }
@@ -181,20 +181,23 @@ fn build(
     accessible: impl Fn(&Path, &mut Entry) -> io::Result<bool>,
     mut progress: impl FnMut(usize) -> bool,
 ) -> io::Result<Snapshot> {
-    let mut snapshot = Snapshot::new();
-    let mut pending = vec![(root_ref, PathBuf::new())];
-    while let Some((parent_ref, parent)) = pending.pop() {
+    // Children arrive grouped by parent, so add them by node and sort each
+    // directory once instead of inserting into a sorted tree one by one.
+    let mut builder = crate::tree::Builder::new();
+    let mut count = 0;
+    let mut pending = vec![(root_ref, PathBuf::new(), crate::tree::Builder::ROOT)];
+    while let Some((parent_ref, parent, node)) = pending.pop() {
         let Some(links) = children.remove(&parent_ref) else {
             continue;
         };
         for (name, mut entry) in links {
-            if !progress(snapshot.len()) {
+            if !progress(count) {
                 return Err(io::ErrorKind::Interrupted.into());
             }
             if parent_ref == root_ref && crate::system_folder(&name) {
                 continue;
             }
-            let relative = parent.join(name);
+            let relative = parent.join(&name);
             let path = root.join(&relative);
             if excluded(&path) {
                 continue;
@@ -205,19 +208,22 @@ fn build(
                 Err(e) if crate::skippable(&e) => continue,
                 Err(e) => return Err(e),
             }
-            if entry.directory {
-                let number = entry.number.ok_or(io::ErrorKind::InvalidData)?;
-                pending.push((number.get(), relative.clone()));
-            }
-            if snapshot.insert(relative, entry).is_some() {
-                return Err(io::ErrorKind::InvalidData.into());
+            let number = entry.number;
+            let child = builder.push(node, &name, entry);
+            count += 1;
+            if let Some(child) = child {
+                let number = number.ok_or(io::ErrorKind::InvalidData)?;
+                pending.push((number.get(), relative, child));
             }
         }
     }
-    if !progress(snapshot.len()) {
+    if !progress(count) {
         return Err(io::ErrorKind::Interrupted.into());
     }
-    Ok(snapshot)
+    // A name twice in one directory means the table is inconsistent.
+    builder
+        .finish_unique()
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
 #[cfg(test)]
@@ -273,18 +279,18 @@ mod tests {
             |_| true,
         )?;
         assert_eq!(result.len(), 5);
-        let file = &result[Path::new("original")];
-        assert_eq!(file, &result[Path::new(r"子目录\副本.txt")]);
+        let file = &result.get(Path::new("original")).unwrap();
+        assert_eq!(file, &result.get(Path::new(r"子目录\副本.txt")).unwrap());
         assert_eq!(file.number, None);
-        assert_eq!(result[Path::new(r"子目录\visible")].number, None);
+        assert_eq!(result.get(Path::new(r"子目录\visible")).unwrap().number, None);
         assert_eq!(
-            result[Path::new(r"子目录\single")].number.unwrap().get(),
+            result.get(Path::new(r"子目录\single")).unwrap().number.unwrap().get(),
             FILE + 1
         );
         assert_eq!(file.size, 1 << 34);
         assert_eq!(file.attributes, 0x80);
         assert_eq!(file.modified, Some(UNIX_EPOCH + Duration::from_nanos(100)));
-        assert_eq!(result[Path::new("子目录")].attributes, 0x10);
+        assert_eq!(result.get(Path::new("子目录")).unwrap().attributes, 0x10);
         Ok(())
     }
 
@@ -426,10 +432,10 @@ mod tests {
             Ok(snapshot) => {
                 let key = probe.strip_prefix(&root.path).unwrap();
                 let meta = fs::symlink_metadata(&probe)?;
-                assert_eq!(snapshot[key].size, meta.len());
-                assert_eq!(snapshot[key].number, history_number(&probe));
-                assert_eq!(snapshot[key].created, meta.created().ok());
-                assert_eq!(snapshot[key].modified, meta.modified().ok());
+                assert_eq!(snapshot.get(key).unwrap().size, meta.len());
+                assert_eq!(snapshot.get(key).unwrap().number, history_number(&probe));
+                assert_eq!(snapshot.get(key).unwrap().created, meta.created().ok());
+                assert_eq!(snapshot.get(key).unwrap().modified, meta.modified().ok());
                 assert!(
                     snapshot
                         .keys()

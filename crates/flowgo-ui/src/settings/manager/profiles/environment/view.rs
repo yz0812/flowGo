@@ -112,8 +112,7 @@ let title=self.original.as_ref().map_or_else(||tr("新建环境组").into(),|(_,
                         .w_fill()
                         .text_size(12)
                         .text_color(t.danger)
-                        .line_clamp(2)
-                        .tooltip(msg);
+                        .line_clamp(2);
                     if ui.button(tr("取消删除")).outline().clicked() {
                         self.delete = None;
                         self.error = None;
@@ -137,7 +136,6 @@ let title=self.original.as_ref().map_or_else(||tr("新建环境组").into(),|(_,
                         .text_size(12)
                         .w_fill()
                         .line_clamp(2)
-                        .tooltip(msg)
                         .text_color(if self.error.is_some() {
                             t.danger
                         } else {
@@ -219,8 +217,7 @@ let title=self.original.as_ref().map_or_else(||tr("新建环境组").into(),|(_,
                                                     ui.text(&g.name)
                                                         .font_semibold()
                                                         .text_size(13)
-                                                        .truncate()
-                                                        .tooltip(&g.name);
+                                                        .truncate();
                                                     if editing {
                                                         tag(ui, tr("正在编辑"));
                                                     }
@@ -238,8 +235,7 @@ let title=self.original.as_ref().map_or_else(||tr("新建环境组").into(),|(_,
                                                 .text_size(12)
                                                 .muted()
                                                 .w_fill()
-                                                .truncate()
-                                                .tooltip(&desc);
+                                                .truncate();
                                         });
                                         if ui
                                             .button(tr("编辑"))

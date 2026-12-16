@@ -2,16 +2,24 @@
 //! baseline, then enumerate just that level and any newly reachable subtrees.
 use super::*;
 use flowgo_platform::windows::{JournalBatch, JournalWindow, history_number, usn_reason::*};
-use imbl::ordmap::DiffItem;
+use std::ops::ControlFlow;
 use std::{
     collections::{BTreeMap, HashSet},
     os::windows::fs::MetadataExt,
 };
 
+/// In `Parents::dirs`, the parent of a directory directly below the root.
+const ROOT: u64 = 0;
+/// The parent has no number of its own (rare); the path is in `orphans`.
+const ORPHAN: u64 = u64::MAX;
+
 #[derive(Default)]
 pub(super) struct Parents {
     baseline: Snapshot,
-    dirs: HashMap<u64, PathBuf>,
+    /// Directory number to its parent's number. Paths are rebuilt from the
+    /// baseline on demand, so this costs 16 bytes per directory, not a path.
+    dirs: HashMap<u64, u64>,
+    orphans: HashMap<u64, PathBuf>,
 }
 
 impl Parents {
@@ -19,36 +27,78 @@ impl Parents {
         // A moved directory may sort before its previous name. Retire old
         // references before installing replacements.
         let mut additions = Vec::new();
-        for change in self.baseline.diff(entries) {
+        let dirs = &mut self.dirs;
+        let orphans = &mut self.orphans;
+        let walked = self.baseline.diff(entries, |path, old, new| {
             if !ticket.current() {
-                return Err(io::ErrorKind::Interrupted.into());
+                return ControlFlow::Break(());
             }
-            let (old, new) = match change {
-                DiffItem::Add(p, e) => (None, Some((p, e))),
-                DiffItem::Remove(_, e) => (Some(e), None),
-                DiffItem::Update { old, new } => (Some(old.1), Some(new)),
-            };
             if let Some(e) = old
                 && e.directory
                 && let Some(id) = e.number
-            {
-                self.dirs.remove(&id.get());
-            }
-            if let Some((p, e)) = new
+                && dirs.remove(&id.get()) == Some(ORPHAN) {
+                    orphans.remove(&id.get());
+                }
+            if let Some(e) = new
                 && e.directory
                 && let Some(id) = e.number
             {
-                additions.push((id.get(), p));
+                let parent = path.parent().unwrap_or(Path::new(""));
+                let link = if parent.as_os_str().is_empty() {
+                    (ROOT, None)
+                } else {
+                    match entries
+                        .get(parent)
+                        .filter(|p| p.directory)
+                        .and_then(|p| p.number)
+                        .filter(|n| n.get() != ORPHAN)
+                    {
+                        Some(n) => (n.get(), None),
+                        None => (ORPHAN, Some(path.to_owned())),
+                    }
+                };
+                additions.push((id.get(), link));
             }
+            ControlFlow::Continue(())
+        });
+        if walked.is_break() {
+            return Err(io::ErrorKind::Interrupted.into());
         }
-        for (id, path) in additions {
-            if self.dirs.insert(id, path.clone()).is_some() {
+        self.dirs.reserve(additions.len());
+        for (id, (parent, path)) in additions {
+            if self.dirs.insert(id, parent).is_some() {
                 *self = Self::default();
                 return Err(io::ErrorKind::InvalidData.into());
+            }
+            if let Some(path) = path {
+                self.orphans.insert(id, path);
             }
         }
         self.baseline = entries.clone();
         Ok(())
+    }
+
+    /// The baseline path of directory `id`, if it is in the visible tree.
+    fn resolve(&self, id: u64) -> Option<PathBuf> {
+        let mut chain = vec![id];
+        let start = loop {
+            let last = *chain.last()?;
+            match *self.dirs.get(&last)? {
+                ROOT => break PathBuf::new(),
+                ORPHAN => {
+                    chain.pop();
+                    break self.orphans.get(&last)?.clone();
+                }
+                p => {
+                    if chain.len() > 4096 {
+                        return None;
+                    }
+                    chain.push(p);
+                }
+            }
+        };
+        chain.reverse();
+        self.baseline.path_by_numbers(&start, &chain)
     }
 
     pub(super) fn replay(
@@ -66,6 +116,7 @@ impl Parents {
             .get();
         let mut cursor = start.next_usn;
         let mut parents = BTreeMap::new();
+        let mut resolved: HashMap<u64, Option<PathBuf>> = HashMap::new();
         let mut moving = HashSet::new();
         for page in 0..1024 {
             if !scan.ticket.current() {
@@ -95,9 +146,12 @@ impl Parents {
                     moving.remove(&rec.file_ref);
                 }
                 let parent = if rec.parent_ref == root_id {
-                    Path::new("")
-                } else if let Some(path) = self.dirs.get(&rec.parent_ref) {
-                    path.as_path()
+                    PathBuf::new()
+                } else if let Some(path) = resolved
+                    .entry(rec.parent_ref)
+                    .or_insert_with(|| self.resolve(rec.parent_ref))
+                {
+                    path.clone()
                 } else {
                     // Outside the visible tree, or a new directory covered by
                     // the create/move record for its nearest existing ancestor.
@@ -120,12 +174,12 @@ impl Parents {
             }
             if !parent.as_os_str().is_empty()
                 && !next
-                    .get(parent)
+                    .get(&parent)
                     .is_some_and(|e| e.directory && e.number.is_some_and(|n| n.get() == id))
             {
                 continue;
             }
-            refresh_parent(scan, &mut next, parent, id)?;
+            refresh_parent(scan, &mut next, &parent, id)?;
         }
         let end = recheck()?;
         if !end.contains(start.journal_id, start.next_usn)
@@ -146,7 +200,7 @@ impl Parents {
     }
 }
 
-fn same_dir(old: Option<&crate::Entry>, new: &crate::Entry) -> bool {
+fn same_dir(old: Option<crate::Entry>, new: &crate::Entry) -> bool {
     new.directory
         && new.number.is_some()
         && old.is_some_and(|e| e.directory && e.number == new.number)
@@ -176,45 +230,38 @@ fn refresh_parent(
         return Err(io::ErrorKind::InvalidData.into());
     }
     let old = next.clone();
-    use std::ops::Bound::{Excluded, Unbounded};
-    for (path, _) in old
-        .range::<_, Path>((Excluded(parent), Unbounded))
-        .take_while(|(p, _)| p.starts_with(parent))
-    {
+    // Per direct child: drop a vanished entry, and drop everything below a
+    // directory that was removed or replaced by a different object.
+    for name in old.child_names(parent) {
         if !scan.ticket.current() {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        let rel = path.strip_prefix(parent).map_err(io::Error::other)?;
-        let first = Path::new(
-            rel.components()
-                .next()
-                .ok_or(io::ErrorKind::InvalidData)?
-                .as_os_str(),
-        );
-        if first == rel {
-            if !fresh.contains_key(rel) {
-                next.remove(path);
-            }
-        } else if !fresh
-            .get(first)
-            .is_some_and(|new| same_dir(old.get(&parent.join(first)), new))
+        let rel = Path::new(&name);
+        let path = parent.join(rel);
+        if !fresh.contains_key(rel) {
+            next.remove(&path);
+        }
+        if !fresh
+            .get(rel)
+            .is_some_and(|new| same_dir(old.get(&path), &new))
         {
-            next.remove(path);
+            next.remove_subtree(&path);
         }
     }
     for (rel, e) in fresh {
         let p = parent.join(rel);
-        if next.get(&p) != Some(&e) {
+        if next.get(&p) != Some(e) {
             next.insert(p, e);
         }
     }
-    if let Some(mut e) = next.get(parent).cloned() {
+    if let Some(mut e) = next.get(parent) {
         let meta = fs::symlink_metadata(base)?;
         e.modified = meta.modified().ok();
         e.created = meta.created().ok();
         e.attributes = meta.file_attributes();
-        if next.get(parent) != Some(&e) {
-            next.insert(parent.to_owned(), e);
+        if next.get(parent) != Some(e) {
+
+            next.insert(parent, e);
         }
     }
     Ok(())
@@ -285,6 +332,46 @@ mod tests {
     use super::*;
     use flowgo_platform::windows::JournalRecord;
     use std::cell::RefCell;
+    #[test]
+    fn directory_links_resolve_through_the_baseline() {
+        let dir = |n: u64| crate::Entry {
+            number: std::num::NonZeroU64::new(n),
+            directory: true,
+            size: 0,
+            modified: None,
+            created: None,
+            attributes: 0x10,
+        };
+        let mut s = Snapshot::new();
+        s.insert(r"a", dir(1));
+        s.insert(r"a\b", dir(2));
+        s.insert(r"a\b\c", dir(3));
+        s.insert(r"a\b2", dir(4));
+        // `x` has no entry of its own, so `y` keeps its full path.
+        s.insert(r"x\y", dir(5));
+        s.insert(r"x\y\z", dir(6));
+        let mut parents = Parents::default();
+        let ticket = flowgo_core::Generation::default().begin();
+        parents.sync(&s, &ticket).unwrap();
+        let path = |id| parents.resolve(id);
+        assert_eq!(path(3), Some(PathBuf::from(r"a\b\c")));
+        assert_eq!(path(4), Some(PathBuf::from(r"a\b2")));
+        assert_eq!(path(1), Some(PathBuf::from("a")));
+        assert_eq!(path(5), Some(PathBuf::from(r"x\y")));
+        assert_eq!(path(6), Some(PathBuf::from(r"x\y\z")));
+        assert_eq!(path(99), None);
+        // A rename is a removal plus an addition; descendants follow it.
+        let mut next = s.clone();
+        next.remove(Path::new("a"));
+        next.remove_subtree(Path::new("a"));
+        next.insert(r"m", dir(1));
+        next.insert(r"m\b", dir(2));
+        next.insert(r"m\b\c", dir(3));
+        parents.sync(&next, &ticket).unwrap();
+        assert_eq!(parents.resolve(3), Some(PathBuf::from(r"m\b\c")));
+        assert_eq!(parents.resolve(4), None);
+    }
+
     #[test]
     fn paired_workers_preserve_root_order_and_cancellation() -> io::Result<()> {
         let base = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());

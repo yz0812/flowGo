@@ -42,11 +42,10 @@ fn row(ui: &mut Ui<'_>, item: &Entry, narrow: bool) {
     let code = item
         .event
         .map_or_else(|| tr("成功").into(), |v| format!("{v:?}"));
-    let duration = format!("{:?} · {} ms", item.stage, item.elapsed_ms);
     let details = if let Some(os) = item.os_error {
         language::log_os_error(&code, os)
     } else {
-        code.clone()
+        code
     };
     ui.row()
         .px(8)
@@ -58,8 +57,7 @@ fn row(ui: &mut Ui<'_>, item: &Entry, narrow: bool) {
             ui.text(&time)
                 .mono()
                 .w(108)
-                .text_size(12)
-                .tooltip(utc(item.utc_s, "%Y-%m-%d %H:%M:%S UTC"));
+                .text_size(12);
             ui.text(tr(module(item.module))).w(57).text_size(12);
             ui.text(level(item.level))
                 .w(48)
@@ -73,19 +71,16 @@ fn row(ui: &mut Ui<'_>, item: &Entry, narrow: bool) {
             if !narrow {
                 ui.text(format!("{:?}", item.stage))
                     .w(80)
-                    .text_size(12)
-                    .tooltip(&duration);
+                    .text_size(12);
             }
-            ui.text(&code)
+            ui.text(&details)
                 .w_fill()
                 .truncate()
-                .text_size(12)
-                .tooltip(format!("{duration} · {details}"));
+                .text_size(12);
             ui.text(&item.operation[..10])
                 .mono()
                 .w(84)
-                .text_size(12)
-                .tooltip(&item.operation);
+                .text_size(12);
         });
 }
 impl Logs {

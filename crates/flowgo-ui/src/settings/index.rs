@@ -27,8 +27,7 @@ pub(super) fn section(
                     .text_size(13)
                     .muted()
                     .w_fill()
-                    .truncate()
-                    .tooltip(name);
+                    .truncate();
                 action(ui);
             });
         ui.column()

@@ -103,8 +103,7 @@ pub(super) fn field(ui: &mut Ui<'_>, name: &str, value: &str) {
         ui.text(value)
             .text_size(12)
             .w_fill()
-            .line_clamp(3)
-            .tooltip(value);
+            .line_clamp(3);
     });
 }
 
@@ -319,8 +318,7 @@ impl Manager {
                                         .font_semibold()
                                         .text_size(13)
                                         .w_fill()
-                                        .truncate()
-                                        .tooltip(display_name.as_ref());
+                                        .truncate();
                                     let mut sub = sources(app, p);
                                     if !app.metadata.version.is_empty() {
                                         sub.push_str(&format!(" · {}", app.metadata.version));
@@ -337,8 +335,7 @@ impl Manager {
                                         .text_size(12)
                                         .muted()
                                         .w_fill()
-                                        .truncate()
-                                        .tooltip(&sub);
+                                        .truncate();
                                 });
                             });
                         if r.clicked() {
@@ -387,8 +384,7 @@ impl Manager {
                     .text_size(20)
                     .font_semibold()
                     .truncate()
-                    .w_fill()
-                    .tooltip(display_name.as_ref());
+                    .w_fill();
                 ui.text(if package {
                     tr("Windows 打包应用")
                 } else if link {
@@ -446,8 +442,7 @@ impl Manager {
                 .text_size(12)
                 .text_color(crate::accent_text(t))
                 .w_fill()
-                .truncate()
-                .tooltip(&text);
+                .truncate();
         }
         if state == AppState::Included
             && let Some((name, alternate)) = conflict(p, id)
@@ -555,8 +550,7 @@ impl Manager {
                     .text_size(12)
                     .muted()
                     .w_fill()
-                    .truncate()
-                    .tooltip(&label);
+                    .truncate();
                 if narrow {
                     usage_button(ui);
                 }

@@ -331,7 +331,7 @@ fn reused_name_probe() -> io::Result<()> {
     let watcher = Watch::start(&fixture.private, &scope)?;
     let before = watcher.wait(start, 0, Some(&fixture.created))?;
     drop(watcher);
-    let original = &before.coverage[0].entries[old];
+    let original = &before.coverage[0].entries.get(old).unwrap();
     assert!(original.number.is_some() && original.created.is_some());
     std::thread::sleep(Duration::from_millis(50));
     fs::File::create_new(&fixture.renamed)?;
@@ -341,7 +341,7 @@ fn reused_name_probe() -> io::Result<()> {
     let start = Instant::now();
     let watcher = Watch::start(&fixture.private, &scope)?;
     let after = watcher.wait(start, before.revision, Some(&fixture.renamed))?;
-    let updated = &after.coverage[0].entries[new];
+    let updated = &after.coverage[0].entries.get(new).unwrap();
     assert_eq!(updated.number, original.number);
     assert!(updated.created.is_some() && after.gap);
     let events: Vec<_> = after
@@ -379,12 +379,13 @@ fn audit_restart(fixture: &Fixture, view: &FileView) -> io::Result<()> {
     // scan() uses ordinary enumeration without identity metadata. Compare
     // identity separately so that the full walk also checks all other fields.
     let mut walked = flowgo_files::scan(&fixture.files)?;
-    for (path, entry) in &mut walked {
-        entry.number = flowgo_platform::windows::history_number(&fixture.files.join(path));
+    for path in walked.keys().collect::<Vec<_>>() {
+        let number = flowgo_platform::windows::history_number(&fixture.files.join(&path));
+        walked.update(&path, |entry| entry.number = number);
     }
     assert_eq!(row.entries.len(), walked.len());
     for (path, entry) in walked {
-        assert_eq!(row.entries.get(&path), Some(&entry), "mismatch at {path:?}");
+        assert_eq!(row.entries.get(&path), Some(entry), "mismatch at {path:?}");
     }
     Ok(())
 }
@@ -484,9 +485,9 @@ fn reused_source_probe(use_journal: bool) -> io::Result<()> {
     audit_restart(&fixture, &after)?;
     let from = fixture.created.strip_prefix(&fixture.files).unwrap();
     let to = fixture.renamed.strip_prefix(&fixture.files).unwrap();
-    let original = &before.coverage[0].entries[from];
-    let replacement = &after.coverage[0].entries[from];
-    let moved = &after.coverage[0].entries[to];
+    let original = &before.coverage[0].entries.get(from).unwrap();
+    let replacement = &after.coverage[0].entries.get(from).unwrap();
+    let moved = &after.coverage[0].entries.get(to).unwrap();
     assert_eq!(original.number, moved.number);
     assert_ne!(original.number, replacement.number);
     let history: Vec<_> = after

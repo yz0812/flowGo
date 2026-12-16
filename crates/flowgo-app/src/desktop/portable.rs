@@ -79,7 +79,7 @@ fn collect(files: &FileView, scope: &IndexSettings, ticket: &Ticket) -> Option<F
             let hit = Hit {
                 path,
                 root: c.root.identity.clone(),
-                entry: entry.clone(),
+                entry,
             };
             if files.verify_hit(&hit).is_err() {
                 report.errors += 1;
@@ -269,7 +269,7 @@ impl Desktop {
                         .verify_hit(&Hit {
                             root: c.root.identity.clone(),
                             path: app.program.clone(),
-                            entry: entry.clone(),
+                            entry,
                         })
                         .is_ok()
                 })

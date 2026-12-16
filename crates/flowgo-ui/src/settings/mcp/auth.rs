@@ -1,6 +1,20 @@
 use super::*;
 use cpui::Response;
 
+fn file_grant(name: String, index: &IndexSettings) -> Grant {
+    Grant {
+        name,
+        roots: index.roots.clone(),
+        names: true,
+        content: true,
+        history: true,
+        global: Global::Allow,
+        tools: [true; NAMES.len()],
+        extra: [true; flowgo_mcp::EXTRA.len()],
+        management: [false; MANAGEMENT.len()],
+    }
+}
+
 // CPUI normally cycles through visible controls. The authorization form is a
 // single scrollable sequence, including controls hidden by its fixed footer.
 // Collect enabled responses for the current Tab press only. A pending review
@@ -57,7 +71,7 @@ impl Editor {
                 .text_size(13);
                 ui.text(&pending.pattern).mono().w_fill().text_size(13);
                 for line in &pending.changes {
-                    ui.text(line).mono().text_size(12).w_fill().tooltip(line);
+                    ui.text(line).mono().text_size(12).w_fill();
                 }
                 for path in &pending.roots {
                     ui.text(path.display()).text_size(12).w_fill();
@@ -186,7 +200,7 @@ impl Editor {
                 .gap(10)
                 .items_center()
                 .children(|ui| {
-                    let grant = &self.grant;
+                    let Some(grant) = &self.grant else { return };
                     let incomplete = !grant.complete();
                     let hint = if !self.notice.is_empty() {
                         &self.notice
@@ -220,7 +234,11 @@ impl Editor {
         });
     }
     fn form(&mut self, ui: &mut Ui<'_>, index: &IndexSettings, stop: &mut impl FnMut(Response)) {
-        let g = &mut self.grant;
+        // Snapshot roots once so a redraw never restores a deselected directory.
+        let g = self.grant.get_or_insert_with(|| Grant {
+            management: [true; MANAGEMENT.len()],
+            ..file_grant(String::new(), index)
+        });
         g.roots.retain(|r| index.roots.contains(r));
         let write = [1, 3, 4, 6].iter().any(|&i| g.management[i]);
         section(
@@ -230,7 +248,7 @@ impl Editor {
                 ui.text(if write {
                     tr("已授权设置写入")
                 } else {
-                    tr("默认关闭设置写入")
+                    tr("设置写入已关闭")
                 })
                 .text_size(12)
                 .muted();
@@ -270,12 +288,7 @@ impl Editor {
                 if self.preset != previous {
                     self.notice.clear();
                     match self.preset {
-                        Preset::Files => {
-                            *g = Grant {
-                                name: g.name.clone(),
-                                ..Grant::default()
-                            }
-                        }
+                        Preset::Files => *g = file_grant(g.name.clone(), index),
                         Preset::Software => *g = Grant::software(g.name.clone()),
                         Preset::Custom => (),
                     }
@@ -324,7 +337,11 @@ impl Editor {
                     ),
                 ] {
                     row(ui, tr(label), tr(hint), |ui| {
-                        stop(crate::toggle::switch(ui, value).aria_label(tr(label)).response());
+                        stop(
+                            crate::toggle::switch(ui, value)
+                                .aria_label(tr(label))
+                                .response(),
+                        );
                     });
                     divider(ui);
                 }
@@ -391,6 +408,8 @@ impl Editor {
             *flag &= allowed
         }
         let selected = g.tools.iter().chain(&g.extra).filter(|on| **on).count();
+        let all = selected == allowed.iter().chain(&permissions).filter(|on| **on).count();
+        let action = std::cell::Cell::new(None);
         section(
             ui,
             tr("允许使用的工具"),
@@ -398,8 +417,22 @@ impl Editor {
                 ui.text(language::client_tools(selected))
                     .text_size(12)
                     .muted();
+                let label = if all {
+                    tr("取消全选")
+                } else {
+                    tr("全选")
+                };
+                action.set(Some(ui.button(label).small().outline().response()));
             },
             |ui| {
+                if let Some(button) = action.take() {
+                    stop(button);
+                    if button.clicked() {
+                        g.tools = allowed.map(|enabled| enabled && !all);
+                        g.extra = permissions.map(|enabled| enabled && !all);
+                        ui.request_repaint();
+                    }
+                }
                 ui.column().w_fill().p(12).gap(8).children(|ui| {
                     ui.text(if language::english() {
                         "Optional tools · Apps and bookmarks expose titles only"

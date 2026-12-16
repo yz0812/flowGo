@@ -3,8 +3,10 @@ use super::{BufReader, BufWriter, CacheWriter, Read, Stored, Ticket, Write, io};
 use flate2::{Compression, bufread::GzDecoder, write::GzEncoder};
 use std::io::BufRead;
 
-pub(super) const DISK_LIMIT: u64 = 256 * 1024 * 1024;
-const JSON_LIMIT: u64 = 1024 * 1024 * 1024;
+// Whole-volume roots reach several million rows (about 250 JSON bytes each).
+// Both sides stream, so these only bound corrupt or runaway files.
+pub(super) const DISK_LIMIT: u64 = 1024 * 1024 * 1024;
+const JSON_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
 const BUFFER: usize = 64 * 1024;
 const COMPRESS_ENTRIES: usize = 16 * 1024;
 

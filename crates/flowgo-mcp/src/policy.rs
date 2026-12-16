@@ -380,7 +380,7 @@ impl Registry {
             s.index = next;
         }
         s.view = if s.index.enabled {
-            let mut authorized = view.for_policy();
+            let mut authorized = view.clone();
             authorized
                 .coverage
                 .retain(|c| s.index.roots.contains(&c.root));

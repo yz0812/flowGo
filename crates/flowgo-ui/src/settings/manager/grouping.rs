@@ -93,8 +93,7 @@ impl Member {
                                     ui.text(&source)
                                         .text_size(12)
                                         .w((source.chars().count() as i32 * 13).clamp(40, 150))
-                                        .truncate()
-                                        .tooltip(&source);
+                                        .truncate();
                                 });
                         }
                         if ui
@@ -139,8 +138,7 @@ impl Member {
                             .text_size(12)
                             .muted()
                             .w_fill()
-                            .truncate()
-                            .tooltip(&text);
+                            .truncate();
                         let path = match &a.target.destination {
                             super::Destination::Packaged(id) => id.as_str(),
                             _ => a.program.to_str().unwrap_or(tr("未提供")),
@@ -149,8 +147,7 @@ impl Member {
                             .text_size(12)
                             .mono()
                             .w_fill()
-                            .truncate()
-                            .tooltip(path);
+                            .truncate();
                     } else {
                         ui.text(tr("来源不可用，仍可拆分")).text_size(12).muted();
                     }
@@ -396,8 +393,7 @@ impl Manager {
                         .text_size(20)
                         .font_semibold()
                         .w_fill()
-                        .truncate()
-                        .tooltip(&title);
+                        .truncate();
                     ui.text(tr("每个版本独立保留收藏、启动参数、别名和历史。"))
                         .text_size(12)
                         .muted();
@@ -429,7 +425,7 @@ ui.text(language::version_list(group.rows.len())).font_semibold().text_size(13);
                                     if a.metadata.product.trim().is_empty()||a.metadata.company.trim().is_empty() {tr("缺少产品名或公司信息，无法推荐新版本").into()}
 else {language::version_hint(&a.metadata.product,&a.metadata.company)}
                                 });
-                                ui.text(&desc).text_size(12).muted().w_fill().truncate().tooltip(&desc);
+                                ui.text(&desc).text_size(12).muted().w_fill().truncate();
                             });
                             if ui.button(tr("恢复自动")).outline().disabled(s.read_only||!group.auto_versions).clicked() {group.preview(s.applications,p,true);}
                             if ui.button(tr("全部拆分")).outline().disabled(s.read_only).clicked() { group.split(); }

@@ -148,13 +148,11 @@ fn card(ui: &mut Ui<'_>, title: &str, value: &str, note: &str) {
                 .font_semibold()
                 .text_size(14)
                 .w_fill()
-                .truncate()
-                .tooltip(value);
+                .truncate();
             ui.text(note)
                 .text_size(12)
                 .w_fill()
                 .truncate()
-                .tooltip(note)
                 .text_color(crate::accent_text(t));
         });
 }

@@ -134,7 +134,8 @@ impl FileView {
                 && hit
                     .path
                     .strip_prefix(&c.root.path)
-                    .is_ok_and(|p| c.entries.get(p) == Some(&hit.entry))
+                    .is_ok_and(|p| c.entries.get(p) == Some(hit.entry)
+)
         })
     }
     pub fn selected_file(&self, path: &std::path::Path) -> io::Result<Hit> {
@@ -150,7 +151,7 @@ impl FileView {
         let hit = Hit {
             path: path.into(),
             root: c.root.identity.clone(),
-            entry: e.clone(),
+            entry: e,
         };
         self.verify_hit(&hit)?;
         Ok(hit)

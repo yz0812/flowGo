@@ -313,8 +313,7 @@ impl RulesPage {
                                                         .font_semibold()
                                                         .text_size(13)
                                                         .w_fill()
-                                                        .truncate()
-                                                        .tooltip(&r.name);
+                                                        .truncate();
                                                     let hide = r.action == Visibility::Hide;
                                                     ui.text(if hide {
                                                         tr("隐藏")
@@ -341,8 +340,7 @@ impl RulesPage {
                                                 .text_size(12)
                                                 .muted()
                                                 .w_fill()
-                                                .truncate()
-                                                .tooltip(&detail);
+                                                .truncate();
                                         });
                                         if ui
                                             .button(tr("上移"))
@@ -403,7 +401,7 @@ impl RulesPage {
         };
         let mut result = None;
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            ui.text(&text).w_fill().truncate().tooltip(&text);
+            ui.text(&text).w_fill().truncate();
             if ui.button(tr("取消操作")).outline().clicked() {
                 self.confirm = None;
             }
@@ -456,8 +454,7 @@ impl RulesPage {
                                 .font_semibold()
                                 .text_size(12)
                                 .w_fill()
-                                .truncate()
-                                .tooltip(&preview.hits);
+                                .truncate();
                             ui.text(&preview.reason)
                                 .text_size(12)
                                 .muted()

@@ -59,8 +59,7 @@ fn identity(
             ui.text(&info.0)
                 .font_semibold()
                 .text_size(13)
-                .truncate()
-                .tooltip(&info.0);
+                .truncate();
             if !tag.is_empty() {
                 ui.row()
                     .bg(t.secondary)
@@ -76,8 +75,7 @@ fn identity(
             .text_size(12)
             .muted()
             .w_fill()
-            .truncate()
-            .tooltip(&info.1);
+            .truncate();
     });
 }
 impl Decision {
@@ -258,7 +256,6 @@ impl Bindings {
                     ui.text(&title)
                         .w_fill()
                         .truncate()
-                        .tooltip(&title)
                         .font_semibold()
                         .text_size(20);
                     ui.text(language::binding_count(d.selected().len()))

@@ -149,7 +149,7 @@ mod tests {
         };
         let mut entries = Snapshot::new();
         entries.insert(
-            "item.txt".into(),
+            "item.txt",
             crate::Entry {
                 number: None,
                 directory: false,

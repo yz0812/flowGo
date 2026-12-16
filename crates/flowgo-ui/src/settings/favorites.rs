@@ -384,13 +384,11 @@ impl Manager {
                                             ui.text(name)
                                                 .w_fill()
                                                 .truncate()
-                                                .tooltip(name)
                                                 .font_semibold()
                                                 .text_size(14);
                                             ui.text(&sub)
                                                 .w_fill()
                                                 .truncate()
-                                                .tooltip(&sub)
                                                 .text_size(12)
                                                 .text_color(if available {
                                                     t.muted_foreground

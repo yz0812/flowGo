@@ -284,8 +284,7 @@ impl Manager {
                     .w_fill()
                     .truncate()
                     .font_semibold()
-                    .text_size(13)
-                    .tooltip(display_name.as_ref());
+                    .text_size(13);
                 ui.text(if allowed {
                     tr("可批量")
                 } else {
@@ -303,8 +302,7 @@ impl Manager {
                 .w_fill()
                 .text_size(12)
                 .muted()
-                .line_clamp(2)
-                .tooltip(reason);
+                .line_clamp(2);
             let path = match &app.target.destination {
                 Destination::Packaged(value) => value.as_str(),
                 _ => app.program.to_str().unwrap_or(tr("未提供")),
@@ -313,8 +311,7 @@ impl Manager {
                 .w_fill()
                 .text_size(11)
                 .mono()
-                .truncate()
-                .tooltip(path);
+                .truncate();
         });
     }
 }

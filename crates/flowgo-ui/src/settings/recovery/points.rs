@@ -128,8 +128,7 @@ impl Settings {
                                 .text_color(t.danger)
                                 .text_size(13)
                                 .w_fill()
-                                .line_clamp(4)
-                                .tooltip(message);
+                                .line_clamp(4);
                         }
                         if let Some(choice) = v.review {
                             v.preview(ui, choice, compact);

@@ -164,7 +164,7 @@ pub fn build(view: &FileView, root: &Path, id: &str, t: &Ticket) -> io::Result<S
         let hit = Hit {
             root: id.to_owned(),
             path: scope.root.path.join(rel),
-            entry: entry.clone(),
+            entry,
         };
         if !eligible(&hit, &scope.root.path) {
             continue;
@@ -209,7 +209,7 @@ pub fn build(view: &FileView, root: &Path, id: &str, t: &Ticket) -> io::Result<S
         next.0.insert(
             hit.path,
             Doc {
-                entry: entry.clone(),
+                entry,
                 number,
                 grams: signature(&text),
                 text,

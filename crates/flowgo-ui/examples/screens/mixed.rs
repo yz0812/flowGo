@@ -1,6 +1,61 @@
 use super::*;
 use flowgo_core::search::Group;
 
+#[test]
+fn filter_tabs_stay_in_place_across_result_changes() {
+    let mut app = Screens::new("控制面板");
+    app.launcher.replace(results(), false);
+    let mut ctx = Context::new(palette(false));
+    let mut surface = Offscreen::new(flowgo_ui::WIDTH as f32, 552., 2.).unwrap();
+    let bounds = |ctx: &mut Context| {
+        let tree = ctx.accessibility();
+        ["全部", "应用", "文件夹", "文件", "窗口", "设置"].map(|label| {
+            tree.nodes
+                .iter()
+                .find_map(|(_, node)| {
+                    let rect = node.bounds()?;
+                    (node.value() == Some(flowgo_ui::language::tr(label))
+                        && rect.y0 >= 52.
+                        && rect.y1 <= 86.)
+                        .then_some(rect)
+                })
+                .unwrap_or_else(|| panic!("missing filter {label}"))
+        })
+    };
+    for _ in 0..3 {
+        ctx.frame(&mut surface, &mut app);
+    }
+    let initial = bounds(&mut ctx);
+    for i in [1, 2, 3, 4, 5, 0] {
+        let rect = initial[i];
+        let before = app.launcher.effective_query().into_owned();
+        ctx.input.pointer = Some((
+            (rect.x0 + rect.x1) as f32 / 2.,
+            (rect.y0 + rect.y1) as f32 / 2.,
+        ));
+        ctx.frame(&mut surface, &mut app);
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut surface, &mut app);
+        ctx.input.down = false;
+        ctx.input.released = true;
+        ctx.frame(&mut surface, &mut app);
+        assert_ne!(app.launcher.effective_query(), before);
+        app.launcher.replace(
+            if i == 0 {
+                results()
+            } else {
+                Results::default()
+            },
+            false,
+        );
+        for _ in 0..3 {
+            ctx.frame(&mut surface, &mut app);
+        }
+        assert_eq!(bounds(&mut ctx), initial);
+    }
+}
+
 fn results() -> Results {
     let items = vec![
         Target::new(

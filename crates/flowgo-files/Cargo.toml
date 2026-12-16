@@ -7,7 +7,6 @@ publish.workspace = true
 [dependencies]
 ntfs-reader = "=0.6.0"
 flate2 = "1"
-imbl = { version = "7.1", features = ["serde"] }
 flowgo-platform.workspace = true
 flowgo-core.workspace = true
 flowgo-storage.workspace = true
@@ -22,3 +21,6 @@ lopdf = { version = "0.48", default-features = false }
 chrono = "0.4"
 pinyin = "0.11"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp"] }
+
+[dev-dependencies]
+imbl = { version = "7.1", features = ["serde"] }

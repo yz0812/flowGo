@@ -91,9 +91,6 @@ pub(super) fn run(count: usize, sample: bool) {
         "mode=files count={count} depth=3 chinese=25% repeated=20% scope=ordered_top8_and_total sample_only={sample}"
     );
     memory("snapshot", clock);
-    view.prepare_names(&Generation::default().begin());
-    memory("prepared", clock);
-    println!("packed_names_B={}", view.name_bytes());
     let queries = queries(count);
     let generation = Generation::default();
     let mut expected = vec![None; queries.len()];
@@ -125,7 +122,6 @@ pub(super) fn run(count: usize, sample: bool) {
             (us, page.total)
         },
     );
-    println!("packed_total_B={}", view.name_bytes());
     memory("done", clock);
 }
 

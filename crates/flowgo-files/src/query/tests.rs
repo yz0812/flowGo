@@ -26,7 +26,7 @@ fn fixture() -> FileView {
         let mut entries = crate::Snapshot::new();
         for (i, path) in paths.into_iter().enumerate() {
             entries.insert(
-                path.into(),
+                path,
                 Entry {
                     number: None,
                     directory: false,
@@ -211,4 +211,91 @@ fn paging_is_a_stable_slice_and_cancelled_requests_stop() {
             .unwrap_err(),
         Error::Cancelled
     );
+}
+
+/// Several roots large enough to span many parallel chunks, with repeated
+/// names, sizes and times so that every sort needs its tie-breaks.
+fn wide() -> FileView {
+    let mut view = FileView::default();
+    let names = ["main.rs", "Main.rs", "说明.txt", "a b.zip", "z", "数据.CSV", "x.rs"];
+    for (r, dir) in [r"D:\甲", r"D:\乙", r"E:\丙"].into_iter().enumerate() {
+        let mut entries = crate::Snapshot::new();
+        for i in 0..900u64 {
+            let name = names[(i as usize * 7 + r) % names.len()];
+            let path = format!(r"d{}\s{}\{name}", i % 13, i / 13);
+            entries.insert(
+                path,
+                Entry {
+                    number: None,
+                    directory: i % 11 == 0,
+                    size: (i % 9) * 100,
+                    modified: Some(UNIX_EPOCH + Duration::from_secs(1_750_000_000 + (i % 4) * 86400)),
+                    created: (i % 3 != 0).then(|| UNIX_EPOCH + Duration::from_secs(i % 6)),
+                    attributes: 0,
+                },
+            );
+        }
+        view.coverage.push(Coverage {
+            root: Root {
+                identity: format!("id{r}"),
+                alias: format!("r{r}"),
+                path: dir.into(),
+            },
+            entries: Arc::new(entries),
+            phase: Phase::Ready,
+            verified: true,
+            updated: 1,
+            watching: true,
+            visited: 0,
+        });
+    }
+    view
+}
+
+#[test]
+fn parallel_scan_matches_the_serial_reference() {
+    let view = wide();
+    assert!(view.count() > 20 * CHUNK);
+    let ticket = Generation::default().begin();
+    let clock = UNIX_EPOCH + Duration::from_secs(1_750_200_000);
+    for input in ["main", "*.rs", "path:s3", "ext:csv;zip", "z | 说明", "", "!main", "@r1 x"] {
+        for sort in [Sort::Name, Sort::Path, Sort::Size, Sort::Modified, Sort::Created] {
+            for (offset, limit, reverse) in [(0, 50, false), (37, 200, true), (0, 2000, false)] {
+                for category in [Category::All, Category::Files, Category::Folders] {
+                    let request = Request {
+                        input: input.into(),
+                        sort,
+                        offset,
+                        limit,
+                        reverse,
+                        category,
+                        ..Default::default()
+                    };
+                    let fast = view.search(&request, clock, &ticket).unwrap();
+                    let serial = view
+                        .search_filtered(&request, clock, &ticket, |_, _, _| Ok(true))
+                        .unwrap();
+                    assert_eq!(fast.total, serial.total, "{input} {sort:?}");
+                    assert_eq!(fast.items, serial.items, "{input} {sort:?} {offset}");
+                    assert_eq!(fast.partial, serial.partial);
+                }
+            }
+        }
+    }
+    let mut exported = Vec::new();
+    view.visit_export(&Request { input: "*.rs".into(), sort: Sort::Size, ..Default::default() }, clock, &ticket, |h| {
+        exported.push(h);
+        Ok(())
+    })
+    .unwrap();
+    let all = view
+        .search_filtered(
+            &Request { input: "*.rs".into(), sort: Sort::Size, limit: 2000, ..Default::default() },
+            clock,
+            &ticket,
+            |_, _, _| Ok(true),
+        )
+        .unwrap();
+    assert_eq!(exported.len(), all.total);
+    assert_eq!(exported[..all.items.len().min(exported.len())], all.items[..]);
 }

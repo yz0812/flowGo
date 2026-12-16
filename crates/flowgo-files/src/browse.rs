@@ -36,7 +36,7 @@ impl FileView {
             self.verify_hit(&Hit {
                 root: id.into(),
                 path: path.clone(),
-                entry: entry.clone(),
+                entry,
             })
             .map_err(|_| Error::Unavailable)?;
             folder.identity = directory_identity(&path).map_err(|_| Error::Unavailable)?;

@@ -648,6 +648,16 @@ impl Desktop {
         }
     }
     fn attach(&mut self, app: &mut AppControl<'_>) {
+        // Queue the first page before tray registration and application scanning.
+        if self.launcher.results.tiles > 0
+            && let Ok(area) = WorkArea::at_cursor()
+        {
+            self.launcher.prefetch_home_icons(
+                &self.prefs,
+                self.appearance.colors(self.prefs.accent)[0],
+                area.dpi as f32 / 96.,
+            );
+        }
         let (tx, rx) = mpsc::sync_channel(64);
         let port = Port {
             tx,
@@ -2422,7 +2432,8 @@ impl App for Desktop {
                       body: &mut dyn FnMut(&mut Ui<'_>)| {
             let t = ui.theme();
             ui.column().fill().bg(t.background).children(|ui| {
-                flowgo_ui::window_bar(ui, title, subtitle);
+                let show_tooltips = ui.window() != settings_window();
+                flowgo_ui::window_bar(ui, title, subtitle, show_tooltips);
                 body(ui);
             });
         };

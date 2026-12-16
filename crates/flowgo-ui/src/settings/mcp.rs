@@ -35,9 +35,9 @@ enum Confirm {
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
 enum Preset {
-    #[default]
     Files,
     Software,
+    #[default]
     Custom,
 }
 pub(super) struct Editor {
@@ -45,7 +45,7 @@ pub(super) struct Editor {
     pub page: McpPage,
     mode: Transport,
     port: String,
-    grant: Grant,
+    grant: Option<Grant>,
     notice: String,
     key: Option<(String, Instant)>,
     confirm: Option<Confirm>,
@@ -58,8 +58,8 @@ impl Default for Editor {
             page: McpPage::Manage,
             mode: Transport::Http,
             port: "8286".into(),
-            grant: Grant::default(),
-            preset: Preset::Files,
+            grant: None,
+            preset: Preset::default(),
             notice: String::new(),
             key: None,
             confirm: None,
@@ -155,8 +155,7 @@ fn tools(ui: &mut Ui<'_>, stats: Option<&Stats>) {
                                         .mono()
                                         .text_size(12)
                                         .w_fill()
-                                        .truncate()
-                                        .tooltip(flowgo_mcp::description(name));
+                                        .truncate();
                                     let label = stats.map_or_else(
                                         || {
                                             labels
@@ -197,8 +196,8 @@ fn tools(ui: &mut Ui<'_>, stats: Option<&Stats>) {
 impl Editor {
     pub fn reset(&mut self) {
         self.page = McpPage::Manage;
-        self.grant = Grant::default();
-        self.preset = Preset::Files;
+        self.grant = None;
+        self.preset = Preset::default();
         self.key = None;
         self.confirm = None;
         self.notice.clear();

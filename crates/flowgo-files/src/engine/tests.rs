@@ -435,8 +435,8 @@ fn history_tracks_swaps_overwrites_and_ambiguous_links() {
         ("edited", 7, 1),
         ("kind", 8, 1),
     ]);
-    after.get_mut(Path::new("edited")).unwrap().size = 2;
-    after.get_mut(Path::new("kind")).unwrap().directory = true;
+    assert!(after.update(Path::new("edited"), |e| e.size = 2));
+    assert!(after.update(Path::new("kind"), |e| e.directory = true));
     let mut view = FileView::default();
     view.coverage.push(Coverage {
         root: Root {
@@ -550,4 +550,16 @@ fn probe_drive_controller_restart() -> io::Result<()> {
     });
     drop(engine);
     fs::remove_dir_all(dir)
+}
+
+#[test]
+fn cache_interval_scales_with_rows() {
+    assert_eq!(cache_interval(0), CACHE_INTERVAL);
+    assert_eq!(cache_interval(1_000_000), CACHE_INTERVAL);
+    assert_eq!(cache_interval(1_000_001), CACHE_INTERVAL * 2);
+    assert_eq!(cache_interval(8_230_000), CACHE_INTERVAL * 9);
+    assert_eq!(cache_interval(usize::MAX), CACHE_INTERVAL_MAX);
+    assert!(too_large(&Err(io::ErrorKind::FileTooLarge.into())));
+    assert!(!too_large(&Err(io::ErrorKind::Interrupted.into())));
+    assert!(!too_large(&Ok(())));
 }

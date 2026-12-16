@@ -6,7 +6,6 @@ use flowgo_platform::windows::directory_identity;
 use image::{ImageFormat, ImageReader, Limits};
 use std::{
     io::{self, Cursor, Read},
-    ops::Bound::{Excluded, Unbounded},
     path::Path,
     sync::Arc,
 };
@@ -63,22 +62,15 @@ fn check(ticket: &Ticket) -> io::Result<()> {
 
 fn contents(scope: &Coverage, parent: &Path, ticket: &Ticket) -> io::Result<DirectoryPreview> {
     let mut result = DirectoryPreview::default();
-    let range = scope
-        .entries
-        .range::<_, Path>((Excluded(parent), Unbounded));
-    for (i, (path, entry)) in range.enumerate() {
+    // The tree lists one level directly; descendants are never scanned.
+    for (i, (name, entry)) in scope.entries.children(parent).enumerate() {
         check(ticket)?;
-        if !path.starts_with(parent) {
-            break;
-        }
         if i >= SCAN_LIMIT {
             result.partial = true;
             break;
         }
-        if path.parent() != Some(parent)
-            || entry.attributes & (REMOTE | 0x400) != 0
-            || text::sensitive(path)
-        {
+        let path = parent.join(name);
+        if entry.attributes & (REMOTE | 0x400) != 0 || text::sensitive(&path) {
             continue;
         }
         if entry.directory {
@@ -87,9 +79,7 @@ fn contents(scope: &Coverage, parent: &Path, ticket: &Ticket) -> io::Result<Dire
             result.files += 1;
             result.bytes = result.bytes.saturating_add(entry.size);
         }
-        if result.children.len() < CHILDREN
-            && let Some(name) = path.file_name()
-        {
+        if result.children.len() < CHILDREN {
             result.children.push(Child {
                 name: name.to_string_lossy().into_owned(),
                 size: (!entry.directory).then_some(entry.size),

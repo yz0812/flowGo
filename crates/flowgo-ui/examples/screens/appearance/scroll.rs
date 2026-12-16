@@ -155,11 +155,6 @@ fn authorization_tool_columns_align_and_tab_keeps_the_focused_checkbox_visible()
                     "{w} {pair:?}"
                 );
             }
-            // The fixture grants names only. Disabled tools are not tab stops.
-            let enabled = [
-                EXTRA[0], EXTRA[1], EXTRA[2], EXTRA[3], EXTRA[4], EXTRA[5], EXTRA[7], EXTRA[8],
-                NAMES[0], NAMES[1], NAMES[2], NAMES[7],
-            ];
             let mut advance = |shift| {
                 ctx.input.shift = shift;
                 ctx.input.push_key(cpui::Key::Tab);
@@ -191,15 +186,23 @@ fn authorization_tool_columns_align_and_tab_keeps_the_focused_checkbox_visible()
                 Role::Switch,
                 Role::Switch,
                 Role::RadioButton,
+                Role::Switch,
+                Role::Switch,
+                Role::Switch,
+                Role::Switch,
+                Role::Switch,
+                Role::Switch,
+                Role::Switch,
+                Role::Button,
             ];
             for role in before_tools {
                 assert_eq!(advance(false).0, role);
             }
-            for name in enabled {
+            for &name in &labels {
                 assert_eq!(advance(false), (Role::CheckBox, name.into()));
             }
             assert_eq!(advance(false), back);
-            for name in enabled.into_iter().rev() {
+            for &name in labels.iter().rev() {
                 assert_eq!(advance(true), (Role::CheckBox, name.into()));
             }
             for role in before_tools.into_iter().rev() {
@@ -256,19 +259,35 @@ fn authorization_tabs_through_long_root_list_and_changed_permissions_without_iss
     let back = press(tab, "");
     assert_eq!(press(tab, ""), tr("客户端名称"));
     press(None, "Fixture");
-    assert_eq!(press(tab, ""), tr("文件搜索"));
+    assert_eq!(press(tab, ""), tr("自定义"));
     for root in &p.files.roots {
         assert_eq!(press(tab, ""), root.path.to_string_lossy());
     }
     press(space, "");
     assert_eq!(press(tab, ""), tr("目录名称权限"));
     assert_eq!(press(tab, ""), tr("正文权限"));
-    press(space, "");
     assert_eq!(press(tab, ""), tr("索引变更历史权限"));
     press(space, "");
-    assert_eq!(press(tab, ""), tr("拒绝"));
-    assert_eq!(press(Some(Key::Right), ""), tr("逐次审核"));
+    assert_eq!(press(tab, ""), tr("允许"));
+    assert_eq!(press(Some(Key::Left), ""), tr("逐次审核"));
+    for label in [
+        "读取设置",
+        "修改设置",
+        "查看应用与普通别名",
+        "改名、隐藏和恢复",
+        "管理普通别名",
+        "查看收藏",
+        "增删和排序收藏",
+    ] {
+        assert_eq!(press(tab, ""), tr(label));
+    }
+    assert_eq!(press(tab, ""), tr("取消全选"));
+    assert_eq!(press(space, ""), tr("全选"));
+    assert_eq!(press(space, ""), tr("取消全选"));
     for name in flowgo_mcp::EXTRA.into_iter().chain(flowgo_mcp::NAMES) {
+        if name == "index_changes" {
+            continue;
+        }
         assert_eq!(press(tab, ""), name);
     }
     // Focus the enabled footer button, but do not activate it.
@@ -319,8 +338,8 @@ fn software_grant_reaches_every_permission_without_a_folder() {
         let back = press(tab, "");
         assert_eq!(press(tab, ""), tr("客户端名称"));
         press(None, "Agent");
-        assert_eq!(press(tab, ""), tr("文件搜索"));
-        assert_eq!(press(Some(Key::Right), ""), tr("软件管理"));
+        assert_eq!(press(tab, ""), tr("自定义"));
+        assert_eq!(press(Some(Key::Left), ""), tr("软件管理"));
         for label in [
             "读取设置",
             "修改设置",

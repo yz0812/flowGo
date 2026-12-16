@@ -11,6 +11,7 @@ pub use preview::{Child, DirectoryPreview, Preview, Thumbnail};
 pub mod query;
 mod read;
 pub mod text;
+pub mod tree;
 pub use engine::{
     Change, ChangeKind, Controller, Coverage, FileView, JournalCheckpoint, JournalEntry,
     JournalEvent, JournalState, Phase, ReplayOutcome, apply_journal_batch, authorize,
@@ -25,7 +26,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number: Option<std::num::NonZeroU64>,
@@ -37,7 +38,7 @@ pub struct Entry {
 }
 
 /// Readers retain their generation while journal updates copy only changed tree nodes.
-pub type Snapshot = imbl::OrdMap<PathBuf, Entry>;
+pub use tree::Snapshot;
 
 /// Ordinary access fallback. Never publish a half-walk as a new generation.
 /// Directory reparse points (including junctions) must not expand the scope.
@@ -76,9 +77,10 @@ fn walk_matching(
     const REPARSE: u32 = 0x400;
     let volume = volume_delta || (root.is_absolute() && root.parent().is_none());
     let mut pending = vec![root.to_owned()];
-    let mut result = Snapshot::new();
+    let mut result = tree::Builder::new();
+    let mut count = 0;
     while let Some(parent) = pending.pop() {
-        if !progress(result.len()) {
+        if !progress(count) {
             return Err(io::ErrorKind::Interrupted.into());
         }
         let children = fs::symlink_metadata(&parent).and_then(|meta| {
@@ -93,7 +95,7 @@ fn walk_matching(
             Err(e) => return Err(e),
         };
         for child in children {
-            if !progress(result.len()) {
+            if !progress(count) {
                 return Err(io::ErrorKind::Interrupted.into());
             }
             let child = match child {
@@ -140,13 +142,14 @@ fn walk_matching(
                 attributes: meta.file_attributes(),
             };
             let recurse = entry.directory && descend(relative, &entry);
-            result.insert(relative.to_owned(), entry);
+            result.insert(relative, entry);
+            count += 1;
             if recurse {
                 pending.push(path);
             }
         }
     }
-    Ok(result)
+    Ok(result.finish())
 }
 
 fn system_folder(name: &std::ffi::OsStr) -> bool {

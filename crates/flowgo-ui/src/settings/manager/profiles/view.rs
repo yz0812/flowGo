@@ -100,8 +100,7 @@ impl Profiles {
                                                         ui.text(&v.name)
                                                             .font_semibold()
                                                             .text_size(13)
-                                                            .truncate()
-                                                            .tooltip(&v.name);
+                                                            .truncate();
                                                         if editing {
                                                             tag(ui, tr("正在编辑"));
                                                         }
@@ -124,8 +123,7 @@ impl Profiles {
                                                     .text_size(12)
                                                     .muted()
                                                     .w_fill()
-                                                    .truncate()
-                                                    .tooltip(&detail);
+                                                    .truncate();
                                             });
                                             if ui.button(tr("编辑")).outline().clicked() {
                                                 self.replace(Draft::edit(id, v, p, false));
@@ -239,8 +237,7 @@ impl Profiles {
                                             .text_size(13)
                                             .font_semibold()
                                             .w_fill()
-                                            .truncate()
-                                            .tooltip(&title);
+                                            .truncate();
                                         ui.segmented(&mut self.tab)
                                             .aria_label(tr("启动配置选项"))
                                             .children(|g| {
@@ -317,8 +314,7 @@ impl Profiles {
                         t.danger
                     } else {
                         crate::accent_text(t)
-                    })
-                    .tooltip(msg);
+                    });
                 if ui
                     .button(tr("测试启动"))
                     .outline()
@@ -359,8 +355,7 @@ fn header(ui: &mut Ui<'_>, app: &Application, p: &Preferences) {
             .font_semibold()
             .text_size(20)
             .w_fill()
-            .truncate()
-            .tooltip(&title);
+            .truncate();
         let mut label = app.program.display().to_string();
         if !app.metadata.version.is_empty() {
             label.push_str(&language::profile_version(&app.metadata.version));
@@ -370,8 +365,7 @@ fn header(ui: &mut Ui<'_>, app: &Application, p: &Preferences) {
             .text_size(12)
             .muted()
             .w_fill()
-            .truncate()
-            .tooltip(&label);
+            .truncate();
     });
 }
 fn warning(ui: &mut Ui<'_>, msg: &str) {
@@ -536,7 +530,6 @@ fn variables(ui: &mut Ui<'_>, draft: &mut Draft) {
         if ui
             .button(tr("插入"))
             .outline()
-            .tooltip(tr("追加为一个独立参数"))
             .clicked()
         {
             draft.insert_variable();
@@ -629,8 +622,7 @@ fn preview(ui: &mut Ui<'_>, draft: &mut Draft) {
                                             .mono()
                                             .text_size(12)
                                             .w_fill()
-                                            .truncate()
-                                            .tooltip(arg);
+                                            .truncate();
                                     });
                             }
                         });

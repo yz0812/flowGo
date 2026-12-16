@@ -245,8 +245,7 @@ impl Repair {
                                                             .text_size(13)
                                                             .font_semibold()
                                                             .w_fill()
-                                                            .truncate()
-                                                            .tooltip(&label);
+                                                            .truncate();
                                                         let issue = p.rebind_conflict(
                                                             &self.id,
                                                             &app.target.id,

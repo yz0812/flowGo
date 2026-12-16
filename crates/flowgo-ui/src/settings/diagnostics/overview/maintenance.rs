@@ -140,8 +140,7 @@ impl Overview {
                             ui.text(&label)
                                 .text_size(13)
                                 .w_fill()
-                                .truncate()
-                                .tooltip(&label);
+                                .truncate();
                         }
                     });
                 });

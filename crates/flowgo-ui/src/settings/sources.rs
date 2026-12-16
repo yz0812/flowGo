@@ -128,9 +128,8 @@ pub(super) fn section(ui: &mut Ui<'_>, title: &str, hint: &str, body: impl FnOnc
                     .font_semibold()
                     .muted()
                     .w_fill()
-                    .truncate()
-                    .tooltip(title);
-                ui.text(hint).text_size(12).muted().truncate().tooltip(hint);
+                    .truncate();
+                ui.text(hint).text_size(12).muted().truncate();
             });
         ui.column()
             .w_fill()
@@ -326,13 +325,11 @@ fn folder_display(
                                     .w(104)
                                     .text_size(12)
                                     .muted()
-                                    .truncate()
-                                    .tooltip(title);
+                                    .truncate();
                                 ui.text(text)
                                     .w_fill()
                                     .text_size(12)
                                     .truncate()
-                                    .tooltip(text)
                                     .text_color(if title == label {
                                         crate::accent_text(t)
                                     } else {
@@ -593,8 +590,7 @@ impl Settings {
                                     .text_size(12)
                                     .muted()
                                     .w_fill()
-                                    .truncate()
-                                    .tooltip(&desc);
+                                    .truncate();
                             });
                             crate::toggle::switch(ui, on)
                                 .disabled(s.read_only || (indexed && basic))
@@ -736,7 +732,7 @@ impl Settings {
                     ui.text(tr("自定义目录规则")).font_semibold().text_size(20);
                     let info = if draft.name.trim().is_empty() { tr("设置扫描范围、识别、排序与展示").to_owned() }
                         else { format!("{} · {}", draft.name, edit.path) };
-                    ui.text(&info).text_size(12).muted().w_fill().truncate().tooltip(&info);
+                    ui.text(&info).text_size(12).muted().w_fill().truncate();
                 });
                 if ui.button(tr("返回应用来源")).outline().clicked() {
                     self.sources.tab = 0;
@@ -808,7 +804,7 @@ impl Settings {
                     invalid.or(self.error.as_deref())
                 };
                 let message = issue.unwrap_or(tr("点击保存后写入本机配置"));
-                ui.text(message).tooltip(message).text_size(12)
+                ui.text(message).text_size(12)
                     .text_color(if issue.is_some() { t.danger } else { t.muted_foreground }).w_fill().line_clamp(2);
                 if ui.button(tr("取消")).outline().clicked() { cancel = true; }
                 if ui.button(tr("保存")).primary().disabled(status.read_only || edit.path.trim().is_empty() || invalid.is_some()).clicked() {

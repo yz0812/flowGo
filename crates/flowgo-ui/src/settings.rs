@@ -304,8 +304,7 @@ fn settings_row(
                     .font_medium()
                     .text_size(14)
                     .w_fill()
-                    .truncate()
-                    .tooltip(label);
+                    .truncate();
                 if !desc.is_empty() {
                     ui.text(desc).text_size(12).muted().w_fill().line_clamp(2);
                 }
