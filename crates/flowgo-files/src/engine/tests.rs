@@ -38,37 +38,40 @@ fn history_and_baseline_are_bound_even_without_a_journal() -> io::Result<()> {
         path: "item.txt".into(),
         kind: ChangeKind::Added,
     };
-    let view = FileView {
-        coverage: vec![Coverage {
+    let mut manifest = cache::ManifestV2 {
+        proof_version: 2,
+        proof: Vec::new(),
+        version: 2,
+        scope: scope.clone(),
+        revision: 0,
+        changes: VecDeque::from([change]),
+        gap: false,
+        sequence: 3,
+        checkpoints: HashMap::new(),
+        coverage: vec![cache::ManifestCoverage {
             root,
             phase: Phase::Ready,
             watching: true,
-            verified: true,
             visited: 0,
-            entries: Arc::default(),
             updated: now(),
+            segment: None,
+            segment_sha256: None,
         }],
-        sequence: change.sequence,
-        changes: Arc::new(VecDeque::from([change])),
-        ..Default::default()
     };
-    let mut raw = serde_json::to_value(Stored {
-        version: 1,
-        proof_version: 2,
-        scope: scope.clone(),
-        proof: incremental::seal(&scope, &view, &Generation::default().begin())?,
-        view: view.clone(),
-    })?;
-    let decode =
-        |raw: &serde_json::Value| decode_cache(serde_json::to_vec(raw)?.as_slice(), &scope);
-    assert_eq!(decode(&raw)?.unwrap().changes, view.changes);
+    manifest.proof = incremental::seal_manifest(&manifest, &Generation::default().begin())?;
+    let raw = serde_json::to_value(&manifest)?;
+    let decode = |raw: &serde_json::Value| {
+        let m: cache::ManifestV2 = serde_json::from_value(raw.clone())?;
+        decode_manifest(m, None, &scope)
+    };
+    assert_eq!(decode(&raw)?.unwrap().changes, Arc::new(manifest.changes.clone()));
     for (field, replacement) in [
-        ("/view/sequence", 4.into()),
-        ("/view/revision", 1.into()),
-        ("/view/changes/0/path", "other.txt".into()),
-        ("/view/changes/0/kind", "Removed".into()),
-        ("/view/coverage/0/updated", 0.into()),
-        ("/view/gap", true.into()),
+        ("/sequence", 4.into()),
+        ("/revision", 1.into()),
+        ("/changes/0/path", "other.txt".into()),
+        ("/changes/0/kind", "Removed".into()),
+        ("/coverage/0/updated", 0.into()),
+        ("/gap", true.into()),
         ("/proof", serde_json::json!([])),
     ] {
         let mut modified = raw.clone();
@@ -79,20 +82,20 @@ fn history_and_baseline_are_bound_even_without_a_journal() -> io::Result<()> {
             "{field}"
         );
     }
-    raw.as_object_mut().unwrap().remove("proof_version");
-    raw.as_object_mut().unwrap().remove("proof");
-    raw["view"]["coverage"][0]["entries"]["stale.txt"] =
-        serde_json::json!({"directory":false,"size":1,"attributes":0});
-    let mut legacy = decode(&raw)?.unwrap();
+    let mut legacy_proof = raw.clone();
+    legacy_proof.as_object_mut().unwrap().remove("proof_version");
+    legacy_proof.as_object_mut().unwrap().remove("proof");
+    let mut legacy = decode(&legacy_proof)?.unwrap();
     assert!(legacy.gap && !legacy.coverage[0].visible());
     // Do not turn an unverified old baseline into a new removal event.
     legacy.diff(0, &Snapshot::new(), now());
-    assert_eq!(legacy.changes, view.changes);
+    assert_eq!(legacy.changes, Arc::new(manifest.changes));
     assert!(legacy.coverage[0].entries.is_empty());
     assert_eq!(legacy.coverage[0].updated, 0);
-    let events = raw["view"]["changes"].as_array_mut().unwrap();
+    let mut dup_events = raw;
+    let events = dup_events["changes"].as_array_mut().unwrap();
     events.push(events[0].clone());
-    assert!(decode(&raw).is_err());
+    assert!(decode(&dup_events).is_err());
     Ok(())
 }
 
@@ -559,7 +562,7 @@ fn cache_interval_scales_with_rows() {
     assert_eq!(cache_interval(1_000_001), CACHE_INTERVAL * 2);
     assert_eq!(cache_interval(8_230_000), CACHE_INTERVAL * 9);
     assert_eq!(cache_interval(usize::MAX), CACHE_INTERVAL_MAX);
-    assert!(too_large(&Err(io::ErrorKind::FileTooLarge.into())));
-    assert!(!too_large(&Err(io::ErrorKind::Interrupted.into())));
-    assert!(!too_large(&Ok(())));
+    assert!(too_large::<()>(&Err(io::ErrorKind::FileTooLarge.into())));
+    assert!(!too_large::<()>(&Err(io::ErrorKind::Interrupted.into())));
+    assert!(!too_large::<()>(&Ok(())));
 }

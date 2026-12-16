@@ -22,6 +22,7 @@ fn incomplete_directory_rename_rebuilds_before_advancing_the_checkpoint() -> io:
         root: &root,
         scope: &scope,
         private: &private,
+        seg_dir: None,
         ticket: &ticket,
         volume: None,
     };
@@ -112,6 +113,7 @@ fn split_directory_moves_across_the_boundary_use_only_authorized_names() -> io::
         root: &root,
         scope: &scope,
         private: &private,
+        seg_dir: None,
         ticket: &ticket,
         volume: None,
     };
@@ -201,6 +203,7 @@ fn split_moves_nested_rename_and_restart_match_an_independent_walk() -> io::Resu
         root: &root,
         scope: &scope,
         private: &private,
+        seg_dir: None,
         ticket: &ticket,
         volume: None,
     };
@@ -358,7 +361,10 @@ fn split_moves_nested_rename_and_restart_match_an_independent_walk() -> io::Resu
     assert_eq!(restored.changes, view.changes);
     assert_eq!(restored.sequence, view.sequence);
     assert_eq!(idle.entries, full()?);
+    drop(restored);
+    drop(idle);
     fs::remove_file(file)?;
+    let _ = fs::remove_dir_all(private.join(cache::SEG_DIR));
     fs::remove_file(dir.join("src/renamed/nested.txt"))?;
     fs::remove_file(dir.join("dest/改名.txt"))?;
     fs::remove_file(dir.join("omit/hidden"))?;
@@ -385,6 +391,7 @@ fn change_after_enumeration_is_replayed_and_cancellation_discards_all_pages() ->
         root: &root,
         scope: &scope,
         private: &private,
+        seg_dir: None,
         ticket: &ticket,
         volume: None,
     };
@@ -500,6 +507,7 @@ fn forced_walk_marks_a_gap_if_the_journal_disappears_or_wraps() -> io::Result<()
         root: &root,
         scope: &scope,
         private: &private,
+        seg_dir: None,
         ticket: &ticket,
         volume: None,
     };
@@ -567,6 +575,7 @@ fn replay_matches_a_walk_after_move_rename_exclusion_and_delete() -> io::Result<
         root: &root,
         scope: &scope,
         private: &private,
+        seg_dir: None,
         ticket: &ticket,
         volume: None,
     };
@@ -720,14 +729,18 @@ fn replay_matches_a_walk_after_move_rename_exclusion_and_delete() -> io::Result<
     assert_eq!(cached.count(), 0);
     assert!(!cached.gap);
     let mut raw: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-    raw["view"]["checkpoints"][&root.identity]["next_usn"] = 999.into();
+    raw["checkpoints"][&root.identity]["next_usn"] = 999.into();
+    let tampered: cache::ManifestV2 = serde_json::from_value(raw)?;
     assert_eq!(
-        decode_cache(serde_json::to_vec(&raw)?.as_slice(), &scope)
+        decode_manifest(tampered, None, &scope)
             .unwrap_err()
             .kind(),
         io::ErrorKind::InvalidData
     );
+    drop(cached);
+    drop(view);
     fs::remove_file(path)?;
+    let _ = fs::remove_dir_all(private.join(cache::SEG_DIR));
     fs::remove_dir(private)?;
     fs::remove_file(dir.join("omit/secret"))?;
     fs::remove_dir(dir.join("omit"))?;

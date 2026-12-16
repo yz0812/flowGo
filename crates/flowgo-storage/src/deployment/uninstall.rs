@@ -63,7 +63,14 @@ fn data_files(root: &Path) -> io::Result<Vec<PathBuf>> {
             files.push(item.path());
         }
     }
-    for dir in ["backups", "clipboard-v1", "quarantine", "logs", "config"] {
+    for dir in [
+        "backups",
+        "clipboard-v1",
+        "file-index-v2",
+        "quarantine",
+        "logs",
+        "config",
+    ] {
         let path = root.join(dir);
         if !exists(&path)? {
             continue;
@@ -77,6 +84,7 @@ fn data_files(root: &Path) -> io::Result<Vec<PathBuf>> {
                 "config" => matches!(name, "settings.json" | "settings.previous"),
                 "backups" => recovery::managed_name(name),
                 "clipboard-v1" => generated_id(name, "", ".clip"),
+                "file-index-v2" => name.ends_with(".seg") || name.ends_with(".tmp"),
                 "quarantine" => generated_id(name, "settings-broken-", ".bin"),
                 "logs" => log_name(name),
                 _ => false,

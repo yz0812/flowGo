@@ -1230,7 +1230,7 @@ checksum = "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4"
 
 [[package]]
 name = "flowgo-actions"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flowgo-core",
  "flowgo-platform",
@@ -1240,7 +1240,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "cpui",
@@ -1266,7 +1266,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "regex",
  "serde",
@@ -1276,7 +1276,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-files"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "flate2",
@@ -1299,7 +1299,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-mcp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "flowgo-core",
@@ -1315,7 +1315,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-platform"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "windows",
  "windows-sys 0.61.2",
@@ -1323,7 +1323,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-providers"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flowgo-core",
  "flowgo-platform",
@@ -1335,7 +1335,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-search"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flowgo-core",
  "flowgo-tools",
@@ -1344,7 +1344,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-storage"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flowgo-core",
  "flowgo-platform",
@@ -1356,7 +1356,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-tools"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1368,7 +1368,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-ui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "cpui",

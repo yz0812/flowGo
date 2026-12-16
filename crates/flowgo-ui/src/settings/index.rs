@@ -2,9 +2,12 @@ use super::{FileDialog, Preferences, SettingEvent, Status, Ui, divider, row, tog
 use crate::language::tr;
 use flowgo_files::{ChangeKind, Phase};
 
+mod suggestions;
+
 #[derive(Default)]
 pub(super) struct Editor {
     confirm_clear: bool,
+    suggestions: Option<suggestions::Panel>,
 }
 
 pub(super) fn section(
@@ -40,6 +43,10 @@ pub(super) fn section(
     });
 }
 impl Editor {
+    pub(super) fn close_suggestions(&mut self) -> bool {
+        self.suggestions.take().is_some()
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut Ui<'_>,
@@ -52,7 +59,7 @@ impl Editor {
             .file_dialog_result("file-exclude")
             .and_then(|v| v.first())
         {
-            event = Some(SettingEvent::IndexExclude(path.clone()));
+            event = Some(SettingEvent::IndexExclude(vec![path.clone()]));
         }
         let t = ui.theme();
         let f = &mut p.files;
@@ -138,11 +145,23 @@ impl Editor {
                             }
                         });
                     }
+                    let available = running && !s.read_only && s.files.coverage.iter().any(|c| c.visible());
+                    if !available || self.suggestions.as_ref().is_some_and(|panel| &panel.scope != f) {
+                        self.close_suggestions();
+                    }
+                    let mut open = false;
                     section(ui,tr("排除目录与规则"),|ui|{
+                        open = ui.button(tr("建议排除项")).outline().small().disabled(!available).clicked();
                         if ui.button(tr("添加排除项")).outline().small().disabled(f.roots.is_empty() || s.read_only).clicked(){
                             ui.show_file_dialog("file-exclude",FileDialog::open_folder());
                         }
                     },|ui|{
+                        if let Some(panel) = &mut self.suggestions {
+                            if panel.show(ui, &mut event) {
+                                self.close_suggestions();
+                            }
+                            if !f.excluded.is_empty() { divider(ui); }
+                        }
                         let mut remove=None;
                         for (i,path) in f.excluded.iter().enumerate(){
                             if i > 0 {
@@ -153,8 +172,12 @@ impl Editor {
                             });
                         }
                         if let Some(i)=remove {f.excluded.remove(i);}
-                        if f.excluded.is_empty() {ui.column().w_fill().min_h(56).px(16).py(12).center().children(|ui|{ui.text(tr("可排除索引磁盘上的子目录。")).text_size(12).muted();});}
+                        if f.excluded.is_empty() && self.suggestions.is_none() {ui.column().w_fill().min_h(56).px(16).py(12).center().children(|ui|{ui.text(tr("可排除索引磁盘上的子目录。")).text_size(12).muted();});}
                     });
+                    if open && !self.close_suggestions() {
+                        self.suggestions = Some(suggestions::Panel::start(s.files, f));
+                        ui.request_repaint();
+                    }
                     section(ui,tr("变更历史与覆盖缺口"),|_|{},|ui|{
                         toggle(ui,tr("保留文件变更历史"),tr("本机保留至多 7 天、4096 条。隐私模式下停止记录。"),&mut f.history);
                         if f.history && !p.private {

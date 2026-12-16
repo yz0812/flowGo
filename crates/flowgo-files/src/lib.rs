@@ -1,6 +1,7 @@
 //! 由桌面实例持有的单写者文件快照；不依赖外部搜索服务。
 #![forbid(unsafe_code)]
 mod browse;
+pub(crate) mod disk;
 mod documents;
 mod pdf;
 pub use pdf::{Document, PdfInfo, PdfPage, PdfSource};
@@ -15,7 +16,8 @@ pub mod tree;
 pub use engine::{
     Change, ChangeKind, Controller, Coverage, FileView, JournalCheckpoint, JournalEntry,
     JournalEvent, JournalState, Phase, ReplayOutcome, apply_journal_batch, authorize,
-    clear_offline_cache, fixed_drive_index,
+    cache_bytes, clear_offline_cache, convert_v1_cache_for_probe, fixed_drive_index, has_cache,
+    open_v2_for_probe, read_cached_view_for_test,
 };
 
 use flowgo_platform::windows::ChangeSignal;
@@ -60,11 +62,34 @@ fn walk(
         |_| true,
         |_, _| true,
         false,
+        None,
+    )
+}
+
+pub(crate) fn walk_to_disk(
+    root: &Path,
+    history: bool,
+    excluded: impl Fn(&Path) -> bool,
+    mut progress: impl FnMut(usize) -> bool,
+    final_path: PathBuf,
+    size_limit: u64,
+    ticket: Option<&flowgo_core::Ticket>,
+) -> io::Result<Snapshot> {
+    walk_matching(
+        root,
+        history,
+        excluded,
+        &mut progress,
+        |_| true,
+        |_, _| true,
+        false,
+        Some((final_path, size_limit, ticket)),
     )
 }
 
 // Select changed children by enumeration under a verified parent. Never open
 // a path constructed directly from a volume journal record.
+#[allow(clippy::too_many_arguments)]
 fn walk_matching(
     root: &Path,
     history: bool,
@@ -73,11 +98,12 @@ fn walk_matching(
     include_child: impl Fn(&Path) -> bool,
     descend: impl Fn(&Path, &Entry) -> bool,
     volume_delta: bool,
+    disk_target: Option<(PathBuf, u64, Option<&flowgo_core::Ticket>)>,
 ) -> io::Result<Snapshot> {
     const REPARSE: u32 = 0x400;
     let volume = volume_delta || (root.is_absolute() && root.parent().is_none());
     let mut count = 0;
-    tree::walk_directories(root, (), |parent, ()| {
+    let read_dir_children = |parent: &Path, ()| {
         let mut entries = Vec::new();
         if !progress(count) {
             return Err(io::ErrorKind::Interrupted.into());
@@ -145,7 +171,18 @@ fn walk_matching(
             count += 1;
         }
         Ok(entries)
-    })
+    };
+    match disk_target {
+        Some((final_path, size_limit, ticket)) => tree::walk_directories_to_disk(
+            root,
+            (),
+            final_path,
+            size_limit,
+            ticket,
+            read_dir_children,
+        ),
+        None => tree::walk_directories(root, (), read_dir_children),
+    }
 }
 
 fn system_folder(name: &std::ffi::OsStr) -> bool {

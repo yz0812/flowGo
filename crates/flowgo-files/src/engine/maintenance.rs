@@ -69,6 +69,7 @@ pub(super) fn purge(path: &Path, config: &IndexSettings, view: &FileView) -> io:
         // This bounded history-only write must finish even on desktop shutdown.
         &Generation::default().begin(),
     )
+    .map(|_| ())
 }
 
 /// Live snapshots may still be needed to compare a returning root. After a
@@ -114,11 +115,13 @@ pub fn clear_offline_cache(root: &Path, prefs: &flowgo_core::Preferences) -> io:
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
-    let view = read_cache_file(file, &prefs.files)?.ok_or(io::ErrorKind::InvalidData)?;
+    let view = read_cache_file(file, &path, &prefs.files)?.ok_or(io::ErrorKind::InvalidData)?;
+    let trimmed = disk_view(&view, &vec![true; view.coverage.len()], true);
+    drop(view);
     if directory_identity(root)? != id {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    purge(&path, &prefs.files, &view)
+    purge(&path, &prefs.files, &trimmed)
 }
 
 #[cfg(test)]

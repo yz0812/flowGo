@@ -388,3 +388,116 @@ fn parallel_scan_matches_the_serial_reference() {
         all.items[..]
     );
 }
+
+#[test]
+fn disk_trigrams_and_deltas_match_memory_across_queries_and_suggest() {
+    let dir = std::env::temp_dir().join(format!(
+        "flowgo-disk-query-{}-{}",
+        std::process::id(),
+        flowgo_core::diagnostics::Operation::begin().id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut mem_view = wide();
+    let mut disk_view = mem_view.clone();
+    for (idx, cov) in disk_view.coverage.iter_mut().enumerate() {
+        let seg_path = dir.join(format!("vol-{idx}.seg"));
+        let mut writer = crate::disk::SegmentWriter::create(seg_path, 64 * 1024 * 1024).unwrap();
+        for (p, e) in cov.entries.iter() {
+            writer.push_path(&p, &e).unwrap();
+        }
+        let seg = writer.finish(None).unwrap();
+        cov.entries = Arc::new(crate::Snapshot::from_disk(seg));
+    }
+
+    // Apply delta mutations (insert, update, remove, remove_subtree) identically to both views.
+    for view in [&mut mem_view, &mut disk_view] {
+        let snap = Arc::make_mut(&mut view.coverage[0].entries);
+        snap.insert(
+            r"delta_dir\CustomWidget.rs",
+            Entry {
+                number: None,
+                directory: false,
+                size: 4096,
+                modified: Some(UNIX_EPOCH + Duration::from_secs(1_750_200_000)),
+                created: None,
+                attributes: 0x20,
+            },
+        );
+        snap.insert(
+            r"delta_dir\中文文档.txt",
+            Entry {
+                number: None,
+                directory: false,
+                size: 2048,
+                modified: Some(UNIX_EPOCH + Duration::from_secs(1_750_200_000)),
+                created: None,
+                attributes: 0x20,
+            },
+        );
+        snap.remove(Path::new(r"s0\main.rs"));
+        snap.remove_subtree(Path::new("s2"));
+    }
+
+    let ticket = Generation::default().begin();
+    let clock = UNIX_EPOCH + Duration::from_secs(1_750_200_000);
+    for input in [
+        "main",
+        "CustomWidget",
+        "*.rs",
+        "path:s3",
+        "ext:csv;zip",
+        "ext:rs",
+        "z | 说明",
+        "中文",
+        "说明",
+        "!main",
+        "@r1 x",
+        "size:>1kb",
+        "dm:today",
+        "py:sm",
+        r"regex:^main",
+        "",
+    ] {
+        for sort in [Sort::Name, Sort::Path, Sort::Size, Sort::Modified] {
+            let request = Request {
+                input: input.into(),
+                sort,
+                limit: 50,
+                ..Default::default()
+            };
+            let mem_page = mem_view.search(&request, clock, &ticket).unwrap();
+            let disk_page = disk_view.search(&request, clock, &ticket).unwrap();
+            assert_eq!(disk_page.total, mem_page.total, "{input} {sort:?}");
+            assert_eq!(disk_page.items, mem_page.items, "{input} {sort:?}");
+
+            let mem_filtered = mem_view
+                .search_filtered(&request, clock, &ticket, |_, p, _| {
+                    Ok(!p.starts_with("s1"))
+                })
+                .unwrap();
+            let disk_filtered = disk_view
+                .search_filtered(&request, clock, &ticket, |_, p, _| {
+                    Ok(!p.starts_with("s1"))
+                })
+                .unwrap();
+            assert_eq!(disk_filtered.total, mem_filtered.total, "filtered {input}");
+            assert_eq!(disk_filtered.items, mem_filtered.items, "filtered {input}");
+        }
+    }
+
+    for term in ["main", "customwidget", "中文", "说明"] {
+        let covered = std::collections::HashSet::new();
+        let mem_s = mem_view
+            .suggest(term, &covered, &ticket, Duration::from_secs(5))
+            .unwrap();
+        let disk_s = disk_view
+            .suggest(term, &covered, &ticket, Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(disk_s.total, mem_s.total, "suggest {term}");
+        assert_eq!(disk_s.items, mem_s.items, "suggest {term}");
+    }
+
+    drop(disk_view);
+    std::fs::remove_dir_all(dir).unwrap();
+}

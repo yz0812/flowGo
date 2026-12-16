@@ -1,8 +1,11 @@
-//! Measure the heap of a real index cache: `cargo run --release --example
-//! memory_probe -- <file-index-v1.cache>`.
-use flowgo_files::{FileView, Phase};
+//! Measure the heap and process memory of a v2 disk index (or convert a v1
+//! cache first):
+//! `cargo run --release -p flowgo-files --example memory_probe -- <v2-dir>`
+//! `cargo run --release -p flowgo-files --example memory_probe -- --convert <v1.cache> <out-dir>`
+use flowgo_files::{Phase, convert_v1_cache_for_probe, open_v2_for_probe};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
+    path::Path,
     sync::atomic::{AtomicIsize, AtomicUsize, Ordering},
     time::{Instant, SystemTime},
 };
@@ -54,20 +57,29 @@ fn mark(label: &str, base: (isize, isize)) -> (isize, isize) {
     (l, b)
 }
 
-#[derive(serde::Deserialize)]
-struct Stored {
-    view: FileView,
-}
-
 fn main() {
-    let path = std::env::args().nth(1).expect("cache path");
+    let mut args = std::env::args().skip(1);
+    let first = args.next().expect("cache dir or --convert");
+    let v2_dir = if first == "--convert" {
+        let v1_path = args.next().expect("v1 cache path");
+        let out_dir = args.next().expect("v2 output dir");
+        let t = Instant::now();
+        convert_v1_cache_for_probe(Path::new(&v1_path), Path::new(&out_dir)).unwrap();
+        println!("converted v1 -> v2 in {:?}", t.elapsed());
+        PEAK.store(
+            LIVE.load(Ordering::Relaxed).max(0) as usize,
+            Ordering::Relaxed,
+        );
+        out_dir
+    } else {
+        first
+    };
+
     let zero = mark("start", (0, 0));
     let t = Instant::now();
-    let file = std::io::BufReader::new(std::fs::File::open(path).unwrap());
-    let json = std::io::BufReader::new(flate2::bufread::GzDecoder::new(file));
-    let mut view = serde_json::from_reader::<_, Stored>(json).unwrap().view;
+    let mut view = open_v2_for_probe(Path::new(&v2_dir)).unwrap();
     println!(
-        "decode {:?}, peak heap {}",
+        "open v2 {:?}, peak heap {}",
         t.elapsed(),
         mib(PEAK.load(Ordering::Relaxed) as isize)
     );
@@ -79,7 +91,7 @@ fn main() {
     let rows = view.count();
     let after = mark("snapshot", zero);
     println!(
-        "  rows {rows}, per row {:.1} B",
+        "  rows {rows}, per row {:.2} B",
         (after.0 - zero.0) as f64 / rows.max(1) as f64
     );
     let ticket = flowgo_core::Generation::default().begin();
@@ -102,32 +114,7 @@ fn main() {
             Err(e) => println!("search {term:<28} error {e}"),
         }
     }
-    let before = mark("after searches", zero);
-    // Estimate the retained journal maps separately from the snapshot.
-    // A volume without a checkpoint has no parent map to replay.
-    let maps: Vec<std::collections::HashMap<u64, u64>> = view
-        .coverage
-        .iter()
-        .filter(|c| view.journal_checkpoint(&c.root.identity).is_some())
-        .map(|c| {
-            let mut m = std::collections::HashMap::new();
-            for (p, e) in c.entries.iter().filter(|(_, e)| e.directory) {
-                let parent = p
-                    .parent()
-                    .and_then(|q| c.entries.get(q))
-                    .and_then(|q| q.number)
-                    .map_or(0, |n| n.get());
-                if let Some(n) = e.number {
-                    m.insert(n.get(), parent);
-                }
-            }
-            m
-        })
-        .collect();
-    let dirs: usize = maps.iter().map(|m| m.len()).sum();
-    println!("directories with numbers {dirs}");
-    mark("estimated parent maps", before);
-    mark("snapshot + maps", zero);
-    drop((maps, view));
+    mark("after searches", zero);
+    drop(view);
     mark("after drop", zero);
 }

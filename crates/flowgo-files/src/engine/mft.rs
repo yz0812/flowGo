@@ -16,6 +16,31 @@ pub(super) fn scan(
     excluded: impl Fn(&Path) -> bool,
     mut progress: impl FnMut(usize) -> bool,
 ) -> io::Result<Snapshot> {
+    scan_inner(root, excluded, &mut progress, None)
+}
+
+pub(super) fn scan_to_disk(
+    root: &Root,
+    excluded: impl Fn(&Path) -> bool,
+    mut progress: impl FnMut(usize) -> bool,
+    final_path: PathBuf,
+    size_limit: u64,
+    ticket: Option<&Ticket>,
+) -> io::Result<Snapshot> {
+    scan_inner(
+        root,
+        excluded,
+        &mut progress,
+        Some((final_path, size_limit, ticket)),
+    )
+}
+
+fn scan_inner(
+    root: &Root,
+    excluded: impl Fn(&Path) -> bool,
+    progress: &mut impl FnMut(usize) -> bool,
+    disk_target: Option<(PathBuf, u64, Option<&Ticket>)>,
+) -> io::Result<Snapshot> {
     let drive = root
         .drive()
         .filter(|_| root.path.is_absolute() && root.path.parent().is_none())
@@ -32,9 +57,15 @@ pub(super) fn scan(
         .ok_or(io::ErrorKind::PermissionDenied)?
         .get();
     let volume = Volume::new(format!(r"\\.\{drive}:")).map_err(reader_error)?;
-    let children = collect(volume, root_ref, &mut progress)?;
+    let children = collect(volume, root_ref, progress)?;
     let snapshot = build(
-        &root.path, root_ref, children, excluded, accessible, progress,
+        &root.path,
+        root_ref,
+        children,
+        excluded,
+        accessible,
+        progress,
+        disk_target,
     )?;
     if !current(root) {
         return Err(io::ErrorKind::PermissionDenied.into());
@@ -176,10 +207,11 @@ fn build(
     mut children: Children,
     excluded: impl Fn(&Path) -> bool,
     accessible: impl Fn(&Path, &mut Entry) -> io::Result<bool>,
-    mut progress: impl FnMut(usize) -> bool,
+    progress: &mut impl FnMut(usize) -> bool,
+    disk_target: Option<(PathBuf, u64, Option<&Ticket>)>,
 ) -> io::Result<Snapshot> {
     let mut count = 0;
-    let snapshot = crate::tree::walk_directories(root, root_ref, |parent, parent_ref| {
+    let read_node = |parent: &Path, parent_ref: u64| {
         let Some(links) = children.remove(&parent_ref) else {
             return Ok(Vec::new());
         };
@@ -210,7 +242,18 @@ fn build(
             count += 1;
         }
         Ok(entries)
-    })?;
+    };
+    let snapshot = match disk_target {
+        Some((final_path, size_limit, ticket)) => crate::tree::walk_directories_to_disk(
+            root,
+            root_ref,
+            final_path,
+            size_limit,
+            ticket,
+            read_node,
+        )?,
+        None => crate::tree::walk_directories(root, root_ref, read_node)?,
+    };
     if !progress(count) {
         return Err(io::ErrorKind::Interrupted.into());
     }
@@ -267,7 +310,8 @@ mod tests {
             children,
             |path| path == root.join(r"子目录\hidden"),
             |_, _| Ok(true),
-            |_| true,
+            &mut |_| true,
+            None,
         )?;
         assert_eq!(result.len(), 5);
         let file = &result.get(Path::new("original")).unwrap();
@@ -326,7 +370,8 @@ mod tests {
                 r"F:\replaced" => Ok(false),
                 _ => panic!("unexpected access to {p:?}"),
             },
-            |_| true,
+            &mut |_| true,
+            None,
         )?;
         assert!(result.is_empty());
         Ok(())
@@ -347,7 +392,8 @@ mod tests {
             children.clone(),
             |_| false,
             |_, _| Ok(true),
-            |n| n < 1,
+            &mut |n| n < 1,
+            None,
         );
         assert_eq!(cancelled.unwrap_err().kind(), io::ErrorKind::Interrupted);
         let failed = build(
@@ -361,7 +407,8 @@ mod tests {
                 }
                 Ok(true)
             },
-            |_| true,
+            &mut |_| true,
+            None,
         );
         assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
         assert_eq!(

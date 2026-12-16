@@ -1,117 +1,199 @@
-//! Keep the v1 JSON payload and seal identical for plain and gzip caches.
-use super::{BufReader, BufWriter, CacheWriter, Read, Stored, Ticket, Write, io};
-use flate2::{Compression, bufread::GzDecoder, write::GzEncoder};
-use std::io::BufRead;
+//! V2 manifest JSON (`file-index-v1.cache`) and per-volume `.seg` lifecycle.
+use super::{
+    BufReader, BufWriter, CacheWriter, Change, IndexSettings, JournalCheckpoint, Phase, Read, Root,
+    Ticket, Write, fs, io,
+};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
 
-// Whole-volume roots reach several million rows (about 250 JSON bytes each).
-// Both sides stream, so these only bound corrupt or runaway files.
+pub(super) const SEG_DIR: &str = "file-index-v2";
 pub(super) const DISK_LIMIT: u64 = 1024 * 1024 * 1024;
-const JSON_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
+pub(super) const MANIFEST_LIMIT: u64 = 32 * 1024 * 1024;
 const BUFFER: usize = 64 * 1024;
-const COMPRESS_ENTRIES: usize = 16 * 1024;
 
-pub(super) fn read(file: impl Read) -> io::Result<Stored> {
-    read_limited(file, DISK_LIMIT, JSON_LIMIT)
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct ManifestCoverage {
+    pub root: Root,
+    pub phase: Phase,
+    pub watching: bool,
+    pub visited: usize,
+    pub updated: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segment_sha256: Option<[u8; 32]>,
 }
 
-fn read_limited(file: impl Read, disk_limit: u64, json_limit: u64) -> io::Result<Stored> {
-    let mut disk = BufReader::with_capacity(BUFFER, file.take(disk_limit + 1));
-    // 0x1f cannot start JSON. Let flate2 check the full header even on short reads.
-    let result = if disk.fill_buf()?.first() == Some(&0x1f) {
-        let gzip = GzDecoder::new(&mut disk);
-        let mut json = BufReader::with_capacity(BUFFER, gzip.take(json_limit + 1));
-        // from_reader reads through EOF, including the gzip CRC and size check.
-        let result = serde_json::from_reader(&mut json);
-        if json.get_ref().limit() == 0 {
-            return Err(io::ErrorKind::FileTooLarge.into());
-        }
-        result
-    } else {
-        serde_json::from_reader(&mut disk)
-    };
-    if disk.get_ref().limit() == 0 {
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct ManifestV2 {
+    #[serde(default)]
+    pub proof_version: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proof: Vec<u8>,
+    pub version: u32,
+    pub scope: IndexSettings,
+    pub revision: u64,
+    pub changes: VecDeque<Change>,
+    pub gap: bool,
+    pub sequence: u64,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub checkpoints: HashMap<String, JournalCheckpoint>,
+    pub coverage: Vec<ManifestCoverage>,
+}
+
+pub(super) enum ManifestRead {
+    Legacy,
+    V2(ManifestV2),
+}
+
+#[derive(serde::Deserialize)]
+struct VersionProbe {
+    version: u32,
+}
+
+pub(super) fn read_manifest(file: impl Read) -> io::Result<ManifestRead> {
+    read_manifest_limited(file, MANIFEST_LIMIT)
+}
+
+fn read_manifest_limited(file: impl Read, limit: u64) -> io::Result<ManifestRead> {
+    let mut reader = BufReader::with_capacity(BUFFER, file.take(limit + 1));
+    if std::io::BufRead::fill_buf(&mut reader)?.first() == Some(&0x1f) {
+        return Ok(ManifestRead::Legacy);
+    }
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
-    let state = result.map_err(|_| io::ErrorKind::InvalidData)?;
-    // A second gzip member or trailing bytes would otherwise be silently ignored.
-    if !disk.fill_buf()?.is_empty() {
-        return Err(io::ErrorKind::InvalidData.into());
+    if let Ok(probe) = serde_json::from_slice::<VersionProbe>(&bytes)
+        && probe.version == 1
+    {
+        return Ok(ManifestRead::Legacy);
     }
-    Ok(state)
+    let mut de = serde_json::Deserializer::from_slice(&bytes);
+    let manifest = <ManifestV2 as serde::Deserialize>::deserialize(&mut de)
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+    de.end()
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+    Ok(ManifestRead::V2(manifest))
 }
 
-pub(super) fn write(file: impl Write, state: &Stored, ticket: &Ticket) -> io::Result<()> {
-    let mut disk = CacheWriter {
+pub(super) fn write_manifest(
+    file: impl Write,
+    manifest: &ManifestV2,
+    ticket: &Ticket,
+) -> io::Result<()> {
+    let writer = CacheWriter {
         writer: file,
-        remaining: DISK_LIMIT,
+        remaining: MANIFEST_LIMIT,
         ticket,
     };
-    // Count persisted entries, including offline baselines hidden from view.count().
-    let rows = &state.view.coverage;
-    if rows
-        .iter()
-        .any(|row| row.root.path.parent().is_none() && !row.entries.is_empty())
-        || rows.iter().map(|row| row.entries.len()).sum::<usize>() >= COMPRESS_ENTRIES
-    {
-        let mut gzip = GzEncoder::new(&mut disk, Compression::fast());
-        // Check cancellation and the decoded quota even for highly repetitive data
-        // that produces very few writes to disk.
-        write_json(
-            CacheWriter {
-                writer: &mut gzip,
-                remaining: JSON_LIMIT,
-                ticket,
-            },
-            state,
-        )?;
-        gzip.finish()?;
-    } else {
-        write_json(&mut disk, state)?;
-    }
-    disk.flush()
+    let mut json = BufWriter::with_capacity(BUFFER, writer);
+    serde_json::to_writer(&mut json, manifest)?;
+    let mut inner = json.into_inner().map_err(|err| err.into_error())?;
+    inner.writer.flush()
 }
 
-fn write_json(writer: impl Write, state: &Stored) -> io::Result<()> {
-    let mut json = BufWriter::with_capacity(BUFFER, writer);
-    serde_json::to_writer(&mut json, state)?;
-    // Drain the buffer without forcing a DEFLATE sync flush just before finish.
-    json.into_inner().map_err(|err| err.into_error())?;
-    Ok(())
+pub(super) fn seg_dir_for(manifest_path: &Path) -> Option<PathBuf> {
+    manifest_path.parent().map(|p| p.join(SEG_DIR))
+}
+
+pub(super) fn valid_seg_name(name: &str) -> bool {
+    name.starts_with("vol-")
+        && name.ends_with(".seg")
+        && name.len() <= 96
+        && !name.contains(['/', '\\', ':', '\0'])
+        && name != "."
+        && name != ".."
+}
+
+pub(super) fn next_seg_path(seg_dir: &Path, root: &Root) -> PathBuf {
+    static GEN: AtomicU64 = AtomicU64::new(1);
+    let mut hasher = Sha256::new();
+    hasher.update(root.identity.as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(16);
+    for b in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{b:02x}");
+    }
+    let gen_id = GEN.fetch_add(1, Ordering::Relaxed);
+    seg_dir.join(format!("vol-{hex}-{:x}-{gen_id:x}.seg", std::process::id()))
+}
+
+pub(super) fn sweep_seg_dir(seg_dir: &Path, keep: &HashSet<String>) -> bool {
+    let Ok(entries) = fs::read_dir(seg_dir) else {
+        return true;
+    };
+    let mut all_ok = true;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(s) = name.to_str() else { continue };
+        if (s.ends_with(".seg") || s.ends_with(".tmp"))
+            && !keep.contains(s)
+            && let Err(e) = fs::remove_file(entry.path())
+            && e.kind() != io::ErrorKind::NotFound
+            && e.kind() != io::ErrorKind::PermissionDenied
+        {
+            all_ok = false;
+        }
+    }
+    if keep.is_empty() {
+        let _ = fs::remove_dir(seg_dir);
+    }
+    all_ok
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::{
-        CACHE, Coverage, FileView, Generation, IndexSettings, JournalCheckpoint, Phase, Root,
-        clear_offline_cache, decode_cache, fs, read_cache, save_cache,
+    use crate::{
+        Entry, Snapshot,
+        engine::{
+            CACHE, Coverage, FileView, Generation, clear_offline_cache, decode_manifest,
+            read_cache, save_cache,
+        },
     };
-    use std::path::PathBuf;
+    use flate2::write::GzEncoder;
 
-    fn snapshot(path: &str, count: usize) -> Stored {
+    fn sample_view(path: &str, count: usize) -> (IndexSettings, FileView) {
         let root = Root {
             path: path.into(),
             identity: "dir:test".into(),
             alias: "test".into(),
         };
-        let scope = IndexSettings {
+        let mut scope = IndexSettings {
             enabled: true,
+            history: true,
+            use_journal: true,
             roots: vec![root.clone()],
             ..Default::default()
         };
-        let entries = (0..count)
-            .map(|i| {
-                let entry = crate::Entry {
+        let mut entries = Snapshot::new();
+        for i in 0..count {
+            entries.insert(
+                format!("items/file-{i}.txt"),
+                Entry {
                     directory: false,
                     size: i as u64,
-                    attributes: 0,
+                    attributes: 0x20,
                     number: None,
                     created: None,
                     modified: None,
-                };
-                (PathBuf::from(format!("items/file-{i}.txt")), entry)
-            })
-            .collect::<crate::Snapshot>();
+                },
+            );
+        }
+        let cp = JournalCheckpoint {
+            journal_id: 42,
+            next_usn: 123,
+        };
+        let mut checkpoints = HashMap::new();
+        checkpoints.insert(root.identity.clone(), cp);
+        scope.roots[0] = root.clone();
         let view = FileView {
             coverage: vec![Coverage {
                 root,
@@ -122,144 +204,135 @@ mod tests {
                 updated: 1,
                 entries: entries.into(),
             }],
+            checkpoints,
             ..Default::default()
         };
-        Stored {
-            scope,
-            view,
-            version: 1,
-            proof_version: 2,
-            proof: vec![],
-        }
+        (scope, view)
     }
 
     #[test]
-    fn volume_cache_checks_the_seal_and_purges_to_plain_json() -> io::Result<()> {
+    fn v2_segments_and_manifest_round_trip_and_detect_tampering() -> io::Result<()> {
         let dir = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
         fs::create_dir(&dir)?;
         let path = dir.join(CACHE);
-        let Stored {
-            mut scope,
-            mut view,
-            ..
-        } = snapshot(r"Q:\", 1);
-        scope.history = true;
-        scope.use_journal = true;
-        let cp = JournalCheckpoint {
-            journal_id: 42,
-            next_usn: 123,
-        };
-        view.checkpoints.insert(scope.roots[0].identity.clone(), cp);
+        let (scope, mut view) = sample_view(r"Q:\", 32);
         let generation = Generation::default();
         let ticket = generation.begin();
-        save_cache(&path, &scope, &view, &ticket)?;
-        let bytes = fs::read(&path)?;
-        assert!(bytes.starts_with(&[0x1f, 0x8b]));
+
+        let compacted = save_cache(&path, &scope, &view, &ticket)?;
+        assert!(compacted[0].is_some());
+        view.coverage[0].entries = std::sync::Arc::new(compacted.into_iter().next().unwrap().unwrap());
+        assert!(crate::has_cache(&dir));
+        assert!(crate::cache_bytes(&dir).unwrap() > 0);
+
+        // Reusing an unchanged DiskSnapshot does not create a second segment file.
+        let before_segs: Vec<_> = fs::read_dir(dir.join(SEG_DIR))?
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(before_segs.len(), 1);
+        let reused = save_cache(&path, &scope, &view, &ticket)?;
+        assert!(reused[0].is_none());
+        let after_segs: Vec<_> = fs::read_dir(dir.join(SEG_DIR))?
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(before_segs, after_segs);
+
         let restored = read_cache(&path, &scope)?.unwrap();
         assert_eq!(restored.coverage[0].entries, view.coverage[0].entries);
         assert!(!restored.coverage[0].visible() && !restored.gap);
         assert_eq!(restored.checkpoints, view.checkpoints);
+        drop(restored);
 
-        let mut changed = read(bytes.as_slice())?;
-        changed.view.checkpoints.clear();
-        let mut tampered = Vec::new();
-        write(&mut tampered, &changed, &ticket)?;
+        // Tampering with manifest fails DPAPI verification.
+        let mut tampered_manifest: ManifestV2 = serde_json::from_slice(&fs::read(&path)?)?;
+        tampered_manifest.checkpoints.clear();
         assert_eq!(
-            decode_cache(tampered.as_slice(), &scope)
+            decode_manifest(tampered_manifest, Some(&dir.join(SEG_DIR)), &scope)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidData
         );
 
-        generation.cancel();
-        let unsealed = snapshot(r"Q:\", 1);
+        // Tampering with a byte inside the .seg file fails verify_sha256().
+        drop(view);
+        let seg_path = dir.join(SEG_DIR).join(&before_segs[0]);
+        let mut seg_bytes = fs::read(&seg_path)?;
+        let last = seg_bytes.len() - 1;
+        seg_bytes[last] ^= 0xff;
+        fs::write(&seg_path, &seg_bytes)?;
         assert_eq!(
-            save_cache(&path, &unsealed.scope, &unsealed.view, &ticket)
+            read_cache(&path, &scope).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        // Re-save valid state, then test cancel safety + clear_offline_cache.
+        let (_, view) = sample_view(r"Q:\", 4);
+        save_cache(&path, &scope, &view, &ticket)?;
+        let valid_manifest = fs::read(&path)?;
+        generation.cancel();
+        assert_eq!(
+            save_cache(&path, &scope, &view, &ticket)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::ConnectionAborted
         );
-        assert_eq!(fs::read(&path)?, bytes);
+        assert_eq!(fs::read(&path)?, valid_manifest);
+        assert_eq!(fs::read_dir(dir.join(SEG_DIR))?.count(), 1);
+
         let prefs = flowgo_core::Preferences {
             files: scope,
             ..Default::default()
         };
         clear_offline_cache(&dir, &prefs)?;
-        let plain = fs::read(&path)?;
-        assert!(plain.starts_with(b"{"));
-        let purged = decode_cache(plain.as_slice(), &prefs.files)?.unwrap();
+        let purged = read_cache(&path, &prefs.files)?.unwrap();
         assert!(
             purged.gap && purged.coverage[0].entries.is_empty() && purged.checkpoints.is_empty()
         );
-        fs::remove_file(path)?;
-        fs::remove_dir(dir)
+        assert!(!dir.join(SEG_DIR).exists());
+
+        fs::remove_dir_all(dir)
     }
 
     #[test]
-    fn large_offline_snapshot_round_trips_across_buffers() -> io::Result<()> {
-        let state = snapshot(r"Q:\items", COMPRESS_ENTRIES);
-        let mut compressed = Vec::new();
-        write(&mut compressed, &state, &Generation::default().begin())?;
-        assert!(compressed.starts_with(&[0x1f, 0x8b]));
-        let restored = decode_cache(compressed.as_slice(), &state.scope)?.unwrap();
-        assert_eq!(restored.coverage[0].entries, state.view.coverage[0].entries);
-        Ok(())
-    }
+    fn legacy_v1_caches_are_discarded_and_deleted_on_read() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+        fs::create_dir(&dir)?;
+        let path = dir.join(CACHE);
+        let (scope, _) = sample_view(r"Q:\", 1);
 
-    #[test]
-    fn gzip_limits_include_the_trailer_and_the_full_json() -> io::Result<()> {
-        let state = snapshot(r"Q:\", 4);
-        let mut bytes = Vec::new();
-        write(&mut bytes, &state, &Generation::default().begin())?;
-        let json = serde_json::to_vec(&state)?;
-        let size = bytes.len() as u64;
-        let expanded = json.len() as u64;
-        assert!(size < expanded);
-        read_limited(bytes.as_slice(), size, expanded)?;
-        for (input, disk, limit) in [
-            (bytes.as_slice(), size - 1, expanded),
-            (bytes.as_slice(), size, expanded - 1),
-            (json.as_slice(), expanded - 1, expanded),
-        ] {
-            assert_eq!(
-                read_limited(input, disk, limit).err().unwrap().kind(),
-                io::ErrorKind::FileTooLarge
-            );
-        }
-        // Fail on the last byte of the gzip trailer, after serialization succeeded.
-        let ticket = Generation::default().begin();
-        let mut short = CacheWriter {
-            writer: io::sink(),
-            remaining: size - 1,
-            ticket: &ticket,
-        };
+        // Plain JSON v1
+        fs::write(&path, br#"{"version":1,"scope":{},"view":{}}"#)?;
+        assert!(read_cache(&path, &scope)?.is_none());
+        assert!(!path.exists());
+
+        // Gzip v1 (even larger than manifest limit) is recognized and discarded before size check.
+        let mut gz = GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(br#"{"version":1}"#)?;
+        let gz_bytes = gz.finish()?;
+        assert!(matches!(
+            read_manifest_limited(gz_bytes.as_slice(), 4)?,
+            ManifestRead::Legacy
+        ));
+        fs::write(&path, gz_bytes)?;
+        assert!(read_cache(&path, &scope)?.is_none());
+        assert!(!path.exists());
+
+        // Trailing garbage or oversized/corrupt JSON is still rejected as InvalidData.
         assert_eq!(
-            write(&mut short, &state, &ticket).unwrap_err().kind(),
+            read_manifest(br#"{"version":2}{"extra":1}"#.as_slice())
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            read_manifest_limited(br#"{"version":2}"#.as_slice(), 4)
+                .err()
+                .unwrap()
+                .kind(),
             io::ErrorKind::FileTooLarge
         );
-        Ok(())
-    }
 
-    #[test]
-    fn gzip_rejects_corrupt_truncated_or_trailing_data() -> io::Result<()> {
-        let state = snapshot(r"Q:\", 1);
-        let mut bytes = Vec::new();
-        write(&mut bytes, &state, &Generation::default().begin())?;
-        let mut corrupt = bytes.clone();
-        corrupt[bytes.len() - 8] ^= 1;
-        for bad in [
-            corrupt,
-            bytes[..bytes.len() - 1].to_vec(),
-            [bytes.as_slice(), b" "].concat(),
-            bytes.repeat(2),
-        ] {
-            assert_eq!(
-                decode_cache(bad.as_slice(), &state.scope)
-                    .unwrap_err()
-                    .kind(),
-                io::ErrorKind::InvalidData
-            );
-        }
-        Ok(())
+        fs::remove_dir_all(dir)
     }
 }

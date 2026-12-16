@@ -151,7 +151,13 @@ fn uninstall_options_are_explicit_and_never_follow_indexed_paths() -> io::Result
         deploy.store.save(&prefs)?;
         let b = f.update(&mut deploy, 2)?;
         let cache = data.join("file-index-v1.cache");
-        for name in ["backups", "clipboard-v1", "logs", "quarantine"] {
+        for name in [
+            "backups",
+            "clipboard-v1",
+            "file-index-v2",
+            "logs",
+            "quarantine",
+        ] {
             ensure(&data.join(name))?;
         }
         let managed = [
@@ -161,6 +167,7 @@ fn uninstall_options_are_explicit_and_never_follow_indexed_paths() -> io::Result
             "settings-position-v1.cache",
             "logs/flowgo-13000-0.jsonl",
             "clipboard-v1/0123456789abcdef0123456789abcdef.clip",
+            "file-index-v2/vol-0123456789abcdef-1-1.seg",
             "quarantine/settings-broken-0123456789abcdef0123456789abcdef.bin",
             "backups/settings-00000000000000000001-0123456789abcdef0123456789abcdef.json",
             "desktop.endpoint",
@@ -168,6 +175,7 @@ fn uninstall_options_are_explicit_and_never_follow_indexed_paths() -> io::Result
         let foreign = [
             "logs/manual.jsonl",
             "clipboard-v1/item.clip",
+            "file-index-v2/notes.txt",
             "config/mine.json",
             "backups/settings-02.json",
             "quarantine/other.bin",

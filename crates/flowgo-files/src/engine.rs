@@ -1,6 +1,11 @@
 //! The desktop holds a single worker. Notification handles and all writes stay
 //! on this thread. Readers see immutable generations and never scan on demand.
-use super::{ChangeSignal, Snapshot, walk};
+use super::{ChangeSignal, walk, walk_to_disk};
+use crate::{
+    disk::{DiskSegment, SegmentWriter},
+    tree::Snapshot,
+};
+use std::collections::HashSet;
 use flowgo_core::{
     Generation, Ticket,
     index::{IndexSettings, Root, covered},
@@ -281,66 +286,69 @@ impl FileView {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct Stored {
-    // Keep the envelope readable by older builds on rollback. They discard
-    // the new proof and walk the tree, but can still retain scoped history.
-    #[serde(default)]
-    proof_version: u8,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    proof: Vec<u8>,
-    version: u32,
-    scope: IndexSettings,
-    view: FileView,
-}
+use cache::{ManifestCoverage, ManifestRead, ManifestV2};
+
 fn read_cache(path: &Path, scope: &IndexSettings) -> io::Result<Option<FileView>> {
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let file = match directory_identity(parent)
         .and_then(|id| flowgo_platform::windows::ScopedFile::open(parent, &id, path))
     {
         Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if let Some(seg_dir) = cache::seg_dir_for(path) {
+                cache::sweep_seg_dir(&seg_dir, &HashSet::new());
+            }
+            return Ok(None);
+        }
         Err(e) => return Err(e),
     };
-    read_cache_file(file, scope)
+    read_cache_file(file, path, scope)
 }
 
 fn read_cache_file(
     file: flowgo_platform::windows::ScopedFile,
+    path: &Path,
     scope: &IndexSettings,
 ) -> io::Result<Option<FileView>> {
-    if file.metadata()?.len() > cache::DISK_LIMIT {
-        return Err(io::ErrorKind::FileTooLarge.into());
-    }
-    decode_cache(file, scope)
+    let manifest = match cache::read_manifest(file)? {
+        ManifestRead::Legacy => {
+            // Discard legacy v1 cache so the engine rescans cleanly into v2 segments.
+            clear(path);
+            return Ok(None);
+        }
+        ManifestRead::V2(m) => m,
+    };
+    decode_manifest(manifest, cache::seg_dir_for(path).as_deref(), scope)
 }
 
-fn decode_cache(file: impl Read, scope: &IndexSettings) -> io::Result<Option<FileView>> {
-    let mut state = cache::read(file)?;
-    if state.version != 1 || state.scope != *scope || state.view.coverage.len() != scope.roots.len()
+fn decode_manifest(
+    mut manifest: ManifestV2,
+    seg_dir: Option<&Path>,
+    scope: &IndexSettings,
+) -> io::Result<Option<FileView>> {
+    if manifest.version != 2
+        || manifest.scope != *scope
+        || manifest.coverage.len() != scope.roots.len()
     {
         return Ok(None);
     }
-    if state.proof_version == 0 {
-        // Legacy history predates the combined seal. Keep only validated,
-        // in-scope events and require enumeration before exposing any names.
-        state.view.gap = true;
-        state.view.checkpoints.clear();
-    } else if state.proof_version != 2
-        || ((scope.history || scope.use_journal) && !incremental::trusted(&state))
+    if manifest.proof_version == 0 {
+        manifest.gap = true;
+        manifest.checkpoints.clear();
+    } else if manifest.proof_version != 2
+        || ((scope.history || scope.use_journal) && !incremental::trusted_manifest(&manifest))
     {
-        // Do not diff against a broken baseline, even on a non-USN volume.
         return Err(io::ErrorKind::InvalidData.into());
     }
     if !scope.use_journal {
-        state.view.checkpoints.clear();
+        manifest.checkpoints.clear();
     }
     let mut previous = None;
-    if state.view.changes.len() > HISTORY_LIMIT
-        || state.view.sequence == u64::MAX
-        || state.view.changes.iter().any(|event| {
+    if manifest.changes.len() > HISTORY_LIMIT
+        || manifest.sequence == u64::MAX
+        || manifest.changes.iter().any(|event| {
             event.sequence == 0
-                || event.sequence > state.view.sequence
+                || event.sequence > manifest.sequence
                 || previous
                     .replace(event.sequence)
                     .is_some_and(|n| n <= event.sequence)
@@ -348,31 +356,62 @@ fn decode_cache(file: impl Read, scope: &IndexSettings) -> io::Result<Option<Fil
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    for (row, root) in state.view.coverage.iter_mut().zip(&scope.roots) {
-        if row.root != *root
-            || row
-                .entries
-                .keys()
-                .any(|p| !relative(&p) || scope.excludes(&root.path.join(&p)))
-        {
+
+    let has_segments = manifest.coverage.iter().any(|c| c.segment.is_some());
+    let seg_dir_id = if has_segments {
+        let dir = seg_dir.ok_or(io::ErrorKind::InvalidInput)?;
+        Some((dir, directory_identity(dir)?))
+    } else {
+        None
+    };
+
+    let mut referenced = HashSet::new();
+    let mut coverage = Vec::with_capacity(manifest.coverage.len());
+    for (row, root) in manifest.coverage.iter().zip(&scope.roots) {
+        if row.root != *root {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        if state.proof_version == 0 {
-            // Hiding the old rows is not enough. diff() must also treat the
-            // first verified walk as an initial scan, including offline roots.
-            row.discard_baseline();
-        } else {
-            row.phase = Phase::Waiting;
-            row.watching = false;
+        let mut entries = Snapshot::new();
+        let mut updated = row.updated;
+        let mut visited = row.visited;
+        if manifest.proof_version == 0 {
+            updated = 0;
+            visited = 0;
+        } else if let Some(seg_name) = &row.segment {
+            if !cache::valid_seg_name(seg_name) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let (dir, dir_id) = seg_dir_id.as_ref().ok_or(io::ErrorKind::InvalidData)?;
+            let seg_path = dir.join(seg_name);
+            let seg_file =
+                flowgo_platform::windows::ScopedFile::open(dir, dir_id, &seg_path)?.into_file();
+            let seg = DiskSegment::open_file(seg_file, seg_path)?;
+            if row.segment_sha256 != Some(seg.content_sha256()) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            if (scope.history || scope.use_journal) && !seg.verify_sha256()? {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            referenced.insert(seg_name.clone());
+            entries = Snapshot::from_disk(seg);
         }
+        coverage.push(Coverage {
+            root: row.root.clone(),
+            phase: Phase::Waiting,
+            watching: false,
+            verified: false,
+            visited,
+            updated,
+            entries: Arc::new(entries),
+        });
     }
-    // A missing cursor, failed replay or expired journal still marks a gap.
-    state.view.gap |= scope
-        .roots
-        .iter()
-        .any(|r| !state.view.checkpoints.contains_key(&r.identity));
+
+    if let Some(dir) = seg_dir {
+        cache::sweep_seg_dir(dir, &referenced);
+    }
+
     let stamp = now();
-    Arc::make_mut(&mut state.view.changes).retain(|e| {
+    manifest.changes.retain(|e| {
         scope.history
             && relative(&e.path)
             && stamp.saturating_sub(e.observed) < 7 * 86400
@@ -381,11 +420,23 @@ fn decode_cache(file: impl Read, scope: &IndexSettings) -> io::Result<Option<Fil
                 .iter()
                 .any(|root| root.identity == e.root && !scope.excludes(&root.path.join(&e.path)))
     });
-    state
-        .view
+    manifest
         .checkpoints
         .retain(|id, _| scope.roots.iter().any(|root| root.identity == *id));
-    Ok(Some(state.view))
+
+    Ok(Some(FileView {
+        revision: manifest.revision,
+        coverage,
+        changes: Arc::new(manifest.changes),
+        gap: manifest.gap
+            || scope
+                .roots
+                .iter()
+                .any(|r| !manifest.checkpoints.contains_key(&r.identity)),
+        cache_failed: false,
+        sequence: manifest.sequence,
+        checkpoints: manifest.checkpoints,
+    }))
 }
 
 fn relative(path: &Path) -> bool {
@@ -418,40 +469,209 @@ impl<W: Write> Write for CacheWriter<'_, W> {
         self.writer.flush()
     }
 }
-fn too_large(result: &io::Result<()>) -> bool {
+fn too_large<T>(result: &io::Result<T>) -> bool {
     result
         .as_ref()
         .is_err_and(|e| e.kind() == io::ErrorKind::FileTooLarge)
 }
+
 fn save_cache(
     path: &Path,
     scope: &IndexSettings,
     view: &FileView,
     ticket: &Ticket,
-) -> io::Result<()> {
-    atomic_write_with(
+) -> io::Result<Vec<Option<Snapshot>>> {
+    let seg_dir = cache::seg_dir_for(path).ok_or(io::ErrorKind::InvalidInput)?;
+    let mut new_segments: Vec<Arc<DiskSegment>> = Vec::new();
+    let mut superseded: Vec<Arc<DiskSegment>> = Vec::new();
+    let mut keep_names = HashSet::new();
+    let mut compacted = vec![None; view.coverage.len()];
+
+    let build_res: io::Result<Vec<ManifestCoverage>> = (|| {
+        let mut cov_out = Vec::with_capacity(view.coverage.len());
+        for (i, row) in view.coverage.iter().enumerate() {
+            if !ticket.current() {
+                return Err(io::ErrorKind::ConnectionAborted.into());
+            }
+            let (segment, segment_sha256) = if row.entries.is_empty() {
+                (None, None)
+            } else if let Some((seg, has_delta)) = row.entries.disk_parts()
+                && !has_delta
+                && seg.path().parent() == Some(seg_dir.as_path())
+                && seg.path().is_file()
+                && let Some(name) = seg.file_name()
+            {
+                keep_names.insert(name.to_owned());
+                (Some(name.to_owned()), Some(seg.content_sha256()))
+            } else {
+                fs::create_dir_all(&seg_dir)?;
+                let final_path = cache::next_seg_path(&seg_dir, &row.root);
+                let mut writer = SegmentWriter::create(final_path, cache::DISK_LIMIT)?;
+                for (n, (p, e)) in row.entries.iter().enumerate() {
+                    if n % 4096 == 0 && !ticket.current() {
+                        return Err(io::ErrorKind::ConnectionAborted.into());
+                    }
+                    writer.push_path(&p, &e)?;
+                }
+                let new_seg = writer.finish(Some(ticket))?;
+                let name = new_seg
+                    .file_name()
+                    .ok_or(io::ErrorKind::InvalidData)?
+                    .to_owned();
+                let sha = new_seg.content_sha256();
+                keep_names.insert(name.clone());
+                new_segments.push(new_seg.clone());
+                compacted[i] = Some(Snapshot::from_disk(new_seg));
+                if let Some((old_seg, _)) = row.entries.disk_parts()
+                    && old_seg.path().parent() == Some(seg_dir.as_path())
+                {
+                    superseded.push(old_seg.clone());
+                }
+                (Some(name), Some(sha))
+            };
+            cov_out.push(ManifestCoverage {
+                root: row.root.clone(),
+                phase: row.phase,
+                watching: row.watching,
+                visited: row.visited,
+                updated: row.updated,
+                segment,
+                segment_sha256,
+            });
+        }
+        Ok(cov_out)
+    })();
+
+    let coverage = match build_res {
+        Ok(c) => c,
+        Err(e) => {
+            for seg in new_segments {
+                seg.mark_delete_on_drop();
+            }
+            return Err(e);
+        }
+    };
+
+    let mut manifest = ManifestV2 {
+        proof_version: 2,
+        proof: Vec::new(),
+        version: 2,
+        scope: scope.clone(),
+        revision: view.revision,
+        changes: (*view.changes).clone(),
+        gap: view.gap,
+        sequence: view.sequence,
+        checkpoints: view.checkpoints.clone(),
+        coverage,
+    };
+    manifest.proof = match incremental::seal_manifest(&manifest, ticket) {
+        Ok(p) => p,
+        Err(e) => {
+            for seg in new_segments {
+                seg.mark_delete_on_drop();
+            }
+            return Err(e);
+        }
+    };
+
+    let write_res = atomic_write_with(
         path,
-        |file| {
-            cache::write(
-                file,
-                &Stored {
-                    version: 1,
-                    proof_version: 2,
-                    proof: incremental::seal(scope, view, ticket)?,
-                    scope: scope.clone(),
-                    view: view.clone(),
-                },
-                ticket,
-            )
-        },
+        |file| cache::write_manifest(file, &manifest, ticket),
         || ticket.current(),
-    )
+    );
+    if let Err(e) = write_res {
+        for seg in new_segments {
+            seg.mark_delete_on_drop();
+        }
+        return Err(e);
+    }
+
+    for seg in superseded {
+        seg.mark_delete_on_drop();
+    }
+    cache::sweep_seg_dir(&seg_dir, &keep_names);
+    Ok(compacted)
 }
+
 fn clear(path: &Path) -> bool {
-    match fs::remove_file(path) {
+    let manifest_ok = match fs::remove_file(path) {
         Ok(()) => true,
         Err(e) => e.kind() == io::ErrorKind::NotFound,
+    };
+    let segs_ok = cache::seg_dir_for(path)
+        .is_none_or(|dir| cache::sweep_seg_dir(&dir, &HashSet::new()));
+    manifest_ok && segs_ok
+}
+
+pub fn has_cache(private: &Path) -> bool {
+    private.join(CACHE).is_file()
+}
+
+pub fn cache_bytes(private: &Path) -> Option<u64> {
+    let mut total = 0u64;
+    let mut any = false;
+    if let Ok(meta) = fs::metadata(private.join(CACHE)) {
+        total += meta.len();
+        any = true;
     }
+    if let Ok(entries) = fs::read_dir(private.join(cache::SEG_DIR)) {
+        for entry in entries.flatten() {
+            if let Ok(meta) = entry.metadata()
+                && meta.is_file()
+            {
+                total += meta.len();
+                any = true;
+            }
+        }
+    }
+    any.then_some(total)
+}
+
+#[doc(hidden)]
+pub fn read_cached_view_for_test(
+    private: &Path,
+    scope: &IndexSettings,
+) -> io::Result<Option<FileView>> {
+    read_cache(&private.join(CACHE), scope)
+}
+
+#[doc(hidden)]
+pub fn open_v2_for_probe(dir: &Path) -> io::Result<FileView> {
+    let dir = std::path::absolute(dir)?;
+    let manifest_path = dir.join(CACHE);
+    let file = fs::File::open(&manifest_path)?;
+    let ManifestRead::V2(manifest) = cache::read_manifest(file)? else {
+        return Err(io::ErrorKind::InvalidData.into());
+    };
+    let scope = manifest.scope.clone();
+    decode_manifest(manifest, Some(&dir.join(cache::SEG_DIR)), &scope)?
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))
+}
+
+#[doc(hidden)]
+pub fn convert_v1_cache_for_probe(v1_cache: &Path, out_dir: &Path) -> io::Result<IndexSettings> {
+    #[derive(Deserialize)]
+    struct LegacyStored {
+        scope: IndexSettings,
+        view: FileView,
+    }
+    fs::create_dir_all(out_dir)?;
+    let file = BufReader::new(fs::File::open(v1_cache)?);
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let stored: LegacyStored = if std::io::BufRead::fill_buf(&mut reader)?.first() == Some(&0x1f) {
+        let gz = flate2::bufread::GzDecoder::new(reader);
+        serde_json::from_reader(BufReader::new(gz))?
+    } else {
+        serde_json::from_reader(reader)?
+    };
+    let scope = stored.scope.clone();
+    save_cache(
+        &out_dir.join(CACHE),
+        &scope,
+        &stored.view,
+        &Generation::default().begin(),
+    )?;
+    Ok(scope)
 }
 
 struct Request {
@@ -557,8 +777,20 @@ fn check_paused(view: &mut FileView, private: &Path) -> bool {
     changed
 }
 
+fn apply_compacted(view: &mut FileView, compacted: Vec<Option<Snapshot>>) -> bool {
+    let mut updated = false;
+    for (row, next) in view.coverage.iter_mut().zip(compacted) {
+        if let Some(snap) = next {
+            row.entries = Arc::new(snap);
+            updated = true;
+        }
+    }
+    updated
+}
+
 fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &FileView)) {
     let path = private.join(CACHE);
+    let seg_dir = private.join(cache::SEG_DIR);
     let private = flowgo_core::portable::data_boundary(&private);
     let mut scope = None;
     let mut view = FileView::default();
@@ -694,6 +926,7 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                         &config,
                         i,
                         private,
+                        Some(&seg_dir),
                         &ticket,
                         &mut parents[i..i + 2],
                         |idx, phase, n| {
@@ -738,6 +971,7 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                         root,
                         scope: &config,
                         private,
+                        seg_dir: Some(&seg_dir),
                         ticket: &ticket,
                         volume: root.path.parent().is_none().then_some(&parents[i]),
                     }
@@ -827,6 +1061,9 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                     let result = save_cache(&path, &config, &disk, &ticket);
                     oversized = too_large(&result);
                     view.cache_failed = result.is_err();
+                    if let Ok(compacted) = result {
+                        apply_compacted(&mut view, compacted);
+                    }
                     last_save = Some(Instant::now());
                     pending_save = false;
                 }
@@ -835,9 +1072,11 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
             while !dirty.iter().any(|v| *v) && ticket.current() {
                 // A sealed snapshot from an earlier cursor remains recoverable.
                 // Coalesce busy volume writes, including the final quiet interval.
+                let need_compact = view.coverage.iter().any(|c| c.entries.delta_len() >= 2_000);
                 if pending_save
                     && !oversized
-                    && last_save.is_some_and(|t| t.elapsed() >= cache_interval(view.count()))
+                    && (need_compact
+                        || last_save.is_some_and(|t| t.elapsed() >= cache_interval(view.count())))
                 {
                     let disk = maintenance::disk_view(
                         &view,
@@ -847,7 +1086,11 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                     let result = save_cache(&path, &config, &disk, &ticket);
                     oversized = too_large(&result);
                     let failed = result.is_err();
-                    if view.cache_failed != failed {
+                    let mut updated = false;
+                    if let Ok(compacted) = result {
+                        updated = apply_compacted(&mut view, compacted);
+                    }
+                    if view.cache_failed != failed || updated {
                         view.cache_failed = failed;
                         publish(&ticket, &view);
                     }

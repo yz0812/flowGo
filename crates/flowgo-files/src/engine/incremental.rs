@@ -1,6 +1,7 @@
 //! Resolve journal hints under verified parents. Whole drives can also use
 //! NTFS metadata to seed the baseline before replaying concurrent changes.
 use super::*;
+use crate::engine::cache::ManifestV2;
 use flowgo_platform::windows::{
     JournalBatch, JournalWindow, history_number, protect_local, read_usn_journal, unprotect_local,
     usn_reason::{USN_REASON_RENAME_NEW_NAME, USN_REASON_RENAME_OLD_NAME},
@@ -13,48 +14,51 @@ const DOMAIN: &[u8] = b"flowGo/index/snapshot/v2";
 #[cfg(test)]
 mod tests;
 
-// Include the event stream and its high-water mark even if the volume has
-// no journal. A modified baseline would also manufacture events on rescan.
-fn digest(scope: &IndexSettings, view: &FileView, ticket: Option<&Ticket>) -> io::Result<[u8; 32]> {
+fn digest_manifest(manifest: &ManifestV2) -> io::Result<[u8; 32]> {
     let mut hash = Sha256::new();
     let mut writer = BufWriter::with_capacity(64 * 1024, &mut hash);
     serde_json::to_writer(
         &mut writer,
-        &(scope, view.gap, view.revision, view.sequence, &view.changes),
+        &(
+            &manifest.scope,
+            manifest.gap,
+            manifest.revision,
+            manifest.sequence,
+            &manifest.changes,
+        ),
     )?;
-    for row in &view.coverage {
+    for row in &manifest.coverage {
         serde_json::to_writer(
             &mut writer,
             &(
                 &row.root,
                 row.updated,
-                view.journal_checkpoint(&row.root.identity),
+                manifest.checkpoints.get(&row.root.identity),
+                &row.segment,
+                &row.segment_sha256,
             ),
         )?;
-        for pair in row.entries.iter() {
-            if ticket.is_some_and(|t| !t.current()) {
-                return Err(io::ErrorKind::Interrupted.into());
-            }
-            serde_json::to_writer(&mut writer, &pair)?;
-        }
     }
     writer.flush()?;
     drop(writer);
     Ok(hash.finalize().into())
 }
 
-pub(super) fn seal(scope: &IndexSettings, view: &FileView, ticket: &Ticket) -> io::Result<Vec<u8>> {
-    if !scope.history && !scope.use_journal {
+pub(super) fn seal_manifest(manifest: &ManifestV2, ticket: &Ticket) -> io::Result<Vec<u8>> {
+    if !manifest.scope.history && !manifest.scope.use_journal {
         return Ok(Vec::new());
     }
-    protect_local(&digest(scope, view, Some(ticket))?, DOMAIN)
+    if !ticket.current() {
+        return Err(io::ErrorKind::ConnectionAborted.into());
+    }
+    protect_local(&digest_manifest(manifest)?, DOMAIN)
 }
 
-pub(super) fn trusted(stored: &Stored) -> bool {
-    !stored.proof.is_empty()
-        && stored.proof.len() <= 4096
-        && unprotect_local(&stored.proof, DOMAIN).is_ok_and(|plain| {
-            digest(&stored.scope, &stored.view, None).is_ok_and(|actual| plain == actual)
+pub(super) fn trusted_manifest(manifest: &ManifestV2) -> bool {
+    !manifest.proof.is_empty()
+        && manifest.proof.len() <= 4096
+        && unprotect_local(&manifest.proof, DOMAIN).is_ok_and(|plain| {
+            digest_manifest(manifest).is_ok_and(|actual| plain == actual)
         })
 }
 
@@ -62,6 +66,7 @@ pub(super) struct Scan<'a> {
     pub root: &'a Root,
     pub scope: &'a IndexSettings,
     pub private: &'a Path,
+    pub seg_dir: Option<&'a Path>,
     pub ticket: &'a Ticket,
     pub volume: Option<&'a std::cell::RefCell<volume::Parents>>,
 }
@@ -157,7 +162,44 @@ impl Scan<'_> {
             progress(Phase::Building, n);
             self.ticket.current()
         };
-        let entries = if self.root.path.parent().is_none() {
+        let entries = if let Some(seg_dir) = self.seg_dir {
+            fs::create_dir_all(seg_dir)?;
+            let seg_path = cache::next_seg_path(seg_dir, self.root);
+            if self.root.path.parent().is_none() {
+                mft::scan_to_disk(
+                    self.root,
+                    |p| self.excluded(p),
+                    &mut report,
+                    seg_path.clone(),
+                    cache::DISK_LIMIT,
+                    Some(self.ticket),
+                )
+                .or_else(|e| {
+                    if !self.ticket.current() {
+                        return Err(e);
+                    }
+                    walk_to_disk(
+                        &self.root.path,
+                        self.scope.history,
+                        |p| self.excluded(p),
+                        report,
+                        seg_path,
+                        cache::DISK_LIMIT,
+                        Some(self.ticket),
+                    )
+                })?
+            } else {
+                walk_to_disk(
+                    &self.root.path,
+                    self.scope.history || first.is_some(),
+                    |p| self.excluded(p),
+                    report,
+                    seg_path,
+                    cache::DISK_LIMIT,
+                    Some(self.ticket),
+                )?
+            }
+        } else if self.root.path.parent().is_none() {
             mft::scan(self.root, |p| self.excluded(p), &mut report).or_else(|e| {
                 if !self.ticket.current() {
                     return Err(e);
@@ -423,6 +465,7 @@ impl Scan<'_> {
                 selected,
                 |_, _| true,
                 false,
+                None,
             )?;
             for name in &names {
                 let path = parent.join(name);

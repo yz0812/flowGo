@@ -14,6 +14,54 @@ fn entry(n: u64, directory: bool) -> Entry {
     }
 }
 
+#[test]
+fn exclusion_suggestions_rank_visible_non_overlapping_directories() {
+    use crate::{Coverage, FileView, Phase};
+    use flowgo_core::index::{IndexSettings, Root};
+
+    let root = Root {
+        path: PathBuf::from(r"F:\"),
+        identity: "dir:test".into(),
+        alias: "test".into(),
+    };
+    let mut tree = Snapshot::new();
+    for path in [
+        "Cache",
+        "Cache/node_modules",
+        "repo/target",
+        "docs/target",
+        "skip/.venv",
+    ] {
+        tree.insert(path, entry(0, true));
+        tree.insert(Path::new(path).join("file"), entry(0, false));
+    }
+    tree.insert("repo/Cargo.toml", entry(0, false));
+    let mut view = FileView::default();
+    view.coverage.push(Coverage {
+        root: root.clone(),
+        phase: Phase::Ready,
+        watching: false,
+        verified: true,
+        visited: tree.len(),
+        updated: 1,
+        entries: Arc::new(tree),
+    });
+    let settings = IndexSettings {
+        enabled: true,
+        roots: vec![root.clone()],
+        excluded: vec![root.path.join("SKIP")],
+        ..Default::default()
+    };
+    let items = view.suggested_exclusions(&settings);
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].path, root.path.join("Cache"));
+    assert_eq!(items[0].entries, 4);
+    assert_eq!(items[1].path, root.path.join("repo/target"));
+    assert_eq!(items[1].entries, 2);
+    view.coverage[0].verified = false;
+    assert!(view.suggested_exclusions(&settings).is_empty());
+}
+
 struct Rng(u64);
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -63,7 +111,7 @@ fn assert_same(tree: &Snapshot, reference: &Reference) {
         .map(|(i, (p, e))| (i, p, e))
         .collect();
     assert_eq!(visited, expected);
-    let names: Vec<_> = tree.names().map(|(i, n, e)| (i, n.to_owned(), e)).collect();
+    let names: Vec<_> = tree.names().map(|(i, n, e)| (i, n.into_owned(), e)).collect();
     let expected: Vec<_> = expected
         .iter()
         .map(|(i, p, e)| (*i, p.file_name().unwrap().to_owned(), *e))
@@ -139,7 +187,7 @@ fn matches_ordered_map_under_random_edits() {
                     }
                     let children: Vec<_> = tree
                         .children(&path)
-                        .map(|(n, e)| (path.join(n), e))
+                        .map(|(n, e)| (path.join(&*n), e))
                         .collect();
                     let expected: Vec<_> = reference
                         .range::<_, Path>((Excluded(path.as_path()), Unbounded))
@@ -234,12 +282,12 @@ fn edits_share_untouched_directories_and_keep_pointer_identity() {
     next.insert(r"left\new", entry(999, false));
     assert!(!next.ptr_eq(&base));
     let (l, r) = (
-        base.root.find(OsStr::new("right")).unwrap(),
-        next.root.find(OsStr::new("right")).unwrap(),
+        base.root_dir().find(OsStr::new("right")).unwrap(),
+        next.root_dir().find(OsStr::new("right")).unwrap(),
     );
     assert!(Arc::ptr_eq(
-        base.root.sub(l).unwrap(),
-        next.root.sub(r).unwrap()
+        base.root_dir().sub(l).unwrap(),
+        next.root_dir().sub(r).unwrap()
     ));
     assert_eq!(base.len(), 100);
     assert_eq!(next.len(), 101);
@@ -353,15 +401,15 @@ fn packed_columns_keep_exact_values_and_expand_only_the_edited_directory() {
     assert_same(&original, &reference);
     let right = Path::new("right");
     assert!(std::ptr::eq(
-        original.dir_at(right).unwrap(),
-        changed.dir_at(right).unwrap()
+        original.dir_at_mem(right).unwrap(),
+        changed.dir_at_mem(right).unwrap()
     ));
     assert!(matches!(
-        changed.dir_at(right).unwrap().columns,
+        changed.dir_at_mem(right).unwrap().columns,
         Columns::Packed(_)
     ));
     assert!(matches!(
-        changed.dir_at(Path::new("left")).unwrap().columns,
+        changed.dir_at_mem(Path::new("left")).unwrap().columns,
         Columns::Editable(_)
     ));
 }
@@ -411,4 +459,147 @@ fn directory_walk_sorts_each_level_and_rejects_inconsistent_names() {
         duplicate.unwrap_err().kind(),
         std::io::ErrorKind::InvalidData
     );
+}
+
+#[test]
+fn disk_snapshot_matches_ordered_map_under_random_edits() {
+    let dir = std::env::temp_dir().join(format!(
+        "flowgo-disk-tree-{}-{}",
+        std::process::id(),
+        flowgo_core::diagnostics::Operation::begin().id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    for seed in 1..15u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut initial = Reference::new();
+        for step in 0..120u64 {
+            let path = random_path(&mut rng);
+            let is_dir = rng.next().is_multiple_of(3);
+            let mut e = entry(step + 1, is_dir);
+            if !is_dir {
+                e.number = None;
+            }
+            initial.insert(path, e);
+        }
+
+        let seg_path = dir.join(format!("seed-{seed}.seg"));
+        let mut writer = crate::disk::SegmentWriter::create(seg_path, 64 * 1024 * 1024).unwrap();
+        // Reference (imbl::OrdMap<PathBuf, Entry>) iterates in component-wise OrderedPath order.
+        let mut sorted: Vec<_> = initial.iter().map(|(p, e)| (p.clone(), *e)).collect();
+        sorted.sort_by(|a, b| crate::disk::cmp_paths(&a.0, &b.0));
+        for (p, e) in &sorted {
+            writer.push_path(p, e).unwrap();
+        }
+        let seg = writer.finish(None).unwrap();
+        let initial_disk = Snapshot::from_disk(seg);
+        let mut tree = initial_disk.clone();
+        let mut reference = initial;
+        assert_same(&tree, &reference);
+
+        for step in 120..420u64 {
+            let path = random_path(&mut rng);
+            match rng.next() % 10 {
+                0..=4 => {
+                    let is_dir = rng.next().is_multiple_of(3);
+                    let mut e = entry(step + 1, is_dir);
+                    if !is_dir {
+                        e.number = None;
+                    }
+                    assert_eq!(tree.insert(&path, e), reference.insert(path, e));
+                }
+                5..=6 => assert_eq!(tree.remove(&path), reference.remove(&path)),
+                7 => {
+                    let doomed: Vec<_> = reference
+                        .keys()
+                        .filter(|p| crate::tree::disk::is_strict_descendant(&path, p))
+                        .cloned()
+                        .collect();
+                    for p in &doomed {
+                        reference.remove(p);
+                    }
+                    assert_eq!(tree.remove_subtree(&path), doomed.len());
+                }
+                8 => {
+                    let ours = tree.update(&path, |a| a.size += 1);
+                    match reference.get_mut(&path) {
+                        Some(b) => {
+                            b.size += 1;
+                            assert!(ours);
+                        }
+                        None => assert!(!ours),
+                    }
+                }
+                _ => {
+                    for bound in [
+                        Excluded(path.as_path()),
+                        Included(path.as_path()),
+                        Unbounded,
+                    ] {
+                        let mut ours = Vec::new();
+                        let _ = tree.visit_from::<()>(bound, |item| {
+                            ours.push((item.ordinal, item.path.to_owned()));
+                            ControlFlow::Continue(())
+                        });
+                        let theirs: Vec<_> = reference
+                            .keys()
+                            .enumerate()
+                            .filter(|(_, p)| match bound {
+                                Unbounded => true,
+                                Included(b) => {
+                                    crate::disk::cmp_paths(p, b) != std::cmp::Ordering::Less
+                                }
+                                Excluded(b) => {
+                                    crate::disk::cmp_paths(p, b) == std::cmp::Ordering::Greater
+                                }
+                            })
+                            .map(|(i, p)| (i, p.clone()))
+                            .collect();
+                        assert_eq!(ours, theirs, "disk bound {bound:?}");
+                    }
+                    let children: Vec<_> = tree
+                        .children(&path)
+                        .map(|(n, e)| (path.join(&*n), e))
+                        .collect();
+                    let mut expected: Vec<_> = reference
+                        .iter()
+                        .filter(|(p, _)| p.parent() == Some(&path))
+                        .map(|(p, e)| (p.clone(), *e))
+                        .collect();
+                    expected.sort_by(|a, b| crate::disk::cmp_paths(&a.0, &b.0));
+                    assert_eq!(children, expected);
+                }
+            }
+            if step % 50 == 0 {
+                assert_same(&tree, &reference);
+            }
+        }
+        assert_same(&tree, &reference);
+
+        // Verify directory FRN resolution and diff against initial_disk.
+        for (p, e) in &reference {
+            if e.directory
+                && let Some(num) = e.number
+            {
+                assert_eq!(tree.path_by_dir_number(num.get()).unwrap().as_ref(), Some(p));
+            }
+        }
+        let mut diff_out = std::collections::BTreeMap::new();
+        let _ = initial_disk.diff(&tree, |p, old, new| {
+            diff_out.insert(p.to_owned(), (old.copied(), new.copied()));
+            ControlFlow::<()>::Continue(())
+        });
+        let mut mem_from_ref = Snapshot::new();
+        for (p, e) in &reference {
+            mem_from_ref.insert(p, *e);
+        }
+        let mut expected_diff = std::collections::BTreeMap::new();
+        let _ = initial_disk.diff(&mem_from_ref, |p, old, new| {
+            expected_diff.insert(p.to_owned(), (old.copied(), new.copied()));
+            ControlFlow::<()>::Continue(())
+        });
+        assert_eq!(diff_out, expected_diff);
+    }
+
+    std::fs::remove_dir_all(dir).unwrap();
 }

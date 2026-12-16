@@ -1,15 +1,16 @@
 use super::{Category, Error, Properties};
+use crate::disk::{DiskSegment, collect_trigrams};
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate};
 use pinyin::ToPinyin;
 use regex::{Regex, RegexBuilder};
-use std::{path::Path, time::SystemTime};
+use std::{io, path::Path, time::SystemTime};
 
 #[derive(Clone)]
 pub(super) enum Expr {
     All(Vec<Expr>),
     Any(Vec<Expr>),
     Not(Box<Expr>),
-    Name(Regex),
+    Name(Regex, Vec<String>),
     // A literal with no separator can be matched against the parent and
     // file name independently. A wildcard may span their boundary.
     Path(Regex),
@@ -21,6 +22,79 @@ pub(super) enum Expr {
     Date(NaiveDate, NaiveDate, bool),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum BlockFilter {
+    All,
+    Empty,
+    Blocks(Vec<u32>),
+}
+
+pub(super) fn intersect_sorted(a: &[u32], b: &[u32]) -> Vec<u32> {
+    let mut out = Vec::with_capacity(a.len().min(b.len()));
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                out.push(a[i]);
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    out
+}
+
+fn union_sorted(a: &[u32], b: &[u32]) -> Vec<u32> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => {
+                out.push(a[i]);
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                out.push(b[j]);
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                out.push(a[i]);
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    out.extend_from_slice(&a[i..]);
+    out.extend_from_slice(&b[j..]);
+    out
+}
+
+fn blocks_for_trigrams(segment: &DiskSegment, trigrams: &[u32]) -> io::Result<BlockFilter> {
+    if trigrams.is_empty() {
+        return Ok(BlockFilter::All);
+    }
+    let mut current: Option<Vec<u32>> = None;
+    for &tg in trigrams {
+        let list = segment.query_trigram_blocks(tg)?;
+        if list.is_empty() {
+            return Ok(BlockFilter::Empty);
+        }
+        current = Some(match current {
+            None => list,
+            Some(prev) => {
+                let merged = intersect_sorted(&prev, &list);
+                if merged.is_empty() {
+                    return Ok(BlockFilter::Empty);
+                }
+                merged
+            }
+        });
+    }
+    Ok(current.map_or(BlockFilter::All, BlockFilter::Blocks))
+}
+
 impl Expr {
     pub(super) fn needs_path(&self) -> bool {
         match self {
@@ -30,12 +104,105 @@ impl Expr {
             _ => false,
         }
     }
+    pub(super) fn needs_meta(&self) -> bool {
+        match self {
+            Self::Size(..) | Self::Date(..) => true,
+            Self::Not(e) => e.needs_meta(),
+            Self::All(v) | Self::Any(v) => v.iter().any(Expr::needs_meta),
+            _ => false,
+        }
+    }
+    pub(super) fn plan_blocks(&self, segment: &DiskSegment) -> io::Result<BlockFilter> {
+        match self {
+            Self::Name(_, literals) => {
+                let mut tgs = Vec::new();
+                for lit in literals {
+                    collect_trigrams(lit, &mut tgs);
+                }
+                tgs.sort_unstable();
+                tgs.dedup();
+                blocks_for_trigrams(segment, &tgs)
+            }
+            Self::Extension(list) => {
+                if list.is_empty() {
+                    return Ok(BlockFilter::Empty);
+                }
+                let mut acc: Option<Vec<u32>> = None;
+                for ext in list {
+                    let dot_ext = format!(".{ext}");
+                    let mut tgs = Vec::new();
+                    collect_trigrams(&dot_ext, &mut tgs);
+                    tgs.sort_unstable();
+                    tgs.dedup();
+                    match blocks_for_trigrams(segment, &tgs)? {
+                        BlockFilter::All => return Ok(BlockFilter::All),
+                        BlockFilter::Empty => {
+                            acc.get_or_insert_with(Vec::new);
+                        }
+                        BlockFilter::Blocks(b) => {
+                            acc = Some(match acc {
+                                None => b,
+                                Some(prev) => union_sorted(&prev, &b),
+                            });
+                        }
+                    }
+                }
+                Ok(match acc {
+                    Some(v) if v.is_empty() => BlockFilter::Empty,
+                    Some(v) => BlockFilter::Blocks(v),
+                    None => BlockFilter::Empty,
+                })
+            }
+            Self::All(parts) => {
+                let mut acc = BlockFilter::All;
+                for part in parts {
+                    match (acc, part.plan_blocks(segment)?) {
+                        (BlockFilter::Empty, _) | (_, BlockFilter::Empty) => {
+                            return Ok(BlockFilter::Empty);
+                        }
+                        (BlockFilter::All, other) | (other, BlockFilter::All) => acc = other,
+                        (BlockFilter::Blocks(a), BlockFilter::Blocks(b)) => {
+                            let merged = intersect_sorted(&a, &b);
+                            if merged.is_empty() {
+                                return Ok(BlockFilter::Empty);
+                            }
+                            acc = BlockFilter::Blocks(merged);
+                        }
+                    }
+                }
+                Ok(acc)
+            }
+            Self::Any(parts) => {
+                let mut acc: Option<Vec<u32>> = None;
+                for part in parts {
+                    match part.plan_blocks(segment)? {
+                        BlockFilter::All => return Ok(BlockFilter::All),
+                        BlockFilter::Empty => {
+                            acc.get_or_insert_with(Vec::new);
+                        }
+                        BlockFilter::Blocks(b) => {
+                            acc = Some(match acc {
+                                None => b,
+                                Some(prev) => union_sorted(&prev, &b),
+                            });
+                        }
+                    }
+                }
+                Ok(match acc {
+                    Some(v) if v.is_empty() => BlockFilter::Empty,
+                    Some(v) => BlockFilter::Blocks(v),
+                    None => BlockFilter::Empty,
+                })
+            }
+            _ => Ok(BlockFilter::All),
+        }
+    }
     pub(super) fn test(&self, name: &str, path: &Path, entry: Properties<'_>) -> bool {
         match self {
             Self::All(parts) => parts.iter().all(|e| e.test(name, path, entry)),
             Self::Any(parts) => parts.iter().any(|e| e.test(name, path, entry)),
             Self::Not(expr) => !expr.test(name, path, entry),
-            Self::Name(re) => re.is_match(name),
+            Self::Name(re, _) => re.is_match(name),
             Self::Path(re) => re.is_match(&path.to_string_lossy()),
             Self::FolderPath(dir) => path
                 .to_string_lossy()
@@ -362,6 +529,14 @@ fn pattern(term: &str, mode: &str) -> Result<Expr, &'static str> {
         }
         return Ok(Expr::FolderPath(root));
     }
+    let literals = if regex || path {
+        Vec::new()
+    } else {
+        text.split(['*', '?'])
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_lowercase())
+            .collect()
+    };
     let wild = !regex && text.contains(['*', '?']);
     let mut expr = if regex {
         text
@@ -383,5 +558,9 @@ fn pattern(term: &str, mode: &str) -> Result<Expr, &'static str> {
         .nest_limit(32)
         .build()
         .map_err(|_| "模式错误或正则表达式过于复杂")?;
-    Ok(if path { Expr::Path(re) } else { Expr::Name(re) })
+    Ok(if path {
+        Expr::Path(re)
+    } else {
+        Expr::Name(re, literals)
+    })
 }

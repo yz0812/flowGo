@@ -748,7 +748,7 @@ impl Desktop {
         self.sync_bookmarks(None);
         self.sync_clips();
         if !self.read_only
-            && (self.prefs.files.enabled || self.root.join("file-index-v1.cache").is_file())
+            && (self.prefs.files.enabled || flowgo_files::has_cache(&self.root))
         {
             self.configure_index(false);
         }
@@ -933,18 +933,20 @@ impl Desktop {
             });
         }
     }
-    fn exclude_directory(&mut self, path: PathBuf) -> Result<(), String> {
+    fn exclude_directories(&mut self, paths: Vec<PathBuf>) -> Result<(), String> {
         let mut next = self.prefs.clone();
-        if next.files.excludes(&path)
-            || !next.files.roots.iter().any(|r| {
-                flowgo_core::index::covered(&path, &r.path)
-                    && !flowgo_core::index::covered(&r.path, &path)
-            })
-            || windows::directory_identity(&path).is_err()
-        {
-            return Err(tr("请选择已授权范围内尚未排除的本机子目录。").into());
+        for path in paths {
+            if next.files.excludes(&path)
+                || !next.files.roots.iter().any(|r| {
+                    flowgo_core::index::covered(&path, &r.path)
+                        && !flowgo_core::index::covered(&r.path, &path)
+                })
+                || windows::directory_identity(&path).is_err()
+            {
+                return Err(tr("请选择已授权范围内尚未排除的本机子目录。").into());
+            }
+            next.files.excluded.push(path);
         }
-        next.files.excluded.push(path);
         self.commit(next)
     }
     fn commit(&mut self, next: Preferences) -> Result<(), String> {
@@ -2096,8 +2098,8 @@ impl Desktop {
                 self.settings
                     .mcp_notice(tr("服务已停止，全部会话授权已撤销。").into());
             }
-            Some(SettingEvent::IndexExclude(path)) => {
-                self.settings.error = self.exclude_directory(path).err();
+            Some(SettingEvent::IndexExclude(paths)) => {
+                self.settings.error = self.exclude_directories(paths).err();
                 self.settings.saved = self.settings.error.is_none();
             }
             Some(SettingEvent::IndexRun(paused)) => {

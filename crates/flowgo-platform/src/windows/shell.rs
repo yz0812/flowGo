@@ -257,6 +257,9 @@ impl io::Read for ScopedFile {
     }
 }
 impl ScopedFile {
+    pub fn into_file(self) -> File {
+        self.data
+    }
     pub fn metadata(&self) -> io::Result<std::fs::Metadata> {
         self.data.metadata()
     }

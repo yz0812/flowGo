@@ -24,6 +24,12 @@ pub(super) struct Parents {
 
 impl Parents {
     fn sync(&mut self, entries: &Snapshot, ticket: &Ticket) -> io::Result<()> {
+        if entries.is_disk() {
+            self.dirs.clear();
+            self.orphans.clear();
+            self.baseline = entries.clone();
+            return Ok(());
+        }
         if self.baseline.is_empty() {
             // No moves to reconcile yet. Build directly into the final table,
             // avoiding a second vector of every directory on the volume.
@@ -109,6 +115,9 @@ impl Parents {
 
     /// The baseline path of directory `id`, if it is in the visible tree.
     fn resolve(&self, id: u64) -> Option<PathBuf> {
+        if self.baseline.is_disk() {
+            return self.baseline.path_by_dir_number(id).ok().flatten();
+        }
         let mut chain = vec![id];
         let start = loop {
             let last = *chain.last()?;
@@ -254,6 +263,7 @@ fn refresh_parent(
         |_| true,
         |rel, e| !same_dir(next.get(&parent.join(rel)), e),
         true,
+        None,
     )?;
     if history_number(&base).is_none_or(|n| n.get() != id) {
         return Err(io::ErrorKind::InvalidData.into());
@@ -311,6 +321,7 @@ pub(super) fn start_pair(
     scope: &IndexSettings,
     first: usize,
     private: &Path,
+    seg_dir: Option<&Path>,
     ticket: &Ticket,
     maps: &mut [std::cell::RefCell<Parents>],
     mut progress: impl FnMut(usize, Phase, usize),
@@ -329,6 +340,7 @@ pub(super) fn start_pair(
                         root: &scope.roots[i],
                         scope,
                         private,
+                        seg_dir,
                         ticket,
                         volume: Some(map),
                     };
@@ -419,13 +431,13 @@ mod tests {
         let generation = Generation::default();
         let ticket = generation.begin();
         let mut maps = [RefCell::default(), RefCell::default()];
-        let batch = start_pair(&config, 0, &private, &ticket, &mut maps, |_, _, _| {});
+        let batch = start_pair(&config, 0, &private, None, &ticket, &mut maps, |_, _, _| {});
         assert_eq!(batch.len(), 2);
         for (result, name) in batch.into_iter().zip(["first", "second"]) {
             assert!(result?.entries.contains_key(Path::new(name)));
         }
         generation.cancel();
-        let batch = start_pair(&config, 0, &private, &ticket, &mut maps, |_, _, _| {});
+        let batch = start_pair(&config, 0, &private, None, &ticket, &mut maps, |_, _, _| {});
         assert!(
             batch
                 .into_iter()
@@ -459,6 +471,7 @@ mod tests {
             root: &root,
             scope: &scope,
             private: &private,
+            seg_dir: None,
             ticket: &ticket,
             volume: Some(&parents),
         };
@@ -553,6 +566,7 @@ mod tests {
             root: &root,
             scope: &scope,
             private: &private,
+            seg_dir: None,
             ticket: &ticket,
             volume: Some(&parents),
         };

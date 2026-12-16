@@ -125,7 +125,7 @@ pub enum SettingEvent {
         stdio: bool,
     },
     McpStop,
-    IndexExclude(PathBuf),
+    IndexExclude(Vec<PathBuf>),
     IndexRun(bool),
     LocateApp(PathBuf),
     InspectSingle(PathBuf),
@@ -426,6 +426,9 @@ impl Settings {
         }
     }
     pub fn show(&mut self, ui: &mut Ui<'_>, status: Status<'_>) -> Option<SettingEvent> {
+        if self.page != 6 {
+            self.index.close_suggestions();
+        }
         if self.page != 5 {
             self.close_app_usage();
         }
@@ -464,7 +467,8 @@ impl Settings {
             if self.reviewing_display() {
                 return Some(SettingEvent::Display(DisplayAction::Cancel));
             }
-            if self.back_from_logs()
+            if self.index.close_suggestions()
+                || self.back_from_logs()
                 || self.back_from_recovery()
                 || self.back_from_overview()
                 || self.cancel_favorite_edit()

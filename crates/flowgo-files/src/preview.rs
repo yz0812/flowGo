@@ -69,7 +69,7 @@ fn contents(scope: &Coverage, parent: &Path, ticket: &Ticket) -> io::Result<Dire
             result.partial = true;
             break;
         }
-        let path = parent.join(name);
+        let path = parent.join(&*name);
         if entry.attributes & (REMOTE | 0x400) != 0 || text::sensitive(&path) {
             continue;
         }

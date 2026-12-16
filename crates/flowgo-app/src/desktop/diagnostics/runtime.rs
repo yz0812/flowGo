@@ -70,7 +70,7 @@ impl Runtime {
                 .and_then(|_| bytes(&root.join("applications-v1.cache"))),
             index_cache: storage
                 .as_ref()
-                .and_then(|_| bytes(&root.join("file-index-v1.cache"))),
+                .and_then(|_| flowgo_files::cache_bytes(root)),
         }
     }
 }

@@ -1,8 +1,9 @@
 //! Bounded, name-only lookup for ordinary launcher input. Explicit requests
 //! continue to use the full file query grammar and unmodified pagination.
 use super::*;
+use crate::disk::{collect_trigrams, visit_raw_block};
 use flowgo_core::search::normalize;
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashSet, ops::ControlFlow, time::Duration};
 
 const LIMIT: usize = 48;
 type Ranked<'a> = ((u8, String, PathBuf), &'a str, Entry);
@@ -39,6 +40,152 @@ impl FileView {
             }
             ready = true;
             let mut ascii = String::new();
+            if let Some(disk) = scope.entries.disk_snapshot() {
+                let mut tgs = Vec::new();
+                for w in &words {
+                    collect_trigrams(w, &mut tgs);
+                }
+                tgs.sort_unstable();
+                tgs.dedup();
+                let mut candidate_blocks: Option<Vec<u32>> = None;
+                let mut empty_blocks = false;
+                for &tg in &tgs {
+                    let list = disk.segment.query_trigram_blocks(tg).unwrap_or_default();
+                    if list.is_empty() {
+                        empty_blocks = true;
+                        break;
+                    }
+                    candidate_blocks = Some(match candidate_blocks.take() {
+                        None => list,
+                        Some(prev) => {
+                            let merged = syntax::intersect_sorted(&prev, &list);
+                            if merged.is_empty() {
+                                empty_blocks = true;
+                                break;
+                            }
+                            merged
+                        }
+                    });
+                }
+                let mut check_name = |name: &str,
+                                      rel_path: Option<&Path>,
+                                      row_id: Option<u32>,
+                                      delta_entry: Option<Entry>| {
+                    let unicode;
+                    let lower = if name.is_ascii() {
+                        if name.len() < longest {
+                            return;
+                        }
+                        ascii.clear();
+                        ascii.push_str(name);
+                        ascii.make_ascii_lowercase();
+                        ascii.as_str()
+                    } else {
+                        unicode = normalize(name);
+                        unicode.as_str()
+                    };
+                    if !words.iter().all(|word| lower.contains(word)) {
+                        return;
+                    }
+                    let rank = if lower == normalized {
+                        0
+                    } else if lower.starts_with(&normalized) {
+                        1
+                    } else if lower.contains(&normalized) {
+                        2
+                    } else {
+                        3
+                    };
+                    if best.len() == LIMIT {
+                        let (last_rank, last_name, _) = &best[LIMIT - 1].0;
+                        if (rank, lower) > (*last_rank, last_name.as_str())
+                            && !covered_names.contains(name)
+                        {
+                            page.total += 1;
+                            return;
+                        }
+                    }
+                    let Some(rel) = rel_path else {
+                        return;
+                    };
+                    let full = scope.root.path.join(rel);
+                    if covered.contains(&full) {
+                        return;
+                    }
+                    let Some(entry) = delta_entry.or_else(|| {
+                        row_id.and_then(|id| disk.segment.read_meta(id).ok())
+                    }) else {
+                        return;
+                    };
+                    page.total += 1;
+                    let key = (rank, lower.to_owned(), full);
+                    let at = best.partition_point(|(other, _, _)| other < &key);
+                    if at < LIMIT {
+                        best.insert(at, (key, &scope.root.identity, entry));
+                        best.truncate(LIMIT);
+                    }
+                };
+                for (i, (dk, dv)) in disk.delta.changes.iter().enumerate() {
+                    if i % 128 == 0 {
+                        if !ticket.current() {
+                            return Err(Error::Cancelled);
+                        }
+                        if start.elapsed() >= budget {
+                            page.partial = true;
+                            break 'roots;
+                        }
+                    }
+                    if let Some(entry) = dv
+                        && let Some(name) = dk.0.file_name().and_then(|n| n.to_str())
+                    {
+                        check_name(name, Some(&dk.0), None, Some(*entry));
+                    }
+                }
+                if !empty_blocks {
+                    let mut block_buf = Vec::new();
+                    let mut seen = 0usize;
+                    let all_range = 0..disk.segment.block_count() as u32;
+                    let block_iter: Box<dyn Iterator<Item = u32>> = match candidate_blocks {
+                        Some(list) => Box::new(list.into_iter()),
+                        None => Box::new(all_range),
+                    };
+                    for block_id in block_iter {
+                        if disk.segment.read_block(block_id as usize, &mut block_buf).is_err() {
+                            continue;
+                        }
+                        let mut timed_out = false;
+                        let mut cancelled = false;
+                        let _ = visit_raw_block(block_id as usize, &block_buf, &mut |row| {
+                            if seen % 128 == 0 {
+                                if !ticket.current() {
+                                    cancelled = true;
+                                    return ControlFlow::Break(());
+                                }
+                                if start.elapsed() >= budget {
+                                    timed_out = true;
+                                    return ControlFlow::Break(());
+                                }
+                            }
+                            seen += 1;
+                            if disk.delta.override_for(row.path).is_some() {
+                                return ControlFlow::Continue(());
+                            }
+                            if let Some(name) = row.text {
+                                check_name(name, Some(row.path), Some(row.row_id), None);
+                            }
+                            ControlFlow::Continue(())
+                        });
+                        if cancelled {
+                            return Err(Error::Cancelled);
+                        }
+                        if timed_out {
+                            page.partial = true;
+                            break 'roots;
+                        }
+                    }
+                }
+                continue;
+            }
             for (i, name, entry) in scope.entries.names() {
                 if i % 128 == 0 {
                     if !ticket.current() {

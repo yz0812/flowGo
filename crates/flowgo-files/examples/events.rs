@@ -113,6 +113,7 @@ impl Drop for Fixture {
             let _ = fs::remove_file(self.files.join(format!("样本{i:04}.txt")));
         }
         let _ = fs::remove_file(self.private.join("file-index-v1.cache"));
+        let _ = fs::remove_dir_all(self.private.join("file-index-v2"));
         for dir in [
             &self.files.join("甲"),
             &self.files.join("乙"),

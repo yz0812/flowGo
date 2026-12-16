@@ -1805,6 +1805,12 @@ catalog! {
     "未监听" => "Not watching",
     "撤销授权" => "Revoke",
     "排除目录与规则" => "Exclusions",
+    "建议排除项" => "Suggested exclusions",
+    "正在分析索引…" => "Analyzing the index…",
+    "无法读取建议，请重试。" => "Could not load suggestions. Try again.",
+    "当前索引中暂无建议排除项。" => "No exclusions suggested for the current index.",
+    "按索引条目数列出常见缓存、依赖和构建目录。排除后将不再索引所选目录及其子目录，文件会保留。" => "Common cache, dependency and build folders ranked by indexed items. Selected folders and their contents will be excluded from the index. Files will be kept.",
+    "添加所选" => "Add selected",
     "添加排除项" => "Add exclusion",
     "不索引此目录及其子目录" => "Skip this folder and its subfolders",
     "移除排除" => "Remove exclusion",
@@ -2627,6 +2633,7 @@ message!(query_condition(n:usize,reason:&str) "第 {n} 个条件有误 · {reaso
 message!(unknown_alias(alias:&str) "未找到目录别名 @{alias}", "Folder alias @{alias} not found");
 message!(unavailable_alias(alias:&str) "目录别名 @{alias} 不可用", "Folder alias @{alias} unavailable");
 message!(offline_alias(alias:&str) "目录 @{alias} 已离线或身份发生变化", "Folder @{alias} is offline or has changed");
+message!(exclusion_entries(entries:usize) "{entries} 项", "{entries} items");
 message!(index_scope(roots:usize,entries:usize) "{roots} 个磁盘 · 已覆盖 {entries} 项 · 普通用户权限", "Drives {roots} · Indexed {entries} · Standard user");
 message!(folder_line(path:std::path::Display<'_>,depth:usize,info:&str) "{path} · 深度 {depth} · {info}", "{path} · Depth {depth} · {info}");
 message!(folder_depth(n:usize) "向下扫描 {n} 层", "Levels below root: {n}");

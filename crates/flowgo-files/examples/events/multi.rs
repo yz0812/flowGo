@@ -63,10 +63,9 @@ fn compare(view: &FileView, scope: &IndexSettings) -> io::Result<()> {
     Ok(())
 }
 
-fn disk(a: &Fixture) -> io::Result<FileView> {
-    let bytes = fs::read(a.private.join("file-index-v1.cache"))?;
-    let mut record: serde_json::Value = serde_json::from_slice(&bytes)?;
-    Ok(serde_json::from_value(record["view"].take())?)
+fn disk(a: &Fixture, scope: &IndexSettings) -> io::Result<FileView> {
+    flowgo_files::read_cached_view_for_test(&a.private, scope)?
+        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
 }
 
 // An unavailable root and a different directory at its old path must never
@@ -234,7 +233,7 @@ fn exercise(a: &Fixture, b: &Fixture, distinct: bool) -> io::Result<()> {
         offline(v) && v.count() == FILES + 2
     })?;
     compare(&live, &scope)?;
-    let saved = disk(a)?;
+    let saved = disk(a, &scope)?;
     assert_eq!(saved.revision, live.revision);
     assert_eq!(saved.changes, live.changes);
     assert_eq!(saved.coverage[1].entries, resumed.coverage[1].entries);
@@ -260,7 +259,7 @@ fn exercise(a: &Fixture, b: &Fixture, distinct: bool) -> io::Result<()> {
     wait(&w, "purge", |v| {
         offline(v) && v.revision > restored.revision
     })?;
-    let trimmed = disk(a)?;
+    let trimmed = disk(a, &scope)?;
     assert_eq!(trimmed.coverage[0].entries.len(), FILES + 2);
     assert!(trimmed.coverage[1].entries.is_empty());
     assert!(
@@ -278,7 +277,7 @@ fn exercise(a: &Fixture, b: &Fixture, distinct: bool) -> io::Result<()> {
     compare(&narrowed, &scope)?;
     assert!(narrowed.changes.is_empty());
     assert!(
-        !disk(a)?.coverage[1]
+        !disk(a, &scope)?.coverage[1]
             .entries
             .contains_key(Path::new("乙/event-new.tmp"))
     );

@@ -1,9 +1,18 @@
 //! Entries come from a scoped snapshot. Explicit folder views also recheck
 //! the live identities of the authorized root and current directory.
 use super::{Entry, FileView, Phase};
+use crate::{
+    disk::{BLOCK_SIZE, DiskSegment, META_RECORD_SIZE, cmp_paths, decode_meta, visit_raw_block},
+    tree::DiskSnapshot,
+};
 use flowgo_core::{Ticket, index::Root};
 use std::{
+    borrow::Cow,
+    cell::Cell,
+    cmp::Ordering,
+    ffi::OsStr,
     fmt,
+    ops::ControlFlow,
     path::{Path, PathBuf},
     time::{Instant, SystemTime},
 };
@@ -14,12 +23,35 @@ mod syntax;
 use flowgo_core::index::Category::*;
 pub use flowgo_core::index::{Category, Request, Sort};
 
+struct DiskMetaCell<'a> {
+    directory: bool,
+    segment: &'a DiskSegment,
+    row_id: u32,
+    preloaded: Option<&'a [u8]>,
+    cached: Cell<Option<Entry>>,
+}
+
+impl DiskMetaCell<'_> {
+    fn entry(&self) -> std::io::Result<Entry> {
+        if let Some(e) = self.cached.get() {
+            return Ok(e);
+        }
+        let e = match self.preloaded {
+            Some(slice) => decode_meta(slice)?,
+            None => self.segment.read_meta(self.row_id)?,
+        };
+        self.cached.set(Some(e));
+        Ok(e)
+    }
+}
+
 /// Folder listings already have an Entry. Whole-volume scans can test
 /// the directory bit and size directly and leave the date column untouched.
 #[derive(Clone, Copy)]
 enum Properties<'a> {
     Full(&'a Entry),
     Indexed(&'a crate::tree::Candidate<'a, 'a>),
+    Disk(&'a DiskMetaCell<'a>),
 }
 
 impl Properties<'_> {
@@ -27,18 +59,21 @@ impl Properties<'_> {
         match self {
             Self::Full(e) => e.directory,
             Self::Indexed(i) => i.directory(),
+            Self::Disk(d) => d.directory,
         }
     }
     fn size(self) -> u64 {
         match self {
             Self::Full(e) => e.size,
             Self::Indexed(i) => i.size(),
+            Self::Disk(d) => d.entry().map_or(0, |e| e.size),
         }
     }
     fn date(self, created: bool) -> Option<SystemTime> {
         let entry = match self {
             Self::Full(e) => *e,
             Self::Indexed(i) => i.entry(),
+            Self::Disk(d) => d.entry().ok()?,
         };
         if created {
             entry.created
@@ -120,7 +155,7 @@ pub enum Error {
     Cancelled,
     Limit,
 }
-impl fmt::Display for Error {
+impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Syntax(n, m) => write!(f, "第 {n} 个条件有误 · {m}"),
@@ -139,9 +174,9 @@ struct Match<'a> {
     /// Position in `entries`; within one snapshot this is path order. In a
     /// folder view it is the child position, which is also path order.
     ordinal: usize,
-    name: &'a std::ffi::OsStr,
+    name: Cow<'a, OsStr>,
     entry: Entry,
-    /// Kept for exports and folder views, which know their paths anyway.
+    /// Kept for exports, folder views, and disk hits, which know their paths anyway.
     path: Option<PathBuf>,
 }
 impl Match<'_> {
@@ -157,10 +192,14 @@ impl Match<'_> {
     }
     fn cmp_path(&self, other: &Self) -> std::cmp::Ordering {
         self.root.path.cmp(&other.root.path).then_with(|| {
-            if std::ptr::eq(self.entries, other.entries) {
+            if std::ptr::eq(self.entries, other.entries)
+                && !self.entries.is_disk()
+                && self.path.is_none()
+                && other.path.is_none()
+            {
                 self.ordinal.cmp(&other.ordinal)
             } else {
-                self.relative().cmp(&other.relative())
+                cmp_paths(&self.relative(), &other.relative())
             }
         })
     }
@@ -300,7 +339,7 @@ impl FileView {
                 return b.entry.directory.cmp(&a.entry.directory);
             }
             let primary = match request.sort {
-                Sort::Name => compare(Some(a.name), Some(b.name), rev),
+                Sort::Name => compare::<&OsStr>(Some(a.name.as_ref()), Some(b.name.as_ref()), rev),
                 Sort::Size => compare(
                     (!a.entry.directory).then_some(a.entry.size),
                     (!b.entry.directory).then_some(b.entry.size),
@@ -362,6 +401,10 @@ impl FileView {
             total: 0,
             partial: false,
         };
+        let need_meta = request.min_bytes != 0
+            || request.modified_days != 0
+            || expr.needs_meta()
+            || matches!(request.sort, Sort::Size | Sort::Modified | Sort::Created);
         let keep_path = export.is_some();
         let mut best = new_best();
         let mut full = PathBuf::new();
@@ -374,7 +417,7 @@ impl FileView {
                     if i % CHECK == 0 && !ticket.current() {
                         return Err(Error::Cancelled);
                     }
-                    let path = parent.join(name);
+                    let path = parent.join(&*name);
                     match accept(
                         &expr,
                         &range.root,
@@ -406,6 +449,80 @@ impl FileView {
         } else if let Some(allow) = allow {
             // Caller policy is FnMut: evaluate it on one thread, in order.
             for range in &usable {
+                if let Some(disk) = range.entries.disk_snapshot() {
+                    let filter = expr
+                        .plan_blocks(&disk.segment)
+                        .unwrap_or(syntax::BlockFilter::All);
+                    let mut emit_item = |path: &Path,
+                                         name: &OsStr,
+                                         text: Option<&str>,
+                                         entry: &Entry,
+                                         ordinal: usize|
+                     -> Result<(), Error> {
+                        if ordinal % CHECK == 0 && !ticket.current() {
+                            return Err(Error::Cancelled);
+                        }
+                        match accept(
+                            &expr,
+                            &range.root,
+                            text,
+                            path,
+                            Properties::Full(entry),
+                            &mut full,
+                        ) {
+                            None => best.partial = true,
+                            Some(false) => (),
+                            Some(true) => {
+                                if allow(&range.root, path, entry)? {
+                                    best.push(Match {
+                                        root: &range.root,
+                                        entries: &range.entries,
+                                        ordinal,
+                                        name: Cow::Owned(name.to_owned()),
+                                        entry: *entry,
+                                        path: Some(path.to_path_buf()),
+                                    });
+                                }
+                            }
+                        }
+                        Ok(())
+                    };
+                    match filter {
+                        syntax::BlockFilter::All => {
+                            let flow = range.entries.visit(|item| match emit_item(
+                                item.path,
+                                item.name,
+                                item.text,
+                                item.entry,
+                                item.ordinal,
+                            ) {
+                                Ok(()) => ControlFlow::Continue(()),
+                                Err(e) => ControlFlow::Break(e),
+                            });
+                            if let ControlFlow::Break(e) = flow {
+                                return Err(e);
+                            }
+                        }
+                        syntax::BlockFilter::Empty => {
+                            for (i, (dk, dv)) in disk.delta.changes.iter().enumerate() {
+                                if let Some(entry) = dv {
+                                    let name = dk.0.file_name().unwrap_or_default();
+                                    emit_item(&dk.0, name, name.to_str(), entry, i)?;
+                                }
+                            }
+                        }
+                        syntax::BlockFilter::Blocks(blocks) => {
+                            visit_disk_blocks_ordered(
+                                disk,
+                                &blocks,
+                                need_meta,
+                                ticket,
+                                &mut emit_item,
+                            )?;
+                        }
+                    }
+                    continue;
+                }
                 let flow = range.entries.visit(|item| {
                     if item.ordinal % CHECK == 0 && !ticket.current() {
                         return std::ops::ControlFlow::Break(Err::<(), _>(Error::Cancelled));
@@ -425,7 +542,7 @@ impl FileView {
                                 root: &range.root,
                                 entries: &range.entries,
                                 ordinal: item.ordinal,
-                                name: item.name,
+                                name: Cow::Owned(item.name.to_owned()),
                                 entry: *item.entry,
                                 path: keep_path.then(|| item.path.to_owned()),
                             }),
@@ -440,15 +557,42 @@ impl FileView {
                 }
             }
         } else {
-            // Unrestricted: scan fixed ordinal chunks of every root in parallel.
-            let jobs: Vec<_> = usable
-                .iter()
-                .flat_map(|range| {
-                    (0..range.entries.len())
-                        .step_by(CHUNK)
-                        .map(move |lo| (*range, lo..(lo + CHUNK).min(range.entries.len())))
-                })
-                .collect();
+            // Unrestricted: scan fixed ordinal chunks or disk block batches in parallel.
+            enum Job<'r> {
+                Mem(&'r super::Coverage, std::ops::Range<usize>),
+                DiskRange(&'r super::Coverage, &'r DiskSnapshot, std::ops::Range<u32>),
+                DiskList(&'r super::Coverage, &'r DiskSnapshot, Vec<u32>),
+                DiskDelta(&'r super::Coverage, &'r DiskSnapshot),
+            }
+            let mut jobs = Vec::new();
+            for range in &usable {
+                if let Some(disk) = range.entries.disk_snapshot() {
+                    if !disk.delta.changes.is_empty() {
+                        jobs.push(Job::DiskDelta(range, disk));
+                    }
+                    let filter = expr
+                        .plan_blocks(&disk.segment)
+                        .unwrap_or(syntax::BlockFilter::All);
+                    match filter {
+                        syntax::BlockFilter::Empty => {}
+                        syntax::BlockFilter::All => {
+                            let n = disk.segment.block_count() as u32;
+                            for lo in (0..n).step_by(16) {
+                                jobs.push(Job::DiskRange(range, disk, lo..(lo + 16).min(n)));
+                            }
+                        }
+                        syntax::BlockFilter::Blocks(blocks) => {
+                            for chunk in blocks.chunks(8) {
+                                jobs.push(Job::DiskList(range, disk, chunk.to_vec()));
+                            }
+                        }
+                    }
+                } else {
+                    for lo in (0..range.entries.len()).step_by(CHUNK) {
+                        jobs.push(Job::Mem(range, lo..(lo + CHUNK).min(range.entries.len())));
+                    }
+                }
+            }
             let next = std::sync::atomic::AtomicUsize::new(0);
             let workers = std::thread::available_parallelism()
                 .map_or(1, |n| n.get().clamp(1, 16))
@@ -456,42 +600,116 @@ impl FileView {
             let work = || {
                 let mut best = new_best();
                 let mut full = PathBuf::new();
+                let mut block_buf = Vec::new();
+                let mut meta_buf = Vec::new();
                 // A private regex cache per worker; a shared one is contended.
                 let expr = expr.clone();
                 loop {
                     let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some((range, rows)) = jobs.get(n) else {
+                    let Some(job) = jobs.get(n) else {
                         break;
                     };
-                    let flow = range
-                        .entries
-                        .visit_candidates(rows.clone(), with_paths, |item| {
-                            if item.ordinal % CHECK == 0 && !ticket.current() {
-                                return std::ops::ControlFlow::Break(());
+                    match job {
+                        Job::Mem(range, rows) => {
+                            let flow = range.entries.visit_candidates(
+                                rows.clone(),
+                                with_paths,
+                                |item| {
+                                    if item.ordinal % CHECK == 0 && !ticket.current() {
+                                        return std::ops::ControlFlow::Break(());
+                                    }
+                                    match accept(
+                                        &expr,
+                                        &range.root,
+                                        item.text(),
+                                        item.path,
+                                        Properties::Indexed(&item),
+                                        &mut full,
+                                    ) {
+                                        None => best.partial = true,
+                                        Some(false) => (),
+                                        Some(true) => best.push(Match {
+                                            root: &range.root,
+                                            entries: &range.entries,
+                                            ordinal: item.ordinal,
+                                            name: Cow::Borrowed(item.name()),
+                                            entry: item.entry(),
+                                            path: keep_path.then(|| item.path.to_owned()),
+                                        }),
+                                    }
+                                    std::ops::ControlFlow::Continue(())
+                                },
+                            );
+                            if flow.is_break() {
+                                return None;
                             }
-                            match accept(
-                                &expr,
-                                &range.root,
-                                item.text(),
-                                item.path,
-                                Properties::Indexed(&item),
-                                &mut full,
-                            ) {
-                                None => best.partial = true,
-                                Some(false) => (),
-                                Some(true) => best.push(Match {
-                                    root: &range.root,
-                                    entries: &range.entries,
-                                    ordinal: item.ordinal,
-                                    name: item.name(),
-                                    entry: item.entry(),
-                                    path: keep_path.then(|| item.path.to_owned()),
-                                }),
+                        }
+                        Job::DiskRange(range, disk, block_ids) => {
+                            for block_id in block_ids.clone() {
+                                if !scan_disk_block(
+                                    range,
+                                    disk,
+                                    block_id as usize,
+                                    need_meta,
+                                    &expr,
+                                    &accept,
+                                    ticket,
+                                    &mut best,
+                                    &mut full,
+                                    &mut block_buf,
+                                    &mut meta_buf,
+                                ) {
+                                    return None;
+                                }
                             }
-                            std::ops::ControlFlow::Continue(())
-                        });
-                    if flow.is_break() {
-                        return None;
+                        }
+                        Job::DiskList(range, disk, block_ids) => {
+                            for &block_id in block_ids {
+                                if !scan_disk_block(
+                                    range,
+                                    disk,
+                                    block_id as usize,
+                                    need_meta,
+                                    &expr,
+                                    &accept,
+                                    ticket,
+                                    &mut best,
+                                    &mut full,
+                                    &mut block_buf,
+                                    &mut meta_buf,
+                                ) {
+                                    return None;
+                                }
+                            }
+                        }
+                        Job::DiskDelta(range, disk) => {
+                            for (i, (dk, dv)) in disk.delta.changes.iter().enumerate() {
+                                if i % CHECK == 0 && !ticket.current() {
+                                    return None;
+                                }
+                                let Some(entry) = dv else { continue };
+                                let name = dk.0.file_name().unwrap_or_default();
+                                match accept(
+                                    &expr,
+                                    &range.root,
+                                    name.to_str(),
+                                    &dk.0,
+                                    Properties::Full(entry),
+                                    &mut full,
+                                ) {
+                                    None => best.partial = true,
+                                    Some(false) => (),
+                                    Some(true) => best.push(Match {
+                                        root: &range.root,
+                                        entries: &range.entries,
+                                        ordinal: i,
+                                        name: Cow::Owned(name.to_owned()),
+                                        entry: *entry,
+                                        path: Some(dk.0.clone()),
+                                    }),
+                                }
+                            }
+                        }
                     }
                 }
                 Some(best)
@@ -577,6 +795,185 @@ impl FileView {
             elapsed_ms: start.elapsed().as_millis(),
         })
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_disk_block<'r, F>(
+    range: &'r super::Coverage,
+    disk: &DiskSnapshot,
+    block_id: usize,
+    need_meta: bool,
+    expr: &syntax::Expr,
+    accept: &dyn Fn(&syntax::Expr, &Root, Option<&str>, &Path, Properties<'_>, &mut PathBuf) -> Option<bool>,
+    ticket: &Ticket,
+    best: &mut Best<'r, F>,
+    full: &mut PathBuf,
+    block_buf: &mut Vec<u8>,
+    meta_buf: &mut Vec<u8>,
+) -> bool
+where
+    F: Fn(&Match<'r>, &Match<'r>) -> std::cmp::Ordering,
+{
+    if !ticket.current() {
+        return false;
+    }
+    if disk.segment.read_block(block_id, block_buf).is_err() {
+        return true;
+    }
+    let base_row = (block_id * BLOCK_SIZE) as u32;
+    let row_count = if block_buf.len() >= 2 {
+        u16::from_le_bytes([block_buf[0], block_buf[1]]) as usize
+    } else {
+        0
+    };
+    meta_buf.clear();
+    if need_meta && row_count > 0 {
+        let _ = disk.segment.read_meta_range(base_row, row_count, meta_buf);
+    }
+    let mut checked = 0usize;
+    let flow = visit_raw_block(block_id, block_buf, &mut |row| {
+        checked += 1;
+        if checked % CHECK == 0 && !ticket.current() {
+            return ControlFlow::Break(());
+        }
+        if disk.delta.override_for(row.path).is_some() {
+            return ControlFlow::Continue(());
+        }
+        let preloaded = if need_meta {
+            let off = ((row.row_id - base_row) as usize) * META_RECORD_SIZE;
+            meta_buf.get(off..off + META_RECORD_SIZE)
+        } else {
+            None
+        };
+        let cell = DiskMetaCell {
+            directory: row.directory,
+            segment: &disk.segment,
+            row_id: row.row_id,
+            preloaded,
+            cached: Cell::new(None),
+        };
+        match accept(
+            expr,
+            &range.root,
+            row.text,
+            row.path,
+            Properties::Disk(&cell),
+            full,
+        ) {
+            None => best.partial = true,
+            Some(false) => (),
+            Some(true) => {
+                if let Ok(entry) = cell.entry() {
+                    best.push(Match {
+                        root: &range.root,
+                        entries: &range.entries,
+                        ordinal: row.row_id as usize,
+                        name: Cow::Owned(row.name.to_owned()),
+                        entry,
+                        path: Some(row.path.to_path_buf()),
+                    });
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    !matches!(flow, Ok(ControlFlow::Break(())))
+}
+
+fn visit_disk_blocks_ordered(
+    disk: &DiskSnapshot,
+    blocks: &[u32],
+    _need_meta: bool,
+    ticket: &Ticket,
+    emit: &mut impl FnMut(&Path, &OsStr, Option<&str>, &Entry, usize) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut delta_iter = disk.delta.changes.iter().peekable();
+    let mut block_buf = Vec::new();
+    let mut meta_buf = Vec::new();
+    let mut ordinal = 0usize;
+
+    for &block_id in blocks {
+        if !ticket.current() {
+            return Err(Error::Cancelled);
+        }
+        let block_id = block_id as usize;
+        if disk.segment.read_block(block_id, &mut block_buf).is_err() {
+            continue;
+        }
+        let base_row = (block_id * BLOCK_SIZE) as u32;
+        let row_count = if block_buf.len() >= 2 {
+            u16::from_le_bytes([block_buf[0], block_buf[1]]) as usize
+        } else {
+            0
+        };
+        meta_buf.clear();
+        if row_count > 0 {
+            let _ = disk
+                .segment
+                .read_meta_range(base_row, row_count, &mut meta_buf);
+        }
+        let mut inner_err: Option<Error> = None;
+        let _ = visit_raw_block(block_id, &block_buf, &mut |row| {
+            while let Some((dk, _)) = delta_iter.peek() {
+                match cmp_paths(&dk.0, row.path) {
+                    Ordering::Less => {
+                        let (dk, dv) = delta_iter.next().unwrap();
+                        if let Some(entry) = dv {
+                            let name = dk.0.file_name().unwrap_or_default();
+                            if let Err(e) = emit(&dk.0, name, name.to_str(), entry, ordinal) {
+                                inner_err = Some(e);
+                                return ControlFlow::Break(());
+                            }
+                            ordinal += 1;
+                        }
+                    }
+                    Ordering::Equal | Ordering::Greater => break,
+                }
+            }
+            let mut exact_override = None;
+            if let Some((dk, _)) = delta_iter.peek()
+                && cmp_paths(&dk.0, row.path) == Ordering::Equal
+            {
+                let (_, dv) = delta_iter.next().unwrap();
+                exact_override = Some(dv);
+            }
+            if let Some(ov) = exact_override {
+                if let Some(entry) = ov {
+                    if let Err(e) = emit(row.path, row.name, row.text, entry, ordinal) {
+                        inner_err = Some(e);
+                        return ControlFlow::Break(());
+                    }
+                    ordinal += 1;
+                }
+                return ControlFlow::Continue(());
+            }
+            if disk.delta.is_masked_by_removed_subtrees(row.path) {
+                return ControlFlow::Continue(());
+            }
+            let off = ((row.row_id - base_row) as usize) * META_RECORD_SIZE;
+            if let Some(slice) = meta_buf.get(off..off + META_RECORD_SIZE)
+                && let Ok(entry) = decode_meta(slice)
+            {
+                if let Err(e) = emit(row.path, row.name, row.text, &entry, ordinal) {
+                    inner_err = Some(e);
+                    return ControlFlow::Break(());
+                }
+                ordinal += 1;
+            }
+            ControlFlow::Continue(())
+        });
+        if let Some(e) = inner_err {
+            return Err(e);
+        }
+    }
+    for (dk, dv) in delta_iter {
+        if let Some(entry) = dv {
+            let name = dk.0.file_name().unwrap_or_default();
+            emit(&dk.0, name, name.to_str(), entry, ordinal)?;
+            ordinal += 1;
+        }
+    }
+    Ok(())
 }
 
 pub struct NameFilter(syntax::Expr);

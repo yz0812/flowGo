@@ -11,14 +11,20 @@
 //! Bulk snapshots share bounded pages of names and property columns.
 //! A change expands only the affected directory. Entries are returned by value.
 mod columns;
+mod disk;
 mod ordered;
+mod suggestions;
+pub use suggestions::ExclusionSuggestion;
 use crate::Entry;
 use columns::{Columns, Packer};
-pub(crate) use ordered::walk_directories;
+pub(crate) use disk::DiskSnapshot;
+pub(crate) use ordered::{walk_directories, walk_directories_to_disk};
 use serde::{Deserialize, Serialize, de, ser::SerializeMap};
 use std::{
+    borrow::Cow,
     ffi::{OsStr, OsString},
     fmt,
+    io,
     num::NonZeroU64,
     ops::{Bound, ControlFlow},
     path::{Component, Path, PathBuf},
@@ -37,7 +43,7 @@ const TICKS_PER_SECOND: u64 = 10_000_000;
 
 /// FILETIME ticks plus one; zero is `None`. Exact for Windows times, which
 /// have 100 ns resolution.
-fn pack_time(t: Option<SystemTime>) -> u64 {
+pub(crate) fn pack_time(t: Option<SystemTime>) -> u64 {
     let ticks = |d: Duration| {
         debug_assert!(d.subsec_nanos().is_multiple_of(100), "time below 100 ns");
         d.as_secs()
@@ -54,7 +60,7 @@ fn pack_time(t: Option<SystemTime>) -> u64 {
     ticks.and_then(|n| n.checked_add(1)).unwrap_or(0)
 }
 
-fn unpack_time(v: u64) -> Option<SystemTime> {
+pub(crate) fn unpack_time(v: u64) -> Option<SystemTime> {
     let ticks = v.checked_sub(1)?;
     let span = |n: u64| Duration::new(n / TICKS_PER_SECOND, (n % TICKS_PER_SECOND * 100) as u32);
     if ticks >= UNIX_TICKS {
@@ -114,7 +120,7 @@ struct Extra {
 }
 
 #[derive(Clone, Default)]
-struct Dir {
+pub(super) struct Dir {
     columns: Columns,
     /// Sorted by slot.
     extra: Box<[Extra]>,
@@ -339,34 +345,103 @@ fn components(path: &Path) -> Option<Vec<&OsStr>> {
     Some(out)
 }
 
+#[derive(Clone)]
+enum SnapshotInner {
+    Memory(Arc<Dir>),
+    Disk(Arc<DiskSnapshot>),
+}
+
+impl Default for SnapshotInner {
+    fn default() -> Self {
+        Self::Memory(Arc::default())
+    }
+}
+
 /// Relative paths below the root are the keys. Clone is O(1).
 #[derive(Clone, Default)]
 pub struct Snapshot {
-    root: Arc<Dir>,
+    inner: SnapshotInner,
 }
 
 impl Snapshot {
     pub fn new() -> Self {
         Self::default()
     }
+    pub(crate) fn from_disk(segment: Arc<crate::disk::DiskSegment>) -> Self {
+        Self {
+            inner: SnapshotInner::Disk(Arc::new(DiskSnapshot::from_segment(segment))),
+        }
+    }
+    pub(crate) fn is_disk(&self) -> bool {
+        matches!(self.inner, SnapshotInner::Disk(_))
+    }
+    pub(super) fn memory_root(&self) -> Option<&Arc<Dir>> {
+        match &self.inner {
+            SnapshotInner::Memory(root) => Some(root),
+            SnapshotInner::Disk(_) => None,
+        }
+    }
+    #[cfg(test)]
+    pub(super) fn root_dir(&self) -> &Arc<Dir> {
+        self.memory_root().expect("memory snapshot")
+    }
+    #[cfg(test)]
+    pub(super) fn dir_at_mem(&self, parent: &Path) -> Option<&Dir> {
+        Self::dir_at(self.root_dir(), parent)
+    }
+    pub(crate) fn disk_snapshot(&self) -> Option<&DiskSnapshot> {
+        match &self.inner {
+            SnapshotInner::Disk(d) => Some(d),
+            SnapshotInner::Memory(_) => None,
+        }
+    }
+    pub(crate) fn disk_parts(&self) -> Option<(&Arc<crate::disk::DiskSegment>, bool)> {
+        match &self.inner {
+            SnapshotInner::Disk(d) => Some((&d.segment, d.has_delta())),
+            SnapshotInner::Memory(_) => None,
+        }
+    }
+    pub(crate) fn delta_len(&self) -> usize {
+        match &self.inner {
+            SnapshotInner::Disk(d) => d.delta.changes.len() + d.delta.removed_subtrees.len(),
+            SnapshotInner::Memory(_) => 0,
+        }
+    }
+    pub(crate) fn path_by_dir_number(&self, number: u64) -> io::Result<Option<PathBuf>> {
+        match &self.inner {
+            SnapshotInner::Disk(d) => d.lookup_dir_number(number),
+            SnapshotInner::Memory(_) => Ok(None),
+        }
+    }
     pub fn len(&self) -> usize {
-        self.root.count
+        match &self.inner {
+            SnapshotInner::Memory(root) => root.count,
+            SnapshotInner::Disk(d) => d.len(),
+        }
     }
     pub fn is_empty(&self) -> bool {
-        self.root.count == 0
+        self.len() == 0
     }
     pub fn clear(&mut self) {
-        self.root = Arc::default();
+        self.inner = SnapshotInner::default();
     }
     /// True when both values share the same root, or are both empty.
     pub fn ptr_eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.root, &other.root) || (self.is_empty() && other.is_empty())
+        match (&self.inner, &other.inner) {
+            (SnapshotInner::Memory(a), SnapshotInner::Memory(b)) => {
+                Arc::ptr_eq(a, b) || (a.count == 0 && b.count == 0)
+            }
+            (SnapshotInner::Disk(a), SnapshotInner::Disk(b)) => {
+                a.ptr_eq(b) || (a.len() == 0 && b.len() == 0)
+            }
+            _ => self.is_empty() && other.is_empty(),
+        }
     }
 
-    fn locate(&self, path: &Path) -> Option<(&Dir, usize)> {
+    fn locate_mem<'a>(root: &'a Dir, path: &Path) -> Option<(&'a Dir, usize)> {
         let comps = components(path)?;
         let (last, parents) = comps.split_last()?;
-        let mut dir = &*self.root;
+        let mut dir = root;
         for name in parents {
             let i = dir.find(name).ok()?;
             dir = dir.sub(i)?;
@@ -375,38 +450,54 @@ impl Snapshot {
     }
 
     pub fn get(&self, path: &Path) -> Option<Entry> {
-        let (dir, i) = self.locate(path)?;
-        dir.entry(i)
+        match &self.inner {
+            SnapshotInner::Memory(root) => {
+                let (dir, i) = Self::locate_mem(root, path)?;
+                dir.entry(i)
+            }
+            SnapshotInner::Disk(d) => d.get(path),
+        }
     }
     pub fn contains_key(&self, path: &Path) -> bool {
-        self.locate(path).is_some_and(|(d, i)| d.present(i))
+        match &self.inner {
+            SnapshotInner::Memory(root) => {
+                Self::locate_mem(root, path).is_some_and(|(d, i)| d.present(i))
+            }
+            SnapshotInner::Disk(d) => d.contains_key(path),
+        }
     }
     /// Change an existing entry in place. Returns false (and copies nothing)
     /// when there is no entry at `path`.
     pub fn update(&mut self, path: &Path, f: impl FnOnce(&mut Entry)) -> bool {
-        let Some(mut entry) = self.get(path) else {
-            return false;
-        };
-        f(&mut entry);
-        let Some(comps) = components(path) else {
-            return false;
-        };
-        let Some((last, parents)) = comps.split_last() else {
-            return false;
-        };
-        let mut dir = Arc::make_mut(&mut self.root);
-        for name in parents {
-            let Some(sub) = dir.find(name).ok().and_then(|i| dir.sub_mut(i)) else {
-                return false;
-            };
-            dir = Arc::make_mut(sub);
-        }
-        match dir.find(last) {
-            Ok(i) => {
-                dir.set_entry(i, Some(entry));
-                true
+        match &mut self.inner {
+            SnapshotInner::Disk(d) => Arc::make_mut(d).update(path, f),
+            SnapshotInner::Memory(root) => {
+                let Some(mut entry) = Self::locate_mem(root, path).and_then(|(d, i)| d.entry(i))
+                else {
+                    return false;
+                };
+                f(&mut entry);
+                let Some(comps) = components(path) else {
+                    return false;
+                };
+                let Some((last, parents)) = comps.split_last() else {
+                    return false;
+                };
+                let mut dir = Arc::make_mut(root);
+                for name in parents {
+                    let Some(sub) = dir.find(name).ok().and_then(|i| dir.sub_mut(i)) else {
+                        return false;
+                    };
+                    dir = Arc::make_mut(sub);
+                }
+                match dir.find(last) {
+                    Ok(i) => {
+                        dir.set_entry(i, Some(entry));
+                        true
+                    }
+                    Err(_) => false,
+                }
             }
-            Err(_) => false,
         }
     }
 
@@ -418,53 +509,63 @@ impl Snapshot {
             debug_assert!(false, "not a relative path: {path:?}");
             return None;
         };
-        fn go(dir: &mut Arc<Dir>, comps: &[&OsStr], entry: Entry) -> Option<Entry> {
-            let dir = Arc::make_mut(dir);
-            let i = match dir.find(comps[0]) {
-                Ok(i) => i,
-                Err(i) => {
-                    dir.insert_slot(i, comps[0]);
-                    i
+        match &mut self.inner {
+            SnapshotInner::Disk(d) => Arc::make_mut(d).insert(path, entry),
+            SnapshotInner::Memory(root) => {
+                fn go(dir: &mut Arc<Dir>, comps: &[&OsStr], entry: Entry) -> Option<Entry> {
+                    let dir = Arc::make_mut(dir);
+                    let i = match dir.find(comps[0]) {
+                        Ok(i) => i,
+                        Err(i) => {
+                            dir.insert_slot(i, comps[0]);
+                            i
+                        }
+                    };
+                    let old = if comps.len() == 1 {
+                        dir.set_entry(i, Some(entry))
+                    } else {
+                        go(
+                            dir.extra_mut(i).sub.get_or_insert_default(),
+                            &comps[1..],
+                            entry,
+                        )
+                    };
+                    if old.is_none() {
+                        dir.count += 1;
+                    }
+                    old
                 }
-            };
-            let old = if comps.len() == 1 {
-                dir.set_entry(i, Some(entry))
-            } else {
-                go(
-                    dir.extra_mut(i).sub.get_or_insert_default(),
-                    &comps[1..],
-                    entry,
-                )
-            };
-            if old.is_none() {
-                dir.count += 1;
+                go(root, &comps, entry)
             }
-            old
         }
-        go(&mut self.root, &comps, entry)
     }
 
     /// Remove only the entry at `path`. Its descendants, if any, remain.
     pub fn remove(&mut self, path: &Path) -> Option<Entry> {
-        if !self.contains_key(path) {
-            return None;
-        }
-        let comps = components(path)?;
-        fn go(dir: &mut Arc<Dir>, comps: &[&OsStr]) -> Option<Entry> {
-            let dir = Arc::make_mut(dir);
-            let i = dir.find(comps[0]).ok()?;
-            let old = if comps.len() == 1 {
-                dir.set_entry(i, None)
-            } else {
-                go(dir.sub_mut(i)?, &comps[1..])
-            };
-            if old.is_some() {
-                dir.count -= 1;
-                dir.prune(i);
+        match &mut self.inner {
+            SnapshotInner::Disk(d) => Arc::make_mut(d).remove(path),
+            SnapshotInner::Memory(root) => {
+                if !Self::locate_mem(root, path).is_some_and(|(d, i)| d.present(i)) {
+                    return None;
+                }
+                let comps = components(path)?;
+                fn go(dir: &mut Arc<Dir>, comps: &[&OsStr]) -> Option<Entry> {
+                    let dir = Arc::make_mut(dir);
+                    let i = dir.find(comps[0]).ok()?;
+                    let old = if comps.len() == 1 {
+                        dir.set_entry(i, None)
+                    } else {
+                        go(dir.sub_mut(i)?, &comps[1..])
+                    };
+                    if old.is_some() {
+                        dir.count -= 1;
+                        dir.prune(i);
+                    }
+                    old
+                }
+                go(root, &comps)
             }
-            old
         }
-        go(&mut self.root, &comps)
     }
 
     /// Remove every key strictly below `path` (not `path` itself). An empty
@@ -476,44 +577,54 @@ impl Snapshot {
         if comps.is_empty() {
             let n = self.len();
             if n > 0 {
-                self.root = Arc::default();
+                self.inner = SnapshotInner::default();
             }
             return n;
         }
-        if self.locate(path).is_none_or(|(d, i)| d.sub(i).is_none()) {
-            return 0;
+        match &mut self.inner {
+            SnapshotInner::Disk(d) => Arc::make_mut(d).remove_subtree(path),
+            SnapshotInner::Memory(root) => {
+                if Self::locate_mem(root, path).is_none_or(|(d, i)| d.sub(i).is_none()) {
+                    return 0;
+                }
+                fn go(dir: &mut Arc<Dir>, comps: &[&OsStr]) -> usize {
+                    let dir = Arc::make_mut(dir);
+                    let Ok(i) = dir.find(comps[0]) else {
+                        return 0;
+                    };
+                    let removed = if comps.len() == 1 {
+                        dir.sub_mut(i).map_or(0, |d| std::mem::take(d).count)
+                    } else {
+                        dir.sub_mut(i).map_or(0, |d| go(d, &comps[1..]))
+                    };
+                    dir.count -= removed;
+                    dir.prune(i);
+                    removed
+                }
+                go(root, &comps)
+            }
         }
-        fn go(dir: &mut Arc<Dir>, comps: &[&OsStr]) -> usize {
-            let dir = Arc::make_mut(dir);
-            let Ok(i) = dir.find(comps[0]) else {
-                return 0;
-            };
-            let removed = if comps.len() == 1 {
-                dir.sub_mut(i).map_or(0, |d| std::mem::take(d).count)
-            } else {
-                dir.sub_mut(i).map_or(0, |d| go(d, &comps[1..]))
-            };
-            dir.count -= removed;
-            dir.prune(i);
-            removed
-        }
-        go(&mut self.root, &comps)
     }
 
     /// Direct children of `parent` (an empty path for the root), including
     /// names that only exist as parents of deeper keys.
     pub fn child_names(&self, parent: &Path) -> Vec<OsString> {
-        self.dir_at(parent)
-            .map(|d| (0..d.len()).map(|i| d.name(i).to_owned()).collect())
-            .unwrap_or_default()
+        match &self.inner {
+            SnapshotInner::Memory(root) => Self::dir_at(root, parent)
+                .map(|d| (0..d.len()).map(|i| d.name(i).to_owned()).collect())
+                .unwrap_or_default(),
+            SnapshotInner::Disk(d) => d.child_names(parent),
+        }
     }
 
     /// Direct children of `parent` that have entries, in name order.
-    pub fn children<'a>(&'a self, parent: &Path) -> impl Iterator<Item = (&'a OsStr, Entry)> {
-        let dir = self.dir_at(parent);
-        (0..dir.map_or(0, Dir::len)).filter_map(move |i| {
-            let d = dir?;
-            Some((d.name(i), d.entry(i)?))
+    pub fn children<'a>(&'a self, parent: &Path) -> Children<'a> {
+        Children(match &self.inner {
+            SnapshotInner::Memory(root) => ChildrenInner::Memory {
+                dir: Self::dir_at(root, parent),
+                pos: 0,
+            },
+            SnapshotInner::Disk(d) => ChildrenInner::Disk(d.children_vec(parent).into_iter()),
         })
     }
 
@@ -523,6 +634,9 @@ impl Snapshot {
         &self,
         mut visit: impl FnMut(&Path, u64, Option<u64>) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
+        let SnapshotInner::Memory(root) = &self.inner else {
+            return ControlFlow::Continue(());
+        };
         fn walk<B>(
             dir: &Dir,
             path: &mut PathBuf,
@@ -549,7 +663,7 @@ impl Snapshot {
             }
             ControlFlow::Continue(())
         }
-        walk(&self.root, &mut PathBuf::new(), None, &mut visit)
+        walk(root, &mut PathBuf::new(), None, &mut visit)
     }
 
     /// Follow file numbers down from `start`: each number names one child
@@ -558,7 +672,10 @@ impl Snapshot {
         if numbers.is_empty() {
             return Some(start.to_owned());
         }
-        let mut dir = self.dir_at(start)?;
+        let SnapshotInner::Memory(root) = &self.inner else {
+            return None;
+        };
+        let mut dir = Self::dir_at(root, start)?;
         let mut path = start.to_owned();
         for (k, &n) in numbers.iter().enumerate() {
             let x = dir
@@ -574,9 +691,9 @@ impl Snapshot {
         Some(path)
     }
 
-    fn dir_at(&self, parent: &Path) -> Option<&Dir> {
+    fn dir_at<'a>(root: &'a Dir, parent: &Path) -> Option<&'a Dir> {
         let comps = components(parent)?;
-        let mut dir = &*self.root;
+        let mut dir = root;
         for name in comps {
             let i = dir.find(name).ok()?;
             dir = dir.sub(i)?;
@@ -585,33 +702,42 @@ impl Snapshot {
     }
 
     /// Visit keys in order with a reused path buffer.
-    pub fn visit<'a, B>(&'a self, f: impl FnMut(Item<'_, 'a>) -> ControlFlow<B>) -> ControlFlow<B> {
+    pub fn visit<B>(&self, f: impl FnMut(Item<'_, '_>) -> ControlFlow<B>) -> ControlFlow<B> {
         self.visit_from(Bound::Unbounded, f)
     }
 
     /// Visit keys after (or from) `start` in order.
-    pub fn visit_from<'a, B>(
-        &'a self,
+    pub fn visit_from<B>(
+        &self,
         start: Bound<&Path>,
-        mut f: impl FnMut(Item<'_, 'a>) -> ControlFlow<B>,
+        mut f: impl FnMut(Item<'_, '_>) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
-        let (lower, inclusive) = match start {
-            Bound::Unbounded => (None, false),
-            Bound::Included(p) => (components(p), true),
-            Bound::Excluded(p) => (components(p), false),
-        };
-        let mut buf = PathBuf::new();
-        let mut ordinal = 0;
-        match lower {
-            Some(c) if !c.is_empty() => visit_dir(
-                &self.root,
-                &mut buf,
-                &mut ordinal,
-                Some((&c, inclusive)),
-                &mut f,
-            ),
-            // An empty lower bound sorts before every key.
-            _ => visit_dir(&self.root, &mut buf, &mut ordinal, None, &mut f),
+        match &self.inner {
+            SnapshotInner::Memory(root) => {
+                let (lower, inclusive) = match start {
+                    Bound::Unbounded => (None, false),
+                    Bound::Included(p) => (components(p), true),
+                    Bound::Excluded(p) => (components(p), false),
+                };
+                let mut buf = PathBuf::new();
+                let mut ordinal = 0;
+                match lower {
+                    Some(c) if !c.is_empty() => {
+                        visit_dir(root, &mut buf, &mut ordinal, Some((&c, inclusive)), &mut f)
+                    }
+                    // An empty lower bound sorts before every key.
+                    _ => visit_dir(root, &mut buf, &mut ordinal, None, &mut f),
+                }
+            }
+            SnapshotInner::Disk(d) => d.visit_from(start, |path, name, text, entry, ordinal| {
+                f(Item {
+                    path,
+                    name,
+                    text,
+                    entry,
+                    ordinal,
+                })
+            }),
         }
     }
 
@@ -619,21 +745,32 @@ impl Snapshot {
     /// directories before the range are skipped by their counts.
     /// Without `paths`, `Item::path` is empty, which saves rebuilding a path
     /// for every key when only names and entries are needed.
-    pub fn visit_ordinals<'a, B>(
-        &'a self,
+    pub fn visit_ordinals<B>(
+        &self,
         range: std::ops::Range<usize>,
         paths: bool,
-        mut f: impl FnMut(Item<'_, 'a>) -> ControlFlow<B>,
+        mut f: impl FnMut(Item<'_, '_>) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
-        self.visit_candidates(range, paths, |item| {
-            f(Item {
-                path: item.path,
-                name: item.name(),
-                text: item.text(),
-                entry: &item.entry(),
-                ordinal: item.ordinal,
-            })
-        })
+        match &self.inner {
+            SnapshotInner::Memory(_) => self.visit_candidates(range, paths, |item| {
+                f(Item {
+                    path: item.path,
+                    name: item.name(),
+                    text: item.text(),
+                    entry: &item.entry(),
+                    ordinal: item.ordinal,
+                })
+            }),
+            SnapshotInner::Disk(_) => self.visit(|item| {
+                if item.ordinal < range.start {
+                    return ControlFlow::Continue(());
+                }
+                if item.ordinal >= range.end {
+                    return ControlFlow::Continue(());
+                }
+                f(item)
+            }),
+        }
     }
 
     /// Query filters can examine a name without decoding both timestamps
@@ -644,6 +781,9 @@ impl Snapshot {
         paths: bool,
         mut f: impl FnMut(Candidate<'_, 'a>) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
+        let SnapshotInner::Memory(root) = &self.inner else {
+            return ControlFlow::Continue(());
+        };
         fn go<'a, B>(
             dir: &'a Dir,
             buf: &mut PathBuf,
@@ -689,7 +829,7 @@ impl Snapshot {
             ControlFlow::Continue(())
         }
         let mut buf = PathBuf::new();
-        match go(&self.root, &mut buf, paths, &mut 0, &range, &mut f) {
+        match go(root, &mut buf, paths, &mut 0, &range, &mut f) {
             ControlFlow::Break(Some(b)) => ControlFlow::Break(b),
             _ => ControlFlow::Continue(()),
         }
@@ -697,17 +837,26 @@ impl Snapshot {
 
     /// Names, entries and ordinals in key order, without building paths.
     pub fn names(&self) -> Names<'_> {
-        Names {
-            stack: vec![(&*self.root, 0)],
-            ordinal: 0,
-        }
+        Names(match &self.inner {
+            SnapshotInner::Memory(root) => NamesInner::Memory {
+                stack: vec![(&**root, 0)],
+                ordinal: 0,
+            },
+            SnapshotInner::Disk(d) => NamesInner::Disk {
+                iter: d.iter(),
+                ordinal: 0,
+            },
+        })
     }
 
     pub fn iter(&self) -> Iter<'_> {
-        Iter {
-            stack: vec![(&*self.root, 0)],
-            buf: PathBuf::new(),
-        }
+        Iter(match &self.inner {
+            SnapshotInner::Memory(root) => IterInner::Memory {
+                stack: vec![(&**root, 0)],
+                buf: PathBuf::new(),
+            },
+            SnapshotInner::Disk(d) => IterInner::Disk(d.iter()),
+        })
     }
     pub fn keys(&self) -> impl Iterator<Item = PathBuf> + '_ {
         self.iter().map(|(p, _)| p)
@@ -721,27 +870,32 @@ impl Snapshot {
         if n >= self.len() {
             return None;
         }
-        let mut dir = &*self.root;
-        let mut path = PathBuf::new();
-        'level: loop {
-            for i in 0..dir.len() {
-                if dir.present(i) {
-                    if n == 0 {
-                        path.push(dir.name(i));
-                        return Some((path, dir.entry(i)?));
+        match &self.inner {
+            SnapshotInner::Disk(d) => d.nth(n),
+            SnapshotInner::Memory(root) => {
+                let mut dir = &**root;
+                let mut path = PathBuf::new();
+                'level: loop {
+                    for i in 0..dir.len() {
+                        if dir.present(i) {
+                            if n == 0 {
+                                path.push(dir.name(i));
+                                return Some((path, dir.entry(i)?));
+                            }
+                            n -= 1;
+                        }
+                        if let Some(sub) = dir.sub(i) {
+                            if n < sub.count {
+                                path.push(dir.name(i));
+                                dir = sub;
+                                continue 'level;
+                            }
+                            n -= sub.count;
+                        }
                     }
-                    n -= 1;
-                }
-                if let Some(sub) = dir.sub(i) {
-                    if n < sub.count {
-                        path.push(dir.name(i));
-                        dir = sub;
-                        continue 'level;
-                    }
-                    n -= sub.count;
+                    return None;
                 }
             }
-            return None;
         }
     }
 
@@ -752,13 +906,46 @@ impl Snapshot {
         other: &Self,
         mut f: impl FnMut(&Path, Option<&Entry>, Option<&Entry>) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
-        let mut buf = PathBuf::new();
-        diff_dir(Some(&self.root), Some(&other.root), &mut buf, &mut f)
+        match (&self.inner, &other.inner) {
+            (SnapshotInner::Memory(a), SnapshotInner::Memory(b)) => {
+                let mut buf = PathBuf::new();
+                diff_dir(Some(a), Some(b), &mut buf, &mut f)
+            }
+            (SnapshotInner::Disk(a), SnapshotInner::Disk(b)) => a.diff(b, f),
+            _ => disk::diff_iters(self.iter(), other.iter(), &mut f),
+        }
     }
 
     pub fn extend(&mut self, items: impl IntoIterator<Item = (PathBuf, Entry)>) {
         for (path, entry) in items {
             self.insert(path, entry);
+        }
+    }
+}
+
+enum ChildrenInner<'a> {
+    Memory { dir: Option<&'a Dir>, pos: usize },
+    Disk(std::vec::IntoIter<(Cow<'static, OsStr>, Entry)>),
+}
+
+pub struct Children<'a>(ChildrenInner<'a>);
+
+impl<'a> Iterator for Children<'a> {
+    type Item = (Cow<'a, OsStr>, Entry);
+    fn next(&mut self) -> Option<Self::Item> {
+        match &mut self.0 {
+            ChildrenInner::Memory { dir, pos } => {
+                let d = (*dir)?;
+                while *pos < d.len() {
+                    let i = *pos;
+                    *pos += 1;
+                    if let Some(e) = d.entry(i) {
+                        return Some((Cow::Borrowed(d.name(i)), e));
+                    }
+                }
+                None
+            }
+            ChildrenInner::Disk(iter) => iter.next(),
         }
     }
 }
@@ -854,29 +1041,45 @@ fn visit_dir<'a, B>(
     ControlFlow::Continue(())
 }
 
-/// `(ordinal, name, entry)` in key order.
-pub struct Names<'a> {
-    stack: Vec<(&'a Dir, usize)>,
-    ordinal: usize,
+enum NamesInner<'a> {
+    Memory {
+        stack: Vec<(&'a Dir, usize)>,
+        ordinal: usize,
+    },
+    Disk {
+        iter: disk::DiskIter<'a>,
+        ordinal: usize,
+    },
 }
 
+/// `(ordinal, name, entry)` in key order.
+pub struct Names<'a>(NamesInner<'a>);
+
 impl<'a> Iterator for Names<'a> {
-    type Item = (usize, &'a OsStr, Entry);
+    type Item = (usize, Cow<'a, OsStr>, Entry);
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            let top = self.stack.last_mut()?;
-            let (dir, i) = (top.0, top.1);
-            if i == dir.len() {
-                self.stack.pop();
-                continue;
-            }
-            top.1 += 1;
-            if let Some(sub) = dir.sub(i) {
-                self.stack.push((&**sub, 0));
-            }
-            if let Some(e) = dir.entry(i) {
-                self.ordinal += 1;
-                return Some((self.ordinal - 1, dir.name(i), e));
+        match &mut self.0 {
+            NamesInner::Memory { stack, ordinal } => loop {
+                let top = stack.last_mut()?;
+                let (dir, i) = (top.0, top.1);
+                if i == dir.len() {
+                    stack.pop();
+                    continue;
+                }
+                top.1 += 1;
+                if let Some(sub) = dir.sub(i) {
+                    stack.push((&**sub, 0));
+                }
+                if let Some(e) = dir.entry(i) {
+                    *ordinal += 1;
+                    return Some((*ordinal - 1, Cow::Borrowed(dir.name(i)), e));
+                }
+            },
+            NamesInner::Disk { iter, ordinal } => {
+                let (path, entry) = iter.next()?;
+                let name = path.file_name().unwrap_or_default().to_owned();
+                *ordinal += 1;
+                Some((*ordinal - 1, Cow::Owned(name), entry))
             }
         }
     }
@@ -936,37 +1139,45 @@ fn diff_dir<B>(
     ControlFlow::Continue(())
 }
 
-/// Keys in order. Each item owns its rebuilt path.
-pub struct Iter<'a> {
-    stack: Vec<(&'a Dir, usize)>,
-    buf: PathBuf,
+enum IterInner<'a> {
+    Memory {
+        stack: Vec<(&'a Dir, usize)>,
+        buf: PathBuf,
+    },
+    Disk(disk::DiskIter<'a>),
 }
+
+/// Keys in order. Each item owns its rebuilt path.
+pub struct Iter<'a>(IterInner<'a>);
 
 impl Iterator for Iter<'_> {
     type Item = (PathBuf, Entry);
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            let top = self.stack.last_mut()?;
-            let (dir, i) = (top.0, top.1);
-            if i == dir.len() {
-                self.stack.pop();
-                if !self.stack.is_empty() {
-                    self.buf.pop();
+        match &mut self.0 {
+            IterInner::Memory { stack, buf } => loop {
+                let top = stack.last_mut()?;
+                let (dir, i) = (top.0, top.1);
+                if i == dir.len() {
+                    stack.pop();
+                    if !stack.is_empty() {
+                        buf.pop();
+                    }
+                    continue;
                 }
-                continue;
-            }
-            top.1 += 1;
-            self.buf.push(dir.name(i));
-            let item = dir.entry(i).map(|e| (self.buf.clone(), e));
-            match dir.sub(i) {
-                Some(sub) => self.stack.push((&**sub, 0)),
-                None => {
-                    self.buf.pop();
+                top.1 += 1;
+                buf.push(dir.name(i));
+                let item = dir.entry(i).map(|e| (buf.clone(), e));
+                match dir.sub(i) {
+                    Some(sub) => stack.push((&**sub, 0)),
+                    None => {
+                        buf.pop();
+                    }
                 }
-            }
-            if item.is_some() {
-                return item;
-            }
+                if item.is_some() {
+                    return item;
+                }
+            },
+            IterInner::Disk(iter) => iter.next(),
         }
     }
 }
@@ -1142,7 +1353,7 @@ impl Builder {
         let root = build(&mut self.nodes, Self::ROOT, &mut duplicate, &mut packer);
         packer.seal();
         (!(unique && duplicate)).then(|| Snapshot {
-            root: Arc::new(root),
+            inner: SnapshotInner::Memory(Arc::new(root)),
         })
     }
 }
