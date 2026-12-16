@@ -76,22 +76,21 @@ fn walk_matching(
 ) -> io::Result<Snapshot> {
     const REPARSE: u32 = 0x400;
     let volume = volume_delta || (root.is_absolute() && root.parent().is_none());
-    let mut pending = vec![root.to_owned()];
-    let mut result = tree::Builder::new();
     let mut count = 0;
-    while let Some(parent) = pending.pop() {
+    tree::walk_directories(root, (), |parent, ()| {
+        let mut entries = Vec::new();
         if !progress(count) {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        let children = fs::symlink_metadata(&parent).and_then(|meta| {
+        let children = fs::symlink_metadata(parent).and_then(|meta| {
             if meta.file_attributes() & REPARSE != 0 {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
-            fs::read_dir(&parent)
+            fs::read_dir(parent)
         });
         let children = match children {
             Ok(children) => children,
-            Err(e) if volume && parent != root && skippable(&e) => continue,
+            Err(e) if volume && parent != root && skippable(&e) => return Ok(entries),
             Err(e) => return Err(e),
         };
         for child in children {
@@ -142,14 +141,11 @@ fn walk_matching(
                 attributes: meta.file_attributes(),
             };
             let recurse = entry.directory && descend(relative, &entry);
-            result.insert(relative, entry);
+            entries.push((child.file_name(), entry, recurse.then_some(())));
             count += 1;
-            if recurse {
-                pending.push(path);
-            }
         }
-    }
-    Ok(result.finish())
+        Ok(entries)
+    })
 }
 
 fn system_folder(name: &std::ffi::OsStr) -> bool {

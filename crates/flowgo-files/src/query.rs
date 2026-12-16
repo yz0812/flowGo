@@ -14,11 +14,45 @@ mod syntax;
 use flowgo_core::index::Category::*;
 pub use flowgo_core::index::{Category, Request, Sort};
 
-fn includes(category: Category, name: &str, e: &Entry) -> bool {
+/// Folder listings already have an Entry. Whole-volume scans can test
+/// the directory bit and size directly and leave the date column untouched.
+#[derive(Clone, Copy)]
+enum Properties<'a> {
+    Full(&'a Entry),
+    Indexed(&'a crate::tree::Candidate<'a, 'a>),
+}
+
+impl Properties<'_> {
+    fn directory(self) -> bool {
+        match self {
+            Self::Full(e) => e.directory,
+            Self::Indexed(i) => i.directory(),
+        }
+    }
+    fn size(self) -> u64 {
+        match self {
+            Self::Full(e) => e.size,
+            Self::Indexed(i) => i.size(),
+        }
+    }
+    fn date(self, created: bool) -> Option<SystemTime> {
+        let entry = match self {
+            Self::Full(e) => *e,
+            Self::Indexed(i) => i.entry(),
+        };
+        if created {
+            entry.created
+        } else {
+            entry.modified
+        }
+    }
+}
+
+fn includes(category: Category, name: &str, e: Properties<'_>) -> bool {
     if category == All {
         return true;
     }
-    if e.directory {
+    if e.directory() {
         return category == Folders;
     }
     if category == Files {
@@ -286,13 +320,13 @@ impl FileView {
                       root: &Root,
                       name: Option<&str>,
                       path: &Path,
-                      entry: &Entry,
+                      entry: Properties<'_>,
                       full: &mut PathBuf| {
-            if entry.size < request.min_bytes {
+            if request.min_bytes != 0 && entry.size() < request.min_bytes {
                 return Some(false);
             }
             if request.modified_days != 0
-                && !entry.modified.is_some_and(|t| {
+                && !entry.date(false).is_some_and(|t| {
                     let days = (today - chrono::DateTime::<chrono::Local>::from(t).date_naive())
                         .num_days();
                     (0..i64::from(request.modified_days)).contains(&days)
@@ -341,7 +375,14 @@ impl FileView {
                         return Err(Error::Cancelled);
                     }
                     let path = parent.join(name);
-                    match accept(&expr, &range.root, name.to_str(), &path, &entry, &mut full) {
+                    match accept(
+                        &expr,
+                        &range.root,
+                        name.to_str(),
+                        &path,
+                        Properties::Full(&entry),
+                        &mut full,
+                    ) {
                         None => best.partial = true,
                         Some(false) => (),
                         Some(true) => {
@@ -369,7 +410,14 @@ impl FileView {
                     if item.ordinal % CHECK == 0 && !ticket.current() {
                         return std::ops::ControlFlow::Break(Err::<(), _>(Error::Cancelled));
                     }
-                    match accept(&expr, &range.root, item.text, item.path, item.entry, &mut full) {
+                    match accept(
+                        &expr,
+                        &range.root,
+                        item.text,
+                        item.path,
+                        Properties::Full(item.entry),
+                        &mut full,
+                    ) {
                         None => best.partial = true,
                         Some(false) => (),
                         Some(true) => match allow(&range.root, item.path, item.entry) {
@@ -415,24 +463,33 @@ impl FileView {
                     let Some((range, rows)) = jobs.get(n) else {
                         break;
                     };
-                    let flow = range.entries.visit_ordinals(rows.clone(), with_paths, |item| {
-                        if item.ordinal % CHECK == 0 && !ticket.current() {
-                            return std::ops::ControlFlow::Break(());
-                        }
-                        match accept(&expr, &range.root, item.text, item.path, item.entry, &mut full) {
-                            None => best.partial = true,
-                            Some(false) => (),
-                            Some(true) => best.push(Match {
-                                root: &range.root,
-                                entries: &range.entries,
-                                ordinal: item.ordinal,
-                                name: item.name,
-                                entry: *item.entry,
-                                path: keep_path.then(|| item.path.to_owned()),
-                            }),
-                        }
-                        std::ops::ControlFlow::Continue(())
-                    });
+                    let flow = range
+                        .entries
+                        .visit_candidates(rows.clone(), with_paths, |item| {
+                            if item.ordinal % CHECK == 0 && !ticket.current() {
+                                return std::ops::ControlFlow::Break(());
+                            }
+                            match accept(
+                                &expr,
+                                &range.root,
+                                item.text(),
+                                item.path,
+                                Properties::Indexed(&item),
+                                &mut full,
+                            ) {
+                                None => best.partial = true,
+                                Some(false) => (),
+                                Some(true) => best.push(Match {
+                                    root: &range.root,
+                                    entries: &range.entries,
+                                    ordinal: item.ordinal,
+                                    name: item.name(),
+                                    entry: item.entry(),
+                                    path: keep_path.then(|| item.path.to_owned()),
+                                }),
+                            }
+                            std::ops::ControlFlow::Continue(())
+                        });
                     if flow.is_break() {
                         return None;
                     }
@@ -534,7 +591,7 @@ impl NameFilter {
     pub fn matches(&self, path: &Path, entry: &Entry) -> bool {
         path.file_name()
             .and_then(|n| n.to_str())
-            .is_some_and(|name| self.0.test(name, path, entry))
+            .is_some_and(|name| self.0.test(name, path, Properties::Full(entry)))
     }
 }
 

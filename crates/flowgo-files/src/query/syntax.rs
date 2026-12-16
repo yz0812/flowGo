@@ -1,4 +1,4 @@
-use super::{Category, Entry, Error};
+use super::{Category, Error, Properties};
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate};
 use pinyin::ToPinyin;
 use regex::{Regex, RegexBuilder};
@@ -30,7 +30,7 @@ impl Expr {
             _ => false,
         }
     }
-    pub(super) fn test(&self, name: &str, path: &Path, entry: &Entry) -> bool {
+    pub(super) fn test(&self, name: &str, path: &Path, entry: Properties<'_>) -> bool {
         match self {
             Self::All(parts) => parts.iter().all(|e| e.test(name, path, entry)),
             Self::Any(parts) => parts.iter().any(|e| e.test(name, path, entry)),
@@ -45,7 +45,7 @@ impl Expr {
             Self::Kind(k) => super::includes(*k, name, entry),
             Self::Extension(list) => {
                 // The extension of the key is the extension of its name.
-                !entry.directory
+                !entry.directory()
                     && Path::new(name)
                         .extension()
                         .and_then(|s| s.to_str())
@@ -74,13 +74,9 @@ impl Expr {
                     roman.contains(term.as_str())
                 })
             }
-            Self::Size(a, b) => !entry.directory && (*a..=*b).contains(&entry.size),
+            Self::Size(a, b) => !entry.directory() && (*a..=*b).contains(&entry.size()),
             Self::Date(a, b, created) => {
-                let time = if *created {
-                    entry.created
-                } else {
-                    entry.modified
-                };
+                let time = entry.date(*created);
                 time.is_some_and(|t| (*a..=*b).contains(&DateTime::<Local>::from(t).date_naive()))
             }
         }

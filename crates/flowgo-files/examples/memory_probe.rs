@@ -33,12 +33,24 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static A: Counting = Counting;
 
-fn mb(n: isize) -> String {
-    format!("{:.1} MB", n as f64 / 1048576.0)
+fn mib(n: isize) -> String {
+    format!("{:.1} MiB", n as f64 / 1048576.0)
 }
 fn mark(label: &str, base: (isize, isize)) -> (isize, isize) {
     let (l, b) = (LIVE.load(Ordering::Relaxed), BLOCKS.load(Ordering::Relaxed));
-    println!("{label:<28} heap {:>10}  blocks {:>10}", mb(l - base.0), b - base.1);
+    print!(
+        "{label:<22} heap {:>12}  blocks {:>10}",
+        mib(l - base.0),
+        b - base.1
+    );
+    if let Ok((ws, private)) = flowgo_platform::windows::process_memory() {
+        print!(
+            "  working set {}  private commit {}",
+            mib(ws as isize),
+            mib(private as isize)
+        );
+    }
+    println!();
     (l, b)
 }
 
@@ -54,7 +66,11 @@ fn main() {
     let file = std::io::BufReader::new(std::fs::File::open(path).unwrap());
     let json = std::io::BufReader::new(flate2::bufread::GzDecoder::new(file));
     let mut view = serde_json::from_reader::<_, Stored>(json).unwrap().view;
-    println!("decode {:?}, peak {}", t.elapsed(), mb(PEAK.load(Ordering::Relaxed) as isize));
+    println!(
+        "decode {:?}, peak heap {}",
+        t.elapsed(),
+        mib(PEAK.load(Ordering::Relaxed) as isize)
+    );
     for c in &mut view.coverage {
         c.verified = true;
         c.phase = Phase::Ready;
@@ -62,9 +78,19 @@ fn main() {
     }
     let rows = view.count();
     let after = mark("snapshot", zero);
-    println!("  per row {:.1} B", (after.0 - zero.0) as f64 / rows as f64);
+    println!(
+        "  rows {rows}, per row {:.1} B",
+        (after.0 - zero.0) as f64 / rows.max(1) as f64
+    );
     let ticket = flowgo_core::Generation::default().begin();
-    for term in ["flowgo", "*.rs", "path:windows\\system32 dll", "ext:jpg", "py:wj", "size:>1mb"] {
+    for term in [
+        "flowgo",
+        "*.rs",
+        "path:windows\\system32 dll",
+        "ext:jpg",
+        "py:wj",
+        "size:>1mb",
+    ] {
         let t = Instant::now();
         let req = flowgo_files::query::Request {
             input: term.into(),
@@ -77,11 +103,12 @@ fn main() {
         }
     }
     let before = mark("after searches", zero);
-    // What volume::Parents keeps per directory.
-    // Directory number to parent number, as volume::Parents now keeps it.
+    // Estimate the retained journal maps separately from the snapshot.
+    // A volume without a checkpoint has no parent map to replay.
     let maps: Vec<std::collections::HashMap<u64, u64>> = view
         .coverage
         .iter()
+        .filter(|c| view.journal_checkpoint(&c.root.identity).is_some())
         .map(|c| {
             let mut m = std::collections::HashMap::new();
             for (p, e) in c.entries.iter().filter(|(_, e)| e.directory) {
@@ -99,5 +126,8 @@ fn main() {
         .collect();
     let dirs: usize = maps.iter().map(|m| m.len()).sum();
     println!("directories with numbers {dirs}");
-    mark("parents dir maps", before);
+    mark("estimated parent maps", before);
+    mark("snapshot + maps", zero);
+    drop((maps, view));
+    mark("after drop", zero);
 }

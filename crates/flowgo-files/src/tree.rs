@@ -8,9 +8,13 @@
 //! directory need not have an entry of its own, and removing a key keeps
 //! its descendants. Clones share every untouched directory.
 //!
-//! Rows are packed into 32 fixed bytes. Entries are therefore returned by
-//! value; `Entry` is `Copy`.
+//! Bulk snapshots share bounded pages of names and property columns.
+//! A change expands only the affected directory. Entries are returned by value.
+mod columns;
+mod ordered;
 use crate::Entry;
+use columns::{Columns, Packer};
+pub(crate) use ordered::walk_directories;
 use serde::{Deserialize, Serialize, de, ser::SerializeMap};
 use std::{
     ffi::{OsStr, OsString},
@@ -52,12 +56,7 @@ fn pack_time(t: Option<SystemTime>) -> u64 {
 
 fn unpack_time(v: u64) -> Option<SystemTime> {
     let ticks = v.checked_sub(1)?;
-    let span = |n: u64| {
-        Duration::new(
-            n / TICKS_PER_SECOND,
-            (n % TICKS_PER_SECOND * 100) as u32,
-        )
-    };
+    let span = |n: u64| Duration::new(n / TICKS_PER_SECOND, (n % TICKS_PER_SECOND * 100) as u32);
     if ticks >= UNIX_TICKS {
         UNIX_EPOCH.checked_add(span(ticks - UNIX_TICKS))
     } else {
@@ -116,11 +115,7 @@ struct Extra {
 
 #[derive(Clone, Default)]
 struct Dir {
-    /// UTF-8 names, concatenated in slot order. A name that is not valid
-    /// UTF-8 occupies an empty range here and lives in `odd`.
-    names: Box<str>,
-    odd: Box<[(u32, OsString)]>,
-    rows: Box<[Row]>,
+    columns: Columns,
     /// Sorted by slot.
     extra: Box<[Extra]>,
     /// Number of present entries below this directory.
@@ -135,29 +130,13 @@ fn edit<T>(slice: &mut Box<[T]>, f: impl FnOnce(&mut Vec<T>)) {
 
 impl Dir {
     fn len(&self) -> usize {
-        self.rows.len()
+        self.columns.len()
     }
     fn name(&self, i: usize) -> &OsStr {
-        match self.text(i) {
-            Some(text) => OsStr::new(text),
-            None => &self.odd[self.odd_slot(i).unwrap_or_default()].1,
-        }
+        self.columns.name(i)
     }
-    fn odd_slot(&self, i: usize) -> Option<usize> {
-        if self.odd.is_empty() {
-            return None;
-        }
-        self.odd
-            .binary_search_by_key(&(i as u32), |(s, _)| *s)
-            .ok()
-    }
-    /// The name of slot `i` when it is valid UTF-8, without revalidating.
     fn text(&self, i: usize) -> Option<&str> {
-        if self.odd_slot(i).is_some() {
-            return None;
-        }
-        let start = if i == 0 { 0 } else { self.rows[i - 1].end() };
-        Some(&self.names[start..self.rows[i].end()])
+        self.columns.text(i)
     }
     fn find(&self, name: &OsStr) -> Result<usize, usize> {
         let key = name.as_encoded_bytes();
@@ -225,10 +204,10 @@ impl Dir {
         self.extra[k].sub.as_mut()
     }
     fn present(&self, i: usize) -> bool {
-        self.rows[i].present()
+        self.columns.flags(i) & PRESENT != 0
     }
     fn entry(&self, i: usize) -> Option<Entry> {
-        let row = &self.rows[i];
+        let row = self.columns.row(i);
         if !row.present() {
             return None;
         }
@@ -248,7 +227,7 @@ impl Dir {
     /// Replace the entry of slot `i` and return the previous one.
     fn set_entry(&mut self, i: usize, entry: Option<Entry>) -> Option<Entry> {
         let old = self.entry(i);
-        self.rows[i].set(entry.as_ref());
+        self.columns.edit().rows[i].set(entry.as_ref());
         let number = entry.and_then(|e| e.number);
         if number.is_some() {
             self.extra_mut(i).number = number;
@@ -260,17 +239,18 @@ impl Dir {
     }
 
     fn insert_slot(&mut self, at: usize, name: &OsStr) {
-        let start = if at == 0 { 0 } else { self.rows[at - 1].end() };
+        let t = self.columns.edit();
+        let start = if at == 0 { 0 } else { t.rows[at - 1].end() };
         let text = name.to_str();
         let added = text.map_or(0, str::len);
-        let mut names = String::from(std::mem::take(&mut self.names));
+        let mut names = String::from(std::mem::take(&mut t.names));
         names.insert_str(start, text.unwrap_or(""));
         debug_assert!(names.len() <= END as usize);
-        self.names = names.into_boxed_str();
-        for row in &mut self.rows[at..] {
+        t.names = names.into_boxed_str();
+        for row in &mut t.rows[at..] {
             row.end += added as u32;
         }
-        edit(&mut self.rows, |v| {
+        edit(&mut t.rows, |v| {
             v.insert(
                 at,
                 Row {
@@ -284,8 +264,8 @@ impl Dir {
                 x.slot += 1;
             }
         }
-        if !self.odd.is_empty() || text.is_none() {
-            edit(&mut self.odd, |odd| {
+        if !t.odd.is_empty() || text.is_none() {
+            edit(&mut t.odd, |odd| {
                 for (slot, _) in odd.iter_mut() {
                     if *slot as usize >= at {
                         *slot += 1;
@@ -299,15 +279,16 @@ impl Dir {
         }
     }
     fn remove_slot(&mut self, at: usize) {
-        let start = if at == 0 { 0 } else { self.rows[at - 1].end() };
-        let removed = self.rows[at].end() - start;
-        let mut names = String::from(std::mem::take(&mut self.names));
+        let t = self.columns.edit();
+        let start = if at == 0 { 0 } else { t.rows[at - 1].end() };
+        let removed = t.rows[at].end() - start;
+        let mut names = String::from(std::mem::take(&mut t.names));
         names.replace_range(start..start + removed, "");
-        self.names = names.into_boxed_str();
-        edit(&mut self.rows, |v| {
+        t.names = names.into_boxed_str();
+        edit(&mut t.rows, |v| {
             v.remove(at);
         });
-        for row in &mut self.rows[at..] {
+        for row in &mut t.rows[at..] {
             row.end -= removed as u32;
         }
         edit(&mut self.extra, |v| {
@@ -318,8 +299,8 @@ impl Dir {
                 }
             }
         });
-        if !self.odd.is_empty() {
-            edit(&mut self.odd, |odd| {
+        if !t.odd.is_empty() {
+            edit(&mut t.odd, |odd| {
                 odd.retain(|(s, _)| *s as usize != at);
                 for (slot, _) in odd.iter_mut() {
                     if *slot as usize > at {
@@ -508,8 +489,7 @@ impl Snapshot {
                 return 0;
             };
             let removed = if comps.len() == 1 {
-                dir.sub_mut(i)
-                    .map_or(0, |d| std::mem::take(d).count)
+                dir.sub_mut(i).map_or(0, |d| std::mem::take(d).count)
             } else {
                 dir.sub_mut(i).map_or(0, |d| go(d, &comps[1..]))
             };
@@ -535,6 +515,41 @@ impl Snapshot {
             let d = dir?;
             Some((d.name(i), d.entry(i)?))
         })
+    }
+
+    /// Initial journal replay needs directory links, not file properties.
+    /// Visit just slots with a number or a subtree, using one path buffer.
+    pub(crate) fn directory_links<B>(
+        &self,
+        mut visit: impl FnMut(&Path, u64, Option<u64>) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        fn walk<B>(
+            dir: &Dir,
+            path: &mut PathBuf,
+            parent: Option<u64>,
+            visit: &mut impl FnMut(&Path, u64, Option<u64>) -> ControlFlow<B>,
+        ) -> ControlFlow<B> {
+            for link in &dir.extra {
+                let i = link.slot as usize;
+                let number = link
+                    .number
+                    .filter(|_| dir.columns.flags(i) & DIRECTORY != 0)
+                    .map(NonZeroU64::get);
+                if number.is_none() && link.sub.is_none() {
+                    continue;
+                }
+                path.push(dir.name(i));
+                if let Some(id) = number {
+                    visit(path, id, parent)?;
+                }
+                if let Some(sub) = &link.sub {
+                    walk(sub, path, number, visit)?;
+                }
+                path.pop();
+            }
+            ControlFlow::Continue(())
+        }
+        walk(&self.root, &mut PathBuf::new(), None, &mut visit)
     }
 
     /// Follow file numbers down from `start`: each number names one child
@@ -610,34 +625,53 @@ impl Snapshot {
         paths: bool,
         mut f: impl FnMut(Item<'_, 'a>) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
+        self.visit_candidates(range, paths, |item| {
+            f(Item {
+                path: item.path,
+                name: item.name(),
+                text: item.text(),
+                entry: &item.entry(),
+                ordinal: item.ordinal,
+            })
+        })
+    }
+
+    /// Query filters can examine a name without decoding both timestamps
+    /// and looking up the NTFS number for every non-matching key.
+    pub(crate) fn visit_candidates<'a, B>(
+        &'a self,
+        range: std::ops::Range<usize>,
+        paths: bool,
+        mut f: impl FnMut(Candidate<'_, 'a>) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
         fn go<'a, B>(
             dir: &'a Dir,
             buf: &mut PathBuf,
             paths: bool,
             ordinal: &mut usize,
             range: &std::ops::Range<usize>,
-            f: &mut impl FnMut(Item<'_, 'a>) -> ControlFlow<B>,
+            f: &mut impl FnMut(Candidate<'_, 'a>) -> ControlFlow<B>,
         ) -> ControlFlow<Option<B>> {
             for i in 0..dir.len() {
                 if *ordinal >= range.end {
                     return ControlFlow::Break(None);
                 }
-                let weight = dir.weight(i);
-                if *ordinal + weight <= range.start {
-                    *ordinal += weight;
-                    continue;
+                if *ordinal < range.start {
+                    let weight = dir.weight(i);
+                    if *ordinal + weight <= range.start {
+                        *ordinal += weight;
+                        continue;
+                    }
                 }
                 if paths {
                     buf.push(dir.name(i));
                 }
                 if dir.present(i) {
                     if *ordinal >= range.start
-                        && let Some(entry) = dir.entry(i)
-                        && let ControlFlow::Break(b) = f(Item {
+                        && let ControlFlow::Break(b) = f(Candidate {
                             path: buf,
-                            name: dir.name(i),
-                            text: dir.text(i),
-                            entry: &entry,
+                            dir,
+                            slot: i,
                             ordinal: *ordinal,
                         })
                     {
@@ -726,6 +760,33 @@ impl Snapshot {
         for (path, entry) in items {
             self.insert(path, entry);
         }
+    }
+}
+
+pub(crate) struct Candidate<'p, 'a> {
+    pub path: &'p Path,
+    pub ordinal: usize,
+    dir: &'a Dir,
+    slot: usize,
+}
+
+impl<'a> Candidate<'_, 'a> {
+    pub fn entry(&self) -> Entry {
+        self.dir
+            .entry(self.slot)
+            .expect("only present rows are visited")
+    }
+    pub fn name(&self) -> &'a OsStr {
+        self.dir.name(self.slot)
+    }
+    pub fn text(&self) -> Option<&'a str> {
+        self.dir.text(self.slot)
+    }
+    pub fn directory(&self) -> bool {
+        self.dir.columns.flags(self.slot) & DIRECTORY != 0
+    }
+    pub fn size(&self) -> u64 {
+        self.dir.columns.size(self.slot)
     }
 }
 
@@ -1077,7 +1138,9 @@ impl Builder {
     fn finish_checked(mut self, unique: bool) -> Option<Snapshot> {
         self.stack = Vec::new();
         let mut duplicate = false;
-        let root = build(&mut self.nodes, Self::ROOT, &mut duplicate);
+        let mut packer = Packer::default();
+        let root = build(&mut self.nodes, Self::ROOT, &mut duplicate, &mut packer);
+        packer.seal();
         (!(unique && duplicate)).then(|| Snapshot {
             root: Arc::new(root),
         })
@@ -1093,35 +1156,46 @@ struct Parts {
     count: usize,
 }
 
-fn flush(nodes: &mut [Node], duplicate: &mut bool, out: &mut Parts, name: &OsStr, item: &Slot) {
+fn flush(
+    nodes: &mut [Node],
+    duplicate: &mut bool,
+    packer: &mut Packer,
+    out: &mut Parts,
+    name: &OsStr,
+    item: &Slot,
+) {
     let sub = (item.node != NO_NODE)
-        .then(|| build(nodes, item.node as usize, duplicate))
+        .then(|| build(nodes, item.node as usize, duplicate, packer))
         .filter(|d| d.count > 0);
-    let present = item.row.present();
-    if !present && sub.is_none() {
-        return;
-    }
-    let i = out.rows.len();
-    match name.to_str() {
-        Some(s) => out.names.push_str(s),
-        None => out.odd.push((i as u32, name.to_owned())),
-    }
-    debug_assert!(out.names.len() <= END as usize);
-    let mut row = item.row;
-    row.end = (row.end & !END) | out.names.len() as u32;
-    out.rows.push(row);
-    out.count += usize::from(present) + sub.as_ref().map_or(0, |d| d.count);
-    let number = item.number.filter(|_| present);
-    if number.is_some() || sub.is_some() {
-        out.extra.push(Extra {
-            slot: i as u32,
-            number,
-            sub: sub.map(Arc::new),
-        });
+    out.append(name, item.row, item.number, sub);
+}
+
+impl Parts {
+    fn append(&mut self, name: &OsStr, mut row: Row, number: Option<NonZeroU64>, sub: Option<Dir>) {
+        let present = row.present();
+        if !present && sub.is_none() {
+            return;
+        }
+        let slot = self.rows.len() as u32;
+        match name.to_str() {
+            Some(s) => self.names.push_str(s),
+            None => self.odd.push((slot, name.to_owned())),
+        }
+        debug_assert!(self.names.len() <= END as usize);
+        row.end = (row.end & !END) | self.names.len() as u32;
+        self.rows.push(row);
+        self.count += usize::from(present) + sub.as_ref().map_or(0, |d| d.count);
+        if number.is_some() || sub.is_some() {
+            self.extra.push(Extra {
+                slot,
+                number,
+                sub: sub.map(Arc::new),
+            });
+        }
     }
 }
 
-fn build(nodes: &mut [Node], n: usize, duplicate: &mut bool) -> Dir {
+fn build(nodes: &mut [Node], n: usize, duplicate: &mut bool, packer: &mut Packer) -> Dir {
     let mut node = std::mem::take(&mut nodes[n]);
     let mut slots = std::mem::take(&mut node.slots);
     // Stable: for equal names the later insertion wins below.
@@ -1158,22 +1232,15 @@ fn build(nodes: &mut [Node], n: usize, duplicate: &mut bool) -> Dir {
             }
             _ => {
                 if let Some(p) = pending.replace(item) {
-                    flush(nodes, duplicate, &mut out, node.name(&p), &p);
+                    flush(nodes, duplicate, packer, &mut out, node.name(&p), &p);
                 }
             }
         }
     }
     if let Some(p) = pending {
-        flush(nodes, duplicate, &mut out, node.name(&p), &p);
+        flush(nodes, duplicate, packer, &mut out, node.name(&p), &p);
     }
-    out.names.shrink_to_fit();
-    Dir {
-        names: out.names.into_boxed_str(),
-        odd: out.odd.into_boxed_slice(),
-        rows: out.rows.into_boxed_slice(),
-        extra: out.extra.into_boxed_slice(),
-        count: out.count,
-    }
+    packer.finish_dir(out)
 }
 
 impl FromIterator<(PathBuf, Entry)> for Snapshot {
@@ -1208,14 +1275,26 @@ impl<'de> Deserialize<'de> for Snapshot {
                 f.write_str("a map of relative paths to entries")
             }
             fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Snapshot, A::Error> {
-                let mut b = Builder::new();
+                let mut sorted = ordered::Ordered::default();
                 while let Some((path, entry)) = map.next_entry::<PathBuf, Entry>()? {
-                    if components(&path).is_none_or(|c| c.is_empty()) {
+                    let Some(names) = components(&path).filter(|c| !c.is_empty()) else {
                         return Err(de::Error::custom("invalid relative path"));
+                    };
+                    if !sorted.push(&names, entry) {
+                        // Older and externally generated maps need not be ordered.
+                        // Keep the old bulk builder's duplicate and merge semantics.
+                        let mut b = sorted.into_builder();
+                        b.insert(&path, entry);
+                        while let Some((path, entry)) = map.next_entry::<PathBuf, Entry>()? {
+                            if components(&path).is_none_or(|c| c.is_empty()) {
+                                return Err(de::Error::custom("invalid relative path"));
+                            }
+                            b.insert(&path, entry);
+                        }
+                        return Ok(b.finish());
                     }
-                    b.insert(&path, entry);
                 }
-                Ok(b.finish())
+                Ok(sorted.finish())
             }
         }
         d.deserialize_map(Visitor)

@@ -44,10 +44,7 @@ fn random_path(rng: &mut Rng) -> PathBuf {
 fn assert_same(tree: &Snapshot, reference: &Reference) {
     assert_eq!(tree.len(), reference.len());
     let ours: Vec<_> = tree.iter().collect();
-    let theirs: Vec<_> = reference
-        .iter()
-        .map(|(p, e)| (p.clone(), *e))
-        .collect();
+    let theirs: Vec<_> = reference.iter().map(|(p, e)| (p.clone(), *e)).collect();
     assert_eq!(ours, theirs);
     // Rebuilt keys must keep the exact spelling (separator) of the old keys.
     for ((a, _), (b, _)) in ours.iter().zip(&theirs) {
@@ -66,10 +63,7 @@ fn assert_same(tree: &Snapshot, reference: &Reference) {
         .map(|(i, (p, e))| (i, p, e))
         .collect();
     assert_eq!(visited, expected);
-    let names: Vec<_> = tree
-        .names()
-        .map(|(i, n, e)| (i, n.to_owned(), e))
-        .collect();
+    let names: Vec<_> = tree.names().map(|(i, n, e)| (i, n.to_owned(), e)).collect();
     let expected: Vec<_> = expected
         .iter()
         .map(|(i, p, e)| (*i, p.file_name().unwrap().to_owned(), *e))
@@ -161,10 +155,7 @@ fn matches_ordered_map_under_random_edits() {
             }
         }
         assert_same(&tree, &reference);
-        let rebuilt: Snapshot = reference
-            .iter()
-            .map(|(p, e)| (p.clone(), *e))
-            .collect();
+        let rebuilt: Snapshot = reference.iter().map(|(p, e)| (p.clone(), *e)).collect();
         assert!(rebuilt == tree);
         assert_same(&rebuilt, &reference);
         // Out of order input revisits directories; their nodes are merged.
@@ -301,10 +292,7 @@ fn non_unicode_names_round_trip_in_order() {
         Some(entry(2, false))
     );
     assert_eq!(tree.len(), 3);
-    let built: Snapshot = reference
-        .iter()
-        .map(|(p, e)| (p.clone(), *e))
-        .collect();
+    let built: Snapshot = reference.iter().map(|(p, e)| (p.clone(), *e)).collect();
     assert_eq!(built.keys().collect::<Vec<_>>(), theirs);
 }
 
@@ -318,4 +306,109 @@ fn builder_keeps_the_last_duplicate() {
     assert_eq!(s.len(), 2);
     assert_eq!(s.get(Path::new(r"d\f")), Some(entry(3, false)));
     assert_eq!(s.get(Path::new("d")), Some(entry(2, true)));
+}
+
+#[test]
+fn packed_columns_keep_exact_values_and_expand_only_the_edited_directory() {
+    let mut huge = entry(1, false);
+    huge.size = u64::MAX;
+    huge.attributes = u32::MAX;
+    huge.number = NonZeroU64::new(u64::MAX);
+    huge.modified = Some(UNIX_EPOCH + Duration::new(20, 100));
+    huge.created = Some(UNIX_EPOCH + Duration::new(21, 900));
+    let mut ordinary = entry(2, false);
+    ordinary.attributes = 0x20;
+    ordinary.size = (1 << 27) - 1;
+    ordinary.number = None;
+    let mut directory = entry(3, true);
+    directory.attributes = 0x10;
+    let reference: Reference = [
+        (PathBuf::from("left"), directory),
+        (PathBuf::from(r"left\文件"), huge),
+        (PathBuf::from(r"left\z"), ordinary),
+        (PathBuf::from(r"right\文件"), ordinary),
+        (PathBuf::from(r"right\z"), huge),
+        (
+            PathBuf::from("sparse"),
+            Entry {
+                size: 1 << 27,
+                ..ordinary
+            },
+        ),
+    ]
+    .into_iter()
+    .collect();
+    let bytes = serde_json::to_vec(&reference).unwrap();
+    let original: Snapshot = serde_json::from_slice(&bytes).unwrap();
+    assert_same(&original, &reference);
+    let mut changed = original.clone();
+    let mut expected = reference.clone();
+    assert!(changed.update(Path::new(r"left\z"), |e| *e = huge));
+    expected.insert(PathBuf::from(r"left\z"), huge);
+    changed.insert(r"left\a", ordinary);
+    expected.insert(PathBuf::from(r"left\a"), ordinary);
+    changed.remove(Path::new("left"));
+    expected.remove(&PathBuf::from("left"));
+    assert_same(&changed, &expected);
+    assert_same(&original, &reference);
+    let right = Path::new("right");
+    assert!(std::ptr::eq(
+        original.dir_at(right).unwrap(),
+        changed.dir_at(right).unwrap()
+    ));
+    assert!(matches!(
+        changed.dir_at(right).unwrap().columns,
+        Columns::Packed(_)
+    ));
+    assert!(matches!(
+        changed.dir_at(Path::new("left")).unwrap().columns,
+        Columns::Editable(_)
+    ));
+}
+
+#[test]
+fn cache_reader_keeps_unsorted_and_duplicate_keys_and_validates_tail() {
+    let a = serde_json::to_string(&entry(1, false)).unwrap();
+    let b = serde_json::to_string(&entry(2, true)).unwrap();
+    let input = format!(r#"{{"b/x":{a},"b/y":{a},"a":{a},"b":{b},"b/x":{b}}}"#);
+    let cache: Snapshot = serde_json::from_str(&input).unwrap();
+    assert_eq!(cache.len(), 4);
+    assert_eq!(cache.get(Path::new("b/x")), Some(entry(2, true)));
+    assert_eq!(cache.get(Path::new("b/y")), Some(entry(1, false)));
+    assert_eq!(cache.get(Path::new("b")), Some(entry(2, true)));
+    let bad = format!(r#"{{"z":{a},"a":{b},"../escape":{a}}}"#);
+    assert!(serde_json::from_str::<Snapshot>(&bad).is_err());
+}
+
+#[test]
+fn directory_walk_sorts_each_level_and_rejects_inconsistent_names() {
+    let tree = walk_directories(Path::new("root"), 0, |_, id| {
+        Ok(match id {
+            0 => vec![
+                ("z".into(), entry(1, false), None),
+                ("a".into(), entry(2, true), Some(1)),
+            ],
+            1 => vec![
+                ("b".into(), entry(3, true), Some(2)),
+                ("a".into(), entry(4, false), None),
+            ],
+            2 => vec![("leaf".into(), entry(5, false), None)],
+            _ => unreachable!(),
+        })
+    })
+    .unwrap();
+    assert_eq!(
+        tree.keys().collect::<Vec<_>>(),
+        ["a", r"a\a", r"a\b", r"a\b\leaf", "z"].map(PathBuf::from)
+    );
+    let duplicate = walk_directories(Path::new("root"), (), |_, ()| {
+        Ok(vec![
+            ("x".into(), entry(1, false), None),
+            ("x".into(), entry(2, false), None),
+        ])
+    });
+    assert_eq!(
+        duplicate.unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
 }

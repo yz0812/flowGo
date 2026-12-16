@@ -181,15 +181,12 @@ fn build(
     accessible: impl Fn(&Path, &mut Entry) -> io::Result<bool>,
     mut progress: impl FnMut(usize) -> bool,
 ) -> io::Result<Snapshot> {
-    // Children arrive grouped by parent, so add them by node and sort each
-    // directory once instead of inserting into a sorted tree one by one.
-    let mut builder = crate::tree::Builder::new();
     let mut count = 0;
-    let mut pending = vec![(root_ref, PathBuf::new(), crate::tree::Builder::ROOT)];
-    while let Some((parent_ref, parent, node)) = pending.pop() {
+    let snapshot = crate::tree::walk_directories(root, root_ref, |parent, parent_ref| {
         let Some(links) = children.remove(&parent_ref) else {
-            continue;
+            return Ok(Vec::new());
         };
+        let mut entries = Vec::with_capacity(links.len());
         for (name, mut entry) in links {
             if !progress(count) {
                 return Err(io::ErrorKind::Interrupted.into());
@@ -197,8 +194,7 @@ fn build(
             if parent_ref == root_ref && crate::system_folder(&name) {
                 continue;
             }
-            let relative = parent.join(&name);
-            let path = root.join(&relative);
+            let path = parent.join(&name);
             if excluded(&path) {
                 continue;
             }
@@ -208,22 +204,20 @@ fn build(
                 Err(e) if crate::skippable(&e) => continue,
                 Err(e) => return Err(e),
             }
-            let number = entry.number;
-            let child = builder.push(node, &name, entry);
+            let descend = if entry.directory {
+                Some(entry.number.ok_or(io::ErrorKind::InvalidData)?.get())
+            } else {
+                None
+            };
+            entries.push((name, entry, descend));
             count += 1;
-            if let Some(child) = child {
-                let number = number.ok_or(io::ErrorKind::InvalidData)?;
-                pending.push((number.get(), relative, child));
-            }
         }
-    }
+        Ok(entries)
+    })?;
     if !progress(count) {
         return Err(io::ErrorKind::Interrupted.into());
     }
-    // A name twice in one directory means the table is inconsistent.
-    builder
-        .finish_unique()
-        .ok_or_else(|| io::ErrorKind::InvalidData.into())
+    Ok(snapshot)
 }
 
 #[cfg(test)]

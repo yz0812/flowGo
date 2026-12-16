@@ -24,6 +24,34 @@ pub(super) struct Parents {
 
 impl Parents {
     fn sync(&mut self, entries: &Snapshot, ticket: &Ticket) -> io::Result<()> {
+        if self.baseline.is_empty() {
+            // No moves to reconcile yet. Build directly into the final table,
+            // avoiding a second vector of every directory on the volume.
+            let mut initial = Self::default();
+            let result = entries.directory_links(|path, id, parent| {
+                if !ticket.current() {
+                    return ControlFlow::Break(io::ErrorKind::Interrupted);
+                }
+                let link = match parent {
+                    Some(p) if p != ORPHAN => p,
+                    None if path.parent() == Some(Path::new("")) => ROOT,
+                    _ => {
+                        initial.orphans.insert(id, path.to_owned());
+                        ORPHAN
+                    }
+                };
+                if initial.dirs.insert(id, link).is_some() {
+                    return ControlFlow::Break(io::ErrorKind::InvalidData);
+                }
+                ControlFlow::Continue(())
+            });
+            if let ControlFlow::Break(error) = result {
+                return Err(error.into());
+            }
+            initial.baseline = entries.clone();
+            *self = initial;
+            return Ok(());
+        }
         // A moved directory may sort before its previous name. Retire old
         // references before installing replacements.
         let mut additions = Vec::new();
@@ -248,7 +276,7 @@ fn refresh_parent(
             next.remove_subtree(&path);
         }
     }
-    for (rel, e) in fresh {
+    for (rel, e) in &fresh {
         let p = parent.join(rel);
         if next.get(&p) != Some(e) {
             next.insert(p, e);

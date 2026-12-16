@@ -253,6 +253,53 @@ fn wide() -> FileView {
 }
 
 #[test]
+fn packed_filters_and_sorts_match_editable_snapshots() {
+    let editable = wide();
+    let mut packed = editable.clone();
+    for coverage in &mut packed.coverage {
+        coverage.entries = Arc::new(coverage.entries.iter().collect());
+    }
+    let ticket = Generation::default().begin();
+    let clock = UNIX_EPOCH + Duration::from_secs(1_750_200_000);
+    for term in [
+        "main",
+        "ext:rs",
+        "size:>100",
+        "dm:today",
+        "dc:today",
+        "py:sm",
+        "!path:s1",
+        "file: | folder:",
+    ] {
+        for sort in [
+            Sort::Name,
+            Sort::Created,
+            Sort::Modified,
+            Sort::Size,
+            Sort::Path,
+        ] {
+            let req = Request {
+                input: term.into(),
+                sort,
+                reverse: true,
+                limit: 16,
+                offset: 1,
+                ..Default::default()
+            };
+            let old = editable
+                .search_filtered(&req, clock, &ticket, |_, _, _| Ok(true))
+                .unwrap();
+            let new = packed.search(&req, clock, &ticket).unwrap();
+            assert_eq!(
+                (new.total, new.partial, new.items),
+                (old.total, old.partial, old.items),
+                "{term} {sort:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn parallel_scan_matches_the_serial_reference() {
     let view = wide();
     assert!(view.count() > 20 * CHUNK);

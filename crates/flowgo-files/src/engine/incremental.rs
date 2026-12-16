@@ -430,7 +430,7 @@ impl Scan<'_> {
                     next.remove_subtree(&path);
                 }
             }
-            next.extend(additions.into_iter().map(|(p, e)| (parent.join(p), e)));
+            next.extend(additions.iter().map(|(p, e)| (parent.join(p), e)));
             if let Some(mut entry) = next.get(parent) {
                 let meta = fs::symlink_metadata(&base)?;
                 if history_number(&base) != entry.number {
