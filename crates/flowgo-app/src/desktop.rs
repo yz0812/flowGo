@@ -13,6 +13,7 @@ mod management;
 mod portable;
 mod quick;
 mod recovery;
+mod settings_position;
 mod studio;
 pub(crate) mod tabs;
 mod task_windows;
@@ -191,6 +192,7 @@ pub struct Desktop {
     launcher: Launcher,
     sessions: task_windows::Sessions,
     settings: Settings,
+    settings_position: settings_position::SettingsPosition,
     reports_io: diagnostics::Reports,
     runtime: diagnostics::Runtime,
     guide: Guide,
@@ -328,6 +330,7 @@ impl Desktop {
             launcher: Launcher::default(),
             sessions: Default::default(),
             settings,
+            settings_position: Default::default(),
             reports_io: Default::default(),
             runtime: Default::default(),
             guide,
@@ -767,18 +770,17 @@ impl Desktop {
             self.hide(true);
             app.hide_window(Window::MAIN);
         }
+        let mut options = self
+            .window("flowGo 设置", 1000, 720)
+            .min_size(780, 500)
+            .decorations(false);
         if !app.windows().contains(&settings_window()) {
+            options = self.settings_position.open(options, &self.root);
             self.settings.reset_app_editor();
             self.settings.draft = self.prefs.clone();
             self.settings.saved = false;
         }
-        self.present(
-            app,
-            settings_window(),
-            self.window("flowGo 设置", 1000, 720)
-                .min_size(780, 500)
-                .decorations(false),
-        );
+        self.present(app, settings_window(), options);
     }
     fn show(&mut self, app: &mut AppControl<'_>, input: String, user_wake: bool) {
         self.runtime.begin_wake(self.prefs.private);
@@ -2432,7 +2434,9 @@ impl App for Desktop {
                       body: &mut dyn FnMut(&mut Ui<'_>)| {
             let t = ui.theme();
             ui.column().fill().bg(t.background).children(|ui| {
-                let show_tooltips = ui.window() != settings_window();
+                // CPUI 0.3 debug-asserts that icon-only buttons have a tooltip,
+                // even when the title bar supplies an accessibility label.
+                let show_tooltips = cfg!(debug_assertions) || ui.window() != settings_window();
                 flowgo_ui::window_bar(ui, title, subtitle, show_tooltips);
                 body(ui);
             });
@@ -2449,6 +2453,7 @@ impl App for Desktop {
                 &mut |ui| self.file_ui(ui),
             );
         } else if ui.window() == settings_window() {
+            self.settings_position.track(ui);
             framed(
                 ui,
                 flowgo_ui::language::tr("flowGo 设置"),
@@ -2476,6 +2481,7 @@ impl App for Desktop {
             self.studio.reset()
         }
         if window == settings_window() {
+            self.save_settings_position();
             self.settings.cancel_appearance();
             self.settings.close_app_usage();
             self.reports_io.cancel();
@@ -2506,6 +2512,7 @@ impl App for Desktop {
 }
 impl Drop for Desktop {
     fn drop(&mut self) {
+        self.save_settings_position();
         self.server = None;
         self.mcp.clear();
         self.scan.cancel();

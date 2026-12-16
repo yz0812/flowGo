@@ -1602,6 +1602,24 @@ fn guide_themes() -> [cpui::Theme; 4] {
 }
 
 #[test]
+fn guide_header_drags_the_window_but_body_and_footer_do_not() {
+    let mut surface = Offscreen::new(720., 494., 1.25).unwrap();
+    for (x, y, draggable) in [(360., 35., true), (360., 200., false), (660., 462., false)] {
+        let mut ctx = Context::new(palette(false));
+        let mut view = guide_feedback(false);
+        ctx.input.pointer = Some((x, y));
+        ctx.frame(&mut surface, &mut view);
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut surface, &mut view);
+        ctx.input.pointer = Some((x + 20., y));
+        assert_eq!(ctx.frame(&mut surface, &mut view).drag_window, draggable);
+        assert_eq!(view.flow.step, 0);
+        assert!(view.applied.is_none());
+    }
+}
+
+#[test]
 fn guide_card_labels_whitespace_and_keyboard_edit_only_the_draft() {
     use flowgo_core::{Discovery, Home};
     flowgo_ui::language::set_english(false);

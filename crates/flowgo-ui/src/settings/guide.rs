@@ -88,6 +88,7 @@ impl Guide {
                     .w_fill()
                     .items_center()
                     .gap(6)
+                    .drag_window()
                     .children(|ui| {
                         brand(ui, "flowGo", 30);
                         ui.spacer();
