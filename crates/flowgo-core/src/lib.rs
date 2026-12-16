@@ -230,6 +230,10 @@ impl HomeLayout {
         *self == Self::default()
     }
 }
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
@@ -245,6 +249,8 @@ pub struct Preferences {
     pub layout: HomeLayout,
     pub discovery: Discovery,
     pub autostart: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub run_as_admin: bool,
     pub hide_on_blur: bool,
     pub private: bool,
     pub errors: bool,
@@ -310,6 +316,7 @@ impl Default for Preferences {
             layout: Default::default(),
             discovery: Discovery::Basic,
             autostart: false,
+            run_as_admin: false,
             hide_on_blur: true,
             private: false,
             errors: true,

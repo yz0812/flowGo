@@ -301,13 +301,24 @@ impl Desktop {
         } else {
             action
         };
-        if let Outcome::Copy(value) =
-            perform(item, action, &[]).map_err(|_| tr("操作失败，请检查目标与参数"))?
+        match flowgo_actions::prepare(item, action, &[])
+            .map_err(|_| tr("操作失败，请检查目标与参数"))?
         {
-            ui.copy_text(value);
+            flowgo_actions::Prepared::Immediate(Outcome::Copy(value)) => {
+                ui.copy_text(value);
+                self.launcher.close_menu();
+                self.finish_open(ui, item, false);
+            }
+            flowgo_actions::Prepared::Immediate(_) => {
+                self.launcher.close_menu();
+                self.finish_open(ui, item, false);
+            }
+            flowgo_actions::Prepared::Launch(pending) => {
+                self.launcher.close_menu();
+                self.finish_open(ui, item, false);
+                self.dispatch_pending(pending, "操作失败，请检查目标与参数")?;
+            }
         }
-        self.launcher.close_menu();
-        self.finish_open(ui, item, false);
         Ok(())
     }
 }

@@ -858,6 +858,30 @@ impl Snapshot {
             SnapshotInner::Disk(d) => IterInner::Disk(d.iter()),
         })
     }
+
+    /// Visit non-directory entries whose extension matches `ext` (ASCII case-insensitive),
+    /// using the segment trigram index when backed by a disk segment.
+    pub fn for_each_extension(
+        &self,
+        ext: &str,
+        mut f: impl FnMut(&Path, Entry) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        match &self.inner {
+            SnapshotInner::Disk(d) => d.for_each_extension(ext, f),
+            SnapshotInner::Memory(_) => {
+                for (path, entry) in self.iter() {
+                    if !entry.directory
+                        && path
+                            .extension()
+                            .is_some_and(|x| x.eq_ignore_ascii_case(ext))
+                    {
+                        f(&path, entry)?;
+                    }
+                }
+                ControlFlow::Continue(())
+            }
+        }
+    }
     pub fn keys(&self) -> impl Iterator<Item = PathBuf> + '_ {
         self.iter().map(|(p, _)| p)
     }

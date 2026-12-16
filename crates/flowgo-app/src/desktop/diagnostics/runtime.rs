@@ -137,6 +137,7 @@ impl Desktop {
                     tr("无法清理应用缓存"),
                 )
             })?;
+        let _ = std::fs::remove_file(self.root.join("app-meta-v1.cache"));
         self.reset_previews();
         self.rescan();
         if self.prefs.files.enabled && !self.prefs.files.roots.is_empty() {

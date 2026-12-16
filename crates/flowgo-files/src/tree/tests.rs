@@ -603,3 +603,54 @@ fn disk_snapshot_matches_ordered_map_under_random_edits() {
 
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn disk_child_names_skip_and_for_each_extension_match_memory() {
+    let dir = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+    std::fs::create_dir(&dir).unwrap();
+    let seg_path = dir.join("ext.seg");
+
+    let mut writer = crate::disk::SegmentWriter::create(seg_path.clone(), 64 * 1024 * 1024).unwrap();
+    let mut mem = Snapshot::new();
+    // Write 2,300 entries so `alpha` spans > 2 blocks (testing block skipping in child_names)
+    // and `.exe`/`.EXE` hits are sparse across blocks.
+    for i in 0..2300usize {
+        let top = if i < 2100 { "alpha" } else { "beta" };
+        let ext = match i {
+            5 | 1500 => "exe",
+            2200 => "EXE",
+            _ => "txt",
+        };
+        let p = PathBuf::from(format!(r"{top}\item-{i:04}.{ext}"));
+        let e = entry(i as u64 + 1, false);
+        writer.push_path(&p, &e).unwrap();
+        mem.insert(&p, e);
+    }
+    let seg = writer.finish(None).unwrap();
+    let mut disk = Snapshot::from_disk(seg);
+
+    // Delta mutations: override one exe, remove one, insert a new exe and a new dir.
+    disk.insert(r"alpha\item-0005.exe", entry(999, false));
+    mem.insert(r"alpha\item-0005.exe", entry(999, false));
+    disk.remove(Path::new(r"alpha\item-1500.exe"));
+    mem.remove(Path::new(r"alpha\item-1500.exe"));
+    disk.insert(r"gamma\new.exe", entry(888, false));
+    mem.insert(r"gamma\new.exe", entry(888, false));
+
+    assert_eq!(disk.child_names(Path::new("")), mem.child_names(Path::new("")));
+
+    let collect_exe = |snap: &Snapshot| {
+        let mut out = std::collections::BTreeMap::new();
+        let _ = snap.for_each_extension("exe", |p, e| {
+            out.insert(p.to_path_buf(), e);
+            ControlFlow::Continue(())
+        });
+        out
+    };
+    let disk_exes = collect_exe(&disk);
+    assert_eq!(disk_exes, collect_exe(&mem));
+    assert_eq!(disk_exes.len(), 3);
+
+    drop(disk);
+    std::fs::remove_dir_all(dir).unwrap();
+}

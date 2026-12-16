@@ -86,7 +86,7 @@ fn resample(mut source: image::RgbaImage, side: u32) -> image::RgbaImage {
         }
     }
     let mut output =
-        image::imageops::resize(&source, side, side, image::imageops::FilterType::Lanczos3);
+        image::imageops::resize(&source, side, side, image::imageops::FilterType::Triangle);
     for pixel in output.pixels_mut() {
         let alpha = u16::from(pixel[3]);
         for c in &mut pixel.0[..3] {
@@ -133,7 +133,7 @@ impl Cache {
         let worker = state.as_mut()?;
         for (key, icon) in worker.results.try_iter() {
             worker.pending.remove(&key);
-            if worker.ready.len() >= 256
+            if worker.ready.len() >= 512
                 && !worker.ready.contains_key(&key)
                 && let Some(oldest) = worker
                     .ready
@@ -147,7 +147,7 @@ impl Cache {
         }
         let previous = worker.ready.get(&request);
         if let Some((loaded, icon)) = previous
-            && loaded.elapsed() < Duration::from_secs(60)
+            && loaded.elapsed() < Duration::from_secs(30 * 60)
         {
             return icon.clone();
         }

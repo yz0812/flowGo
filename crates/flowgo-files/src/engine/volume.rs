@@ -156,7 +156,9 @@ impl Parents {
         let mut parents = BTreeMap::new();
         let mut resolved: HashMap<u64, Option<PathBuf>> = HashMap::new();
         let mut moving = HashSet::new();
-        for page in 0..1024 {
+        let mut all_named = true;
+        let mut named_events = Vec::new();
+        for page in 0..4096 {
             if !scan.ticket.current() {
                 return Err(io::ErrorKind::Interrupted.into());
             }
@@ -198,7 +200,12 @@ impl Parents {
                 if rec.reason & USN_REASON_RENAME_OLD_NAME != 0 {
                     moving.insert(rec.file_ref);
                 }
-                parents.insert(parent, rec.parent_ref);
+                if all_named && !rec.file_name.is_empty() {
+                    named_events.push((parent, rec));
+                } else {
+                    all_named = false;
+                    parents.insert(parent, rec.parent_ref);
+                }
             }
             cursor = batch.next_usn;
         }
@@ -206,18 +213,22 @@ impl Parents {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut next = previous.clone();
-        for (parent, id) in parents {
-            if !scan.ticket.current() {
-                return Err(io::ErrorKind::Interrupted.into());
+        if all_named {
+            apply_named_events(scan, &mut next, named_events)?;
+        } else {
+            for (parent, id) in parents {
+                if !scan.ticket.current() {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                if !parent.as_os_str().is_empty()
+                    && !next
+                        .get(&parent)
+                        .is_some_and(|e| e.directory && e.number.is_some_and(|n| n.get() == id))
+                {
+                    continue;
+                }
+                refresh_parent(scan, &mut next, &parent, id)?;
             }
-            if !parent.as_os_str().is_empty()
-                && !next
-                    .get(&parent)
-                    .is_some_and(|e| e.directory && e.number.is_some_and(|n| n.get() == id))
-            {
-                continue;
-            }
-            refresh_parent(scan, &mut next, &parent, id)?;
         }
         let end = recheck()?;
         if !end.contains(start.journal_id, start.next_usn)
@@ -244,6 +255,185 @@ fn same_dir(old: Option<crate::Entry>, new: &crate::Entry) -> bool {
         && old.is_some_and(|e| e.directory && e.number == new.number)
 }
 
+fn apply_named_events(
+    scan: &incremental::Scan<'_>,
+    next: &mut Snapshot,
+    events: Vec<(PathBuf, flowgo_platform::windows::JournalRecord)>,
+) -> io::Result<()> {
+    use std::ffi::OsStr;
+    const DIR_ATTR: u32 = 0x10;
+    const REPARSE_ATTR: u32 = 0x400;
+
+    if events.is_empty() {
+        return Ok(());
+    }
+    let mut populate_dirs = BTreeMap::<PathBuf, u64>::new();
+    let mut dir_meta = BTreeMap::<PathBuf, u64>::new();
+    let mut pending_files = std::collections::BTreeSet::<PathBuf>::new();
+
+    for (parent, rec) in events {
+        if !scan.ticket.current() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if parent.as_os_str().is_empty() && crate::system_folder(OsStr::new(&rec.file_name)) {
+            continue;
+        }
+        let rel = parent.join(&rec.file_name);
+        let full = scan.root.path.join(&rel);
+        if scan.excluded(&full) || (rec.attributes & REPARSE_ATTR) != 0 {
+            continue;
+        }
+        let is_dir = (rec.attributes & DIR_ATTR) != 0;
+        let removed = (rec.reason & (USN_REASON_FILE_DELETE | USN_REASON_RENAME_OLD_NAME)) != 0;
+        if !parent.as_os_str().is_empty() && next.contains_key(&parent) {
+            dir_meta.entry(parent.clone()).or_insert(rec.parent_ref);
+        }
+        if removed {
+            if is_dir {
+                populate_dirs.retain(|p, _| !p.starts_with(&rel));
+                dir_meta.retain(|p, _| !p.starts_with(&rel));
+                pending_files.retain(|p| !p.starts_with(&rel));
+                if next.contains_key(&rel) {
+                    next.remove(&rel);
+                }
+                next.remove_subtree(&rel);
+            } else {
+                pending_files.remove(&rel);
+                if next.contains_key(&rel) {
+                    next.remove(&rel);
+                }
+            }
+            continue;
+        }
+        if is_dir {
+            if (rec.reason & (USN_REASON_FILE_CREATE | USN_REASON_RENAME_NEW_NAME)) != 0 {
+                populate_dirs.insert(rel.clone(), rec.file_ref);
+            }
+            dir_meta.insert(rel, rec.file_ref);
+        } else {
+            pending_files.insert(rel);
+        }
+    }
+
+    for (rel, id) in populate_dirs {
+        if !scan.ticket.current() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let full = scan.root.path.join(&rel);
+        if scan.excluded(&full) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&full) else {
+            if next.contains_key(&rel) {
+                next.remove(&rel);
+            }
+            next.remove_subtree(&rel);
+            continue;
+        };
+        if !meta.is_dir() || (meta.file_attributes() & REPARSE_ATTR) != 0 {
+            continue;
+        }
+        let dir_entry = crate::Entry {
+            number: Some(std::num::NonZeroU64::new(id).ok_or(io::ErrorKind::InvalidData)?),
+            directory: true,
+            size: 0,
+            modified: meta.modified().ok(),
+            created: meta.created().ok(),
+            attributes: meta.file_attributes(),
+        };
+        if next.get(&rel) != Some(dir_entry) {
+            next.insert(&rel, dir_entry);
+        }
+        let Ok(subtree) = crate::walk_matching(
+            &full,
+            scan.scope.history || scan.root.path.parent().is_some(),
+            |p| scan.excluded(p),
+            &mut |_| scan.ticket.current(),
+            |_| true,
+            |_, _| true,
+            true,
+            None,
+        ) else {
+            continue;
+        };
+        next.remove_subtree(&rel);
+        for (sub_rel, e) in &subtree {
+            next.insert(rel.join(sub_rel), e);
+        }
+    }
+
+    for (rel, id) in dir_meta {
+        if !scan.ticket.current() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let full = scan.root.path.join(&rel);
+        let Ok(meta) = fs::symlink_metadata(&full) else {
+            if next.contains_key(&rel) {
+                next.remove(&rel);
+            }
+            next.remove_subtree(&rel);
+            continue;
+        };
+        if !meta.is_dir() || (meta.file_attributes() & REPARSE_ATTR) != 0 {
+            continue;
+        }
+        let entry = crate::Entry {
+            number: std::num::NonZeroU64::new(id),
+            directory: true,
+            size: 0,
+            modified: meta.modified().ok(),
+            created: meta.created().ok(),
+            attributes: meta.file_attributes(),
+        };
+        if next.get(&rel) != Some(entry) {
+            next.insert(&rel, entry);
+        }
+    }
+
+    for rel in pending_files {
+        if !scan.ticket.current() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let full = scan.root.path.join(&rel);
+        match fs::symlink_metadata(&full) {
+            Ok(meta) => {
+                if meta.is_dir() || (meta.file_attributes() & REPARSE_ATTR) != 0 {
+                    continue;
+                }
+                let entry = crate::Entry {
+                    number: if scan.scope.history || scan.root.path.parent().is_some() {
+                        flowgo_platform::windows::history_number(&full)
+                    } else {
+                        None
+                    },
+                    directory: false,
+                    size: meta.len(),
+                    modified: meta.modified().ok(),
+                    created: meta.created().ok(),
+                    attributes: meta.file_attributes(),
+                };
+                if next.get(&rel) != Some(entry) {
+                    next.insert(&rel, entry);
+                }
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                if next.contains_key(&rel) {
+                    next.remove(&rel);
+                }
+            }
+            Err(e) if crate::skippable(&e) => (),
+            Err(e) => return Err(e),
+        }
+    }
+
+    Ok(())
+}
+
 fn refresh_parent(
     scan: &incremental::Scan<'_>,
     next: &mut Snapshot,
@@ -251,11 +441,35 @@ fn refresh_parent(
     id: u64,
 ) -> io::Result<()> {
     let base = scan.root.path.join(parent);
-    directory_identity(&base)?;
-    if scan.excluded(&base) || history_number(&base).is_none_or(|n| n.get() != id) {
+    if scan.excluded(&base) {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let fresh = crate::walk_matching(
+    if let Err(e) = directory_identity(&base) {
+        if !parent.as_os_str().is_empty() && crate::skippable(&e) {
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) {
+                if next.contains_key(parent) {
+                    next.remove(parent);
+                }
+                next.remove_subtree(parent);
+            }
+            return Ok(());
+        }
+        return Err(e);
+    }
+    if history_number(&base).is_none_or(|n| n.get() != id) {
+        if !parent.as_os_str().is_empty() {
+            if next.contains_key(parent) {
+                next.remove(parent);
+            }
+            next.remove_subtree(parent);
+            return Ok(());
+        }
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let fresh = match crate::walk_matching(
         &base,
         scan.scope.history || scan.root.path.parent().is_some(),
         |p| scan.excluded(p),
@@ -264,8 +478,30 @@ fn refresh_parent(
         |rel, e| !same_dir(next.get(&parent.join(rel)), e),
         true,
         None,
-    )?;
+    ) {
+        Ok(fresh) => fresh,
+        Err(e) if !parent.as_os_str().is_empty() && crate::skippable(&e) => {
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) {
+                if next.contains_key(parent) {
+                    next.remove(parent);
+                }
+                next.remove_subtree(parent);
+            }
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
     if history_number(&base).is_none_or(|n| n.get() != id) {
+        if !parent.as_os_str().is_empty() {
+            if next.contains_key(parent) {
+                next.remove(parent);
+            }
+            next.remove_subtree(parent);
+            return Ok(());
+        }
         return Err(io::ErrorKind::InvalidData.into());
     }
     let old = next.clone();
@@ -544,6 +780,123 @@ mod tests {
             )],
         )?;
         assert!(invisible.entries.ptr_eq(&deleted.entries));
+        fs::remove_dir_all(dir)
+    }
+
+    #[test]
+    fn named_usn_events_and_vanished_parent_cleanup_preserve_continuity() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+        let private = dir.join("private");
+        let sub = dir.join("sub");
+        fs::create_dir_all(&private)?;
+        fs::create_dir_all(&sub)?;
+        let f1 = sub.join("a.txt");
+        fs::write(&f1, "hello")?;
+        let mut scope = IndexSettings {
+            enabled: true,
+            use_journal: true,
+            ..Default::default()
+        };
+        let root = authorize(&dir, "sample", &scope, &private)?;
+        scope.roots.push(root.clone());
+        let ticket = Generation::default().begin();
+        let parents = RefCell::new(Parents::default());
+        let scan = incremental::Scan {
+            root: &root,
+            scope: &scope,
+            private: &private,
+            seg_dir: None,
+            ticket: &ticket,
+            volume: Some(&parents),
+        };
+        let full = || walk(&dir, true, |p| scan.excluded(p), |_| true);
+        let before = full()?;
+        let rid = history_number(&dir).unwrap().get();
+        let sid = history_number(&sub).unwrap().get();
+        let f1_id = history_number(&f1).unwrap().get();
+        let f2 = sub.join("b.txt");
+        fs::write(&f2, "world")?;
+        let f2_id = history_number(&f2).unwrap().get();
+        fs::remove_file(&f1)?;
+
+        let cp = JournalCheckpoint {
+            journal_id: 7,
+            next_usn: 100,
+        };
+        let window = JournalWindow {
+            id: 7,
+            first: 0,
+            end: 102,
+        };
+        let updated = parents.borrow_mut().replay(
+            &scan,
+            &before,
+            cp,
+            window,
+            |_| {
+                Ok(JournalBatch {
+                    next_usn: 102,
+                    records: vec![
+                        JournalRecord {
+                            usn: 100,
+                            parent_ref: sid,
+                            file_ref: f2_id,
+                            reason: USN_REASON_FILE_CREATE,
+                            attributes: 0x20,
+                            file_name: "b.txt".into(),
+                        },
+                        JournalRecord {
+                            usn: 101,
+                            parent_ref: sid,
+                            file_ref: f1_id,
+                            reason: USN_REASON_FILE_DELETE,
+                            attributes: 0x20,
+                            file_name: "a.txt".into(),
+                        },
+                    ],
+                })
+            },
+            || Ok(window),
+        )?;
+        assert_eq!(updated.entries, full()?);
+
+        // Unprivileged fallback cleanly removes a vanished non-root directory.
+        fs::remove_dir_all(&sub)?;
+        let vanished = parents.borrow_mut().replay(
+            &scan,
+            &updated.entries,
+            JournalCheckpoint {
+                journal_id: 7,
+                next_usn: 102,
+            },
+            JournalWindow {
+                id: 7,
+                first: 0,
+                end: 103,
+            },
+            |_| {
+                Ok(JournalBatch {
+                    next_usn: 103,
+                    records: vec![JournalRecord {
+                        usn: 102,
+                        parent_ref: sid,
+                        file_ref: f2_id,
+                        reason: USN_REASON_FILE_DELETE,
+                        attributes: 0,
+                        file_name: String::new(),
+                    }],
+                })
+            },
+            || {
+                Ok(JournalWindow {
+                    id: 7,
+                    first: 0,
+                    end: 103,
+                })
+            },
+        )?;
+        assert_eq!(vanished.entries, full()?);
+        let _ = rid;
         fs::remove_dir_all(dir)
     }
 

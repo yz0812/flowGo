@@ -8,9 +8,119 @@ use flowgo_platform::windows::{
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
+    io::Read,
     sync::mpsc::{Receiver, RecvTimeoutError},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct MetaEntry {
+    size: u64,
+    modified_ns: u128,
+    product: String,
+    company: String,
+    version: String,
+}
+
+#[derive(Default)]
+struct VersionCache {
+    entries: HashMap<PathBuf, MetaEntry>,
+    dirty: bool,
+}
+
+fn modified_nanos(meta: &fs::Metadata) -> Option<u128> {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+}
+
+fn load_version_cache(path: &Path) -> VersionCache {
+    const LIMIT: u64 = 2 * 1024 * 1024;
+    let Ok(file) = fs::File::open(path) else {
+        return VersionCache::default();
+    };
+    let mut bytes = Vec::new();
+    if file.take(LIMIT + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > LIMIT {
+        return VersionCache::default();
+    }
+    let Ok(entries) = serde_json::from_slice::<HashMap<PathBuf, MetaEntry>>(&bytes) else {
+        return VersionCache::default();
+    };
+    VersionCache {
+        entries,
+        dirty: false,
+    }
+}
+
+fn save_version_cache(path: &Path, cache: &mut VersionCache) {
+    if !cache.dirty {
+        return;
+    }
+    if cache.entries.len() > 4096 {
+        cache.entries.clear();
+        cache.dirty = false;
+        return;
+    }
+    let Ok(bytes) = serde_json::to_vec(&cache.entries) else {
+        return;
+    };
+    let tmp = path.with_extension("tmp");
+    if fs::write(&tmp, &bytes).is_ok() && fs::rename(&tmp, path).is_ok() {
+        cache.dirty = false;
+    } else {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+type CandidateCache = HashMap<PathBuf, (u64, Option<SystemTime>, Option<Application>)>;
+
+fn candidate_cached(
+    path: &Path,
+    cache: &mut CandidateCache,
+    versions: Option<&mut VersionCache>,
+) -> Option<Application> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        let key = (meta.len(), meta.modified().ok());
+        if let Some((size, modified, cached)) = cache.get(path)
+            && *size == key.0
+            && *modified == key.1
+        {
+            return cached.clone();
+        }
+        let built = candidate_with_meta(path, false, true, versions);
+        if cache.len() >= 4096 {
+            cache.clear();
+        }
+        cache.insert(path.to_path_buf(), (key.0, key.1, built.clone()));
+        return built;
+    }
+    candidate_with_meta(path, false, true, versions)
+}
+
+fn batch_unchanged(prev: &Batch, next: &Batch) -> bool {
+    prev.failed == next.failed
+        && prev.unavailable == next.unavailable
+        && prev.scopes == next.scopes
+        && prev.reports.len() == next.reports.len()
+        && prev.reports.iter().zip(&next.reports).all(|(a, b)| {
+            a.kind == b.kind
+                && a.root == b.root
+                && a.entries == b.entries
+                && a.errors == b.errors
+                && a.limited == b.limited
+                && a.first_error == b.first_error
+        })
+        && prev.apps.len() == next.apps.len()
+        && prev.apps.iter().zip(&next.apps).all(|(a, b)| {
+            a.target == b.target
+                && a.program_id == b.program_id
+                && a.program == b.program
+                && a.health == b.health
+                && a.recommended == b.recommended
+                && a.sources == b.sources
+        })
+}
 
 /// Called only for a hit revalidated by the file-index owner. Never walk its
 /// parent or resolve a shortcut into a different authorization scope.
@@ -95,6 +205,15 @@ fn profile(id: &str, link: &LinkInfo) -> String {
 }
 
 pub(super) fn candidate(path: &Path, manual: bool, metadata: bool) -> Option<Application> {
+    candidate_with_meta(path, manual, metadata, None)
+}
+
+fn candidate_with_meta(
+    path: &Path,
+    manual: bool,
+    metadata: bool,
+    versions: Option<&mut VersionCache>,
+) -> Option<Application> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     let title = path.file_stem()?.to_str()?;
     let name = title.to_lowercase();
@@ -160,7 +279,41 @@ pub(super) fn candidate(path: &Path, manual: bool, metadata: bool) -> Option<App
         _ => "",
     };
     let info = if metadata && health == Health::Available {
-        version_info(&program)
+        if let Some(versions) = versions
+            && let Ok(meta) = fs::symlink_metadata(&program)
+            && let Some(modified_ns) = modified_nanos(&meta)
+        {
+            let size = meta.len();
+            if let Some(cached) = versions
+                .entries
+                .get(&program)
+                .filter(|c| c.size == size && c.modified_ns == modified_ns)
+            {
+                flowgo_platform::windows::VersionInfo {
+                    product: cached.product.clone(),
+                    company: cached.company.clone(),
+                    version: cached.version.clone(),
+                }
+            } else {
+                let fresh = version_info(&program);
+                if versions.entries.len() < 4096 {
+                    versions.entries.insert(
+                        program.clone(),
+                        MetaEntry {
+                            size,
+                            modified_ns,
+                            product: fresh.product.clone(),
+                            company: fresh.company.clone(),
+                            version: fresh.version.clone(),
+                        },
+                    );
+                    versions.dirty = true;
+                }
+                fresh
+            }
+        } else {
+            version_info(&program)
+        }
     } else {
         Default::default()
     };
@@ -393,6 +546,8 @@ fn refresh(
     dirty: &mut HashSet<usize>,
     p: &Preferences,
     ticket: &Ticket,
+    cache: &mut CandidateCache,
+    mut versions: Option<&mut VersionCache>,
 ) -> Option<()> {
     let mut dirs = BTreeMap::<PathBuf, Vec<usize>>::new();
     let mut budgets = vec![0usize; watches.len()];
@@ -440,7 +595,7 @@ fn refresh(
                     watch.snapshot.errors += 1;
                     continue;
                 }
-                if let Some(mut app) = candidate(&path, false, true) {
+                if let Some(mut app) = candidate_cached(&path, cache, versions.as_deref_mut()) {
                     classify(&mut app, &watch.scope);
                     watch.snapshot.items.push(app);
                 }
@@ -545,7 +700,7 @@ fn refresh(
                         continue;
                     }
                     let Some(mut app) = found
-                        .get_or_insert_with(|| candidate(&path, false, true))
+                        .get_or_insert_with(|| candidate_cached(&path, cache, versions.as_deref_mut()))
                         .clone()
                     else {
                         break;
@@ -676,6 +831,18 @@ pub fn monitor_sources(
     p: &Preferences,
     ticket: &Ticket,
     requests: Option<Receiver<SourceKey>>,
+    emit: impl FnMut(Batch) -> bool,
+) {
+    monitor_sources_cached(p, ticket, requests, None, emit);
+}
+
+/// Same as `monitor_sources`, optionally reading/persisting executable version
+/// metadata to avoid repeated `GetFileVersionInfoW` calls on cold start.
+pub fn monitor_sources_cached(
+    p: &Preferences,
+    ticket: &Ticket,
+    requests: Option<Receiver<SourceKey>>,
+    meta_cache: Option<PathBuf>,
     mut emit: impl FnMut(Batch) -> bool,
 ) {
     let mut watches: Vec<_> = roots(p)
@@ -697,13 +864,29 @@ pub fn monitor_sources(
     let mut retry = 0;
     let mut intervals = 0;
     let mut requested = None;
+    let mut cache = CandidateCache::new();
+    let mut versions = meta_cache.as_deref().map(load_version_cache);
+    let mut last_batch: Option<Batch> = None;
     let needs_watch = watches.iter().any(|w| w.scope.rule.track);
-    let poll = Duration::from_millis(250);
+    let poll = Duration::from_secs(1);
     loop {
         let started = Instant::now();
         let refreshed: Vec<_> = dirty.iter().copied().collect();
-        if refresh(&mut watches, &mut dirty, p, ticket).is_none() || !ticket.current() {
+        if refresh(
+            &mut watches,
+            &mut dirty,
+            p,
+            ticket,
+            &mut cache,
+            versions.as_mut(),
+        )
+        .is_none()
+            || !ticket.current()
+        {
             return;
+        }
+        if let (Some(path), Some(v)) = (meta_cache.as_deref(), versions.as_mut()) {
+            save_version_cache(path, v);
         }
         let finished = Instant::now();
         let gap = refresh_gap(finished - started);
@@ -713,11 +896,21 @@ pub fn monitor_sources(
         }
         let mut batch = combine(&watches, p);
         batch.requested = requested.take();
-        if !ticket.current()
-            || !emit(batch)
-            || watches.is_empty()
-            || (!needs_watch && requests.is_none())
-        {
+        if !ticket.current() {
+            return;
+        }
+        let unchanged = batch.requested.is_none()
+            && last_batch
+                .as_ref()
+                .is_some_and(|prev| batch_unchanged(prev, &batch));
+        if !unchanged {
+            let emit_ok = emit(batch);
+            if !emit_ok {
+                return;
+            }
+            last_batch = Some(combine(&watches, p));
+        }
+        if watches.is_empty() || (!needs_watch && requests.is_none()) {
             return;
         }
         while dirty.is_empty() && ticket.current() {
@@ -739,7 +932,7 @@ pub fn monitor_sources(
             } else {
                 std::thread::sleep(poll);
             }
-            retry = (retry + 1) % 120;
+            retry = (retry + 1) % 30;
             if retry == 0 {
                 intervals = (intervals + 1) % 10;
             }
@@ -761,7 +954,8 @@ pub fn monitor_sources(
                 }
                 if watch.signal.is_none()
                     && retry == 0
-                    && (!matches!(watch.scope.kind, K::Registered | K::Packaged) || intervals == 0)
+                    && (!matches!(watch.scope.kind, K::Registered | K::Packaged | K::Running)
+                        || intervals == 0)
                 {
                     watch.subscribe();
                     dirty.insert(i);
@@ -811,14 +1005,15 @@ mod tests {
         });
         let prefs = Preferences::default();
         let ticket = flowgo_core::Generation::default().begin();
-        refresh(&mut watches, &mut HashSet::from([0, 1]), &prefs, &ticket).unwrap();
+        let mut cache = CandidateCache::new();
+        refresh(&mut watches, &mut HashSet::from([0, 1]), &prefs, &ticket, &mut cache, None).unwrap();
         let batch = combine(&watches, &prefs);
         assert_eq!(batch.failed, 1);
         assert_eq!(batch.reports.len(), 1);
         assert_eq!(batch.reports[0].kind, K::Folder);
         assert_eq!(batch.reports[0].first_error, Some(io::ErrorKind::NotFound));
         fs::create_dir(&root).unwrap();
-        refresh(&mut watches, &mut HashSet::from([0, 1]), &prefs, &ticket).unwrap();
+        refresh(&mut watches, &mut HashSet::from([0, 1]), &prefs, &ticket, &mut cache, None).unwrap();
         fs::remove_dir(&root).unwrap();
         let batch = combine(&watches, &prefs);
         assert_eq!(batch.failed, 0);

@@ -77,12 +77,12 @@ fn blocks_for_trigrams(segment: &DiskSegment, trigrams: &[u32]) -> io::Result<Bl
     }
     let mut current: Option<Vec<u32>> = None;
     for &tg in trigrams {
-        let list = segment.query_trigram_blocks(tg)?;
+        let list = segment.query_trigram_blocks_cached(tg)?;
         if list.is_empty() {
             return Ok(BlockFilter::Empty);
         }
         current = Some(match current {
-            None => list,
+            None => list.to_vec(),
             Some(prev) => {
                 let merged = intersect_sorted(&prev, &list);
                 if merged.is_empty() {

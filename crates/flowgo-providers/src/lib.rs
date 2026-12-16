@@ -395,7 +395,10 @@ pub fn roots(p: &Preferences) -> Vec<Scope> {
 
 mod discovery;
 mod usage;
-pub use discovery::{Batch, indexed_program, inspect_program, monitor, monitor_sources, verify};
+pub use discovery::{
+    Batch, indexed_program, inspect_program, monitor, monitor_sources, monitor_sources_cached,
+    verify,
+};
 pub use usage::measure_application;
 
 #[cfg(test)]

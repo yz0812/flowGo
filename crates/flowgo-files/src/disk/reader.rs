@@ -8,6 +8,7 @@ use crate::{Entry, tree::unpack_time};
 use sha2::{Digest, Sha256};
 use std::{
     cmp::Ordering,
+    collections::HashMap,
     ffi::{OsStr, OsString},
     fs::{self, File},
     io,
@@ -16,7 +17,7 @@ use std::{
     os::windows::fs::FileExt,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering as AtomicOrdering},
     },
 };
@@ -151,6 +152,7 @@ pub(crate) struct DiskSegment {
     pub(super) first_keys_arena: Box<[u8]>,
     pub(super) dir_num_fence: Box<[u64]>,
     pub(super) trigram_fence: Box<[u32]>,
+    pub(super) trigram_cache: Mutex<HashMap<u32, Arc<[u32]>>>,
 }
 
 impl Drop for DiskSegment {
@@ -249,6 +251,7 @@ impl DiskSegment {
             first_keys_arena: arena.into_boxed_slice(),
             dir_num_fence: dir_num_fence.into_boxed_slice(),
             trigram_fence: trigram_fence.into_boxed_slice(),
+            trigram_cache: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -302,6 +305,32 @@ impl DiskSegment {
         let len = entry.len as usize;
         buf.resize(len, 0);
         read_exact_from(&self.file, entry.offset, buf)
+    }
+
+    /// Read `count` contiguous blocks starting at `start_block` in a single syscall.
+    pub fn read_block_run(&self, start_block: usize, count: usize, buf: &mut Vec<u8>) -> io::Result<()> {
+        if count == 0 || start_block + count > self.block_index.len() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let first = &self.block_index[start_block];
+        let last = &self.block_index[start_block + count - 1];
+        let total = usize::try_from((last.offset + u64::from(last.len)) - first.offset)
+            .map_err(|_| io::ErrorKind::FileTooLarge)?;
+        buf.resize(total, 0);
+        read_exact_from(&self.file, first.offset, buf)
+    }
+
+    pub fn block_slice_in_run<'a>(
+        &self,
+        start_block: usize,
+        block_id: usize,
+        run_buf: &'a [u8],
+    ) -> Option<&'a [u8]> {
+        let base_off = self.block_index.get(start_block)?.offset;
+        let entry = self.block_index.get(block_id)?;
+        let rel = usize::try_from(entry.offset.checked_sub(base_off)?).ok()?;
+        let len = entry.len as usize;
+        run_buf.get(rel..rel + len)
     }
 
     pub fn visit_block_rows<B>(
@@ -376,6 +405,27 @@ impl DiskSegment {
             }
         }
         Ok(true)
+    }
+
+    pub fn first_key_component(&self, block_id: usize, depth: usize) -> Option<OsString> {
+        let entry = self.block_index.get(block_id)?;
+        let encoded = &self.first_keys_arena[entry.key_start as usize..entry.key_end as usize];
+        let mut pos = 0;
+        let count = read_u16(encoded, &mut pos).ok()? as usize;
+        if depth >= count {
+            return None;
+        }
+        let mut scratch = OsString::new();
+        for k in 0..=depth {
+            let text = decode_component(encoded, &mut pos, &mut scratch).ok()?;
+            if k == depth {
+                return Some(match text {
+                    Some(s) => OsString::from(s),
+                    None => scratch,
+                });
+            }
+        }
+        None
     }
 
     pub fn block_range_for_prefix(&self, prefix: &[&OsStr]) -> io::Result<Range<usize>> {
@@ -545,13 +595,20 @@ impl DiskSegment {
     }
 
     pub fn query_trigram_blocks(&self, trigram: u32) -> io::Result<Vec<u32>> {
+        Ok(self.query_trigram_blocks_cached(trigram)?.to_vec())
+    }
+
+    pub fn query_trigram_blocks_cached(&self, trigram: u32) -> io::Result<Arc<[u32]>> {
+        if let Some(hit) = self.trigram_cache.lock().unwrap().get(&trigram).cloned() {
+            return Ok(hit);
+        }
         let total = self.header.trigram_count as usize;
         if total == 0 {
-            return Ok(Vec::new());
+            return Ok(Arc::from([]));
         }
         let idx = self.trigram_fence.partition_point(|&f| f <= trigram);
         if idx == 0 {
-            return Ok(Vec::new());
+            return Ok(Arc::from([]));
         }
         let bucket = idx - 1;
         let start_idx = bucket * FENCE_STRIDE;
@@ -580,7 +637,13 @@ impl DiskSegment {
             }
         }
         let Some((p_off, p_len)) = posting_loc else {
-            return Ok(Vec::new());
+            let empty: Arc<[u32]> = Arc::from([]);
+            let mut cache = self.trigram_cache.lock().unwrap();
+            if cache.len() >= 512 {
+                cache.clear();
+            }
+            cache.insert(trigram, empty.clone());
+            return Ok(empty);
         };
         if p_off < self.header.trigram_postings_offset
             || p_off + u64::from(p_len) > self.file.metadata()?.len()
@@ -601,7 +664,13 @@ impl DiskSegment {
             out.push(block_id);
             prev = block_id;
         }
-        Ok(out)
+        let arc: Arc<[u32]> = Arc::from(out);
+        let mut cache = self.trigram_cache.lock().unwrap();
+        if cache.len() >= 512 {
+            cache.clear();
+        }
+        cache.insert(trigram, arc.clone());
+        Ok(arc)
     }
 }
 

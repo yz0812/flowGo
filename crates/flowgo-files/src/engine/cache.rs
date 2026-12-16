@@ -335,4 +335,105 @@ mod tests {
 
         fs::remove_dir_all(dir)
     }
+
+    #[test]
+    fn selective_compaction_reuses_small_delta_segments_and_keeps_their_checkpoints() -> io::Result<()>
+    {
+        use crate::engine::{PersistedSegments, save_cache_selective};
+        use std::sync::Arc;
+        let dir = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+        fs::create_dir(&dir)?;
+        let path = dir.join(CACHE);
+        let generation = Generation::default();
+        let ticket = generation.begin();
+
+        let (mut scope, mut view) = sample_view(r"Q:\", 16);
+        let root_b = Root {
+            path: r"R:\".into(),
+            identity: "dir:second".into(),
+            alias: "second".into(),
+        };
+        scope.roots.push(root_b.clone());
+        let mut entries_b = Snapshot::new();
+        for i in 0..8 {
+            entries_b.insert(
+                format!("docs/doc-{i}.txt"),
+                Entry {
+                    directory: false,
+                    size: i as u64,
+                    attributes: 0x20,
+                    number: None,
+                    created: None,
+                    modified: None,
+                },
+            );
+        }
+        view.coverage.push(Coverage {
+            root: root_b.clone(),
+            phase: Phase::Ready,
+            watching: false,
+            verified: true,
+            visited: 8,
+            updated: 2,
+            entries: entries_b.into(),
+        });
+        let cp_b_old = JournalCheckpoint {
+            journal_id: 99,
+            next_usn: 500,
+        };
+        view.checkpoints.insert(root_b.identity.clone(), cp_b_old);
+
+        let mut persisted = PersistedSegments::new();
+        let first = save_cache_selective(&path, &scope, &view, &mut persisted, false, &ticket)?;
+        view.coverage[0].entries = Arc::new(first[0].clone().unwrap());
+        view.coverage[1].entries = Arc::new(first[1].clone().unwrap());
+
+        let seg_b_before = view.coverage[1]
+            .entries
+            .disk_parts()
+            .unwrap()
+            .0
+            .file_name()
+            .unwrap()
+            .to_owned();
+
+        // Add small delta (< threshold) and newer checkpoint to R:\, and verify
+        // selective save reuses R:\'s old segment and preserves its persisted checkpoint.
+        let mut modified_b = (*view.coverage[1].entries).clone();
+        modified_b.insert(
+            "docs/added.txt",
+            Entry {
+                directory: false,
+                size: 12,
+                attributes: 0x20,
+                number: None,
+                created: None,
+                modified: None,
+            },
+        );
+        view.coverage[1].entries = Arc::new(modified_b);
+        let cp_b_new = JournalCheckpoint {
+            journal_id: 99,
+            next_usn: 600,
+        };
+        view.checkpoints.insert(root_b.identity.clone(), cp_b_new);
+
+        let second = save_cache_selective(&path, &scope, &view, &mut persisted, false, &ticket)?;
+        assert!(second[1].is_none());
+        let restored = read_cache(&path, &scope)?.unwrap();
+        assert_eq!(restored.checkpoints.get(&root_b.identity), Some(&cp_b_old));
+        assert_eq!(
+            restored.coverage[1]
+                .entries
+                .disk_parts()
+                .unwrap()
+                .0
+                .file_name()
+                .unwrap(),
+            seg_b_before
+        );
+        drop(restored);
+        drop(view);
+        fs::remove_dir_all(dir)
+    }
 }

@@ -2,27 +2,45 @@
 //! watchers never receive index paths. A scope change invalidates pending results.
 use super::*;
 use flowgo_core::{Discovery, applications::SourceKind, index::IndexSettings};
-use flowgo_files::{Phase, query::Hit};
+use flowgo_files::{Entry, Phase, query::Hit};
 use std::collections::HashMap;
+use std::ops::ControlFlow;
+use std::time::Duration;
+
+const PORTABLE_REFRESH_COOLDOWN: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Default)]
 pub(super) struct Indexed {
     pub(super) generation: Generation,
     current: Found,
+    entries: HashMap<PathBuf, (Entry, Application)>,
     pub(super) busy: bool,
+    last_refresh: Option<Instant>,
+    logged_problem: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Found {
     apps: Vec<Application>,
     reports: Vec<SourceReport>,
+    entries: HashMap<PathBuf, (Entry, Application)>,
 }
 
 fn enabled(p: &Preferences) -> bool {
     p.onboarded && p.indexed_apps && p.discovery != Discovery::Basic && p.files.enabled
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn collect(files: &FileView, scope: &IndexSettings, ticket: &Ticket) -> Option<Found> {
+    collect_with_cache(files, scope, ticket, &HashMap::new())
+}
+
+fn collect_with_cache(
+    files: &FileView,
+    scope: &IndexSettings,
+    ticket: &Ticket,
+    cached: &HashMap<PathBuf, (Entry, Application)>,
+) -> Option<Found> {
     let mut found = Found::default();
     let mut by_id = HashMap::<String, usize>::new();
     if !scope.enabled {
@@ -50,30 +68,25 @@ fn collect(files: &FileView, scope: &IndexSettings, ticket: &Ticket) -> Option<F
         }
         let start = Instant::now();
         let mut checked = 0;
-        for (rel, entry) in c.entries.iter() {
+        let mut cancelled = false;
+        let _ = c.entries.for_each_extension("exe", |rel, entry| {
             if !ticket.current() {
-                return None;
-            }
-            if entry.directory
-                || !rel
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-            {
-                continue;
+                cancelled = true;
+                return ControlFlow::Break(());
             }
             if !rel
                 .components()
                 .all(|part| matches!(part, std::path::Component::Normal(_)))
             {
-                continue;
+                return ControlFlow::Continue(());
             }
             let path = c.root.path.join(rel);
             if scope.excludes(&path) {
-                continue;
+                return ControlFlow::Continue(());
             }
             if checked >= 4096 {
                 report.limited = true;
-                break;
+                return ControlFlow::Break(());
             }
             checked += 1;
             let hit = Hit {
@@ -81,17 +94,26 @@ fn collect(files: &FileView, scope: &IndexSettings, ticket: &Ticket) -> Option<F
                 root: c.root.identity.clone(),
                 entry,
             };
-            if files.verify_hit(&hit).is_err() {
-                report.errors += 1;
-                continue;
-            }
-            let Some(app) = flowgo_providers::indexed_program(&c.root.path, &hit.path) else {
-                continue;
+            let app = if let Some((old_entry, cached_app)) = cached.get(&hit.path)
+                && *old_entry == entry
+                && files.verify_hit(&hit).is_ok()
+            {
+                cached_app.clone()
+            } else {
+                if files.verify_hit(&hit).is_err() {
+                    report.errors += 1;
+                    return ControlFlow::Continue(());
+                }
+                let Some(app) = flowgo_providers::indexed_program(&c.root.path, &hit.path) else {
+                    return ControlFlow::Continue(());
+                };
+                if files.verify_hit(&hit).is_err() || flowgo_providers::verify(&app.target).is_err() {
+                    report.errors += 1;
+                    return ControlFlow::Continue(());
+                }
+                app
             };
-            if files.verify_hit(&hit).is_err() || flowgo_providers::verify(&app.target).is_err() {
-                report.errors += 1;
-                continue;
-            }
+            found.entries.insert(hit.path, (entry, app.clone()));
             report.entries += 1;
             if let Some(&i) = by_id.get(&app.target.id) {
                 found.apps[i].sources.extend(app.sources);
@@ -99,6 +121,10 @@ fn collect(files: &FileView, scope: &IndexSettings, ticket: &Ticket) -> Option<F
                 by_id.insert(app.target.id.clone(), found.apps.len());
                 found.apps.push(app);
             }
+            ControlFlow::Continue(())
+        });
+        if cancelled {
+            return None;
         }
         report.elapsed = Some(start.elapsed());
         found.reports.push(report);
@@ -134,6 +160,7 @@ impl Indexed {
                     .is_some_and(|(old, changed)| *changed || **old != app.target.id)
             });
         }
+        self.entries = std::mem::take(&mut next.entries);
         self.current = next;
         self.busy = false;
     }
@@ -179,14 +206,30 @@ impl Desktop {
         }
     }
 
+    pub(super) fn refresh_indexed_apps_if_due(&mut self) {
+        if self.indexed.busy {
+            return;
+        }
+        if self
+            .indexed
+            .last_refresh
+            .is_some_and(|t| t.elapsed() < PORTABLE_REFRESH_COOLDOWN)
+        {
+            return;
+        }
+        self.refresh_indexed_apps(false);
+    }
+
     pub(super) fn refresh_indexed_apps(&mut self, reset: bool) {
         let ticket = self.indexed.generation.begin();
         let active = !self.read_only && !self.index_paused && enabled(&self.prefs);
         if reset || !active {
             self.indexed.current = Found::default();
+            self.indexed.entries.clear();
+            self.indexed.logged_problem = false;
         }
         self.indexed.busy = false;
-        if self.reports.iter().any(|r| r.kind == SourceKind::Indexed) {
+        if (reset || !active) && self.reports.iter().any(|r| r.kind == SourceKind::Indexed) {
             Indexed::detach(&mut self.applications, &mut self.reports);
             if reset {
                 self.rebuild();
@@ -202,11 +245,17 @@ impl Desktop {
         };
         let files = self.files.clone();
         let scope = self.prefs.files.clone();
+        let cached = if reset {
+            HashMap::new()
+        } else {
+            self.indexed.entries.clone()
+        };
         self.indexed.busy = true;
+        self.indexed.last_refresh = Some(Instant::now());
         let result = thread::Builder::new()
             .name("flowgo-portable".into())
             .spawn(move || {
-                if let Some(found) = collect(&files, &scope, &ticket)
+                if let Some(found) = collect_with_cache(&files, &scope, &ticket, &cached)
                     && ticket.current()
                     && port.tx.send(Message::Indexed(ticket, found)).is_ok()
                 {
@@ -223,7 +272,8 @@ impl Desktop {
         if !enabled(&self.prefs) || self.index_paused || self.read_only {
             return;
         }
-        if found.reports.iter().any(|r| r.errors != 0 || r.limited) {
+        let has_problem = found.reports.iter().any(|r| r.errors != 0 || r.limited);
+        if has_problem && !self.indexed.logged_problem {
             self.log.writer().record(Event::failure(
                 Module::Provider,
                 Stage::Scan,
@@ -231,6 +281,7 @@ impl Desktop {
                 None,
             ));
         }
+        self.indexed.logged_problem = has_problem;
         self.indexed.replace(found);
         Indexed::detach(&mut self.applications, &mut self.reports);
         self.indexed

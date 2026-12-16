@@ -384,6 +384,16 @@ impl Desktop {
         let submitted = mixed
             .files
             .submit(port, ticket, move |ticket| {
+                // Short ASCII queries (< 3 bytes) cannot use the trigram index and scan
+                // every block; wait briefly so rapid typing cancels before scanning disk.
+                if initial && search.len() < 3 && search.is_ascii() {
+                    for _ in 0..3 {
+                        if !ticket.current() {
+                            return Supplement::Files(Err(Error::Cancelled));
+                        }
+                        thread::sleep(Duration::from_millis(15));
+                    }
+                }
                 // A single wall-clock cutoff can starve every drive after C:.
                 // The worker checks the query ticket throughout the scan.
                 Supplement::Files(view.suggest(&search, &covered, ticket, Duration::MAX))

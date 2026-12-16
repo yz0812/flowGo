@@ -899,6 +899,9 @@ impl Launcher {
                                 }
                             });
                         });
+                    if !split_header && self.home() && self.menu.is_none() {
+                        ui.row().w_fill().h(1).bg(theme.border).children(|_| {});
+                    }
                     if split_header {
                         ui.row()
                             .w_fill()
@@ -1215,7 +1218,13 @@ impl Launcher {
                                 return;
                             }
                             if tiles > 0 {
-                                ui.column().w_fill().gap(8).children(|ui| {
+                                ui.column()
+                                    .w_fill()
+                                    .gap(8)
+                                    .when(layered(theme), |c| {
+                                        c.p(10).rounded(14).bg(panel_bg(theme))
+                                    })
+                                    .children(|ui| {
                                     if let Some(action) = favorites::header(ui, self, p, blocked) {
                                         intent = Some(action);
                                     }
@@ -1267,7 +1276,13 @@ impl Launcher {
                                 });
                             }
                             if tiles < n {
-                                ui.column().fill().gap(8).children(|ui| {
+                                ui.column()
+                                    .fill()
+                                    .gap(8)
+                                    .when(home && layered(theme), |c| {
+                                        c.px(10).pt(10).pb(6).rounded(14).bg(panel_bg(theme))
+                                    })
+                                    .children(|ui| {
                                     if files
                                         && self.results.directory.is_none()
                                         && self.location.is_none()

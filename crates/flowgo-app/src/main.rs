@@ -18,6 +18,7 @@ use std::{
 #[derive(Debug, PartialEq, Eq)]
 enum Request {
     Desktop(Option<DesktopEvent>),
+    Relaunch,
     Safe,
 }
 
@@ -33,6 +34,7 @@ fn request(mut args: impl Iterator<Item = String>) -> io::Result<Request> {
     let event = match args.next().as_deref() {
         None => None,
         Some("--safe-mode") if args.next().is_none() => return Ok(Request::Safe),
+        Some("--relaunch") if args.next().is_none() => return Ok(Request::Relaunch),
         Some("--settings") => Some(DesktopEvent::Settings),
         Some("--show") => Some(DesktopEvent::Show(String::new())),
         Some("--files") => {
@@ -185,13 +187,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     language::set_english(flowgo_platform::windows::english_ui());
     let request = request(env::args().skip(1))?;
     let root = data_root()?;
-    let Some(_instance) = Instance::acquire(&root)? else {
-        let Request::Desktop(event) = request else {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                tr("请先从托盘退出正在运行的 flowGo，再使用 --safe-mode 启动。"),
-            )
-            .into());
+    let mut instance = Instance::acquire(&root)?;
+    if instance.is_none() && request == Request::Relaunch {
+        for _ in 0..40 {
+            thread::sleep(Duration::from_millis(100));
+            instance = Instance::acquire(&root)?;
+            if instance.is_some() {
+                break;
+            }
+        }
+    }
+    let Some(_instance) = instance else {
+        let event = match request {
+            Request::Safe => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    tr("请先从托盘退出正在运行的 flowGo，再使用 --safe-mode 启动。"),
+                )
+                .into());
+            }
+            Request::Relaunch => Some(DesktopEvent::Settings),
+            Request::Desktop(event) => event,
         };
         if env::args().nth(1).as_deref() != Some("--background") {
             send(&root, &event.unwrap_or(DesktopEvent::Show(String::new())))?;
@@ -204,6 +220,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     log.configure(prefs.errors, prefs.private);
     let initial = match request {
         Request::Desktop(event) if protection.is_none() => event,
+        Request::Relaunch if protection.is_none() => Some(DesktopEvent::Settings),
         _ => Some(DesktopEvent::Settings),
     };
     let app = Desktop::new(root, log, store, prefs, initial, protection);
@@ -219,6 +236,7 @@ mod tests {
     fn command_line_is_not_an_execution_channel() {
         let parse = |v: Vec<&str>| request(v.into_iter().map(str::to_owned));
         assert_eq!(parse(vec!["--safe-mode"]).unwrap(), Request::Safe);
+        assert_eq!(parse(vec!["--relaunch"]).unwrap(), Request::Relaunch);
         assert!(parse(vec!["--safe-mode", "--show"]).is_err());
         assert!(parse(vec!["--settings", "--safe-mode"]).is_err());
         assert!(parse(vec!["--run", "demo"]).is_err());

@@ -561,7 +561,7 @@ impl Desktop {
         self.files
             .verify_hit(hit)
             .map_err(|_| tr("结果已失效，请更新索引"))?;
-        let out = perform(&hit.as_target(), action, &[]).map_err(|e| {
+        match flowgo_actions::prepare(&hit.as_target(), action, &[]).map_err(|e| {
             self.failure(
                 Module::Action,
                 Stage::Execute,
@@ -569,9 +569,14 @@ impl Desktop {
                 &e,
                 tr("操作失败，请核实文件和系统关联"),
             )
-        })?;
-        if let Outcome::Copy(text) = out {
-            ui.copy_text(text);
+        })? {
+            flowgo_actions::Prepared::Immediate(Outcome::Copy(text)) => {
+                ui.copy_text(text);
+            }
+            flowgo_actions::Prepared::Immediate(_) => (),
+            flowgo_actions::Prepared::Launch(pending) => {
+                self.dispatch_pending(pending, "操作失败，请核实文件和系统关联")?;
+            }
         }
         Ok(())
     }

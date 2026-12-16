@@ -19,7 +19,7 @@ use std::{
     io::{self, BufWriter, Read, Seek, SeekFrom, Write},
     num::NonZeroU64,
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, Mutex, atomic::AtomicBool},
 };
 
 struct TempCleanup {
@@ -424,6 +424,7 @@ impl SegmentWriter {
             first_keys_arena: self.first_keys_arena.into_boxed_slice(),
             dir_num_fence: dir_num_fence.into_boxed_slice(),
             trigram_fence: trigram_fence.into_boxed_slice(),
+            trigram_cache: Mutex::new(HashMap::new()),
         }))
     }
 }

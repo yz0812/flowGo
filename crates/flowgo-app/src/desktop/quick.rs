@@ -57,14 +57,21 @@ impl Desktop {
         }
         let item = self.verify_grant(&self.prefs, &request.name, &request.grant)?;
         super::windows::require_unelevated().map_err(|_| tr("请在普通权限下使用极速执行。"))?;
-        if self.dispatch_program(
+        match self.dispatch_program(
             &item,
             super::Action::Open,
             vec![],
             false,
             super::task_windows::Input::Quick(window),
         )? {
-            self.finish_open(ui, &item, true);
+            super::task_windows::DispatchOutcome::Picker => (),
+            super::task_windows::DispatchOutcome::Activated => {
+                self.finish_open(ui, &item, true);
+            }
+            super::task_windows::DispatchOutcome::Launch(prepared) => {
+                self.finish_open(ui, &item, true);
+                self.run_prepared_program(prepared)?;
+            }
         }
         Ok(())
     }

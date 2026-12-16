@@ -43,6 +43,25 @@ pub fn elevate_program(
     })
 }
 
+/// Relaunch the current executable with UAC elevation using an explicit command-line token.
+pub fn relaunch_elevated(arguments: &str) -> io::Result<()> {
+    let _guard = apartment()?;
+    let program = std::env::current_exe()?;
+    request(&program, arguments, None, ShowState::Default, |info| {
+        // SAFETY: all fields point into buffers held by request for this call.
+        unsafe {
+            if ShellExecuteExW(info) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if !info.hProcess.is_null() {
+                CloseHandle(info.hProcess);
+            }
+            Ok(None)
+        }
+    })?;
+    Ok(())
+}
+
 fn request(
     program: &Path,
     parameters: &str,

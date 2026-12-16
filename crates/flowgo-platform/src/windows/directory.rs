@@ -9,10 +9,7 @@ use std::{
     time::Duration,
 };
 use windows_sys::Win32::{
-    Foundation::{
-        ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
-        WAIT_TIMEOUT,
-    },
+    Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_DIR_NAME,
         FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SECURITY,
@@ -104,35 +101,29 @@ impl JournalWindow {
     }
 }
 
-// The unprivileged controls take a handle to the root directory. Opening
-// the raw volume for GENERIC_READ would require administrator rights.
+// Prefer the privileged volume journal when running elevated so records carry
+// file names directly. Fall back to the unprivileged root handle otherwise.
 fn with_journal<T>(drive: char, operation: impl Fn(&File, u32) -> io::Result<T>) -> io::Result<T> {
     if !drive.is_ascii_alphabetic() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    if let Ok(volume) = OpenOptions::new()
+        .read(true)
+        .share_mode(share)
+        .open(format!(r"\\.\{drive}:"))
+    {
+        match operation(&volume, FSCTL_READ_USN_JOURNAL) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
+            result => return result,
+        }
+    }
     let root = OpenOptions::new()
         .share_mode(share)
         .access_mode(0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(format!(r"{drive}:\"))?;
-    match operation(&root, FSCTL_READ_UNPRIVILEGED_USN_JOURNAL) {
-        // Only retry on older systems without this control. Preserve errors
-        // such as expired cursors, bad records and disabled journals.
-        Err(e)
-            if matches!(
-                e.raw_os_error().map(|code| code as u32),
-                Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED)
-            ) =>
-        {
-            let volume = OpenOptions::new()
-                .read(true)
-                .share_mode(share)
-                .open(format!(r"\\.\{drive}:"))?;
-            operation(&volume, FSCTL_READ_USN_JOURNAL)
-        }
-        result => result,
-    }
+    operation(&root, FSCTL_READ_UNPRIVILEGED_USN_JOURNAL)
 }
 
 /// Query an existing local volume journal. Never create a journal or request elevation.

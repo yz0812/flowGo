@@ -39,9 +39,11 @@ mod maintenance;
 pub use maintenance::clear_offline_cache;
 const CACHE: &str = "file-index-v1.cache";
 const HISTORY_LIMIT: usize = 4096;
-const JOURNAL_POLL: Duration = Duration::from_secs(1);
-const CACHE_INTERVAL: Duration = Duration::from_secs(120);
-const CACHE_INTERVAL_MAX: Duration = Duration::from_secs(20 * 60);
+const JOURNAL_POLL: Duration = Duration::from_secs(3);
+const CACHE_INTERVAL: Duration = Duration::from_secs(300);
+const CACHE_INTERVAL_MAX: Duration = Duration::from_secs(60 * 60);
+const DELTA_COMPACT_THRESHOLD: usize = 25_000;
+const FALLBACK_SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// Serializing the whole view costs time proportional to its rows, so large
 /// indexes coalesce busy volume writes for longer.
@@ -365,34 +367,72 @@ fn decode_manifest(
         None
     };
 
-    let mut referenced = HashSet::new();
-    let mut coverage = Vec::with_capacity(manifest.coverage.len());
     for (row, root) in manifest.coverage.iter().zip(&scope.roots) {
         if row.root != *root {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        if manifest.proof_version != 0
+            && let Some(seg_name) = &row.segment
+            && !cache::valid_seg_name(seg_name)
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+
+    let verify_sha = scope.history || scope.use_journal;
+    let open_row = |row: &ManifestCoverage| -> io::Result<Option<(String, Arc<DiskSegment>)>> {
+        if manifest.proof_version == 0 {
+            return Ok(None);
+        }
+        let Some(seg_name) = &row.segment else {
+            return Ok(None);
+        };
+        let (dir, dir_id) = seg_dir_id.as_ref().ok_or(io::ErrorKind::InvalidData)?;
+        let seg_path = dir.join(seg_name);
+        let seg_file =
+            flowgo_platform::windows::ScopedFile::open(dir, dir_id, &seg_path)?.into_file();
+        let seg = DiskSegment::open_file(seg_file, seg_path)?;
+        if row.segment_sha256 != Some(seg.content_sha256()) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if verify_sha && !seg.verify_sha256()? {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(Some((seg_name.clone(), seg)))
+    };
+
+    let seg_count = manifest
+        .coverage
+        .iter()
+        .filter(|r| manifest.proof_version != 0 && r.segment.is_some())
+        .count();
+    let loaded: Vec<io::Result<Option<(String, Arc<DiskSegment>)>>> = if seg_count > 1 {
+        thread::scope(|s| {
+            let handles: Vec<_> = manifest
+                .coverage
+                .iter()
+                .map(|row| s.spawn(|| open_row(row)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|_| Err(io::Error::other("segment check failed"))))
+                .collect()
+        })
+    } else {
+        manifest.coverage.iter().map(open_row).collect()
+    };
+
+    let mut referenced = HashSet::new();
+    let mut coverage = Vec::with_capacity(manifest.coverage.len());
+    for (row, res) in manifest.coverage.iter().zip(loaded) {
         let mut entries = Snapshot::new();
         let mut updated = row.updated;
         let mut visited = row.visited;
         if manifest.proof_version == 0 {
             updated = 0;
             visited = 0;
-        } else if let Some(seg_name) = &row.segment {
-            if !cache::valid_seg_name(seg_name) {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            let (dir, dir_id) = seg_dir_id.as_ref().ok_or(io::ErrorKind::InvalidData)?;
-            let seg_path = dir.join(seg_name);
-            let seg_file =
-                flowgo_platform::windows::ScopedFile::open(dir, dir_id, &seg_path)?.into_file();
-            let seg = DiskSegment::open_file(seg_file, seg_path)?;
-            if row.segment_sha256 != Some(seg.content_sha256()) {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            if (scope.history || scope.use_journal) && !seg.verify_sha256()? {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            referenced.insert(seg_name.clone());
+        } else if let Some((seg_name, seg)) = res? {
+            referenced.insert(seg_name);
             entries = Snapshot::from_disk(seg);
         }
         coverage.push(Coverage {
@@ -475,10 +515,24 @@ fn too_large<T>(result: &io::Result<T>) -> bool {
         .is_err_and(|e| e.kind() == io::ErrorKind::FileTooLarge)
 }
 
+type PersistedSegments = HashMap<String, (String, Option<JournalCheckpoint>)>;
+
 fn save_cache(
     path: &Path,
     scope: &IndexSettings,
     view: &FileView,
+    ticket: &Ticket,
+) -> io::Result<Vec<Option<Snapshot>>> {
+    let mut persisted = PersistedSegments::new();
+    save_cache_selective(path, scope, view, &mut persisted, true, ticket)
+}
+
+fn save_cache_selective(
+    path: &Path,
+    scope: &IndexSettings,
+    view: &FileView,
+    persisted: &mut PersistedSegments,
+    compact_all: bool,
     ticket: &Ticket,
 ) -> io::Result<Vec<Option<Snapshot>>> {
     let seg_dir = cache::seg_dir_for(path).ok_or(io::ErrorKind::InvalidInput)?;
@@ -486,6 +540,8 @@ fn save_cache(
     let mut superseded: Vec<Arc<DiskSegment>> = Vec::new();
     let mut keep_names = HashSet::new();
     let mut compacted = vec![None; view.coverage.len()];
+    let mut manifest_checkpoints = HashMap::new();
+    let mut next_persisted = PersistedSegments::new();
 
     let build_res: io::Result<Vec<ManifestCoverage>> = (|| {
         let mut cov_out = Vec::with_capacity(view.coverage.len());
@@ -493,16 +549,28 @@ fn save_cache(
             if !ticket.current() {
                 return Err(io::ErrorKind::ConnectionAborted.into());
             }
-            let (segment, segment_sha256) = if row.entries.is_empty() {
-                (None, None)
+            let (segment, segment_sha256, checkpoint) = if row.entries.is_empty() {
+                (None, None, view.checkpoints.get(&row.root.identity).copied())
             } else if let Some((seg, has_delta)) = row.entries.disk_parts()
-                && !has_delta
                 && seg.path().parent() == Some(seg_dir.as_path())
                 && seg.path().is_file()
                 && let Some(name) = seg.file_name()
+                && (!has_delta
+                    || (!compact_all
+                        && row.entries.delta_len() < DELTA_COMPACT_THRESHOLD
+                        && persisted
+                            .get(&row.root.identity)
+                            .is_some_and(|(prev_name, _)| prev_name == name)))
             {
                 keep_names.insert(name.to_owned());
-                (Some(name.to_owned()), Some(seg.content_sha256()))
+                let cp = if has_delta {
+                    persisted
+                        .get(&row.root.identity)
+                        .and_then(|(_, cp)| *cp)
+                } else {
+                    view.checkpoints.get(&row.root.identity).copied()
+                };
+                (Some(name.to_owned()), Some(seg.content_sha256()), cp)
             } else {
                 fs::create_dir_all(&seg_dir)?;
                 let final_path = cache::next_seg_path(&seg_dir, &row.root);
@@ -527,8 +595,18 @@ fn save_cache(
                 {
                     superseded.push(old_seg.clone());
                 }
-                (Some(name), Some(sha))
+                (
+                    Some(name),
+                    Some(sha),
+                    view.checkpoints.get(&row.root.identity).copied(),
+                )
             };
+            if let Some(cp) = checkpoint {
+                manifest_checkpoints.insert(row.root.identity.clone(), cp);
+            }
+            if let Some(name) = &segment {
+                next_persisted.insert(row.root.identity.clone(), (name.clone(), checkpoint));
+            }
             cov_out.push(ManifestCoverage {
                 root: row.root.clone(),
                 phase: row.phase,
@@ -561,7 +639,7 @@ fn save_cache(
         changes: (*view.changes).clone(),
         gap: view.gap,
         sequence: view.sequence,
-        checkpoints: view.checkpoints.clone(),
+        checkpoints: manifest_checkpoints,
         coverage,
     };
     manifest.proof = match incremental::seal_manifest(&manifest, ticket) {
@@ -586,6 +664,7 @@ fn save_cache(
         return Err(e);
     }
 
+    *persisted = next_persisted;
     for seg in superseded {
         seg.mark_delete_on_drop();
     }
@@ -674,6 +753,24 @@ pub fn convert_v1_cache_for_probe(v1_cache: &Path, out_dir: &Path) -> io::Result
     Ok(scope)
 }
 
+enum WorkerMsg {
+    Configure(Request),
+    Wake,
+}
+trait IntoWorkerMsg {
+    fn into_worker_msg(self) -> WorkerMsg;
+}
+impl IntoWorkerMsg for Request {
+    fn into_worker_msg(self) -> WorkerMsg {
+        WorkerMsg::Configure(self)
+    }
+}
+impl IntoWorkerMsg for WorkerMsg {
+    fn into_worker_msg(self) -> WorkerMsg {
+        self
+    }
+}
+
 struct Request {
     purge: bool,
     pending: maintenance::Pending,
@@ -685,7 +782,7 @@ type Latest = Arc<Mutex<Option<(Ticket, FileView)>>>;
 pub struct Controller {
     commands: maintenance::Commands,
     generation: Generation,
-    tx: Option<Sender<Request>>,
+    tx: Option<Sender<WorkerMsg>>,
     latest: Latest,
     worker: Option<JoinHandle<()>>,
 }
@@ -703,7 +800,7 @@ impl Controller {
                         wake();
                     }
                 };
-                run(private, &rx, publish);
+                run_messages(private, &rx, publish);
             })?;
         Ok(Self {
             commands: Default::default(),
@@ -724,14 +821,19 @@ impl Controller {
         self.tx
             .as_ref()
             .unwrap()
-            .send(Request {
+            .send(WorkerMsg::Configure(Request {
                 purge,
                 pending: self.commands.replace(&scope, paused),
                 scope,
                 paused,
                 ticket,
-            })
+            }))
             .map_err(|_| io::ErrorKind::BrokenPipe.into())
+    }
+    pub(super) fn wake_worker(&self) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(WorkerMsg::Wake);
+        }
     }
     pub fn take(&self) -> Option<FileView> {
         let (ticket, view) = self.latest.lock().unwrap().take()?;
@@ -788,18 +890,52 @@ fn apply_compacted(view: &mut FileView, compacted: Vec<Option<Snapshot>>) -> boo
     updated
 }
 
+fn persisted_from_view(view: &FileView) -> PersistedSegments {
+    let mut out = PersistedSegments::new();
+    for row in &view.coverage {
+        if let Some((seg, _)) = row.entries.disk_parts()
+            && let Some(name) = seg.file_name()
+        {
+            out.insert(
+                row.root.identity.clone(),
+                (
+                    name.to_owned(),
+                    view.checkpoints.get(&row.root.identity).copied(),
+                ),
+            );
+        }
+    }
+    out
+}
+
+#[cfg(test)]
 fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &FileView)) {
+    run_messages(private, rx, publish);
+}
+
+fn run_messages<M: IntoWorkerMsg>(
+    private: PathBuf,
+    rx: &Receiver<M>,
+    publish: impl Fn(&Ticket, &FileView),
+) {
     let path = private.join(CACHE);
     let seg_dir = private.join(cache::SEG_DIR);
     let private = flowgo_core::portable::data_boundary(&private);
     let mut scope = None;
     let mut view = FileView::default();
+    let mut persisted = PersistedSegments::new();
     let mut purged = vec![];
     let mut paused_ticket: Option<Ticket> = None;
+    let mut queued_request: Option<Request> = None;
     loop {
-        let request = if let Some(ticket) = &paused_ticket {
+        let request = if let Some(req) = queued_request.take() {
+            req
+        } else if let Some(ticket) = &paused_ticket {
             match rx.recv_timeout(ROOT_CHECK_INTERVAL) {
-                Ok(request) => request,
+                Ok(msg) => match msg.into_worker_msg() {
+                    WorkerMsg::Configure(request) => request,
+                    WorkerMsg::Wake => continue,
+                },
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if ticket.current() && check_paused(&mut view, private) {
@@ -809,8 +945,13 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                 }
             }
         } else {
-            let Ok(request) = rx.recv() else { break };
-            request
+            match rx.recv() {
+                Ok(msg) => match msg.into_worker_msg() {
+                    WorkerMsg::Configure(request) => request,
+                    WorkerMsg::Wake => continue,
+                },
+                Err(_) => break,
+            }
         };
         paused_ticket = None;
         let Request {
@@ -822,6 +963,7 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
         } = request;
         if !config.enabled || config.roots.is_empty() {
             scope = None;
+            persisted.clear();
             view = FileView {
                 cache_failed: !clear(&path),
                 ..Default::default()
@@ -857,6 +999,7 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                 ..Default::default()
             });
             purged = vec![false; config.roots.len()];
+            persisted = persisted_from_view(&view);
             scope = Some(config.clone());
         }
         if purge {
@@ -864,6 +1007,7 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
             // enumeration and publication, never an accepted deletion.
             purged.fill(true);
             view.checkpoints.clear();
+            persisted.clear();
             view.cache_failed = maintenance::purge(&path, &config, &view).is_err();
         }
         if !ticket.current() {
@@ -1058,7 +1202,14 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                         &purged,
                         config.history || config.use_journal,
                     );
-                    let result = save_cache(&path, &config, &disk, &ticket);
+                    let result = save_cache_selective(
+                        &path,
+                        &config,
+                        &disk,
+                        &mut persisted,
+                        false,
+                        &ticket,
+                    );
                     oversized = too_large(&result);
                     view.cache_failed = result.is_err();
                     if let Ok(compacted) = result {
@@ -1072,18 +1223,26 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
             while !dirty.iter().any(|v| *v) && ticket.current() {
                 // A sealed snapshot from an earlier cursor remains recoverable.
                 // Coalesce busy volume writes, including the final quiet interval.
-                let need_compact = view.coverage.iter().any(|c| c.entries.delta_len() >= 2_000);
-                if pending_save
-                    && !oversized
-                    && (need_compact
-                        || last_save.is_some_and(|t| t.elapsed() >= cache_interval(view.count())))
-                {
+                let need_compact = view
+                    .coverage
+                    .iter()
+                    .any(|c| c.entries.delta_len() >= DELTA_COMPACT_THRESHOLD);
+                let timed_save =
+                    last_save.is_some_and(|t| t.elapsed() >= cache_interval(view.count()));
+                if pending_save && !oversized && (need_compact || timed_save) {
                     let disk = maintenance::disk_view(
                         &view,
                         &purged,
                         config.history || config.use_journal,
                     );
-                    let result = save_cache(&path, &config, &disk, &ticket);
+                    let result = save_cache_selective(
+                        &path,
+                        &config,
+                        &disk,
+                        &mut persisted,
+                        timed_save,
+                        &ticket,
+                    );
                     oversized = too_large(&result);
                     let failed = result.is_err();
                     let mut updated = false;
@@ -1097,7 +1256,31 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                     last_save = Some(Instant::now());
                     pending_save = false;
                 }
-                thread::sleep(Duration::from_millis(180));
+                let has_dir_signals = signals.iter().any(Option::is_some);
+                let mut sleep_dur = if has_dir_signals {
+                    Duration::from_millis(250)
+                } else {
+                    let next_poll = JOURNAL_POLL.saturating_sub(last_poll.elapsed());
+                    let next_check = ROOT_CHECK_INTERVAL.saturating_sub(last_check.elapsed());
+                    next_poll.min(next_check).max(Duration::from_millis(50))
+                };
+                if pending_save && !oversized {
+                    if let Some(t) = last_save {
+                        let next_save = cache_interval(view.count()).saturating_sub(t.elapsed());
+                        sleep_dur = sleep_dur.min(next_save.max(Duration::from_millis(50)));
+                    }
+                }
+                match rx.recv_timeout(sleep_dur) {
+                    Ok(msg) => match msg.into_worker_msg() {
+                        WorkerMsg::Configure(req) => {
+                            queued_request = Some(req);
+                            break;
+                        }
+                        WorkerMsg::Wake => {}
+                    },
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
                 pending.mark(&config, &mut dirty, &mut force);
                 let poll = last_poll.elapsed() >= JOURNAL_POLL;
                 if poll {
@@ -1121,7 +1304,7 @@ fn run(private: PathBuf, rx: &Receiver<Request>, publish: impl Fn(&Ticket, &File
                         });
                     }
                     let sweep = checkpoint.is_none()
-                        && last_scan[i].elapsed() >= Duration::from_secs(15 * 60);
+                        && last_scan[i].elapsed() >= FALLBACK_SWEEP_INTERVAL;
                     force[i] |= sweep;
                     if row.phase == Phase::Offline {
                         // A still-absent root must not invalidate a ready sibling's

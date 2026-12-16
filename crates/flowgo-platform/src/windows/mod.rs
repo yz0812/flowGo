@@ -46,15 +46,16 @@ pub use metrics::process_cpu_time;
 pub use packages::{
     activate_package, package_icon, packaged_apps, valid_package_id, verify_package,
 };
-pub use pipe::{LocalListener, connect_local, local_pipe_ready, require_unelevated};
+pub use pipe::{LocalListener, connect_local, is_elevated, local_pipe_ready, require_unelevated};
 pub use protect::{protect_local, unprotect_local};
 pub use registrations::{Registrations, SettingsSupport, distributions, registered_programs};
 pub use running::running_programs;
 pub use shell::*;
 pub use shortcut::{LinkInfo, read_link};
 pub use startup::{
-    current_startup_registered, enable_installed_startup, remove_installed_startup, set_startup,
-    set_tab_host,
+    current_startup_registered, enable_installed_startup, remove_installed_startup,
+    set_elevated_startup, set_startup, set_startup_mode, set_tab_host,
 };
+pub use tasks::relaunch_elevated;
 pub use tray::{DesktopEvent, Tray, forward};
 pub use version::{VersionInfo, version_info};

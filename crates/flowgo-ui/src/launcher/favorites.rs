@@ -61,10 +61,7 @@ pub(super) fn header(
         .gap(6)
         .items_center()
         .children(|ui| {
-            ui.text(tr("固定收藏"))
-                .text_size(13)
-                .font_semibold()
-                .muted();
+            heading(ui, tr("固定收藏"));
             let compact = ui.window_size().0 < crate::WIDTH as f32
                 || pages > 1
                 || p.collection.groups.len() > 3

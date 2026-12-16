@@ -3,13 +3,137 @@ use super::*;
 use crate::Entry;
 use flowgo_platform::windows::history_number;
 use ntfs_reader::{MftScan, NtfsReaderError, ROOT_RECORD, Volume};
-use std::{ffi::OsString, num::NonZeroU64, os::windows::fs::MetadataExt};
+use std::{ffi::{OsStr, OsString}, num::NonZeroU64, os::windows::fs::MetadataExt};
 
 const REPARSE: u32 = 0x400;
 
-// A record can precede its parent by many chunks. Retain just the links and
-// metadata, then consume each directory once, starting at the verified root.
-type Children = HashMap<u64, Vec<(OsString, Entry)>>;
+// A record can precede its parent by many chunks. Pack link metadata and UTF-8
+// names into contiguous arenas to avoid millions of per-file heap allocations.
+const WIDE_BIT: u32 = 1 << 31;
+const DIR_BIT: u32 = 1 << 30;
+const LEN_MASK: u32 = DIR_BIT - 1;
+
+#[derive(Clone, Copy)]
+struct FlatLink {
+    parent: u64,
+    number: u64,
+    size: u64,
+    modified: u64,
+    created: u64,
+    attributes: u32,
+    name_off: u32,
+    flags_len: u32,
+}
+
+#[derive(Clone, Default)]
+struct MftChildren {
+    names_utf8: Vec<u8>,
+    names_wide: Vec<OsString>,
+    links: Vec<FlatLink>,
+}
+
+type Children = MftChildren;
+
+struct MftIndex {
+    names_utf8: Vec<u8>,
+    names_wide: Vec<OsString>,
+    links: Vec<FlatLink>,
+    ranges: HashMap<u64, (u32, u32)>,
+}
+
+impl MftChildren {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn push(&mut self, parent: u64, name: &OsStr, entry: Entry) {
+        let (name_off, len_or_idx, is_wide) = if let Some(s) = name.to_str()
+            && let Ok(off) = u32::try_from(self.names_utf8.len())
+            && let Ok(len) = u32::try_from(s.len())
+            && len <= LEN_MASK
+            && self.names_utf8.len().checked_add(s.len()).is_some()
+        {
+            self.names_utf8.extend_from_slice(s.as_bytes());
+            (off, len, false)
+        } else {
+            let Ok(idx) = u32::try_from(self.names_wide.len()) else {
+                return;
+            };
+            if idx > LEN_MASK {
+                return;
+            }
+            self.names_wide.push(name.to_owned());
+            (0, idx, true)
+        };
+        let mut flags_len = len_or_idx;
+        if is_wide {
+            flags_len |= WIDE_BIT;
+        }
+        if entry.directory {
+            flags_len |= DIR_BIT;
+        }
+        self.links.push(FlatLink {
+            parent,
+            number: entry.number.map_or(0, NonZeroU64::get),
+            size: entry.size,
+            modified: crate::tree::pack_time(entry.modified),
+            created: crate::tree::pack_time(entry.created),
+            attributes: entry.attributes,
+            name_off,
+            flags_len,
+        });
+    }
+
+    fn into_index(mut self) -> MftIndex {
+        self.links.sort_unstable_by_key(|l| l.parent);
+        let mut ranges = HashMap::new();
+        let mut start = 0usize;
+        while start < self.links.len() {
+            let parent = self.links[start].parent;
+            let mut end = start + 1;
+            while end < self.links.len() && self.links[end].parent == parent {
+                end += 1;
+            }
+            if let (Ok(s), Ok(e)) = (u32::try_from(start), u32::try_from(end)) {
+                ranges.insert(parent, (s, e));
+            }
+            start = end;
+        }
+        MftIndex {
+            names_utf8: self.names_utf8,
+            names_wide: self.names_wide,
+            links: self.links,
+            ranges,
+        }
+    }
+}
+
+impl MftIndex {
+    fn take_range(&mut self, parent: u64) -> Option<(u32, u32)> {
+        self.ranges.remove(&parent)
+    }
+
+    fn decode(&self, link: &FlatLink) -> (OsString, Entry) {
+        let idx_or_len = (link.flags_len & LEN_MASK) as usize;
+        let name = if link.flags_len & WIDE_BIT != 0 {
+            self.names_wide[idx_or_len].clone()
+        } else {
+            let start = link.name_off as usize;
+            let bytes = &self.names_utf8[start..start + idx_or_len];
+            let s = std::str::from_utf8(bytes).unwrap_or_default();
+            OsString::from(s)
+        };
+        let entry = Entry {
+            number: NonZeroU64::new(link.number),
+            directory: (link.flags_len & DIR_BIT) != 0,
+            size: link.size,
+            modified: crate::tree::unpack_time(link.modified),
+            created: crate::tree::unpack_time(link.created),
+            attributes: link.attributes,
+        };
+        (name, entry)
+    }
+}
 
 pub(super) fn scan(
     root: &Root,
@@ -63,7 +187,7 @@ fn scan_inner(
         root_ref,
         children,
         excluded,
-        accessible,
+        mft_accessible,
         progress,
         disk_target,
     )?;
@@ -154,7 +278,7 @@ fn add_links(
     }
     for (parent, name) in std::iter::once(first).chain(links) {
         if valid_name(&name) {
-            children.entry(parent).or_default().push((name, entry));
+            children.push(parent, &name, entry);
         }
     }
 }
@@ -177,6 +301,18 @@ fn valid_name(name: &std::ffi::OsStr) -> bool {
             && !s.ends_with([' ', '.'])
             && !s.contains(['/', '\\', ':', '\0', '*', '?', '<', '>', '"', '|'])
     })
+}
+
+fn mft_accessible(path: &Path, entry: &mut Entry) -> io::Result<bool> {
+    if entry.attributes & REPARSE != 0 {
+        return Ok(false);
+    }
+    // Live NTFS $STANDARD_INFORMATION already provides attributes, times and size.
+    // Avoid millions of per-file Win32 metadata/read_dir syscalls when elevated.
+    if entry.created.is_some() && (!entry.directory || entry.number.is_some()) {
+        return Ok(true);
+    }
+    accessible(path, entry)
 }
 
 fn accessible(path: &Path, entry: &mut Entry) -> io::Result<bool> {
@@ -204,22 +340,25 @@ fn accessible(path: &Path, entry: &mut Entry) -> io::Result<bool> {
 fn build(
     root: &Path,
     root_ref: u64,
-    mut children: Children,
+    children: Children,
     excluded: impl Fn(&Path) -> bool,
     accessible: impl Fn(&Path, &mut Entry) -> io::Result<bool>,
     progress: &mut impl FnMut(usize) -> bool,
     disk_target: Option<(PathBuf, u64, Option<&Ticket>)>,
 ) -> io::Result<Snapshot> {
     let mut count = 0;
+    let mut index = children.into_index();
     let read_node = |parent: &Path, parent_ref: u64| {
-        let Some(links) = children.remove(&parent_ref) else {
+        let Some((start, end)) = index.take_range(parent_ref) else {
             return Ok(Vec::new());
         };
-        let mut entries = Vec::with_capacity(links.len());
-        for (name, mut entry) in links {
+        let slice = &index.links[start as usize..end as usize];
+        let mut entries = Vec::with_capacity(slice.len());
+        for link in slice {
             if !progress(count) {
                 return Err(io::ErrorKind::Interrupted.into());
             }
+            let (name, mut entry) = index.decode(link);
             if parent_ref == root_ref && crate::system_folder(&name) {
                 continue;
             }

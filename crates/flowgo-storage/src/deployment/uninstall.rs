@@ -42,6 +42,7 @@ fn log_name(name: &str) -> bool {
 fn data_files(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for name in [
+        "app-meta-v1.cache",
         "applications-v1.cache",
         "file-index-v1.cache",
         "settings-position-v1.cache",
@@ -156,10 +157,13 @@ impl Deployment {
         };
         // Do this only after validating the selection, before removing any
         // program or configuration. Crash recovery must never repeat it.
-        if let Some(mut prefs) = prefs.filter(|p| p.autostart) {
-            clear_startup(&self.live.join("flowgo.exe"))?;
+        if let Some(mut prefs) = prefs.filter(|p| p.autostart || p.run_as_admin) {
+            if prefs.autostart {
+                clear_startup(&self.live.join("flowgo.exe"))?;
+            }
             if cleanup != Cleanup::Data {
                 prefs.autostart = false;
+                prefs.run_as_admin = false;
                 self.store.save(&prefs)?;
             }
         }

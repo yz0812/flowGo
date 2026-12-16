@@ -1,7 +1,7 @@
 //! Session-only window associations. Captions and project paths live only in
 //! the open chooser. Process identity includes creation time to reject reused PIDs.
 use super::{
-    Action, Code, Desktop, LaunchProfile, Module, Preferences, Stage, Target, Ui, is_profile, now,
+    Action, Code, Desktop, LaunchProfile, Module, Preferences, Stage, Target, Ui, is_profile,
 };
 use flowgo_core::{
     Destination,
@@ -14,6 +14,17 @@ use std::{collections::VecDeque, path::PathBuf};
 
 const CHANGED: &str = "启动目标或配置已变化，请返回搜索结果重新选择。";
 const STALE: &str = "窗口已变化或系统拒绝了请求，请刷新并核对窗口。";
+
+pub(super) enum PreparedProgram {
+    Link(flowgo_actions::PendingLaunch),
+    Profile(flowgo_actions::PreparedProfile, String, bool),
+}
+
+pub(super) enum DispatchOutcome {
+    Picker,
+    Activated,
+    Launch(PreparedProgram),
+}
 
 pub(super) enum Input<'a> {
     Manual(&'a dyn Fn() -> Option<String>),
@@ -177,8 +188,6 @@ impl Desktop {
         {
             return Err(tr(CHANGED).into());
         }
-        self.check_display(item, now())?;
-        self.check_app_source(item)?;
         let profile = if is_profile(&item.id) {
             self.prefs
                 .launch_profiles
@@ -226,21 +235,26 @@ impl Desktop {
         })
     }
 
-    fn start_program(
-        &mut self,
+    fn prepare_program(
+        &self,
         r: &Request,
         temporary: bool,
         clipboard: &dyn Fn() -> Option<String>,
-    ) -> Result<(), String> {
+    ) -> Result<PreparedProgram, String> {
         let app = self.profile_app(&r.profile)?;
         if matches!(r.target.destination, Destination::Link(_)) {
             // Keep the shell's original arguments, show flag and working directory intact.
             if r.profile.policy.administrator || !r.profile.arguments.is_empty() || temporary {
                 return Err(tr("快捷方式不支持覆盖参数或权限，请通过启动配置运行。").into());
             }
-            flowgo_actions::perform(&r.target, Action::Open, &[])
+            let prepared = flowgo_actions::prepare(&r.target, Action::Open, &[])
                 .map_err(|_| tr("无法启动快捷方式，请检查目标。"))?;
-            return Ok(());
+            return match prepared {
+                flowgo_actions::Prepared::Launch(pending) => Ok(PreparedProgram::Link(pending)),
+                flowgo_actions::Prepared::Immediate(_) => {
+                    Err(tr("无法启动快捷方式，请检查目标。").into())
+                }
+            };
         }
         let transient = self.process_profile(
             app,
@@ -251,8 +265,8 @@ impl Desktop {
                 clipboard,
             },
         )?;
-        let stamp =
-            flowgo_actions::spawn_profile(app, &self.prefs, &transient).map_err(|(hint, e)| {
+        let prepared = flowgo_actions::prepare_profile_verified(app, &self.prefs, &transient)
+            .map_err(|(hint, e)| {
                 self.failure(
                     Module::Action,
                     Stage::Execute,
@@ -261,16 +275,25 @@ impl Desktop {
                     tr(hint),
                 )
             })?;
-        if !temporary
-            && !self.prefs.private
-            && let Some(process) = stamp
-        {
-            self.sessions
-                .launches
-                .push_front((process, r.target.id.clone()));
-            self.sessions.launches.truncate(128);
+        Ok(PreparedProgram::Profile(
+            prepared,
+            r.target.id.clone(),
+            temporary,
+        ))
+    }
+
+    pub(super) fn run_prepared_program(
+        &mut self,
+        prepared: PreparedProgram,
+    ) -> Result<(), String> {
+        match prepared {
+            PreparedProgram::Link(pending) => {
+                self.dispatch_pending(pending, "无法启动快捷方式，请检查目标。")
+            }
+            PreparedProgram::Profile(job, id, temporary) => {
+                self.dispatch_profile_launch(id, temporary, job)
+            }
         }
-        Ok(())
     }
 
     fn activate_window(&mut self, r: &Request, w: &ProgramWindow) -> Result<(), String> {
@@ -332,7 +355,14 @@ impl Desktop {
         args: Vec<String>,
         temporary: bool,
     ) -> Result<bool, String> {
-        self.dispatch_program(item, action, args, temporary, Input::Manual(&|| None))
+        match self.dispatch_program(item, action, args, temporary, Input::Manual(&|| None))? {
+            DispatchOutcome::Picker => Ok(false),
+            DispatchOutcome::Activated => Ok(true),
+            DispatchOutcome::Launch(prepared) => {
+                self.run_prepared_program(prepared)?;
+                Ok(true)
+            }
+        }
     }
 
     pub(super) fn dispatch_program(
@@ -342,7 +372,7 @@ impl Desktop {
         args: Vec<String>,
         temporary: bool,
         input: Input<'_>,
-    ) -> Result<bool, String> {
+    ) -> Result<DispatchOutcome, String> {
         let (quick, clipboard): (Option<_>, &dyn Fn() -> Option<String>) = match input {
             Input::Quick(hwnd) => (Some(hwnd), &|| None),
             Input::Manual(read) => (None, read),
@@ -385,10 +415,11 @@ impl Desktop {
         let skip = policy.needs_process(temporary, configured).map_err(tr)?;
         if action != Action::Windows && (action == Action::NewWindow || skip) {
             if interrupted() {
-                return Ok(false);
+                return Ok(DispatchOutcome::Picker);
             }
-            self.start_program(&request, temporary, clipboard)?;
-            return Ok(true);
+            return Ok(DispatchOutcome::Launch(
+                self.prepare_program(&request, temporary, clipboard)?,
+            ));
         }
         // An unassociated process can match a plain application only when
         // there's no competing entry point or profile for this executable.
@@ -414,23 +445,27 @@ impl Desktop {
             policy.decide(&matches, configured)
         };
         if interrupted() {
-            return Ok(false);
+            return Ok(DispatchOutcome::Picker);
         }
         match decision {
-            WindowDecision::Start => self.start_program(&snapshot.request, temporary, clipboard)?,
+            WindowDecision::Start => Ok(DispatchOutcome::Launch(self.prepare_program(
+                &snapshot.request,
+                temporary,
+                clipboard,
+            )?)),
             WindowDecision::Activate(i) => {
-                self.activate_window(&snapshot.request, &snapshot.windows[i])?
+                self.activate_window(&snapshot.request, &snapshot.windows[i])?;
+                Ok(DispatchOutcome::Activated)
             }
             WindowDecision::NoWindow => {
-                return Err(tr("未找到可激活的窗口。当前配置仅允许激活已有窗口。").into());
+                Err(tr("未找到可激活的窗口。当前配置仅允许激活已有窗口。").into())
             }
             WindowDecision::Pick => {
                 let selection = (!snapshot.windows.is_empty()).then_some(0);
                 self.present_picker(snapshot, selection);
-                return Ok(false);
+                Ok(DispatchOutcome::Picker)
             }
         }
-        Ok(true)
     }
 
     fn current_picker(&self) -> Result<(&Snapshot, Request), String> {
@@ -452,7 +487,7 @@ impl Desktop {
             return Ok(());
         }
         let (snapshot, r) = self.current_picker()?;
-        match action {
+        let pending = match action {
             WindowAction::Back => unreachable!(),
             WindowAction::Refresh => {
                 let selected = self
@@ -470,10 +505,11 @@ impl Desktop {
                 self.present_picker(updated, selection);
                 return Ok(());
             }
-            WindowAction::New => self.start_program(&r, false, &|| ui.clipboard_text())?,
+            WindowAction::New => Some(self.prepare_program(&r, false, &|| ui.clipboard_text())?),
             WindowAction::Activate(index) => {
                 let w = snapshot.windows.get(index).ok_or(tr(STALE))?.clone();
                 self.activate_window(&r, &w)?;
+                None
             }
             WindowAction::Close(index) => {
                 let w = snapshot.windows.get(index).ok_or(tr(STALE))?;
@@ -486,9 +522,12 @@ impl Desktop {
                     Some(tr("已请求关闭，应用可能提示保存。请刷新查看窗口状态。").into());
                 return Ok(());
             }
-        }
+        };
         self.dismiss_picker();
         self.finish_open(ui, &r.target, true);
+        if let Some(prepared) = pending {
+            self.run_prepared_program(prepared)?;
+        }
         Ok(())
     }
 }

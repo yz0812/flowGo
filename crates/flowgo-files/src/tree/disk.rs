@@ -10,7 +10,7 @@ use crate::{
 use std::{
     borrow::Cow,
     cmp::Ordering,
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     ffi::{OsStr, OsString},
     io,
     ops::{Bound, ControlFlow},
@@ -36,11 +36,31 @@ fn first_component_bytes(path: &Path) -> Option<&[u8]> {
         .map(|c| c.as_os_str().as_encoded_bytes())
 }
 
+fn first_component_os(path: &Path) -> Option<&OsStr> {
+    path.components().next().map(|c| c.as_os_str())
+}
+
+fn hash_path(path: &Path) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for c in path.components() {
+        for &b in c.as_os_str().as_encoded_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h ^= 0xff;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Delta {
     pub changes: BTreeMap<OrderedPath, Option<Entry>>,
     pub removed_subtrees: BTreeSet<OrderedPath>,
     pub dir_numbers: HashMap<u64, Option<OrderedPath>>,
+    /// Sound supersets for zero-allocation negative lookups during disk scans.
+    pub changed_hashes: HashSet<u64>,
+    pub removed_first: HashSet<OsString>,
     pub len: usize,
 }
 
@@ -53,9 +73,13 @@ impl Delta {
         if self.removed_subtrees.is_empty() {
             return false;
         }
-        let Some(first) = first_component_bytes(path) else {
+        let Some(first_os) = first_component_os(path) else {
             return false;
         };
+        if !self.removed_first.contains(first_os) {
+            return false;
+        }
+        let first = first_os.as_encoded_bytes();
         let key = OrderedPath(path.to_path_buf());
         for prefix in self.removed_subtrees.range(..key).rev() {
             if first_component_bytes(&prefix.0) != Some(first) {
@@ -72,7 +96,11 @@ impl Delta {
     /// Returns `Some(entry_opt)` if `delta` overrides `segment` at `path`,
     /// or `None` if `segment` is authoritative for `path`.
     pub fn override_for(&self, path: &Path) -> Option<Option<Entry>> {
+        if self.is_empty() {
+            return None;
+        }
         if !self.changes.is_empty()
+            && self.changed_hashes.contains(&hash_path(path))
             && let Some(val) = self.changes.get(&OrderedPath(path.to_path_buf()))
         {
             return Some(*val);
@@ -158,6 +186,7 @@ impl DiskSnapshot {
             d.dir_numbers
                 .insert(new_num.get(), Some(OrderedPath(path.to_path_buf())));
         }
+        d.changed_hashes.insert(hash_path(path));
         d.changes.insert(OrderedPath(path.to_path_buf()), Some(entry));
         old
     }
@@ -192,9 +221,13 @@ impl DiskSnapshot {
         }
         let key = OrderedPath(path.to_path_buf());
         if in_segment {
+            d.changed_hashes.insert(hash_path(path));
             d.changes.insert(key, None);
         } else {
             d.changes.remove(&key);
+            if d.changes.is_empty() {
+                d.changed_hashes.clear();
+            }
         }
         Some(old)
     }
@@ -262,6 +295,9 @@ impl DiskSnapshot {
                 d.dir_numbers.insert(n.get(), None);
             }
         }
+        if d.changes.is_empty() {
+            d.changed_hashes.clear();
+        }
         let nested_removed: Vec<OrderedPath> = d
             .removed_subtrees
             .range((Bound::Excluded(&key), Bound::Unbounded))
@@ -272,7 +308,12 @@ impl DiskSnapshot {
             d.removed_subtrees.remove(&n);
         }
         if seg_has_descendants && !d.is_masked_by_removed_subtrees(path) {
+            if let Some(first) = first_component_os(path) {
+                d.removed_first.insert(first.to_owned());
+            }
             d.removed_subtrees.insert(key);
+        } else if d.removed_subtrees.is_empty() {
+            d.removed_first.clear();
         }
         d.len -= total_removed;
         total_removed
@@ -304,7 +345,22 @@ impl DiskSnapshot {
         {
             let mut buf = Vec::new();
             let mut last_seg_child: Option<OsString> = None;
-            for block_id in range {
+            for block_id in range.clone() {
+                if let Some(prev) = last_seg_child.as_deref()
+                    && block_id + 1 < range.end
+                    && self
+                        .segment
+                        .first_key_component(block_id, parent_depth)
+                        .as_deref()
+                        == Some(prev)
+                    && self
+                        .segment
+                        .first_key_component(block_id + 1, parent_depth)
+                        .as_deref()
+                        == Some(prev)
+                {
+                    continue;
+                }
                 let _ = self.segment.visit_block_rows(block_id, &mut buf, |row| {
                     if row.depth > parent_depth
                         && (parent_depth == 0 || is_strict_descendant(parent, row.path))
@@ -405,6 +461,87 @@ impl DiskSnapshot {
             .into_values()
             .map(|(n, e)| (Cow::Owned(n), e))
             .collect()
+    }
+
+    pub fn for_each_extension(
+        &self,
+        ext: &str,
+        mut f: impl FnMut(&Path, Entry) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        let mut trigrams = Vec::new();
+        let needle = format!(".{}", ext.to_ascii_lowercase());
+        crate::disk::collect_trigrams(&needle, &mut trigrams);
+        let candidate_blocks: Vec<u32> = if trigrams.is_empty() {
+            (0..self.segment.block_count() as u32).collect()
+        } else {
+            let mut lists = Vec::with_capacity(trigrams.len());
+            for tg in trigrams {
+                let Ok(list) = self.segment.query_trigram_blocks_cached(tg) else {
+                    return ControlFlow::Continue(());
+                };
+                if list.is_empty() {
+                    lists.clear();
+                    break;
+                }
+                lists.push(list);
+            }
+            if lists.is_empty() {
+                Vec::new()
+            } else {
+                lists.sort_by_key(|l| l.len());
+                let mut merged = lists[0].to_vec();
+                for other in &lists[1..] {
+                    merged.retain(|b| other.binary_search(b).is_ok());
+                    if merged.is_empty() {
+                        break;
+                    }
+                }
+                merged
+            }
+        };
+
+        let mut block_buf = Vec::new();
+        for block_id in candidate_blocks {
+            if self
+                .segment
+                .read_block(block_id as usize, &mut block_buf)
+                .is_err()
+            {
+                break;
+            }
+            let flow = visit_raw_block(block_id as usize, &block_buf, &mut |row| {
+                if row.directory
+                    || !row
+                        .path
+                        .extension()
+                        .is_some_and(|x| x.eq_ignore_ascii_case(ext))
+                    || self.delta.override_for(row.path).is_some()
+                {
+                    return ControlFlow::Continue(());
+                }
+                let Ok(entry) = self.segment.read_meta(row.row_id) else {
+                    return ControlFlow::Continue(());
+                };
+                f(row.path, entry)
+            });
+            match flow {
+                Ok(ControlFlow::Break(())) => return ControlFlow::Break(()),
+                Ok(ControlFlow::Continue(())) => {}
+                Err(_) => break,
+            }
+        }
+
+        for (k, v) in &self.delta.changes {
+            if let Some(entry) = v
+                && !entry.directory
+                && k.0
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case(ext))
+            {
+                f(&k.0, *entry)?;
+            }
+        }
+        ControlFlow::Continue(())
     }
 
     pub fn nth(&self, mut n: usize) -> Option<(PathBuf, Entry)> {

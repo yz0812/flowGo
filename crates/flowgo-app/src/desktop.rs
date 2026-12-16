@@ -19,7 +19,7 @@ pub(crate) mod tabs;
 mod task_windows;
 mod update;
 use files::{FileOps, file_window};
-use flowgo_actions::{Action, Outcome, arguments, perform};
+use flowgo_actions::{Action, Outcome, PendingLaunch, Prepared, PreparedProfile, arguments, perform};
 use flowgo_app::logging::Log;
 use flowgo_core::applications::{AppState, Application, Source, SourceKey, SourceReport};
 use flowgo_core::hotkeys::HotkeySlot;
@@ -43,8 +43,11 @@ use flowgo_ui::{
 use std::{
     io,
     num::NonZeroIsize,
-    path::PathBuf,
-    sync::mpsc::{self, Receiver, SyncSender},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Condvar, Mutex,
+        mpsc::{self, Receiver, SyncSender},
+    },
     thread,
     time::Instant,
 };
@@ -109,6 +112,88 @@ enum Message {
         io::Result<flowgo_core::applications::DirectoryUsage>,
     ),
     Hide,
+    LaunchError(&'static str, io::Error),
+    Launched {
+        id: String,
+        temporary: bool,
+        result: Result<
+            Option<flowgo_platform::windows::tasks::ProcessStamp>,
+            (&'static str, io::Error),
+        >,
+    },
+}
+
+#[derive(Default)]
+struct HistorySaveState {
+    next: Option<Preferences>,
+    saving: bool,
+    shutdown: bool,
+}
+
+#[derive(Default)]
+struct HistorySaver {
+    state: Arc<(Mutex<HistorySaveState>, Condvar)>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl HistorySaver {
+    fn schedule(&mut self, root: &Path, prefs: Preferences) {
+        if self.worker.is_none() {
+            let shared = self.state.clone();
+            let dir = root.to_path_buf();
+            self.worker = thread::Builder::new()
+                .name("flowgo-history-save".into())
+                .spawn(move || {
+                    let store = Store::new(&dir);
+                    let (lock, cvar) = &*shared;
+                    loop {
+                        let mut guard = lock.lock().unwrap();
+                        while guard.next.is_none() && !guard.shutdown {
+                            guard = cvar.wait(guard).unwrap();
+                        }
+                        let Some(next) = guard.next.take() else {
+                            break;
+                        };
+                        guard.saving = true;
+                        drop(guard);
+                        let _ = store.save(&next);
+                        let mut guard = lock.lock().unwrap();
+                        guard.saving = false;
+                        cvar.notify_all();
+                    }
+                })
+                .ok();
+        }
+        if self.worker.is_some() {
+            let (lock, cvar) = &*self.state;
+            let mut guard = lock.lock().unwrap();
+            guard.next = Some(prefs);
+            cvar.notify_one();
+        } else {
+            let _ = Store::new(root).save(&prefs);
+        }
+    }
+
+    fn cancel_and_wait(&self) {
+        let (lock, cvar) = &*self.state;
+        let mut guard = lock.lock().unwrap();
+        guard.next = None;
+        while guard.saving {
+            guard = cvar.wait(guard).unwrap();
+        }
+    }
+
+    fn flush_and_join(&mut self) {
+        if let Some(handle) = self.worker.take() {
+            {
+                let (lock, cvar) = &*self.state;
+                let mut guard = lock.lock().unwrap();
+                guard.shutdown = true;
+                cvar.notify_all();
+            }
+            let _ = handle.join();
+        }
+    }
 }
 #[derive(Clone)]
 struct Port {
@@ -202,6 +287,7 @@ pub struct Desktop {
     activation: Option<(Window, Instant)>,
     was_focused: bool,
     pin_applied: bool,
+    history_saver: HistorySaver,
 }
 fn view(
     catalog: &Catalog,
@@ -340,6 +426,7 @@ impl Desktop {
             activation: None,
             was_focused: false,
             pin_applied: false,
+            history_saver: Default::default(),
         };
         app.launcher.wallpaper = app.studio.wallpaper();
         app.launcher.icons = app.studio.icon_pack();
@@ -622,16 +709,24 @@ impl Desktop {
             shortcuts: self.prefs.shortcuts,
             ..Default::default()
         };
+        let meta_cache =
+            (!self.read_only && !self.prefs.private).then(|| self.root.join("app-meta-v1.cache"));
         let result = thread::Builder::new()
             .name("flowgo-discovery".into())
             .spawn(move || {
-                flowgo_providers::monitor_sources(&p, &ticket, Some(requests), |batch| {
-                    if port.tx.send(Message::Batch(ticket.clone(), batch)).is_err() {
-                        return false;
-                    }
-                    port.wake.wake();
-                    true
-                });
+                flowgo_providers::monitor_sources_cached(
+                    &p,
+                    &ticket,
+                    Some(requests),
+                    meta_cache,
+                    |batch| {
+                        if port.tx.send(Message::Batch(ticket.clone(), batch)).is_err() {
+                            return false;
+                        }
+                        port.wake.wake();
+                        true
+                    },
+                );
             });
         if let Err(e) = result {
             self.scanning = false;
@@ -742,6 +837,14 @@ impl Desktop {
             self.settings.set_hotkey_conflict(Some(slot));
         }
         self.sync_gestures();
+        if !self.settings.portable
+            && !self.read_only
+            && self.prefs.autostart
+            && self.prefs.run_as_admin
+            && windows::is_elevated()
+        {
+            let _ = windows::set_elevated_startup(true);
+        }
         if !self.read_only {
             self.rescan();
         }
@@ -1073,11 +1176,19 @@ impl Desktop {
                 }
             }
             let startup = next.autostart != self.prefs.autostart;
+            let startup_mode = !self.settings.portable
+                && next.autostart
+                && next.run_as_admin != self.prefs.run_as_admin
+                && (!next.run_as_admin || windows::is_elevated());
             if startup && self.settings.portable {
                 return Err(tr("便携版不修改 Windows 开机启动设置。").into());
             }
-            let changed_startup = startup
-                && windows::set_startup(next.autostart).map_err(|e| {
+            let changed_startup = (startup || startup_mode)
+                && windows::set_startup_mode(
+                    next.autostart,
+                    next.run_as_admin && windows::is_elevated(),
+                )
+                .map_err(|e| {
                     self.failure(
                         Module::Settings,
                         Stage::Commit,
@@ -1090,8 +1201,15 @@ impl Desktop {
                         },
                     )
                 })?;
+            self.history_saver.cancel_and_wait();
             if let Err(e) = self.store.save(&next) {
-                if changed_startup && windows::set_startup(self.prefs.autostart).is_err() {
+                if changed_startup
+                    && windows::set_startup_mode(
+                        self.prefs.autostart,
+                        self.prefs.run_as_admin && windows::is_elevated(),
+                    )
+                    .is_err()
+                {
                     return Err(tr("保存失败，开机启动回退失败，请核对系统设置").into());
                 }
                 return Err(self.failure(
@@ -1297,6 +1415,87 @@ impl Desktop {
         self.check_app_source(&owner.target)?;
         Ok(owner)
     }
+    pub(super) fn dispatch_pending(
+        &mut self,
+        job: PendingLaunch,
+        hint: &'static str,
+    ) -> Result<(), String> {
+        if let Some(port) = self.port.clone() {
+            let spawned = thread::Builder::new()
+                .name("flowgo-launch".into())
+                .spawn(move || {
+                    if let Err(e) = job.execute() {
+                        port.send(Message::LaunchError(hint, e));
+                    }
+                });
+            if let Err(e) = spawned {
+                return Err(self.failure(
+                    Module::Action,
+                    Stage::Execute,
+                    Code::LaunchFailed,
+                    &e,
+                    tr(hint),
+                ));
+            }
+            Ok(())
+        } else {
+            job.execute().map_err(|e| {
+                self.failure(
+                    Module::Action,
+                    Stage::Execute,
+                    Code::LaunchFailed,
+                    &e,
+                    tr(hint),
+                )
+            })
+        }
+    }
+    pub(super) fn dispatch_profile_launch(
+        &mut self,
+        id: String,
+        temporary: bool,
+        job: PreparedProfile,
+    ) -> Result<(), String> {
+        if let Some(port) = self.port.clone() {
+            let spawned = thread::Builder::new()
+                .name("flowgo-launch".into())
+                .spawn(move || {
+                    let result = job.execute();
+                    port.send(Message::Launched {
+                        id,
+                        temporary,
+                        result,
+                    });
+                });
+            if let Err(e) = spawned {
+                return Err(self.failure(
+                    Module::Action,
+                    Stage::Execute,
+                    Code::LaunchFailed,
+                    &e,
+                    tr("操作失败，请检查目标与参数"),
+                ));
+            }
+            Ok(())
+        } else {
+            let stamp = job.execute().map_err(|(hint, e)| {
+                self.failure(
+                    Module::Action,
+                    Stage::Execute,
+                    Code::LaunchFailed,
+                    &e,
+                    tr(hint),
+                )
+            })?;
+            if !temporary
+                && !self.prefs.private
+                && let Some(process) = stamp
+            {
+                self.sessions.associate(process, id);
+            }
+            Ok(())
+        }
+    }
     fn profile_action(&self, profile: &LaunchProfile, action: Action) -> Result<Outcome, String> {
         let owner = self.profile_app(profile)?;
         flowgo_actions::perform_profile(owner, &self.prefs, profile, action).map_err(|(hint, e)| {
@@ -1308,6 +1507,34 @@ impl Desktop {
                 tr(hint),
             )
         })
+    }
+    fn prepare_profile_action(
+        &self,
+        profile: &LaunchProfile,
+        action: Action,
+    ) -> Result<Result<(PreparedProfile, String, bool), Prepared>, String> {
+        let owner = self.profile_app(profile)?;
+        let map_err = |(hint, e): (&'static str, io::Error)| {
+            self.failure(
+                Module::Action,
+                Stage::Execute,
+                Code::LaunchFailed,
+                &e,
+                tr(hint),
+            )
+        };
+        if action == Action::Open {
+            let prepared = flowgo_actions::prepare_profile(owner, &self.prefs, profile)
+                .map_err(map_err)?;
+            return Ok(Ok((prepared, profile.application.clone(), false)));
+        }
+        let verified = flowgo_actions::verify_profile(owner, &self.prefs, profile).map_err(map_err)?;
+        let mut program = owner.target.clone();
+        program.id.clone_from(&verified.program_id);
+        program.destination = Destination::Program(owner.program.clone());
+        let prepared = flowgo_actions::prepare(&program, action, &[])
+            .map_err(|e| map_err(("操作失败，请检查程序位置。", e)))?;
+        Ok(Err(prepared))
     }
     fn action(
         &mut self,
@@ -1365,11 +1592,22 @@ impl Desktop {
             if manual.is_some() {
                 return Err(tr("书签不支持启动参数。").into());
             }
-            if let Outcome::Copy(value) = self.bookmark_action(item, action)? {
-                ui.copy_text(value);
+            match self.prepare_bookmark_action(item, action)? {
+                Prepared::Immediate(Outcome::Copy(value)) => {
+                    ui.copy_text(value);
+                    self.launcher.close_menu();
+                    self.finish_open(ui, item, false);
+                }
+                Prepared::Immediate(_) => {
+                    self.launcher.close_menu();
+                    self.finish_open(ui, item, false);
+                }
+                Prepared::Launch(pending) => {
+                    self.launcher.close_menu();
+                    self.finish_open(ui, item, false);
+                    self.dispatch_pending(pending, "无法处理书签，请检查默认浏览器。")?;
+                }
             }
-            self.launcher.close_menu();
-            self.finish_open(ui, item, false);
             return Ok(());
         }
         if item.destination == Destination::Tool {
@@ -1408,8 +1646,15 @@ impl Desktop {
             self.finish_open(ui, item, false);
             return Ok(());
         }
+        let use_dispatch = (action == Action::Open && item.configurable)
+            || matches!(
+                action,
+                Action::Windows | Action::NewWindow | Action::Administrator
+            );
         self.check_display(item, now())?;
-        self.check_app_source(item)?;
+        if !use_dispatch {
+            self.check_app_source(item)?;
+        }
         if item.id.starts_with("temporary:directory:") {
             files::verify_directory_target(&self.prefs, &self.launcher.effective_query(), item)?;
         }
@@ -1497,6 +1742,9 @@ impl Desktop {
             ),
         };
         if save {
+            if use_dispatch {
+                self.check_app_source(item)?;
+            }
             if profile.is_some() {
                 return Err(tr("请在启动配置中保存参数。").into());
             }
@@ -1509,72 +1757,120 @@ impl Desktop {
             self.launcher.close_menu();
             return Ok(());
         }
-        if (action == Action::Open && item.configurable)
-            || matches!(
-                action,
-                Action::Windows | Action::NewWindow | Action::Administrator
-            )
-        {
-            if self.dispatch_program(
+        if use_dispatch {
+            match self.dispatch_program(
                 item,
                 action,
                 args,
                 temporary,
                 task_windows::Input::Manual(&|| ui.clipboard_text()),
             )? {
-                self.launcher.close_menu();
-                self.finish_open(ui, item, true);
+                task_windows::DispatchOutcome::Picker => (),
+                task_windows::DispatchOutcome::Activated => {
+                    self.launcher.close_menu();
+                    self.finish_open(ui, item, true);
+                }
+                task_windows::DispatchOutcome::Launch(prepared) => {
+                    self.launcher.close_menu();
+                    self.finish_open(ui, item, true);
+                    self.run_prepared_program(prepared)?;
+                }
             }
             return Ok(());
         }
-        let outcome = if let Some(profile) = profile {
+        if let Some(profile) = profile {
             let mut transient = profile.clone();
             transient.arguments = args;
-            self.profile_action(&transient, action)?
-        } else {
-            perform(item, action, &args).map_err(|e| {
-                self.failure(
-                    Module::Action,
-                    Stage::Execute,
-                    Code::LaunchFailed,
-                    &e,
-                    tr("操作失败，请检查目标与参数"),
-                )
-            })?
-        };
-        self.launcher.close_menu();
-        match outcome {
-            Outcome::Settings => {
-                self.port
-                    .as_ref()
-                    .unwrap()
-                    .send(Message::Event(DesktopEvent::Settings));
-            }
-            Outcome::Favorite => {
-                p.toggle_favorite(&item.id);
-                return self.commit(p);
-            }
-            Outcome::Opened | Outcome::Copy(_) => {
-                if let Outcome::Copy(value) = outcome {
-                    ui.copy_text(value);
+            match self.prepare_profile_action(&transient, action)? {
+                Ok((prepared, id, temp)) => {
+                    self.launcher.close_menu();
+                    self.finish_open(ui, item, true);
+                    self.dispatch_profile_launch(id, temp, prepared)?;
+                }
+                Err(Prepared::Immediate(outcome)) => {
+                    self.launcher.close_menu();
+                    match outcome {
+                        Outcome::Settings => {
+                            self.port
+                                .as_ref()
+                                .unwrap()
+                                .send(Message::Event(DesktopEvent::Settings));
+                        }
+                        Outcome::Favorite => {
+                            p.toggle_favorite(&item.id);
+                            return self.commit(p);
+                        }
+                        Outcome::Opened | Outcome::Copy(_) => {
+                            if let Outcome::Copy(value) = outcome {
+                                ui.copy_text(value);
+                            }
+                        }
+                    }
+                    self.finish_open(ui, item, action == Action::Open);
+                }
+                Err(Prepared::Launch(pending)) => {
+                    self.launcher.close_menu();
+                    self.finish_open(ui, item, action == Action::Open);
+                    self.dispatch_pending(pending, "操作失败，请检查程序位置。")?;
                 }
             }
+            return Ok(());
         }
-        self.finish_open(ui, item, action == Action::Open);
+        let prepared = flowgo_actions::prepare(item, action, &args).map_err(|e| {
+            self.failure(
+                Module::Action,
+                Stage::Execute,
+                Code::LaunchFailed,
+                &e,
+                tr("操作失败，请检查目标与参数"),
+            )
+        })?;
+        self.launcher.close_menu();
+        match prepared {
+            Prepared::Immediate(outcome) => {
+                match outcome {
+                    Outcome::Settings => {
+                        self.port
+                            .as_ref()
+                            .unwrap()
+                            .send(Message::Event(DesktopEvent::Settings));
+                    }
+                    Outcome::Favorite => {
+                        p.toggle_favorite(&item.id);
+                        return self.commit(p);
+                    }
+                    Outcome::Opened | Outcome::Copy(_) => {
+                        if let Outcome::Copy(value) = outcome {
+                            ui.copy_text(value);
+                        }
+                    }
+                }
+                self.finish_open(ui, item, action == Action::Open);
+            }
+            Prepared::Launch(pending) => {
+                self.finish_open(ui, item, action == Action::Open);
+                self.dispatch_pending(pending, "操作失败，请检查目标与参数")?;
+            }
+        }
         Ok(())
     }
     fn finish_open(&mut self, ui: &mut Ui<'_>, item: &Target, record: bool) {
-        if record && item.persistent() && !self.prefs.private && !self.read_only {
-            let mut p = self.prefs.clone();
-            p.record_success(&item.id, now());
-            if let Err(e) = self.commit(p) {
-                self.launcher.notice = Some(e);
-                return;
-            }
-        }
         if !self.launcher.pinned {
             self.hide(false);
             ui.hide_window();
+        }
+        if record && item.persistent() && !self.prefs.private && !self.read_only {
+            if self.port.is_some() {
+                self.prefs.record_success(&item.id, now());
+                self.settings.draft.history.clone_from(&self.prefs.history);
+                self.history_saver.schedule(&self.root, self.prefs.clone());
+            } else {
+                let mut p = self.prefs.clone();
+                p.record_success(&item.id, now());
+                if let Err(e) = self.commit(p) {
+                    self.launcher.notice = Some(e);
+                }
+            }
         }
     }
     fn launcher(&mut self, ui: &mut Ui<'_>) {
@@ -2012,6 +2308,7 @@ impl Desktop {
             dropped,
             hotkey: self.hotkey.status(),
             hotkey_slots: self.hotkey.all_statuses(),
+            elevated: windows::is_elevated(),
             read_only: self.read_only,
             damaged: self.damaged,
             level: self.log.detail_level(),
@@ -2420,6 +2717,24 @@ impl Desktop {
                     self.settings.error = Some(tr("无法打开日志目录").into());
                 }
             }
+            Some(SettingEvent::RestartElevated) => {
+                match windows::relaunch_elevated("--relaunch") {
+                    Ok(()) => ui.quit(),
+                    Err(e) if e.raw_os_error() == Some(1223) => {
+                        self.settings.error =
+                            Some(tr("已取消管理员授权，继续以普通权限运行。").into());
+                    }
+                    Err(e) => {
+                        self.settings.error = Some(self.failure(
+                            Module::Settings,
+                            Stage::Execute,
+                            Code::LaunchFailed,
+                            &e,
+                            tr("无法以管理员身份重启"),
+                        ));
+                    }
+                }
+            }
             Some(SettingEvent::Quit) => ui.quit(),
             None => (),
         }
@@ -2457,24 +2772,31 @@ impl App for Desktop {
                     .iter()
                     .zip(&files.coverage)
                     .any(|(a, b)| a.phase != b.phase);
-            let indexed_changed = self.files.revision != files.revision
-                || self.files.coverage.len() != files.coverage.len()
+            let structural_change = self.files.coverage.len() != files.coverage.len()
                 || self
                     .files
                     .coverage
                     .iter()
                     .zip(&files.coverage)
-                    .any(|(a, b)| {
-                        a.visible() != b.visible()
-                            || a.root != b.root
-                            || !std::sync::Arc::ptr_eq(&a.entries, &b.entries)
-                    });
+                    .any(|(a, b)| a.visible() != b.visible() || a.root != b.root);
+            let indexed_changed = structural_change
+                || self.files.revision != files.revision
+                || self
+                    .files
+                    .coverage
+                    .iter()
+                    .zip(&files.coverage)
+                    .any(|(a, b)| !std::sync::Arc::ptr_eq(&a.entries, &b.entries));
             if indexed_changed {
                 self.studio.invalidate_files(&files)
             }
             self.files = files;
             if indexed_changed && self.prefs.indexed_apps {
-                self.refresh_indexed_apps(false);
+                if structural_change {
+                    self.refresh_indexed_apps(false);
+                } else {
+                    self.refresh_indexed_apps_if_due();
+                }
             }
             self.publish_mcp();
             if changed {
@@ -2578,6 +2900,38 @@ impl App for Desktop {
                     self.hide(false);
                     app.hide_window(Window::MAIN);
                 }
+                Message::LaunchError(hint, e) => {
+                    let msg = self.failure(
+                        Module::Action,
+                        Stage::Execute,
+                        Code::LaunchFailed,
+                        &e,
+                        tr(hint),
+                    );
+                    self.launcher.notice = Some(msg);
+                }
+                Message::Launched {
+                    id,
+                    temporary,
+                    result,
+                } => match result {
+                    Ok(Some(stamp)) => {
+                        if !temporary && !self.prefs.private {
+                            self.sessions.associate(stamp, id);
+                        }
+                    }
+                    Ok(None) => (),
+                    Err((hint, e)) => {
+                        let msg = self.failure(
+                            Module::Action,
+                            Stage::Execute,
+                            Code::LaunchFailed,
+                            &e,
+                            tr(hint),
+                        );
+                        self.launcher.notice = Some(msg);
+                    }
+                },
                 _ => (),
             }
             if self.settings.has_update() && !self.settings.version_open() {
@@ -2679,6 +3033,7 @@ impl App for Desktop {
 }
 impl Drop for Desktop {
     fn drop(&mut self) {
+        self.history_saver.flush_and_join();
         self.save_settings_position();
         self.server = None;
         self.mcp.clear();
@@ -3160,5 +3515,46 @@ mod tests {
             fs::remove_dir(root.join("logs"))?;
         }
         fs::remove_dir(root)
+    }
+
+    #[test]
+    fn history_saver_coalesces_writes_and_syncs_before_direct_save() -> io::Result<()> {
+        let root = std::env::temp_dir().join(Operation::begin().id());
+        fs::create_dir(&root)?;
+        let store = Store::new(&root);
+        let mut saver = HistorySaver::default();
+
+        let mut p1 = Preferences::default();
+        p1.record_success("notepad", 10);
+        saver.schedule(&root, p1);
+
+        let mut p2 = Preferences::default();
+        p2.record_success("calculator", 20);
+        saver.schedule(&root, p2);
+
+        let mut p3 = Preferences::default();
+        p3.record_success("explorer", 30);
+        saver.schedule(&root, p3);
+
+        saver.flush_and_join();
+        let loaded = store.load()?;
+        assert_eq!(
+            loaded.history.iter().find(|h| h.id == "explorer").map(|h| h.last),
+            Some(30)
+        );
+
+        // Ensure cancel_and_wait drains any in-flight save before synchronous commit.
+        let mut p4 = loaded.clone();
+        p4.record_success("paint", 40);
+        saver.schedule(&root, p4);
+        saver.cancel_and_wait();
+
+        let mut p5 = loaded;
+        p5.hide_on_blur = !p5.hide_on_blur;
+        store.save(&p5)?;
+        assert_eq!(store.load()?.hide_on_blur, p5.hide_on_blur);
+
+        saver.flush_and_join();
+        fs::remove_dir_all(root)
     }
 }

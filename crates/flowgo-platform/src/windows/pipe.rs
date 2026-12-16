@@ -59,6 +59,12 @@ fn identity(pid: u32) -> io::Result<(OwnedHandle, OwnedHandle)> {
     }
 }
 
+pub fn is_elevated() -> bool {
+    identity(std::process::id())
+        .and_then(|(_, token)| token_info(token.as_raw_handle(), &mut [0; 64]))
+        .is_ok_and(|info| info.2 != 0)
+}
+
 pub fn require_unelevated() -> io::Result<()> {
     let (_process, token) = identity(std::process::id())?;
     if token_info(token.as_raw_handle(), &mut [0; 64])?.2 != 0 {

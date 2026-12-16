@@ -9,7 +9,7 @@ use flowgo_platform::windows::{
     directory_identity, file_identity, set_profile_credential,
     tasks::{ProcessStamp, ShowState, elevate_program, spawn_program},
 };
-use std::{borrow::Cow, env, ffi::OsString, io, process::Command};
+use std::{borrow::Cow, env, ffi::OsString, io, path::PathBuf, process::Command};
 
 type Failure = (&'static str, io::Error);
 const CHANGED: &str = "应用或程序身份已变化，请刷新应用管理并核对来源。";
@@ -175,17 +175,56 @@ fn elevation_failure(error: io::Error) -> Failure {
     (hint, error)
 }
 
-/// Explicit test launches and the coordinator's Start decision both use the
-/// same validation. Neither path writes settings or records history here.
-pub fn spawn_profile(
-    app: &Application,
-    p: &Preferences,
-    profile: &LaunchProfile,
-) -> Result<Option<ProcessStamp>, Failure> {
-    if profile.dynamic {
-        return Err(("启动前需要先解析动态参数。", invalid()));
+enum PreparedProfileKind {
+    Elevated {
+        program: PathBuf,
+        program_id: String,
+        arguments: String,
+        working_dir: Option<PathBuf>,
+        state: ShowState,
+    },
+    Direct {
+        command: Command,
+        program_id: String,
+        state: ShowState,
+    },
+}
+
+pub struct PreparedProfile {
+    kind: PreparedProfileKind,
+}
+
+impl PreparedProfile {
+    pub fn execute(self) -> Result<Option<ProcessStamp>, Failure> {
+        match self.kind {
+            PreparedProfileKind::Elevated {
+                program,
+                program_id,
+                arguments,
+                working_dir,
+                state,
+            } => elevate_program(
+                &program,
+                &program_id,
+                &arguments,
+                working_dir.as_deref(),
+                state,
+            )
+            .map_err(elevation_failure),
+            PreparedProfileKind::Direct {
+                command,
+                program_id,
+                state,
+            } => spawn_program(command, &program_id, state)
+                .map_err(|e| ("启动失败，请核对程序权限、参数和进程环境。", e)),
+        }
     }
-    let profile = verify_launch(app, p, profile)?;
+}
+
+fn build_prepared_profile(
+    app: &Application,
+    profile: &LaunchProfile,
+) -> Result<PreparedProfile, Failure> {
     if profile.policy.mode == WindowMode::Only {
         return Err(("仅激活不允许新建进程，请先更改窗口策略。", invalid()));
     }
@@ -195,19 +234,69 @@ pub fn spawn_profile(
         WindowState::Maximized => ShowState::Maximized,
     };
     if profile.policy.administrator {
-        return elevate_program(
-            &app.program,
-            &profile.program_id,
-            &super::display_arguments(&profile.arguments),
-            profile.working_dir.as_deref(),
-            state,
-        )
-        .map_err(elevation_failure);
+        return Ok(PreparedProfile {
+            kind: PreparedProfileKind::Elevated {
+                program: app.program.clone(),
+                program_id: profile.program_id.clone(),
+                arguments: super::display_arguments(&profile.arguments),
+                working_dir: profile.working_dir.clone(),
+                state,
+            },
+        });
     }
-    let mut child = command(app, &profile)?;
+    let mut child = command(app, profile)?;
     apply_credentials(&mut child, &profile.environment, set_profile_credential)?;
-    spawn_program(child, &profile.program_id, state)
-        .map_err(|e| ("启动失败，请核对程序权限、参数和进程环境。", e))
+    Ok(PreparedProfile {
+        kind: PreparedProfileKind::Direct {
+            command: child,
+            program_id: profile.program_id.clone(),
+            state,
+        },
+    })
+}
+
+/// Validate and prepare a profile launch. The returned handle can execute off the UI thread.
+pub fn prepare_profile(
+    app: &Application,
+    p: &Preferences,
+    profile: &LaunchProfile,
+) -> Result<PreparedProfile, Failure> {
+    if profile.dynamic {
+        return Err(("启动前需要先解析动态参数。", invalid()));
+    }
+    let profile = verify_launch(app, p, profile)?;
+    build_prepared_profile(app, &profile)
+}
+
+/// Prepare a profile launch when `verify_launch` already succeeded for this application and
+/// directories in the same turn (only arguments changed). `execute()` still rechecks the target
+/// executable via `Program::check` right before spawning.
+pub fn prepare_profile_verified(
+    app: &Application,
+    p: &Preferences,
+    profile: &LaunchProfile,
+) -> Result<PreparedProfile, Failure> {
+    if profile.dynamic {
+        return Err(("启动前需要先解析动态参数。", invalid()));
+    }
+    if !profile.matches(app) || !app.can_configure(p) {
+        return Err((CHANGED, invalid()));
+    }
+    let profile = profile.effective(p).map_err(|hint| (hint, invalid()))?;
+    if !profile.environment.credentials.is_empty() && !app.ordinary_program() {
+        return Err(("凭据引用仅支持普通权限的本机应用。", invalid()));
+    }
+    build_prepared_profile(app, &profile)
+}
+
+/// Explicit test launches and the coordinator's Start decision both use the
+/// same validation. Neither path writes settings or records history here.
+pub fn spawn_profile(
+    app: &Application,
+    p: &Preferences,
+    profile: &LaunchProfile,
+) -> Result<Option<ProcessStamp>, Failure> {
+    prepare_profile(app, p, profile)?.execute()
 }
 
 pub fn perform_profile(

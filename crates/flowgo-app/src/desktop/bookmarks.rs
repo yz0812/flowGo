@@ -192,7 +192,11 @@ impl Desktop {
         self.commit(next)
     }
 
-    pub(super) fn bookmark_action(&self, item: &Target, action: Action) -> Result<Outcome, String> {
+    pub(super) fn prepare_bookmark_action(
+        &self,
+        item: &Target,
+        action: Action,
+    ) -> Result<flowgo_actions::Prepared, String> {
         if !self.active
             || !self.bookmarks_active()
             || !matches!(action, Action::Open | Action::Copy)
@@ -206,7 +210,21 @@ impl Desktop {
             .ok_or(tr("书签文件已变化或不可读，请刷新来源后重新选择。"))?;
         let mut resolved = item.clone();
         resolved.destination = Destination::Website(url.into());
-        perform(&resolved, action, &[]).map_err(|_| tr("无法处理书签，请检查默认浏览器。").into())
+        flowgo_actions::prepare(&resolved, action, &[])
+            .map_err(|_| tr("无法处理书签，请检查默认浏览器。").into())
+    }
+
+    #[cfg(test)]
+    pub(super) fn bookmark_action(&self, item: &Target, action: Action) -> Result<Outcome, String> {
+        match self.prepare_bookmark_action(item, action)? {
+            flowgo_actions::Prepared::Immediate(out) => Ok(out),
+            flowgo_actions::Prepared::Launch(pending) => {
+                pending
+                    .execute()
+                    .map_err(|_| tr("无法处理书签，请检查默认浏览器。"))?;
+                Ok(Outcome::Opened)
+            }
+        }
     }
 }
 

@@ -8,7 +8,7 @@ use std::{
     num::NonZeroIsize,
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
     path::Path,
-    ptr::{null, null_mut},
+    ptr::null_mut,
 };
 use windows_sys::{
     Win32::{
@@ -21,7 +21,10 @@ use windows_sys::{
             Threading::GetCurrentThreadId,
             WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABLE},
         },
-        UI::{Shell::ShellExecuteW, WindowsAndMessaging::*},
+        UI::{
+            Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
+            WindowsAndMessaging::*,
+        },
     },
     core::w,
 };
@@ -35,20 +38,19 @@ pub(super) fn wide(value: &OsStr) -> io::Result<Vec<u16>> {
     Ok(v)
 }
 pub fn shell_open(value: &OsStr) -> io::Result<()> {
+    let _guard = super::shortcut::apartment()?;
     let path = wide(value)?;
-    // SAFETY: no arguments or alternate command interpreter, one nul-terminated target.
-    let result = unsafe {
-        ShellExecuteW(
-            null_mut(),
-            w!("open"),
-            path.as_ptr(),
-            null(),
-            null(),
-            SW_SHOWNORMAL,
-        )
-    } as isize;
-    if result <= 32 {
-        Err(io::Error::from_raw_os_error(result as i32))
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: w!("open"),
+        lpFile: path.as_ptr(),
+        nShow: SW_SHOWNORMAL,
+        ..Default::default()
+    };
+    // SAFETY: no arguments or alternate command interpreter; info points into buffers alive for this call.
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        Err(io::Error::last_os_error())
     } else {
         Ok(())
     }

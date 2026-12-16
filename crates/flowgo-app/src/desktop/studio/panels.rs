@@ -590,23 +590,28 @@ impl Studio {
         d.check_app_source(t)?;
         if t.configurable {
             let launch = d.workspace_launch(&t.id).ok_or_else(bad)?;
-            let opened = d.dispatch_program(
+            match d.dispatch_program(
                 t,
                 Action::Open,
                 launch.profile.arguments,
                 false,
                 task_windows::Input::Manual(&|| None),
-            )?;
-            if !opened {
-                d.port
-                    .as_ref()
-                    .ok_or_else(bad)?
-                    .send(Message::Event(DesktopEvent::Wake));
-                return Err(l(
-                    "存在多个目标，请在主搜索中选择。",
-                    "Choose a window in the launcher.",
-                )
-                .into());
+            )? {
+                task_windows::DispatchOutcome::Picker => {
+                    d.port
+                        .as_ref()
+                        .ok_or_else(bad)?
+                        .send(Message::Event(DesktopEvent::Wake));
+                    return Err(l(
+                        "存在多个目标，请在主搜索中选择。",
+                        "Choose a window in the launcher.",
+                    )
+                    .into());
+                }
+                task_windows::DispatchOutcome::Activated => (),
+                task_windows::DispatchOutcome::Launch(prepared) => {
+                    d.run_prepared_program(prepared)?
+                }
             }
         } else {
             match perform(t, Action::Open, &[]).map_err(ioerr)? {

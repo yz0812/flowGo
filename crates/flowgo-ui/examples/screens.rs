@@ -387,6 +387,7 @@ impl PreferencesScreen {
                         flowgo_ui::settings::HotkeyStatus::Unbound,
                         flowgo_ui::settings::HotkeyStatus::Unbound,
                     ],
+                    elevated: false,
                     read_only: self.settings.protected_start(),
                     damaged: self.settings.protected_start(),
                     level: None,

@@ -70,13 +70,34 @@ pub(super) fn tool_button(ui: &mut Ui<'_>, icon: Icon, title: &str, active: bool
 }
 
 pub(super) fn heading(ui: &mut Ui<'_>, label: &str) {
-    ui.row().px(4).h(16).items_center().children(|ui| {
-        ui.text(label)
-            .text_size(12)
-            .line_height(16)
-            .font_semibold()
-            .muted();
+    let t = ui.theme();
+    ui.row().px(2).h(18).gap(7).items_center().children(|ui| {
+        ui.row().w(3).h(12).rounded(2).bg(t.accent).children(|_| {});
+        ui.text(label).text_size(13).line_height(18).font_semibold();
     });
+}
+
+/// Home layering: chrome < tinted section panel < raised cards.
+/// Light themes tint the panel; dark themes step up graphite tones instead.
+pub(super) fn panel_bg(t: cpui::Theme) -> Color {
+    if t.is_dark() {
+        t.surface
+    } else {
+        t.muted.alpha(0.62)
+    }
+}
+
+fn card_bg(t: cpui::Theme) -> Color {
+    if t.is_dark() { t.muted } else { t.surface }
+}
+
+fn card_hover(t: cpui::Theme) -> Color {
+    if t.is_dark() { t.secondary } else { t.muted }
+}
+
+/// Whether home sections are drawn as layered panels (off in high contrast).
+pub(super) fn layered(t: cpui::Theme) -> bool {
+    !crate::contrast::active(t)
 }
 
 const TILE_ICON_SIZE: i32 = 28;
@@ -190,9 +211,13 @@ pub(super) fn tile(
         .gap(6)
         .center()
         .when(active, |c| c.bg(t.secondary).border(2, t.accent))
-        .when(!active, |c| c.hover(|s| s.bg(t.muted)))
-        .when(!active && crate::contrast::active(t), |c| {
-            c.hover(|s| s.border(1, t.border))
+        .when(!active && layered(t), |c| {
+            c.bg(card_bg(t).alpha(0.92))
+                .border(1, t.border)
+                .hover(|s| s.bg(card_hover(t)))
+        })
+        .when(!active && !layered(t), |c| {
+            c.hover(|s| s.bg(t.muted).border(1, t.border))
         })
         .children_with_response(|ui| {
             ui.with_theme(t, |ui| {
@@ -366,7 +391,15 @@ pub(super) fn result_row(
         .gap(12)
         .items_center()
         .when(active, |c| c.bg(t.secondary).border(1, t.accent))
-        .when(!active, |c| c.hover(|s| s.bg(t.muted)))
+        // Home rows sit on a tinted panel, so they are raised as cards.
+        .when(!active && !search && layered(t), |c| {
+            c.bg(card_bg(t))
+                .border(1, t.border)
+                .hover(|s| s.bg(card_hover(t)))
+        })
+        .when(!active && (search || !layered(t)), |c| {
+            c.hover(|s| s.bg(t.muted))
+        })
         .when(!active && crate::contrast::active(t), |c| {
             c.hover(|s| s.border(1, t.border))
         })

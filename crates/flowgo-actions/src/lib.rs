@@ -7,7 +7,8 @@ pub mod workspace;
 use flowgo_core::{Destination, Target};
 use flowgo_platform::windows::shell_open;
 pub use profile::{
-    environment_value, perform_profile, spawn_profile, verify_launch, verify_profile,
+    PreparedProfile, environment_value, perform_profile, prepare_profile, prepare_profile_verified,
+    spawn_profile, verify_launch, verify_profile,
 };
 use std::{ffi::OsString, io, path::PathBuf, process::Command};
 
@@ -184,7 +185,28 @@ fn plan(target: &Target, action: Action, params: &[String]) -> io::Result<Plan> 
     })
 }
 
-pub fn perform(target: &Target, action: Action, params: &[String]) -> io::Result<Outcome> {
+pub struct PendingLaunch(Plan);
+
+impl PendingLaunch {
+    pub fn execute(self) -> io::Result<()> {
+        match self.0 {
+            Plan::Immediate(_) => Ok(()),
+            Plan::Program(path, args) => {
+                Command::new(path).args(args).spawn()?;
+                Ok(())
+            }
+            Plan::Package(id) => flowgo_platform::windows::activate_package(&id),
+            Plan::Shell(value) => shell_open(&value),
+        }
+    }
+}
+
+pub enum Prepared {
+    Immediate(Outcome),
+    Launch(PendingLaunch),
+}
+
+pub fn prepare(target: &Target, action: Action, params: &[String]) -> io::Result<Prepared> {
     if flowgo_core::launch::is_profile(&target.id) {
         return Err(invalid());
     }
@@ -193,14 +215,19 @@ pub fn perform(target: &Target, action: Action, params: &[String]) -> io::Result
         flowgo_providers::verify(target)?;
     }
     match next {
-        Plan::Immediate(result) => return Ok(result),
-        Plan::Program(path, args) => {
-            Command::new(path).args(args).spawn()?;
-        }
-        Plan::Package(id) => flowgo_platform::windows::activate_package(&id)?,
-        Plan::Shell(value) => shell_open(&value)?,
+        Plan::Immediate(result) => Ok(Prepared::Immediate(result)),
+        other => Ok(Prepared::Launch(PendingLaunch(other))),
     }
-    Ok(Outcome::Opened)
+}
+
+pub fn perform(target: &Target, action: Action, params: &[String]) -> io::Result<Outcome> {
+    match prepare(target, action, params)? {
+        Prepared::Immediate(result) => Ok(result),
+        Prepared::Launch(job) => {
+            job.execute()?;
+            Ok(Outcome::Opened)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -318,5 +345,63 @@ mod tests {
                 .join("absent.exe"),
         );
         assert!(perform(&item, Action::Open, &[]).is_err());
+    }
+
+    #[test]
+    fn prepare_separates_immediate_outcomes_from_external_launches_and_validates_synchronously() {
+        let copy_item = Target::new(
+            "copy",
+            "复制",
+            Glyph::Globe,
+            Destination::Copy("hello".into()),
+            "",
+        );
+        assert!(matches!(
+            prepare(&copy_item, Action::Open, &[]).unwrap(),
+            Prepared::Immediate(Outcome::Copy(ref v)) if v == "hello"
+        ));
+
+        let settings_item = Target::new("settings", "设置", Glyph::Settings, Destination::Settings, "");
+        assert!(matches!(
+            prepare(&settings_item, Action::Open, &[]).unwrap(),
+            Prepared::Immediate(Outcome::Settings)
+        ));
+
+        let fav_item = Target::new(
+            "explorer",
+            "资源管理器",
+            Glyph::Folder,
+            Destination::Program(r"C:\Windows\explorer.exe".into()),
+            "",
+        );
+        assert!(matches!(
+            prepare(&fav_item, Action::Favorite, &[]).unwrap(),
+            Prepared::Immediate(Outcome::Favorite)
+        ));
+
+        let web_item = Target::new(
+            "web",
+            "示例网页",
+            Glyph::Globe,
+            Destination::Website("https://example.com".into()),
+            "",
+        );
+        assert!(matches!(
+            prepare(&web_item, Action::Open, &[]).unwrap(),
+            Prepared::Launch(_)
+        ));
+
+        let missing_prog = Target::new(
+            "missing",
+            "缺失",
+            Glyph::Application,
+            Destination::Program(
+                std::env::temp_dir()
+                    .join(flowgo_core::diagnostics::Operation::begin().id())
+                    .join("absent.exe"),
+            ),
+            "",
+        );
+        assert!(prepare(&missing_prog, Action::Open, &[]).is_err());
     }
 }

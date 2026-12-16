@@ -186,6 +186,97 @@ pub fn set_startup(on: bool) -> io::Result<bool> {
     change(&std::env::current_exe()?, on)
 }
 
+fn schtasks_exe() -> io::Result<std::path::PathBuf> {
+    let sys = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or(io::ErrorKind::NotFound)?;
+    Ok(sys.join("System32").join("schtasks.exe"))
+}
+
+fn run_schtasks(args: &[&str]) -> io::Result<std::process::Output> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new(schtasks_exe()?)
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+}
+
+fn task_command(program: &Path) -> io::Result<String> {
+    if !super::fixed_path(program) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let s = program
+        .to_str()
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    if s.contains(['"', '\0', '\r', '\n']) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(format!("\"{s}\" --background"))
+}
+
+/// Manage an elevated logon scheduled task (`flowGo`) so elevated installs
+/// can start silently without a UAC prompt at logon.
+pub fn set_elevated_startup(on: bool) -> io::Result<bool> {
+    if on {
+        if !super::is_elevated() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let exe = std::env::current_exe()?;
+        let cmd = task_command(&exe)?;
+        let out = run_schtasks(&[
+            "/Create",
+            "/TN",
+            "flowGo",
+            "/TR",
+            &cmd,
+            "/SC",
+            "ONLOGON",
+            "/RL",
+            "HIGHEST",
+            "/F",
+        ])?;
+        if !out.status.success() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+            ));
+        }
+        // Remove the ordinary Run key so the app does not launch twice at logon.
+        let _ = change(&exe, false);
+        Ok(true)
+    } else {
+        let query = run_schtasks(&["/Query", "/TN", "flowGo"])?;
+        if !query.status.success() {
+            return Ok(false);
+        }
+        let out = run_schtasks(&["/Delete", "/TN", "flowGo", "/F"])?;
+        if !out.status.success() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+            ));
+        }
+        Ok(true)
+    }
+}
+
+/// Synchronize startup mode: ordinary HKCU Run vs elevated scheduled task.
+pub fn set_startup_mode(autostart: bool, run_as_admin: bool) -> io::Result<bool> {
+    if !autostart {
+        let reg = set_startup(false)?;
+        let task = set_elevated_startup(false).unwrap_or(false);
+        return Ok(reg || task);
+    }
+    if run_as_admin {
+        set_elevated_startup(true)
+    } else {
+        let _ = set_elevated_startup(false);
+        set_startup(true)
+    }
+}
+
 /// The installer has verified the installed payload, not its own temporary executable.
 pub fn enable_installed_startup(program: &Path) -> io::Result<()> {
     if !super::fixed_path(program) || program.file_name().is_none_or(|n| n != "flowgo.exe") {
@@ -205,6 +296,7 @@ pub fn current_startup_registered() -> io::Result<bool> {
 
 /// Remove only the exact registered command on uninstall or failed preference save.
 pub fn remove_installed_startup(program: &Path) -> io::Result<()> {
+    let _ = set_elevated_startup(false);
     change(program, false).map(|_| ())
 }
 

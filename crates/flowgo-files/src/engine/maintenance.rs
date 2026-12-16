@@ -45,7 +45,9 @@ impl Pending {
 
 impl Controller {
     pub fn rebuild_volume(&self, expected: &IndexSettings, drive: u8) -> io::Result<()> {
-        self.commands.schedule(expected, drive)
+        self.commands.schedule(expected, drive)?;
+        self.wake_worker();
+        Ok(())
     }
     pub fn clear_cache(&self, scope: IndexSettings, paused: bool) -> io::Result<()> {
         self.configure_inner(scope, paused, true)

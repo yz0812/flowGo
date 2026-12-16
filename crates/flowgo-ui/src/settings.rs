@@ -53,7 +53,7 @@ const PAGES: [(&str, &str, &str); 12] = [
     (
         "常规",
         "管理语言、开机启动与窗口行为",
-        "kjqd 开机自启动 启动与唤醒 隐藏 失去焦点 引导 恢复默认 界面语言 简体中文 英文 英语 language english chinese yuyan",
+        "kjqd 开机自启动 启动与唤醒 隐藏 失去焦点 引导 恢复默认 界面语言 简体中文 英文 英语 language english chinese yuyan 管理员 权限 admin elevated uac ntfs mft",
     ),
     (
         "外观",
@@ -184,6 +184,7 @@ pub enum SettingEvent {
     OpenRecovery,
     Restore(RecoveryChoice),
     ReadOnly(bool),
+    RestartElevated,
     Quit,
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -231,6 +232,7 @@ pub struct Status<'a> {
     pub dropped: u64,
     pub hotkey: HotkeyStatus,
     pub hotkey_slots: [HotkeyStatus; 4],
+    pub elevated: bool,
     pub read_only: bool,
     pub damaged: bool,
     pub level: Option<Level>,
@@ -1013,6 +1015,7 @@ impl Settings {
         event: &mut Option<SettingEvent>,
     ) {
         let height = if expanded { 62 } else { 72 };
+        let mut restart_elevated = false;
         let mut startup = |ui: &mut Ui<'_>| {
             version::startup(
                 ui,
@@ -1021,6 +1024,29 @@ impl Settings {
                 tr("登录后静默驻留后台，随时按下快捷键即可唤醒"),
                 height,
             );
+            divider(ui);
+            let admin_label = tr("管理员权限（极速 NTFS 索引）");
+            let admin_desc = if status.elevated {
+                tr(
+                    "当前已以管理员身份运行，已启用 MFT 极速建库与直读 USN 增量；注意：极速执行、标签页扩展安装与正文沙盒检索在管理员模式下不可用。",
+                )
+            } else {
+                tr(
+                    "启用后可直接读取 NTFS MFT 与完整 USN 日志，大幅降低扫描耗时与 CPU；开启后需以管理员身份重启生效。",
+                )
+            };
+            settings_row(ui, admin_label, admin_desc, height, |ui| {
+                ui.row().gap(10).items_center().children(|ui| {
+                    if status.elevated {
+                        ui.text(tr("已获取权限")).muted().text_size(12);
+                    } else if !status.read_only
+                        && ui.button(tr("以管理员身份重启")).outline().clicked()
+                    {
+                        restart_elevated = true;
+                    }
+                    crate::toggle::switch(ui, &mut self.draft.run_as_admin).aria_label(admin_label);
+                });
+            });
             divider(ui);
             let label = tr("失去焦点时自动隐藏");
             settings_row(
@@ -1085,6 +1111,9 @@ impl Settings {
             if quit_button(ui) {
                 *event = Some(SettingEvent::Quit);
             }
+        }
+        if restart_elevated {
+            *event = Some(SettingEvent::RestartElevated);
         }
     }
 

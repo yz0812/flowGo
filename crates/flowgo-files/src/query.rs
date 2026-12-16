@@ -10,10 +10,12 @@ use std::{
     borrow::Cow,
     cell::Cell,
     cmp::Ordering,
-    ffi::OsStr,
+    collections::VecDeque,
+    ffi::{OsStr, OsString},
     fmt,
     ops::ControlFlow,
     path::{Path, PathBuf},
+    sync::{Arc, Condvar, Mutex, OnceLock},
     time::{Instant, SystemTime},
 };
 
@@ -329,64 +331,16 @@ impl FileView {
         if usable.is_empty() {
             return Err(Error::Unavailable);
         }
-        let cmp = |a: &Match<'_>, b: &Match<'_>| {
-            let rev = request.reverse;
-            let path = || a.cmp_path(b);
-            if request.folder.is_some()
-                && request.sort == Sort::Name
-                && a.entry.directory != b.entry.directory
-            {
-                return b.entry.directory.cmp(&a.entry.directory);
-            }
-            let primary = match request.sort {
-                Sort::Name => compare::<&OsStr>(Some(a.name.as_ref()), Some(b.name.as_ref()), rev),
-                Sort::Size => compare(
-                    (!a.entry.directory).then_some(a.entry.size),
-                    (!b.entry.directory).then_some(b.entry.size),
-                    rev,
-                ),
-                Sort::Modified => compare(a.entry.modified, b.entry.modified, rev),
-                Sort::Created => compare(a.entry.created, b.entry.created, rev),
-                Sort::Path if rev => path().reverse(),
-                Sort::Path => path(),
-            };
-            primary
-                .then_with(path)
-                .then_with(|| a.root.identity.cmp(&b.root.identity))
-        };
-        // Everything the filter needs except the caller policy.
+        let cmp = |a: &Match<'_>, b: &Match<'_>| compare_match(request, a, b);
         let accept = |expr: &syntax::Expr,
                       root: &Root,
                       name: Option<&str>,
                       path: &Path,
                       entry: Properties<'_>,
                       full: &mut PathBuf| {
-            if request.min_bytes != 0 && entry.size() < request.min_bytes {
-                return Some(false);
-            }
-            if request.modified_days != 0
-                && !entry.date(false).is_some_and(|t| {
-                    let days = (today - chrono::DateTime::<chrono::Local>::from(t).date_naive())
-                        .num_days();
-                    (0..i64::from(request.modified_days)).contains(&days)
-                })
-            {
-                return Some(false);
-            }
-            // None: a name that cannot be matched, which makes the page partial.
-            let name = name?;
-            if !includes(request.category, name, entry) {
-                return Some(false);
-            }
-            let path = if absolute {
-                full.as_mut_os_string().clear();
-                full.push(&root.path);
-                full.push(path);
-                full.as_path()
-            } else {
-                path
-            };
-            Some(expr.test(name, path, entry))
+            eval_accept(
+                request, today, absolute, expr, root, name, path, entry, full,
+            )
         };
         let with_paths = absolute || export.is_some();
         let keep = if export.is_some() {
@@ -557,18 +511,63 @@ impl FileView {
                 }
             }
         } else {
-            // Unrestricted: scan fixed ordinal chunks or disk block batches in parallel.
-            enum Job<'r> {
-                Mem(&'r super::Coverage, std::ops::Range<usize>),
-                DiskRange(&'r super::Coverage, &'r DiskSnapshot, std::ops::Range<u32>),
-                DiskList(&'r super::Coverage, &'r DiskSnapshot, Vec<u32>),
-                DiskDelta(&'r super::Coverage, &'r DiskSnapshot),
+            // Unrestricted: scan fixed ordinal chunks or disk block batches using the persistent pool.
+            enum JobKind {
+                Mem(std::ops::Range<usize>),
+                DiskRange(std::ops::Range<u32>),
+                DiskList(Vec<u32>),
+                DiskDelta,
             }
+            struct OwnedJob {
+                range_idx: usize,
+                kind: JobKind,
+            }
+            struct OwnedRoot {
+                root: Root,
+                entries: Arc<crate::Snapshot>,
+            }
+            struct OwnedMatch {
+                range_idx: usize,
+                ordinal: usize,
+                name: OsString,
+                entry: Entry,
+                path: Option<PathBuf>,
+            }
+            struct OwnedBest {
+                items: Vec<OwnedMatch>,
+                total: usize,
+                partial: bool,
+            }
+            struct Plan {
+                roots: Vec<OwnedRoot>,
+                jobs: Vec<OwnedJob>,
+                next: std::sync::atomic::AtomicUsize,
+                request: Request,
+                expr: syntax::Expr,
+                today: chrono::NaiveDate,
+                absolute: bool,
+                with_paths: bool,
+                need_meta: bool,
+                keep_path: bool,
+                keep: Option<usize>,
+                ticket: Ticket,
+            }
+
+            let owned_roots: Vec<OwnedRoot> = usable
+                .iter()
+                .map(|r| OwnedRoot {
+                    root: r.root.clone(),
+                    entries: r.entries.clone(),
+                })
+                .collect();
             let mut jobs = Vec::new();
-            for range in &usable {
+            for (range_idx, range) in usable.iter().enumerate() {
                 if let Some(disk) = range.entries.disk_snapshot() {
                     if !disk.delta.changes.is_empty() {
-                        jobs.push(Job::DiskDelta(range, disk));
+                        jobs.push(OwnedJob {
+                            range_idx,
+                            kind: JobKind::DiskDelta,
+                        });
                     }
                     let filter = expr
                         .plan_blocks(&disk.segment)
@@ -578,160 +577,358 @@ impl FileView {
                         syntax::BlockFilter::All => {
                             let n = disk.segment.block_count() as u32;
                             for lo in (0..n).step_by(16) {
-                                jobs.push(Job::DiskRange(range, disk, lo..(lo + 16).min(n)));
+                                jobs.push(OwnedJob {
+                                    range_idx,
+                                    kind: JobKind::DiskRange(lo..(lo + 16).min(n)),
+                                });
                             }
                         }
                         syntax::BlockFilter::Blocks(blocks) => {
-                            for chunk in blocks.chunks(8) {
-                                jobs.push(Job::DiskList(range, disk, chunk.to_vec()));
+                            for chunk in blocks.chunks(16) {
+                                jobs.push(OwnedJob {
+                                    range_idx,
+                                    kind: JobKind::DiskList(chunk.to_vec()),
+                                });
                             }
                         }
                     }
                 } else {
                     for lo in (0..range.entries.len()).step_by(CHUNK) {
-                        jobs.push(Job::Mem(range, lo..(lo + CHUNK).min(range.entries.len())));
+                        jobs.push(OwnedJob {
+                            range_idx,
+                            kind: JobKind::Mem(lo..(lo + CHUNK).min(range.entries.len())),
+                        });
                     }
                 }
             }
-            let next = std::sync::atomic::AtomicUsize::new(0);
+
             let workers = std::thread::available_parallelism()
                 .map_or(1, |n| n.get().clamp(1, 16))
                 .min(jobs.len().max(1));
-            let work = || {
-                let mut best = new_best();
+            let plan = Arc::new(Plan {
+                roots: owned_roots,
+                jobs,
+                next: std::sync::atomic::AtomicUsize::new(0),
+                request: request.clone(),
+                expr,
+                today,
+                absolute,
+                with_paths,
+                need_meta,
+                keep_path,
+                keep,
+                ticket: ticket.clone(),
+            });
+
+            let run_worker = move |plan: &Plan| -> Option<OwnedBest> {
+                let cmp_owned = |a: &OwnedMatch, b: &OwnedMatch| {
+                    let ra = &plan.roots[a.range_idx];
+                    let rb = &plan.roots[b.range_idx];
+                    let ma = Match {
+                        root: &ra.root,
+                        entries: &ra.entries,
+                        ordinal: a.ordinal,
+                        name: Cow::Borrowed(a.name.as_os_str()),
+                        entry: a.entry,
+                        path: a.path.clone(),
+                    };
+                    let mb = Match {
+                        root: &rb.root,
+                        entries: &rb.entries,
+                        ordinal: b.ordinal,
+                        name: Cow::Borrowed(b.name.as_os_str()),
+                        entry: b.entry,
+                        path: b.path.clone(),
+                    };
+                    compare_match(&plan.request, &ma, &mb)
+                };
+                let mut items: Vec<OwnedMatch> = Vec::new();
+                let mut total = 0usize;
+                let mut local_partial = false;
                 let mut full = PathBuf::new();
                 let mut block_buf = Vec::new();
                 let mut meta_buf = Vec::new();
-                // A private regex cache per worker; a shared one is contended.
-                let expr = expr.clone();
+                let expr = plan.expr.clone();
+
+                let trim_items = |items: &mut Vec<OwnedMatch>| {
+                    if let Some(k) = plan.keep
+                        && items.len() > 2 * k.max(64)
+                    {
+                        if k > 0 {
+                            items.select_nth_unstable_by(k - 1, &cmp_owned);
+                        }
+                        items.truncate(k);
+                    }
+                };
+
                 loop {
-                    let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(job) = jobs.get(n) else {
+                    let n = plan.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(job) = plan.jobs.get(n) else {
                         break;
                     };
-                    match job {
-                        Job::Mem(range, rows) => {
-                            let flow = range.entries.visit_candidates(
+                    let owner = &plan.roots[job.range_idx];
+                    match &job.kind {
+                        JobKind::Mem(rows) => {
+                            let flow = owner.entries.visit_candidates(
                                 rows.clone(),
-                                with_paths,
+                                plan.with_paths,
                                 |item| {
-                                    if item.ordinal % CHECK == 0 && !ticket.current() {
-                                        return std::ops::ControlFlow::Break(());
+                                    if item.ordinal % CHECK == 0 && !plan.ticket.current() {
+                                        return ControlFlow::Break(());
                                     }
-                                    match accept(
+                                    match eval_accept(
+                                        &plan.request,
+                                        plan.today,
+                                        plan.absolute,
                                         &expr,
-                                        &range.root,
+                                        &owner.root,
                                         item.text(),
                                         item.path,
                                         Properties::Indexed(&item),
                                         &mut full,
                                     ) {
-                                        None => best.partial = true,
+                                        None => local_partial = true,
                                         Some(false) => (),
-                                        Some(true) => best.push(Match {
-                                            root: &range.root,
-                                            entries: &range.entries,
-                                            ordinal: item.ordinal,
-                                            name: Cow::Borrowed(item.name()),
-                                            entry: item.entry(),
-                                            path: keep_path.then(|| item.path.to_owned()),
-                                        }),
+                                        Some(true) => {
+                                            total += 1;
+                                            items.push(OwnedMatch {
+                                                range_idx: job.range_idx,
+                                                ordinal: item.ordinal,
+                                                name: item.name().to_owned(),
+                                                entry: item.entry(),
+                                                path: plan.keep_path.then(|| item.path.to_owned()),
+                                            });
+                                            trim_items(&mut items);
+                                        }
                                     }
-                                    std::ops::ControlFlow::Continue(())
+                                    ControlFlow::Continue(())
                                 },
                             );
                             if flow.is_break() {
                                 return None;
                             }
                         }
-                        Job::DiskRange(range, disk, block_ids) => {
-                            for block_id in block_ids.clone() {
-                                if !scan_disk_block(
-                                    range,
-                                    disk,
-                                    block_id as usize,
-                                    need_meta,
-                                    &expr,
-                                    &accept,
-                                    ticket,
-                                    &mut best,
-                                    &mut full,
-                                    &mut block_buf,
-                                    &mut meta_buf,
-                                ) {
-                                    return None;
+                        JobKind::DiskRange(block_ids) => {
+                            let Some(disk) = owner.entries.disk_snapshot() else {
+                                continue;
+                            };
+                            let start_block = block_ids.start as usize;
+                            let count = (block_ids.end - block_ids.start) as usize;
+                            if count > 0
+                                && disk
+                                    .segment
+                                    .read_block_run(start_block, count, &mut block_buf)
+                                    .is_ok()
+                            {
+                                for block_id in block_ids.clone() {
+                                    let Some(raw) = disk.segment.block_slice_in_run(
+                                        start_block,
+                                        block_id as usize,
+                                        &block_buf,
+                                    ) else {
+                                        continue;
+                                    };
+                                    let mut push_hit = |row_id: u32,
+                                                        name: &OsStr,
+                                                        entry: Entry,
+                                                        path: PathBuf| {
+                                        total += 1;
+                                        items.push(OwnedMatch {
+                                            range_idx: job.range_idx,
+                                            ordinal: row_id as usize,
+                                            name: name.to_owned(),
+                                            entry,
+                                            path: Some(path),
+                                        });
+                                        trim_items(&mut items);
+                                    };
+                                    if !scan_disk_block_slice(
+                                        &owner.root,
+                                        disk,
+                                        block_id as usize,
+                                        raw,
+                                        plan.need_meta,
+                                        &expr,
+                                        &plan.request,
+                                        plan.today,
+                                        plan.absolute,
+                                        &plan.ticket,
+                                        &mut local_partial,
+                                        &mut push_hit,
+                                        &mut full,
+                                        &mut meta_buf,
+                                    ) {
+                                        return None;
+                                    }
                                 }
                             }
                         }
-                        Job::DiskList(range, disk, block_ids) => {
-                            for &block_id in block_ids {
-                                if !scan_disk_block(
-                                    range,
-                                    disk,
-                                    block_id as usize,
-                                    need_meta,
-                                    &expr,
-                                    &accept,
-                                    ticket,
-                                    &mut best,
-                                    &mut full,
-                                    &mut block_buf,
-                                    &mut meta_buf,
-                                ) {
-                                    return None;
+                        JobKind::DiskList(block_ids) => {
+                            let Some(disk) = owner.entries.disk_snapshot() else {
+                                continue;
+                            };
+                            let mut idx = 0usize;
+                            while idx < block_ids.len() {
+                                let start_block = block_ids[idx] as usize;
+                                let mut run_len = 1usize;
+                                while idx + run_len < block_ids.len()
+                                    && block_ids[idx + run_len] == block_ids[idx + run_len - 1] + 1
+                                {
+                                    run_len += 1;
                                 }
+                                if disk
+                                    .segment
+                                    .read_block_run(start_block, run_len, &mut block_buf)
+                                    .is_ok()
+                                {
+                                    for off in 0..run_len {
+                                        let block_id = start_block + off;
+                                        let Some(raw) = disk.segment.block_slice_in_run(
+                                            start_block,
+                                            block_id,
+                                            &block_buf,
+                                        ) else {
+                                            continue;
+                                        };
+                                        let mut push_hit = |row_id: u32,
+                                                            name: &OsStr,
+                                                            entry: Entry,
+                                                            path: PathBuf| {
+                                            total += 1;
+                                            items.push(OwnedMatch {
+                                                range_idx: job.range_idx,
+                                                ordinal: row_id as usize,
+                                                name: name.to_owned(),
+                                                entry,
+                                                path: Some(path),
+                                            });
+                                            trim_items(&mut items);
+                                        };
+                                        if !scan_disk_block_slice(
+                                            &owner.root,
+                                            disk,
+                                            block_id,
+                                            raw,
+                                            plan.need_meta,
+                                            &expr,
+                                            &plan.request,
+                                            plan.today,
+                                            plan.absolute,
+                                            &plan.ticket,
+                                            &mut local_partial,
+                                            &mut push_hit,
+                                            &mut full,
+                                            &mut meta_buf,
+                                        ) {
+                                            return None;
+                                        }
+                                    }
+                                }
+                                idx += run_len;
                             }
                         }
-                        Job::DiskDelta(range, disk) => {
+                        JobKind::DiskDelta => {
+                            let Some(disk) = owner.entries.disk_snapshot() else {
+                                continue;
+                            };
                             for (i, (dk, dv)) in disk.delta.changes.iter().enumerate() {
-                                if i % CHECK == 0 && !ticket.current() {
+                                if i % CHECK == 0 && !plan.ticket.current() {
                                     return None;
                                 }
                                 let Some(entry) = dv else { continue };
                                 let name = dk.0.file_name().unwrap_or_default();
-                                match accept(
+                                match eval_accept(
+                                    &plan.request,
+                                    plan.today,
+                                    plan.absolute,
                                     &expr,
-                                    &range.root,
+                                    &owner.root,
                                     name.to_str(),
                                     &dk.0,
                                     Properties::Full(entry),
                                     &mut full,
                                 ) {
-                                    None => best.partial = true,
+                                    None => local_partial = true,
                                     Some(false) => (),
-                                    Some(true) => best.push(Match {
-                                        root: &range.root,
-                                        entries: &range.entries,
-                                        ordinal: i,
-                                        name: Cow::Owned(name.to_owned()),
-                                        entry: *entry,
-                                        path: Some(dk.0.clone()),
-                                    }),
+                                    Some(true) => {
+                                        total += 1;
+                                        items.push(OwnedMatch {
+                                            range_idx: job.range_idx,
+                                            ordinal: i,
+                                            name: name.to_owned(),
+                                            entry: *entry,
+                                            path: Some(dk.0.clone()),
+                                        });
+                                        trim_items(&mut items);
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                Some(best)
+                if let Some(k) = plan.keep
+                    && items.len() > k
+                {
+                    if k > 0 {
+                        items.select_nth_unstable_by(k - 1, &cmp_owned);
+                    }
+                    items.truncate(k);
+                }
+                Some(OwnedBest {
+                    items,
+                    total,
+                    partial: local_partial,
+                })
             };
-            let parts = std::thread::scope(|scope| {
-                let handles: Vec<_> = (1..workers)
-                    .filter_map(|_| {
-                        std::thread::Builder::new()
-                            .name("flowgo-match".into())
-                            .spawn_scoped(scope, work)
-                            .ok()
-                    })
-                    .collect();
-                let mut parts = vec![work()];
-                parts.extend(handles.into_iter().map(|h| h.join().ok().flatten()));
-                parts
-            });
+
+            let collected = Arc::new(Mutex::new(Vec::with_capacity(workers)));
+            if workers <= 1 {
+                let res = run_worker(&plan);
+                collected.lock().unwrap().push(res);
+            } else {
+                let helper_count = workers - 1;
+                let done = Arc::new((Mutex::new(helper_count), Condvar::new()));
+                let pool = QueryPool::global();
+                for _ in 0..helper_count {
+                    let plan = plan.clone();
+                    let collected = collected.clone();
+                    let done = done.clone();
+                    pool.submit(Box::new(move || {
+                        let res = run_worker(&plan);
+                        collected.lock().unwrap().push(res);
+                        let (lock, cvar) = &*done;
+                        let mut rem = lock.lock().unwrap();
+                        *rem -= 1;
+                        if *rem == 0 {
+                            cvar.notify_all();
+                        }
+                    }));
+                }
+                let local_res = run_worker(&plan);
+                collected.lock().unwrap().push(local_res);
+                let (lock, cvar) = &*done;
+                let mut rem = lock.lock().unwrap();
+                while *rem > 0 {
+                    rem = cvar.wait(rem).unwrap();
+                }
+            }
+
+            let parts = std::mem::take(&mut *collected.lock().unwrap());
             for part in parts {
                 let part = part.ok_or(Error::Cancelled)?;
                 best.total += part.total;
                 best.partial |= part.partial;
-                best.items.extend(part.items);
+                for m in part.items {
+                    let owner = usable[m.range_idx];
+                    best.items.push(Match {
+                        root: &owner.root,
+                        entries: &owner.entries,
+                        ordinal: m.ordinal,
+                        name: Cow::Owned(m.name),
+                        entry: m.entry,
+                        path: m.path,
+                    });
+                }
                 if let Some(k) = keep {
                     best.trim(k);
                 }
@@ -797,32 +994,138 @@ impl FileView {
     }
 }
 
+struct QueryPool {
+    queue: Arc<(Mutex<VecDeque<Box<dyn FnOnce() + Send>>>, Condvar)>,
+}
+
+impl QueryPool {
+    fn global() -> &'static Self {
+        static POOL: OnceLock<QueryPool> = OnceLock::new();
+        POOL.get_or_init(|| {
+            let queue = Arc::new((
+                Mutex::new(VecDeque::<Box<dyn FnOnce() + Send>>::new()),
+                Condvar::new(),
+            ));
+            let count = std::thread::available_parallelism()
+                .map_or(1, |n| n.get().clamp(1, 16))
+                .saturating_sub(1);
+            for _ in 0..count {
+                let q = queue.clone();
+                let _ = std::thread::Builder::new()
+                    .name("flowgo-match".into())
+                    .spawn(move || loop {
+                        let task = {
+                            let (lock, cvar) = &*q;
+                            let mut guard = lock.lock().unwrap();
+                            while guard.is_empty() {
+                                guard = cvar.wait(guard).unwrap();
+                            }
+                            guard.pop_front()
+                        };
+                        if let Some(run) = task {
+                            run();
+                        }
+                    });
+            }
+            QueryPool { queue }
+        })
+    }
+
+    fn submit(&self, task: Box<dyn FnOnce() + Send>) {
+        let (lock, cvar) = &*self.queue;
+        lock.lock().unwrap().push_back(task);
+        cvar.notify_one();
+    }
+}
+
+fn compare_match(request: &Request, a: &Match<'_>, b: &Match<'_>) -> std::cmp::Ordering {
+    let rev = request.reverse;
+    let path = || a.cmp_path(b);
+    if request.folder.is_some()
+        && request.sort == Sort::Name
+        && a.entry.directory != b.entry.directory
+    {
+        return b.entry.directory.cmp(&a.entry.directory);
+    }
+    let primary = match request.sort {
+        Sort::Name => compare::<&OsStr>(Some(a.name.as_ref()), Some(b.name.as_ref()), rev),
+        Sort::Size => compare(
+            (!a.entry.directory).then_some(a.entry.size),
+            (!b.entry.directory).then_some(b.entry.size),
+            rev,
+        ),
+        Sort::Modified => compare(a.entry.modified, b.entry.modified, rev),
+        Sort::Created => compare(a.entry.created, b.entry.created, rev),
+        Sort::Path if rev => path().reverse(),
+        Sort::Path => path(),
+    };
+    primary
+        .then_with(path)
+        .then_with(|| a.root.identity.cmp(&b.root.identity))
+}
+
 #[allow(clippy::too_many_arguments)]
-fn scan_disk_block<'r, F>(
-    range: &'r super::Coverage,
+fn eval_accept(
+    request: &Request,
+    today: chrono::NaiveDate,
+    absolute: bool,
+    expr: &syntax::Expr,
+    root: &Root,
+    name: Option<&str>,
+    path: &Path,
+    entry: Properties<'_>,
+    full: &mut PathBuf,
+) -> Option<bool> {
+    if request.min_bytes != 0 && entry.size() < request.min_bytes {
+        return Some(false);
+    }
+    if request.modified_days != 0
+        && !entry.date(false).is_some_and(|t| {
+            let days = (today - chrono::DateTime::<chrono::Local>::from(t).date_naive()).num_days();
+            (0..i64::from(request.modified_days)).contains(&days)
+        })
+    {
+        return Some(false);
+    }
+    // None: a name that cannot be matched, which makes the page partial.
+    let name = name?;
+    if !includes(request.category, name, entry) {
+        return Some(false);
+    }
+    let path = if absolute {
+        full.as_mut_os_string().clear();
+        full.push(&root.path);
+        full.push(path);
+        full.as_path()
+    } else {
+        path
+    };
+    Some(expr.test(name, path, entry))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_disk_block_slice(
+    root: &Root,
     disk: &DiskSnapshot,
     block_id: usize,
+    raw: &[u8],
     need_meta: bool,
     expr: &syntax::Expr,
-    accept: &dyn Fn(&syntax::Expr, &Root, Option<&str>, &Path, Properties<'_>, &mut PathBuf) -> Option<bool>,
+    request: &Request,
+    today: chrono::NaiveDate,
+    absolute: bool,
     ticket: &Ticket,
-    best: &mut Best<'r, F>,
+    partial: &mut bool,
+    push_hit: &mut impl FnMut(u32, &OsStr, Entry, PathBuf),
     full: &mut PathBuf,
-    block_buf: &mut Vec<u8>,
     meta_buf: &mut Vec<u8>,
-) -> bool
-where
-    F: Fn(&Match<'r>, &Match<'r>) -> std::cmp::Ordering,
-{
+) -> bool {
     if !ticket.current() {
         return false;
     }
-    if disk.segment.read_block(block_id, block_buf).is_err() {
-        return true;
-    }
     let base_row = (block_id * BLOCK_SIZE) as u32;
-    let row_count = if block_buf.len() >= 2 {
-        u16::from_le_bytes([block_buf[0], block_buf[1]]) as usize
+    let row_count = if raw.len() >= 2 {
+        u16::from_le_bytes([raw[0], raw[1]]) as usize
     } else {
         0
     };
@@ -830,13 +1133,14 @@ where
     if need_meta && row_count > 0 {
         let _ = disk.segment.read_meta_range(base_row, row_count, meta_buf);
     }
+    let delta_empty = disk.delta.is_empty();
     let mut checked = 0usize;
-    let flow = visit_raw_block(block_id, block_buf, &mut |row| {
+    let flow = visit_raw_block(block_id, raw, &mut |row| {
         checked += 1;
         if checked % CHECK == 0 && !ticket.current() {
             return ControlFlow::Break(());
         }
-        if disk.delta.override_for(row.path).is_some() {
+        if !delta_empty && disk.delta.override_for(row.path).is_some() {
             return ControlFlow::Continue(());
         }
         let preloaded = if need_meta {
@@ -852,26 +1156,22 @@ where
             preloaded,
             cached: Cell::new(None),
         };
-        match accept(
+        match eval_accept(
+            request,
+            today,
+            absolute,
             expr,
-            &range.root,
+            root,
             row.text,
             row.path,
             Properties::Disk(&cell),
             full,
         ) {
-            None => best.partial = true,
+            None => *partial = true,
             Some(false) => (),
             Some(true) => {
                 if let Ok(entry) = cell.entry() {
-                    best.push(Match {
-                        root: &range.root,
-                        entries: &range.entries,
-                        ordinal: row.row_id as usize,
-                        name: Cow::Owned(row.name.to_owned()),
-                        entry,
-                        path: Some(row.path.to_path_buf()),
-                    });
+                    push_hit(row.row_id, row.name, entry, row.path.to_path_buf());
                 }
             }
         }

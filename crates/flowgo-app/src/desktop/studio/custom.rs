@@ -697,14 +697,18 @@ impl Studio {
                     Destination::Command => {
                         let profile = new.command.ok_or_else(bad)?.profile;
                         let target = d.catalog.get(&id).cloned().ok_or_else(bad)?;
-                        if !d.dispatch_program(
+                        match d.dispatch_program(
                             &target,
                             flowgo_actions::Action::NewWindow,
                             profile.arguments,
                             false,
                             task_windows::Input::Manual(&|| None),
                         )? {
-                            return Err(bad());
+                            task_windows::DispatchOutcome::Picker => return Err(bad()),
+                            task_windows::DispatchOutcome::Activated => (),
+                            task_windows::DispatchOutcome::Launch(prepared) => {
+                                d.run_prepared_program(prepared)?
+                            }
                         }
                     }
                     Destination::Keys => {

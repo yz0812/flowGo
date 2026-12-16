@@ -50,13 +50,16 @@ impl FileView {
                 let mut candidate_blocks: Option<Vec<u32>> = None;
                 let mut empty_blocks = false;
                 for &tg in &tgs {
-                    let list = disk.segment.query_trigram_blocks(tg).unwrap_or_default();
+                    let list = disk
+                        .segment
+                        .query_trigram_blocks_cached(tg)
+                        .unwrap_or_default();
                     if list.is_empty() {
                         empty_blocks = true;
                         break;
                     }
                     candidate_blocks = Some(match candidate_blocks.take() {
-                        None => list,
+                        None => list.to_vec(),
                         Some(prev) => {
                             let merged = syntax::intersect_sorted(&prev, &list);
                             if merged.is_empty() {
@@ -142,46 +145,67 @@ impl FileView {
                     }
                 }
                 if !empty_blocks {
-                    let mut block_buf = Vec::new();
+                    let mut run_buf = Vec::new();
                     let mut seen = 0usize;
-                    let all_range = 0..disk.segment.block_count() as u32;
-                    let block_iter: Box<dyn Iterator<Item = u32>> = match candidate_blocks {
-                        Some(list) => Box::new(list.into_iter()),
-                        None => Box::new(all_range),
+                    let delta_empty = disk.delta.is_empty();
+                    let blocks: Vec<u32> = match candidate_blocks {
+                        Some(list) => list,
+                        None => (0..disk.segment.block_count() as u32).collect(),
                     };
-                    for block_id in block_iter {
-                        if disk.segment.read_block(block_id as usize, &mut block_buf).is_err() {
-                            continue;
+                    let mut idx = 0usize;
+                    while idx < blocks.len() {
+                        let start_block = blocks[idx] as usize;
+                        let mut run_len = 1usize;
+                        while run_len < 16
+                            && idx + run_len < blocks.len()
+                            && blocks[idx + run_len] == blocks[idx + run_len - 1] + 1
+                        {
+                            run_len += 1;
                         }
-                        let mut timed_out = false;
-                        let mut cancelled = false;
-                        let _ = visit_raw_block(block_id as usize, &block_buf, &mut |row| {
-                            if seen % 128 == 0 {
-                                if !ticket.current() {
-                                    cancelled = true;
-                                    return ControlFlow::Break(());
+                        let run_ok = disk
+                            .segment
+                            .read_block_run(start_block, run_len, &mut run_buf)
+                            .is_ok();
+                        if run_ok {
+                            for offset in 0..run_len {
+                                let block_id = start_block + offset;
+                                let Some(raw) =
+                                    disk.segment.block_slice_in_run(start_block, block_id, &run_buf)
+                                else {
+                                    continue;
+                                };
+                                let mut timed_out = false;
+                                let mut cancelled = false;
+                                let _ = visit_raw_block(block_id, raw, &mut |row| {
+                                    if seen % 128 == 0 {
+                                        if !ticket.current() {
+                                            cancelled = true;
+                                            return ControlFlow::Break(());
+                                        }
+                                        if start.elapsed() >= budget {
+                                            timed_out = true;
+                                            return ControlFlow::Break(());
+                                        }
+                                    }
+                                    seen += 1;
+                                    if !delta_empty && disk.delta.override_for(row.path).is_some() {
+                                        return ControlFlow::Continue(());
+                                    }
+                                    if let Some(name) = row.text {
+                                        check_name(name, Some(row.path), Some(row.row_id), None);
+                                    }
+                                    ControlFlow::Continue(())
+                                });
+                                if cancelled {
+                                    return Err(Error::Cancelled);
                                 }
-                                if start.elapsed() >= budget {
-                                    timed_out = true;
-                                    return ControlFlow::Break(());
+                                if timed_out {
+                                    page.partial = true;
+                                    break 'roots;
                                 }
                             }
-                            seen += 1;
-                            if disk.delta.override_for(row.path).is_some() {
-                                return ControlFlow::Continue(());
-                            }
-                            if let Some(name) = row.text {
-                                check_name(name, Some(row.path), Some(row.row_id), None);
-                            }
-                            ControlFlow::Continue(())
-                        });
-                        if cancelled {
-                            return Err(Error::Cancelled);
                         }
-                        if timed_out {
-                            page.partial = true;
-                            break 'roots;
-                        }
+                        idx += run_len;
                     }
                 }
                 continue;
