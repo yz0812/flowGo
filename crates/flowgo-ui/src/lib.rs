@@ -68,12 +68,7 @@ fn logo(ui: &mut cpui::Ui<'_>, size: i32, private: bool) {
     ui.image(embedded_logo()).size(size, size);
 }
 
-pub fn window_bar(
-    ui: &mut cpui::Ui<'_>,
-    title: &str,
-    subtitle: Option<&str>,
-    show_tooltips: bool,
-) {
+pub fn window_bar(ui: &mut cpui::Ui<'_>, title: &str, subtitle: Option<&str>, show_tooltips: bool) {
     let t = ui.theme();
     let maximized = ui.window_maximized();
     let controls = cpui::Theme {

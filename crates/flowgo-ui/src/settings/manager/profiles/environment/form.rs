@@ -31,8 +31,7 @@ impl Profiles {
                         .muted()
                         .w_fill();
                 });
-                crate::toggle::switch(ui, &mut env.inherit)
-                    .aria_label(tr("继承父进程环境"));
+                crate::toggle::switch(ui, &mut env.inherit).aria_label(tr("继承父进程环境"));
             });
         divider(ui);
         ui.column().w_fill().px(14).py(6).gap(4).children(|ui| {

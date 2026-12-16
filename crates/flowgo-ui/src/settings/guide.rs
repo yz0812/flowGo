@@ -5,7 +5,10 @@ const STEPS: [(&str, &str); 5] = [
         "按下快捷键即可在任意桌面窗口上方打开启动器",
     ),
     ("选择首页展示模式", "随时可在设置中心切换，默认推荐收藏宫格"),
-    ("应用发现与目录范围", "文件索引默认扫描全部可读固定磁盘，不申请提权"),
+    (
+        "应用发现与目录范围",
+        "文件索引默认扫描全部可读固定磁盘，不申请提权",
+    ),
     (
         "本地数据与启动偏好",
         "收藏与使用记录只保存在本机，开机启动默认关闭",
@@ -88,6 +91,7 @@ impl Guide {
                     .w_fill()
                     .items_center()
                     .gap(6)
+                    .drag_window()
                     .children(|ui| {
                         brand(ui, "flowGo", 30);
                         ui.spacer();
@@ -136,12 +140,10 @@ impl Guide {
                                         .border(1, t.border)
                                         .bg(crate::contrast::panel(t))
                                         .children(|ui| {
-                                            let (left, right) = self
-                                                .draft
-                                                .shortcut
-                                                .label()
+                                            let launcher_label = self.draft.launcher_hotkey_label();
+                                            let (left, right) = launcher_label
                                                 .rsplit_once(" + ")
-                                                .unwrap();
+                                                .unwrap_or(("", &launcher_label));
                                             for (i, key) in [left, right].iter().enumerate() {
                                                 if i == 1 {
                                                     ui.text("+").font_semibold().muted();
@@ -171,9 +173,43 @@ impl Guide {
                                             }
                                         });
                                     if self.changing {
-                                        ui.select(&mut self.draft.shortcut, &HOTKEYS)
+                                        let mut choice = self
+                                            .draft
+                                            .hotkeys
+                                            .launcher
+                                            .is_none()
+                                            .then_some(self.draft.shortcut);
+                                        let before = choice;
+                                        let mut options: Vec<(Option<Shortcut>, String)> =
+                                            Vec::new();
+                                        if let Some(custom) = self.draft.hotkeys.launcher {
+                                            options.push((
+                                                None,
+                                                language::hotkey_custom_option(&custom.label()),
+                                            ));
+                                        }
+                                        for &(preset, text) in &HOTKEYS {
+                                            options.push((Some(preset), text.to_owned()));
+                                        }
+                                        ui.select(&mut choice, &options)
                                             .w(210)
                                             .aria_label(tr("更改快捷键"));
+                                        if choice != before
+                                            && let Some(preset) = choice
+                                        {
+                                            let next_chord = preset.chord();
+                                            if let Some(owner) = self.draft.conflicting_hotkey_slot(
+                                                flowgo_core::hotkeys::HotkeySlot::Launcher,
+                                                next_chord,
+                                            ) {
+                                                let previous = self.draft.launcher_hotkey();
+                                                self.draft.set_hotkey_chord(owner, Some(previous));
+                                            }
+                                            self.draft.set_hotkey_chord(
+                                                flowgo_core::hotkeys::HotkeySlot::Launcher,
+                                                Some(next_chord),
+                                            );
+                                        }
                                     } else if ui.button(tr("更改快捷键")).outline().clicked() {
                                         self.changing = true;
                                     }
@@ -184,7 +220,7 @@ impl Guide {
                                             t.muted_foreground
                                         };
                                         ui.text(note).text_color(color);
-                                    } else if hotkey == HotkeyStatus::Unavailable {
+                                    } else if !hotkey.is_active() {
                                         ui.text(tr("唤醒键已被占用。请更改快捷键，或从托盘打开。"))
                                             .text_color(t.danger);
                                     }
@@ -239,8 +275,11 @@ impl Guide {
                                                 tr("仅记录脱敏错误码和故障阶段"),
                                                 60,
                                                 |ui| {
-                                                    crate::toggle::switch(ui, &mut self.draft.errors)
-                                                        .aria_label(label);
+                                                    crate::toggle::switch(
+                                                        ui,
+                                                        &mut self.draft.errors,
+                                                    )
+                                                    .aria_label(label);
                                                 },
                                             );
                                         });
@@ -252,11 +291,9 @@ impl Guide {
                                         .rounded(12)
                                         .border(1, t.border)
                                         .children(|ui| {
+                                            let launcher_key = self.draft.launcher_hotkey_label();
                                             for (i, (title, key)) in [
-                                                (
-                                                    tr("随时呼出或隐藏启动器"),
-                                                    self.draft.shortcut.label(),
-                                                ),
+                                                (tr("随时呼出或隐藏启动器"), launcher_key.as_str()),
                                                 (tr("打开当前选中项的操作菜单"), "Ctrl + K"),
                                                 (tr("关闭菜单或清空搜索"), "Esc"),
                                             ]
@@ -425,7 +462,10 @@ impl Guide {
                 if self.draft.onboarded {
                     ui.close_window();
                 } else {
-                    save = Some(saved.skip_onboarding());
+                    let mut skipped = saved.skip_onboarding();
+                    skipped.autostart = saved.autostart
+                        && flowgo_platform::windows::current_startup_registered().unwrap_or(false);
+                    save = Some(skipped);
                 }
             }
             ui.spacer();

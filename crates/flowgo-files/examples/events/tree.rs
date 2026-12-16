@@ -38,7 +38,12 @@ fn probe(parent: &Path, use_journal: bool) -> io::Result<()> {
     fixture.mutate(0)?;
     let (mut prior, _) = check(&[&fixture.created], 2)?;
     assert!(prior.changes.is_empty());
-    let number = prior.coverage[0].entries.get(Path::new("甲")).unwrap().number.unwrap();
+    let number = prior.coverage[0]
+        .entries
+        .get(Path::new("甲"))
+        .unwrap()
+        .number
+        .unwrap();
     for stage in ["reuse", "out", "back"] {
         let ((next, verified), events) = match stage {
             "reuse" => {
@@ -47,7 +52,11 @@ fn probe(parent: &Path, use_journal: bool) -> io::Result<()> {
                 fs::write(&fixture.renamed, b"replacement")?;
                 let (view, hits) = check(&[&archived, &fixture.renamed], 3)?;
                 assert_ne!(
-                    view.coverage[0].entries.get(Path::new("甲")).unwrap().number,
+                    view.coverage[0]
+                        .entries
+                        .get(Path::new("甲"))
+                        .unwrap()
+                        .number,
                     Some(number)
                 );
                 (
@@ -95,7 +104,11 @@ fn probe(parent: &Path, use_journal: bool) -> io::Result<()> {
         }
         if stage != "out" {
             assert_eq!(
-                next.coverage[0].entries.get(Path::new("乙/归档")).unwrap().number,
+                next.coverage[0]
+                    .entries
+                    .get(Path::new("乙/归档"))
+                    .unwrap()
+                    .number,
                 Some(number)
             );
         }

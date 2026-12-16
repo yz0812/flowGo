@@ -163,25 +163,19 @@ fn source_row(
                     }
                 });
                 let info = language::source_stats(&age(r.refreshed), r.entries, r.errors);
-                ui.text(&info)
-                    .text_size(12)
-                    .muted()
-                    .w_fill()
-                    .truncate();
+                ui.text(&info).text_size(12).muted().w_fill().truncate();
                 let note = if scanning {
                     tr("正在核对当前来源，其他来源会保留上次扫描结果。").to_string()
                 } else {
                     note(r, rule.as_ref())
                 };
-                ui.text(&note)
-                    .text_size(12)
-                    .w_fill()
-                    .truncate()
-                    .text_color(if problem(r) && !scanning {
+                ui.text(&note).text_size(12).w_fill().truncate().text_color(
+                    if problem(r) && !scanning {
                         t.danger
                     } else {
                         t.muted_foreground
-                    });
+                    },
+                );
             });
             if r.supports_rescan() {
                 if ui

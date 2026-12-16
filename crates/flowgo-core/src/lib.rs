@@ -5,6 +5,7 @@ pub mod bookmarks;
 pub mod clipboard;
 pub mod diagnostics;
 pub mod favorites;
+pub mod hotkeys;
 pub mod index;
 pub mod launch;
 pub mod parameters;
@@ -113,6 +114,26 @@ impl Shortcut {
             Self::AltQ => "Alt + Q",
         }
     }
+
+    pub const fn chord(self) -> hotkeys::HotkeyChord {
+        match self {
+            Self::AltSpace => hotkeys::HotkeyChord::new(false, true, false, hotkeys::VK_SPACE),
+            Self::CtrlSpace => hotkeys::HotkeyChord::new(true, false, false, hotkeys::VK_SPACE),
+            Self::CtrlShiftSpace => hotkeys::HotkeyChord::new(true, false, true, hotkeys::VK_SPACE),
+            Self::AltQ => hotkeys::HotkeyChord::new(false, true, false, b'Q' as u16),
+        }
+    }
+
+    pub fn from_chord(chord: hotkeys::HotkeyChord) -> Option<Self> {
+        [
+            Self::AltSpace,
+            Self::CtrlSpace,
+            Self::CtrlShiftSpace,
+            Self::AltQ,
+        ]
+        .into_iter()
+        .find(|preset| preset.chord() == chord)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -214,6 +235,8 @@ impl HomeLayout {
 pub struct Preferences {
     pub onboarded: bool,
     pub shortcut: Shortcut,
+    #[serde(skip_serializing_if = "hotkeys::HotkeySettings::is_default")]
+    pub hotkeys: hotkeys::HotkeySettings,
     pub appearance: Appearance,
     pub language: Language,
     pub accent: Accent,
@@ -279,6 +302,7 @@ impl Default for Preferences {
         Self {
             onboarded: false,
             shortcut: Shortcut::default(),
+            hotkeys: Default::default(),
             appearance: Appearance::System,
             language: Language::System,
             accent: Accent::default(),
@@ -332,6 +356,71 @@ impl Default for Preferences {
     }
 }
 impl Preferences {
+    pub fn launcher_hotkey(&self) -> hotkeys::HotkeyChord {
+        self.hotkeys
+            .launcher
+            .unwrap_or_else(|| self.shortcut.chord())
+    }
+
+    pub fn launcher_hotkey_label(&self) -> String {
+        self.launcher_hotkey().label()
+    }
+
+    pub fn hotkey_chord(&self, slot: hotkeys::HotkeySlot) -> Option<hotkeys::HotkeyChord> {
+        self.hotkeys.chord(self.shortcut, slot)
+    }
+
+    pub fn set_hotkey_chord(
+        &mut self,
+        slot: hotkeys::HotkeySlot,
+        chord: Option<hotkeys::HotkeyChord>,
+    ) {
+        let changed = self.hotkey_chord(slot) != chord;
+        match slot {
+            hotkeys::HotkeySlot::Launcher => {
+                if let Some(chord) = chord {
+                    if let Some(preset) = Shortcut::from_chord(chord) {
+                        self.shortcut = preset;
+                        self.hotkeys.launcher = None;
+                    } else {
+                        self.hotkeys.launcher = Some(chord);
+                    }
+                }
+                if changed {
+                    self.hotkeys.launcher_override = false;
+                }
+            }
+            hotkeys::HotkeySlot::Files => {
+                self.hotkeys.files = chord;
+                if changed || chord.is_none() {
+                    self.hotkeys.files_override = false;
+                }
+            }
+            hotkeys::HotkeySlot::Clipboard => {
+                self.hotkeys.clipboard = chord;
+                if changed || chord.is_none() {
+                    self.hotkeys.clipboard_override = false;
+                }
+            }
+            hotkeys::HotkeySlot::Studio => {
+                self.hotkeys.studio = chord;
+                if changed || chord.is_none() {
+                    self.hotkeys.studio_override = false;
+                }
+            }
+        }
+    }
+
+    pub fn conflicting_hotkey_slot(
+        &self,
+        target: hotkeys::HotkeySlot,
+        chord: hotkeys::HotkeyChord,
+    ) -> Option<hotkeys::HotkeySlot> {
+        hotkeys::HotkeySlot::ALL
+            .into_iter()
+            .find(|&slot| slot != target && self.hotkey_chord(slot) == Some(chord))
+    }
+
     pub fn alias_default(&self, name: &str) -> Option<&str> {
         let ids = self.aliases.get(name)?;
         let first = ids.first()?;

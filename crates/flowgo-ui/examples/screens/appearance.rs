@@ -16,6 +16,7 @@ fn fixture_for(p: &Preferences) -> PreferencesScreen {
         applications: applications(),
         reports: reports(),
         rescanning: None,
+        hotkey_status: flowgo_ui::settings::HotkeyStatus::Active,
     }
 }
 
@@ -348,9 +349,9 @@ fn check_general(ctx: &Context, collapsed: bool) {
         for (label, y) in [
             ("保存更改", 42.),
             ("Windows 开机自启动", 166.),
-            ("失去焦点时自动隐藏", 312.),
-            ("打开引导", 426.),
-            ("恢复默认", 499.),
+            ("失去焦点时自动隐藏", 239.),
+            ("打开引导", 353.),
+            ("恢复默认", 426.),
         ] {
             check_center(ctx, tr(label), y);
         }
@@ -361,7 +362,6 @@ fn check_general(ctx: &Context, collapsed: bool) {
         }
         for (i, label) in [
             "Windows 开机自启动",
-            "全局唤醒快捷键",
             "失去焦点时自动隐藏",
             "打开引导",
             "彻底退出 flowGo",
@@ -582,11 +582,11 @@ pub(super) fn language_screens() -> Result<(), Box<dyn std::error::Error>> {
             view.guide.step = step;
             sample.capture(&format!("en-guide{step}"), (720., 494.), &mut view)?;
         }
-        for page in 0..11 {
+        for page in 0..12 {
             let mut view = fixture_for(&p);
             view.settings.page = page;
             sample.capture(&format!("en-page{page}"), (1000., 720.), &mut view)?;
-            if page < 2 {
+            if page < 2 || page == flowgo_ui::settings::PAGE_HOTKEYS {
                 sample.capture(&format!("en-narrow{page}"), (780., 500.), &mut view)?;
             }
         }
@@ -844,7 +844,7 @@ impl Sample {
         self.capture("guide", (720., 494.), &mut guide)?;
         for (page, name) in [
             "general", "settings", "layout", "sources", "privacy", "apps", "index", "mcp",
-            "search", "modules", "version",
+            "search", "modules", "version", "hotkeys",
         ]
         .into_iter()
         .enumerate()
@@ -1365,7 +1365,7 @@ fn narrow_settings_scroll_reaches_controls_below_the_fold() {
         (contrast::theme(false), 2.),
         (contrast::theme(true), 1.),
     ] {
-        for page in 0..11 {
+        for page in 0..12 {
             let mut view = fixture_for(&Preferences::default());
             view.settings.page = page;
             let mut ctx = Context::new(theme);
@@ -1374,7 +1374,8 @@ fn narrow_settings_scroll_reaches_controls_below_the_fold() {
                 ctx.frame(&mut surface, &mut view);
             }
             // The navigation rail and content pane have independent scroll offsets.
-            for (x, top, bottom) in [(110., 110., 440.), (340., 84., 500.)] {
+            let rail_bottom = if page == 3 { 440. } else { 488. };
+            for (x, top, bottom) in [(110., 58., rail_bottom), (340., 84., 500.)] {
                 let mut pending: Vec<_> = ctx
                     .accessibility()
                     .nodes
@@ -1602,6 +1603,24 @@ fn guide_themes() -> [cpui::Theme; 4] {
 }
 
 #[test]
+fn guide_header_drags_the_window_but_body_and_footer_do_not() {
+    let mut surface = Offscreen::new(720., 494., 1.25).unwrap();
+    for (x, y, draggable) in [(360., 35., true), (360., 200., false), (660., 462., false)] {
+        let mut ctx = Context::new(palette(false));
+        let mut view = guide_feedback(false);
+        ctx.input.pointer = Some((x, y));
+        ctx.frame(&mut surface, &mut view);
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(&mut surface, &mut view);
+        ctx.input.pointer = Some((x + 20., y));
+        assert_eq!(ctx.frame(&mut surface, &mut view).drag_window, draggable);
+        assert_eq!(view.flow.step, 0);
+        assert!(view.applied.is_none());
+    }
+}
+
+#[test]
 fn guide_card_labels_whitespace_and_keyboard_edit_only_the_draft() {
     use flowgo_core::{Discovery, Home};
     flowgo_ui::language::set_english(false);
@@ -1720,10 +1739,14 @@ pub(super) fn settings_check() -> Result<(), Box<dyn std::error::Error>> {
             (contrast::theme(true), 1.),
         ] {
             for (w, h) in [(780., 500.), (1000., 720.)] {
-                let mut surface = Offscreen::new(w, h, scale)?;
+                let mut fonts = cpui::FontSet::default();
+                fonts.ui = flowgo_ui::ui_fonts(&[]);
+                let mut surface = Offscreen::with_fonts(w, h, scale, &fonts)?;
                 for page in [
                     "general",
                     "general-collapsed",
+                    "hotkeys",
+                    "hotkeys-conflict",
                     "evidence",
                     "usage",
                     "versions",
@@ -1740,6 +1763,19 @@ pub(super) fn settings_check() -> Result<(), Box<dyn std::error::Error>> {
                     let mut view = if page.starts_with("general") {
                         let mut v = fixture_for(&p);
                         v.settings.page = 0;
+                        v
+                    } else if page == "hotkeys" {
+                        let mut v = fixture_for(&p);
+                        v.settings.page = flowgo_ui::settings::PAGE_HOTKEYS;
+                        v
+                    } else if page == "hotkeys-conflict" {
+                        let mut v = fixture_for(&p);
+                        v.settings.page = flowgo_ui::settings::PAGE_HOTKEYS;
+                        v.hotkey_status = flowgo_ui::settings::HotkeyStatus::Unavailable;
+                        v.settings
+                            .set_hotkey_conflict(Some(flowgo_core::hotkeys::HotkeySlot::Launcher));
+                        v.settings.error =
+                            Some(language::hotkey_conflict_startup_msg("Alt + Space"));
                         v
                     } else if page == "rules-populated" {
                         let mut v = fixture_for(&p);

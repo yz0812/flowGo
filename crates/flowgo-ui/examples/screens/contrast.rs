@@ -41,12 +41,7 @@ pub(super) fn files() -> FilesScreen {
         entries: std::sync::Arc::new(
             items
                 .iter()
-                .map(|h| {
-                    (
-                        h.path.strip_prefix(&root.path).unwrap().to_owned(),
-                        h.entry,
-                    )
-                })
+                .map(|h| (h.path.strip_prefix(&root.path).unwrap().to_owned(), h.entry))
                 .collect(),
         ),
         root,

@@ -100,6 +100,7 @@ struct PreferencesScreen {
     applications: Vec<Application>,
     reports: Vec<flowgo_core::applications::SourceReport>,
     rescanning: Option<flowgo_core::applications::SourceKey>,
+    hotkey_status: flowgo_ui::settings::HotkeyStatus,
 }
 fn applications() -> Vec<Application> {
     [
@@ -344,11 +345,8 @@ impl App for PreferencesScreen {
 impl PreferencesScreen {
     fn show_with_files(&mut self, ui: &mut Ui<'_>, files: &flowgo_files::FileView) {
         if self.wizard {
-            self.guide.show(
-                ui,
-                flowgo_ui::settings::HotkeyStatus::Active,
-                &self.settings.draft,
-            );
+            self.guide
+                .show(ui, self.hotkey_status, &self.settings.draft);
         } else {
             self.settings.show(
                 ui,
@@ -382,7 +380,13 @@ impl PreferencesScreen {
                     detail: Default::default(),
                     log_failed: false,
                     dropped: 0,
-                    hotkey: flowgo_ui::settings::HotkeyStatus::Active,
+                    hotkey: self.hotkey_status,
+                    hotkey_slots: [
+                        self.hotkey_status,
+                        flowgo_ui::settings::HotkeyStatus::Unbound,
+                        flowgo_ui::settings::HotkeyStatus::Unbound,
+                        flowgo_ui::settings::HotkeyStatus::Unbound,
+                    ],
                     read_only: self.settings.protected_start(),
                     damaged: self.settings.protected_start(),
                     level: None,
@@ -882,6 +886,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     applications: applications(),
                     reports: reports(),
                     rescanning: None,
+                    hotkey_status: flowgo_ui::settings::HotkeyStatus::Active,
                 };
                 if i == 5 {
                     app.settings.draft.hidden_apps.insert("app:5".into());
@@ -1460,12 +1465,7 @@ fn file_screens() -> Result<(), Box<dyn std::error::Error>> {
                     entries: Arc::new(
                         items
                             .iter()
-                            .map(|h| {
-                                (
-                                    h.path.strip_prefix(&root.path).unwrap().to_owned(),
-                                    h.entry,
-                                )
-                            })
+                            .map(|h| (h.path.strip_prefix(&root.path).unwrap().to_owned(), h.entry))
                             .collect(),
                     ),
                 });

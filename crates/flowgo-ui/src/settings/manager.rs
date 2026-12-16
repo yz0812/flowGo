@@ -100,10 +100,7 @@ pub(super) fn card(ui: &mut Ui<'_>, name: &str, body: impl FnOnce(&mut Ui<'_>)) 
 pub(super) fn field(ui: &mut Ui<'_>, name: &str, value: &str) {
     ui.row().gap(8).w_fill().children(|ui| {
         ui.text(name).text_size(12).muted().w(74);
-        ui.text(value)
-            .text_size(12)
-            .w_fill()
-            .line_clamp(3);
+        ui.text(value).text_size(12).w_fill().line_clamp(3);
     });
 }
 
@@ -331,11 +328,7 @@ impl Manager {
                                         sub.push_str(" · ");
                                         sub.push_str(&language::profile_aliases(&aliases));
                                     }
-                                    ui.text(&sub)
-                                        .text_size(12)
-                                        .muted()
-                                        .w_fill()
-                                        .truncate();
+                                    ui.text(&sub).text_size(12).muted().w_fill().truncate();
                                 });
                             });
                         if r.clicked() {
@@ -546,11 +539,7 @@ impl Manager {
                 }
             };
             ui.row().w_fill().items_center().gap(8).children(|ui| {
-                ui.text(&label)
-                    .text_size(12)
-                    .muted()
-                    .w_fill()
-                    .truncate();
+                ui.text(&label).text_size(12).muted().w_fill().truncate();
                 if narrow {
                     usage_button(ui);
                 }

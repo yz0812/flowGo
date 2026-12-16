@@ -22,7 +22,7 @@ $folder=Join-Path $root "target/$prefix-$id"
 New-Item -ItemType Directory -Path $folder -ErrorAction Stop | Out-Null
 $features=@()
 if($Fixture){
-    New-Item -ItemType Directory -Path "$folder/Local","$folder/TestMenu" | Out-Null
+    New-Item -ItemType Directory -Path "$folder/Local","$folder/TestMenu","$folder/TestDesktop" | Out-Null
     Set-Content -LiteralPath "$folder/fixture.id" -Value $id -Encoding ascii -NoNewline
     $features=@('--features','installer-fixture')
 }

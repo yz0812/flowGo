@@ -186,7 +186,24 @@ pub fn set_startup(on: bool) -> io::Result<bool> {
     change(&std::env::current_exe()?, on)
 }
 
-/// Called only while uninstalling an installation with saved startup consent.
+/// The installer has verified the installed payload, not its own temporary executable.
+pub fn enable_installed_startup(program: &Path) -> io::Result<()> {
+    if !super::fixed_path(program) || program.file_name().is_none_or(|n| n != "flowgo.exe") {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    change(program, true).map(|_| ())
+}
+
+/// A first-run skip must not grant permissions from an old profile, or revoke
+/// startup explicitly selected and already registered by the installer.
+pub fn current_startup_registered() -> io::Result<bool> {
+    let Some(key) = Key::open(RUN, false)? else {
+        return Ok(false);
+    };
+    Ok(key.entry(NAME, &command(&std::env::current_exe()?)?)? == Entry::Matching)
+}
+
+/// Remove only the exact registered command on uninstall or failed preference save.
 pub fn remove_installed_startup(program: &Path) -> io::Result<()> {
     change(program, false).map(|_| ())
 }

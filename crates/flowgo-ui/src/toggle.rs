@@ -108,7 +108,11 @@ fn mix(a: Color, b: Color, k: f32) -> Color {
 fn paint(p: &mut cpui::Painter<'_>, on: f32, disabled: bool) {
     let t = *p.theme();
     let response = p.response();
-    let hover = if response.hovered() && !disabled { 1. } else { 0. };
+    let hover = if response.hovered() && !disabled {
+        1.
+    } else {
+        0.
+    };
     let fade = if disabled { t.disabled_opacity } else { 1. };
     let track = Rect::new(PAD, PAD, W, H);
     let ring = response.focus_ring();

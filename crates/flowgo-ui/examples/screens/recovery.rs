@@ -25,6 +25,7 @@ pub(super) fn fixture(mode: Mode) -> PreferencesScreen {
         applications: vec![],
         reports: vec![],
         rescanning: None,
+        hotkey_status: flowgo_ui::settings::HotkeyStatus::Active,
     }
 }
 

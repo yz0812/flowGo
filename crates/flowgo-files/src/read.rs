@@ -21,7 +21,6 @@ impl FileView {
         let path = &hit.path;
         let rel = path.strip_prefix(&scope.root.path).map_err(|_| refused())?;
         if scope.entries.get(rel) != Some(hit.entry)
-
             || directory_identity(&scope.root.path)? != hit.root
         {
             return Err(refused());

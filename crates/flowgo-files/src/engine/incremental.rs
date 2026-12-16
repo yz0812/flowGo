@@ -441,7 +441,6 @@ impl Scan<'_> {
                 entry.attributes = std::os::windows::fs::MetadataExt::file_attributes(&meta);
                 next.insert(parent, entry);
             }
-
         }
         Ok(next)
     }

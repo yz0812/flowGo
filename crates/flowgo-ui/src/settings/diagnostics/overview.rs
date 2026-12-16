@@ -336,9 +336,11 @@ impl Overview {
                 .muted();
             });
             divider(ui);
-            let title = language::hotkey_title(p.shortcut.label());
+            let title = language::hotkey_title(&p.launcher_hotkey_label());
             let state = if let Some(note) = s.hotkey.pause_notice() {
                 note
+            } else if s.hotkey == crate::settings::HotkeyStatus::ActiveOverride {
+                tr("已注册（覆盖模式）")
             } else if s.hotkey == crate::settings::HotkeyStatus::Active {
                 tr("已注册")
             } else {

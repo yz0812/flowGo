@@ -47,6 +47,7 @@ pub(super) fn fixture(preview: bool) -> PreferencesScreen {
         applications: vec![],
         reports: vec![],
         rescanning: None,
+        hotkey_status: flowgo_ui::settings::HotkeyStatus::Active,
     }
 }
 

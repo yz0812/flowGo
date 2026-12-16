@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+﻿#Requires -Version 7.4
 # Run from the project root on an interactive Windows desktop after cargo build --bin flowgo.
 # Never send input to the global desktop or change the actual Windows startup settings.
 param([string]$InstalledFixture,[string]$TravelFixture,[switch]$Files,[switch]$Mcp,[switch]$Release,[switch]$MeasureMcp,[switch]$McpLoad,[switch]$Apps,[switch]$Portable,[switch]$Review,[switch]$Grouping,[switch]$SingleSource,[switch]$AutoVersions,[switch]$Rules,[switch]$Smart,[switch]$Manual,[switch]$LaunchProfiles,[switch]$DynamicArguments,[switch]$EnvironmentGroups,[switch]$ParameterAlias,[switch]$QuickAlias,[switch]$WindowPicker,[switch]$ExpectFocusDenied,[switch]$Mixed,[switch]$Tools,[switch]$Bookmarks,[switch]$Clips,[switch]$Favorites,[switch]$Diagnostics,[switch]$Maintenance,[switch]$Recovery,[switch]$Appearance,[switch]$Language,[ValidateSet("Resident","Startup","Display","Wake","Cycles","Input","InputProbe","InputOverlap","InputTrace")][string]$Measure,
@@ -1085,10 +1085,13 @@ try{
         $tree=[System.Windows.Automation.AutomationElement]::FromHandle($settings)
         $names=@($tree.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) |
             ForEach-Object { $_.Current.Name })
-        if($names -contains '重试保存' -and ($names -match 'HotkeyConflict')){
+        if($names -contains '重试保存' -and ($names -match '已被其他软件占用')){
             Invoke-FlowButton $settings '重试保存'
         }else{
             Invoke-FlowButton $settings '保存更改'
+        }
+        if($names -notcontains '彻底退出 flowGo'){
+            Invoke-FlowButton $settings '常规'
         }
         Invoke-FlowButton $settings '彻底退出 flowGo'
         if(!$app.WaitForExit(5000) -or $app.ExitCode -ne 0 -or (Test-Path "$root/flowGo/desktop.endpoint")){

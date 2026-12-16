@@ -154,10 +154,7 @@ impl Settings {
             divider(ui);
             ui.column().fill().p(16).gap(10).children(|ui| {
                 if let Some(note) = view.note.as_deref() {
-                    ui.text(note)
-                        .w_fill()
-                        .text_size(12)
-                        .truncate();
+                    ui.text(note).w_fill().text_size(12).truncate();
                 }
                 if view.preview {
                     event = view.preview_ui(ui, &mut back);

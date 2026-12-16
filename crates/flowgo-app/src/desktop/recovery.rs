@@ -142,7 +142,8 @@ mod tests {
 
         let folder = root.join("legacy");
         fs::create_dir_all(&folder)?;
-        let old = flowgo_files::authorize(&folder, "legacy", &prefs.files, &folder.join("private"))?;
+        let old =
+            flowgo_files::authorize(&folder, "legacy", &prefs.files, &folder.join("private"))?;
         prefs.files.roots.push(old);
         prefs.files.excluded.push(folder.join("excluded"));
         prefs.files.use_journal = false;

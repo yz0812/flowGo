@@ -139,14 +139,7 @@ fn load_preferences(
             }),
         );
     }
-    match store.load_or_else(|| Preferences {
-        files: flowgo_core::index::IndexSettings {
-            enabled: true,
-            use_journal: true,
-            ..Default::default()
-        },
-        ..Default::default()
-    }) {
+    match store.load_or_else(flowgo_app::new_desktop_preferences) {
         Ok(mut p) => {
             if p.files.enabled {
                 refresh_index_drives(root, &mut p);

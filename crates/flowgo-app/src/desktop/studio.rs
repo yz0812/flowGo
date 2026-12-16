@@ -678,7 +678,10 @@ impl Studio {
                 });
             ui.column().fill().p(18).gap(12).children(|ui| {
                 ui.row().w_fill().items_center().gap(10).children(|ui| {
-                    ui.text(self.page.name()).font_semibold().text_size(19).w_fill();
+                    ui.text(self.page.name())
+                        .font_semibold()
+                        .text_size(19)
+                        .w_fill();
                     self.sync_status(ui);
                     if self.task.pending.is_some() {
                         ui.text(l("处理中…", "Working…")).muted();

@@ -527,11 +527,7 @@ fn variables(ui: &mut Ui<'_>, draft: &mut Draft) {
         ui.select(&mut draft.variable, &choices)
             .w_fill()
             .aria_label(tr("插入变量"));
-        if ui
-            .button(tr("插入"))
-            .outline()
-            .clicked()
-        {
+        if ui.button(tr("插入")).outline().clicked() {
             draft.insert_variable();
         }
     });
@@ -618,11 +614,7 @@ fn preview(ui: &mut Ui<'_>, draft: &mut Draft) {
                                             .text_size(12)
                                             .text_color(crate::accent_text(t))
                                             .mono();
-                                        ui.text(arg)
-                                            .mono()
-                                            .text_size(12)
-                                            .w_fill()
-                                            .truncate();
+                                        ui.text(arg).mono().text_size(12).w_fill().truncate();
                                     });
                             }
                         });

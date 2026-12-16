@@ -13,6 +13,7 @@ mod management;
 mod portable;
 mod quick;
 mod recovery;
+mod settings_position;
 mod studio;
 pub(crate) mod tabs;
 mod task_windows;
@@ -21,6 +22,7 @@ use files::{FileOps, file_window};
 use flowgo_actions::{Action, Outcome, arguments, perform};
 use flowgo_app::logging::Log;
 use flowgo_core::applications::{AppState, Application, Source, SourceKey, SourceReport};
+use flowgo_core::hotkeys::HotkeySlot;
 use flowgo_core::launch::{LaunchProfile, is_profile};
 use flowgo_core::search::{Route, route};
 use flowgo_core::{
@@ -34,9 +36,9 @@ use flowgo_storage::applications::AppCache;
 use flowgo_storage::{Store, atomic_write};
 use flowgo_ui::{
     WIDTH,
-    language::tr,
+    language::{self, tr},
     launcher::{Intent, Launcher, Results},
-    settings::{Guide, LaunchTab, SettingEvent, Settings, Status},
+    settings::{Guide, HotkeyStatus, LaunchTab, PAGE_HOTKEYS, SettingEvent, Settings, Status},
 };
 use std::{
     io,
@@ -99,7 +101,7 @@ enum Message {
     ManageProfiles(String, Option<String>),
     File(Ticket, files::Answer),
     Event(DesktopEvent),
-    Hotkey(std::sync::Arc<()>),
+    Hotkey(HotkeySlot, std::sync::Arc<()>),
     Batch(Ticket, Batch),
     Indexed(Ticket, portable::Found),
     Usage(
@@ -191,6 +193,7 @@ pub struct Desktop {
     launcher: Launcher,
     sessions: task_windows::Sessions,
     settings: Settings,
+    settings_position: settings_position::SettingsPosition,
     reports_io: diagnostics::Reports,
     runtime: diagnostics::Runtime,
     guide: Guide,
@@ -328,6 +331,7 @@ impl Desktop {
             launcher: Launcher::default(),
             sessions: Default::default(),
             settings,
+            settings_position: Default::default(),
             reports_io: Default::default(),
             runtime: Default::default(),
             guide,
@@ -692,19 +696,50 @@ impl Desktop {
                 ))
             }
         }
-        match hotkey::Binding::register(self.prefs.shortcut, port) {
-            Ok(h) => self.hotkey.install(h),
+        let mut conflict_msg: Option<(HotkeySlot, String)> = None;
+        match hotkey::Binding::register_with_policy(
+            self.prefs.launcher_hotkey(),
+            self.prefs.hotkeys.launcher_override,
+            HotkeySlot::Launcher,
+            port.clone(),
+        ) {
+            Ok(h) => self.hotkey.install_slot(HotkeySlot::Launcher, h),
             Err(e) => {
-                let msg = self.failure(
-                    Module::Desktop,
-                    Stage::Register,
-                    Code::HotkeyConflict,
-                    &e,
-                    tr("快捷键被占用，请更换"),
-                );
+                self.log_failure(Module::Desktop, Stage::Register, Code::HotkeyConflict, &e);
+                let msg =
+                    language::hotkey_conflict_startup_msg(&self.prefs.launcher_hotkey_label());
                 self.launcher.notice = Some(msg.clone());
-                self.settings.error = Some(msg);
+                conflict_msg = Some((HotkeySlot::Launcher, msg));
             }
+        }
+        for slot in [HotkeySlot::Files, HotkeySlot::Clipboard, HotkeySlot::Studio] {
+            if let Some(chord) = self.prefs.hotkey_chord(slot) {
+                match hotkey::Binding::register_with_policy(
+                    chord,
+                    self.prefs.hotkeys.override_enabled(slot),
+                    slot,
+                    port.clone(),
+                ) {
+                    Ok(h) => self.hotkey.install_slot(slot, h),
+                    Err(e) => {
+                        self.log_failure(
+                            Module::Desktop,
+                            Stage::Register,
+                            Code::HotkeyConflict,
+                            &e,
+                        );
+                        self.hotkey.mark_unavailable(slot);
+                        if conflict_msg.is_none() {
+                            conflict_msg =
+                                Some((slot, language::hotkey_conflict_startup_msg(&chord.label())));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((slot, msg)) = conflict_msg {
+            self.settings.error = Some(msg);
+            self.settings.set_hotkey_conflict(Some(slot));
         }
         self.sync_gestures();
         if !self.read_only {
@@ -722,6 +757,9 @@ impl Desktop {
         } else if let Some(event) = self.initial.take() {
             self.event(app, event);
         } else if !self.hotkey.active() || !self.has_tray() {
+            if !self.hotkey.active() {
+                self.settings.page = PAGE_HOTKEYS;
+            }
             self.open_settings(app);
         }
     }
@@ -767,18 +805,18 @@ impl Desktop {
             self.hide(true);
             app.hide_window(Window::MAIN);
         }
+        let mut options = self
+            .window("flowGo 设置", 1000, 720)
+            .min_size(780, 500)
+            .decorations(false);
         if !app.windows().contains(&settings_window()) {
+            options = self.settings_position.open(options, &self.root);
             self.settings.reset_app_editor();
+            self.settings.clear_hotkey_ui();
             self.settings.draft = self.prefs.clone();
             self.settings.saved = false;
         }
-        self.present(
-            app,
-            settings_window(),
-            self.window("flowGo 设置", 1000, 720)
-                .min_size(780, 500)
-                .decorations(false),
-        );
+        self.present(app, settings_window(), options);
     }
     fn show(&mut self, app: &mut AppControl<'_>, input: String, user_wake: bool) {
         self.runtime.begin_wake(self.prefs.private);
@@ -920,68 +958,168 @@ impl Desktop {
         if self.read_only {
             return Err(tr("当前处于只读安全模式，未更改配置。").into());
         }
-        let new_key = if next.shortcut != self.prefs.shortcut {
+        if !next.hotkeys.valid(next.shortcut) {
+            return Err(language::hotkey_conflict_switch_msg(
+                &next.launcher_hotkey_label(),
+            ));
+        }
+        let changed_slots: Vec<HotkeySlot> = HotkeySlot::ALL
+            .into_iter()
+            .filter(|&slot| {
+                next.hotkey_chord(slot) != self.prefs.hotkey_chord(slot)
+                    || next.hotkeys.override_enabled(slot)
+                        != self.prefs.hotkeys.override_enabled(slot)
+            })
+            .collect();
+        let stale_launcher = !changed_slots.contains(&HotkeySlot::Launcher)
+            && self.hotkey.slot_status(HotkeySlot::Launcher) == HotkeyStatus::Unavailable;
+        let needs_port = changed_slots
+            .iter()
+            .any(|&slot| next.hotkey_chord(slot).is_some());
+        let hotkey_port = if needs_port {
             Some(
-                hotkey::Binding::register(
-                    next.shortcut,
-                    self.port
-                        .clone()
-                        .ok_or(tr("快捷键不可用，请更换或使用托盘"))?,
-                )
-                .map_err(|e| {
-                    self.failure(
-                        Module::Desktop,
-                        Stage::Register,
-                        Code::HotkeyConflict,
-                        &e,
-                        tr("快捷键被占用，已保留原键"),
-                    )
-                })?,
+                self.port
+                    .clone()
+                    .ok_or(tr("快捷键不可用，请更换或使用托盘"))?,
             )
         } else {
-            None
+            self.port.clone()
         };
-        for folder in next
-            .folders
+        let needed_chords: Vec<_> = changed_slots
             .iter()
-            .filter(|path| !self.prefs.folders.contains(path))
-        {
-            if windows::directory_identity(folder).is_err() || std::fs::read_dir(folder).is_err() {
-                return Err(tr("目录不可读，请选择可访问的本机文件夹。").into());
+            .filter_map(|&slot| next.hotkey_chord(slot))
+            .collect();
+        let mut released = Vec::new();
+        for &slot in &changed_slots {
+            if let Some(old_chord) = self.prefs.hotkey_chord(slot)
+                && needed_chords.contains(&old_chord)
+                && self.hotkey.slot_status(slot).is_active()
+            {
+                let was_override = self.hotkey.slot_status(slot) == HotkeyStatus::ActiveOverride;
+                self.hotkey.clear_slot(slot);
+                released.push((slot, old_chord, was_override));
             }
         }
-        let startup = next.autostart != self.prefs.autostart;
-        if startup && self.settings.portable {
-            return Err(tr("便携版不修改 Windows 开机启动设置。").into());
+        let restore_released = |hotkey: &mut hotkey::Session, port: &Option<Port>| {
+            if let Some(port) = port {
+                for &(rel_slot, rel_chord, was_override) in &released {
+                    if let Ok(restored) = hotkey::Binding::register_with_policy(
+                        rel_chord,
+                        was_override,
+                        rel_slot,
+                        port.clone(),
+                    ) {
+                        hotkey.install_slot(rel_slot, restored);
+                    }
+                }
+            }
+        };
+        let mut new_bindings = Vec::new();
+        for &slot in &changed_slots {
+            if let Some(chord) = next.hotkey_chord(slot) {
+                let port = hotkey_port.as_ref().unwrap().clone();
+                match hotkey::Binding::register_with_policy(
+                    chord,
+                    next.hotkeys.override_enabled(slot),
+                    slot,
+                    port,
+                ) {
+                    Ok(b) => new_bindings.push((slot, b)),
+                    Err(e) => {
+                        drop(new_bindings);
+                        restore_released(&mut self.hotkey, &hotkey_port);
+                        self.log_failure(
+                            Module::Desktop,
+                            Stage::Register,
+                            Code::HotkeyConflict,
+                            &e,
+                        );
+                        self.settings.set_hotkey_conflict(Some(slot));
+                        return Err(language::hotkey_conflict_switch_msg(&chord.label()));
+                    }
+                }
+            }
         }
-        let changed_startup = startup
-            && windows::set_startup(next.autostart).map_err(|e| {
-                self.failure(
+        if stale_launcher && let Some(port) = hotkey_port.as_ref() {
+            let chord = next.launcher_hotkey();
+            match hotkey::Binding::register_with_policy(
+                chord,
+                next.hotkeys.launcher_override,
+                HotkeySlot::Launcher,
+                port.clone(),
+            ) {
+                Ok(b) => new_bindings.push((HotkeySlot::Launcher, b)),
+                Err(e) if next == self.prefs => {
+                    self.log_failure(Module::Desktop, Stage::Register, Code::HotkeyConflict, &e);
+                    self.settings
+                        .set_hotkey_conflict(Some(HotkeySlot::Launcher));
+                    return Err(language::hotkey_conflict_still_busy_msg(&chord.label()));
+                }
+                Err(_) => (),
+            }
+        }
+        let commit_disk = (|| -> Result<(), String> {
+            for folder in next
+                .folders
+                .iter()
+                .filter(|path| !self.prefs.folders.contains(path))
+            {
+                if windows::directory_identity(folder).is_err()
+                    || std::fs::read_dir(folder).is_err()
+                {
+                    return Err(tr("目录不可读，请选择可访问的本机文件夹。").into());
+                }
+            }
+            let startup = next.autostart != self.prefs.autostart;
+            if startup && self.settings.portable {
+                return Err(tr("便携版不修改 Windows 开机启动设置。").into());
+            }
+            let changed_startup = startup
+                && windows::set_startup(next.autostart).map_err(|e| {
+                    self.failure(
+                        Module::Settings,
+                        Stage::Commit,
+                        Code::SaveFailed,
+                        &e,
+                        if e.kind() == io::ErrorKind::AlreadyExists {
+                            tr("开机启动项 flowGo 已存在，已保留原命令")
+                        } else {
+                            tr("无法修改开机启动")
+                        },
+                    )
+                })?;
+            if let Err(e) = self.store.save(&next) {
+                if changed_startup && windows::set_startup(self.prefs.autostart).is_err() {
+                    return Err(tr("保存失败，开机启动回退失败，请核对系统设置").into());
+                }
+                return Err(self.failure(
                     Module::Settings,
                     Stage::Commit,
                     Code::SaveFailed,
                     &e,
-                    if e.kind() == io::ErrorKind::AlreadyExists {
-                        tr("开机启动项 flowGo 已存在，已保留原命令")
-                    } else {
-                        tr("无法修改开机启动")
-                    },
-                )
-            })?;
-        if let Err(e) = self.store.save(&next) {
-            if changed_startup && windows::set_startup(self.prefs.autostart).is_err() {
-                return Err(tr("保存失败，开机启动回退失败，请核对系统设置").into());
+                    tr("保存失败，已保留原配置"),
+                ));
             }
-            return Err(self.failure(
-                Module::Settings,
-                Stage::Commit,
-                Code::SaveFailed,
-                &e,
-                tr("保存失败，已保留原配置"),
-            ));
+            Ok(())
+        })();
+        if let Err(err) = commit_disk {
+            drop(new_bindings);
+            restore_released(&mut self.hotkey, &hotkey_port);
+            return Err(err);
         }
-        if let Some(h) = new_key {
-            self.hotkey.install(h);
+        for &slot in &changed_slots {
+            if next.hotkey_chord(slot).is_none() {
+                self.hotkey.clear_slot(slot);
+            }
+        }
+        for (slot, b) in new_bindings {
+            self.hotkey.install_slot(slot, b);
+        }
+        if self.hotkey.active() {
+            self.launcher.notice = None;
+        }
+        if !changed_slots.is_empty() || self.hotkey.active() {
+            self.settings.set_hotkey_conflict(None);
         }
         let sources = !self.prefs.same_folder_scan(&next)
             || self.prefs.source_options != next.source_options
@@ -1871,6 +2009,7 @@ impl Desktop {
             log_failed: failed,
             dropped,
             hotkey: self.hotkey.status(),
+            hotkey_slots: self.hotkey.all_statuses(),
             read_only: self.read_only,
             damaged: self.damaged,
             level: self.log.detail_level(),
@@ -2159,7 +2298,7 @@ impl Desktop {
                     self.activate_visible(ui);
                 }
                 Err(e) => {
-                    // Keep the General draft for Retry. Windows follow only committed preferences.
+                    // Keep the General/Hotkeys draft for Retry. Windows follow only committed preferences.
                     if matches!(self.settings.page, 2 | 3 | 5 | 9) {
                         self.settings.draft = self.prefs.clone();
                     }
@@ -2167,6 +2306,15 @@ impl Desktop {
                     self.settings.saved = false;
                 }
             },
+            Some(SettingEvent::RetryHotkey(slot)) => self.retry_hotkey(slot),
+            Some(SettingEvent::OverrideHotkey(slot)) => self.override_hotkey(slot),
+            Some(SettingEvent::DisableOverride(slot)) => self.disable_hotkey_override(slot),
+            Some(SettingEvent::RevertHotkey(slot)) => self.revert_hotkey(slot),
+            Some(SettingEvent::TogglePauseHotkeys) => {
+                if let Some(port) = &self.port {
+                    port.send(Message::Event(DesktopEvent::Pause(!self.hotkey.paused())));
+                }
+            }
             Some(SettingEvent::Guide) => {
                 self.guide = Guide::new(&self.prefs);
                 self.guide.portable = self.settings.portable;
@@ -2402,8 +2550,27 @@ impl App for Desktop {
                 Message::BrowserTabs(id, event) => self.tab_event(app, id, event),
                 Message::Gesture(t, i, target) if t.current() => self.gesture(app, i, target),
                 Message::Filter(req) => self.show_file_request(app, req),
-                Message::Hotkey(id) if self.hotkey.accepts(&id) && self.studio.hotkey_allowed() => {
-                    self.event(app, DesktopEvent::Toggle)
+                Message::Hotkey(slot, id)
+                    if self.hotkey.accepts(slot, &id) && self.studio.hotkey_allowed() =>
+                {
+                    match slot {
+                        HotkeySlot::Launcher => self.event(app, DesktopEvent::Toggle),
+                        HotkeySlot::Files => self.event(app, DesktopEvent::Files(String::new())),
+                        HotkeySlot::Clipboard => {
+                            if !self.prefs.onboarded {
+                                self.open_guide(app);
+                            } else {
+                                self.show(app, "clip ".into(), true);
+                            }
+                        }
+                        HotkeySlot::Studio => {
+                            if !self.prefs.onboarded {
+                                self.open_guide(app);
+                            } else if !self.read_only && !self.prefs.private {
+                                self.open_studio(app, studio::Page::Panel, vec![]);
+                            }
+                        }
+                    }
                 }
                 Message::Hide => {
                     self.hide(false);
@@ -2432,7 +2599,9 @@ impl App for Desktop {
                       body: &mut dyn FnMut(&mut Ui<'_>)| {
             let t = ui.theme();
             ui.column().fill().bg(t.background).children(|ui| {
-                let show_tooltips = ui.window() != settings_window();
+                // CPUI 0.3 debug-asserts that icon-only buttons have a tooltip,
+                // even when the title bar supplies an accessibility label.
+                let show_tooltips = cfg!(debug_assertions) || ui.window() != settings_window();
                 flowgo_ui::window_bar(ui, title, subtitle, show_tooltips);
                 body(ui);
             });
@@ -2449,6 +2618,7 @@ impl App for Desktop {
                 &mut |ui| self.file_ui(ui),
             );
         } else if ui.window() == settings_window() {
+            self.settings_position.track(ui);
             framed(
                 ui,
                 flowgo_ui::language::tr("flowGo 设置"),
@@ -2476,6 +2646,7 @@ impl App for Desktop {
             self.studio.reset()
         }
         if window == settings_window() {
+            self.save_settings_position();
             self.settings.cancel_appearance();
             self.settings.close_app_usage();
             self.reports_io.cancel();
@@ -2506,6 +2677,7 @@ impl App for Desktop {
 }
 impl Drop for Desktop {
     fn drop(&mut self) {
+        self.save_settings_position();
         self.server = None;
         self.mcp.clear();
         self.scan.cancel();

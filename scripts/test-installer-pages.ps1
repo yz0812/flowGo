@@ -1,4 +1,4 @@
-# Dot-sourced by test-installer.ps1. Hidden fixture dialogs only, no simulated user input.
+# Dot-sourced by test-installer.ps1. Hidden fixture dialogs only, no global input.
 Add-Type -TypeDefinition @"
 using System;
 using System.Collections.Generic;
@@ -46,9 +46,18 @@ public static class FlowWizard {
     public static bool Cancel(int pid, IntPtr h) {
         return Matches(h,pid) && PostMessageW(h,16,IntPtr.Zero,IntPtr.Zero);
     }
+    public static bool Click(int pid, IntPtr h, string label) {
+        if (!Matches(h,pid)) return false;
+        IntPtr found=IntPtr.Zero;
+        EnumChildWindows(h,(c,p)=>{
+            if (Matches(c,pid) && Text(c)==label) found=c;
+            return true;
+        },IntPtr.Zero);
+        return Matches(found,pid) && PostMessageW(found,0xF5,IntPtr.Zero,IntPtr.Zero);
+    }
 }
 "@
-function Assert-FixturePage([string]$stage){
+function Assert-FixturePage([string]$stage,[switch]$Complete,[switch]$Custom){
     $options=@{FilePath="$folder/setup-a.exe";WorkingDirectory=$folder;WindowStyle='Hidden';PassThru=$true}
     switch($stage){
         '安装' {}
@@ -63,9 +72,9 @@ function Assert-FixturePage([string]$stage){
     $process=Start-Process @options
     try{
         $title="$stage flowGo"
-        $button=if($stage -eq '回退'){'确认回退'}else{$stage}
+        $button=if($stage -eq '回退'){'确认回退'}elseif($stage -eq '安装'){'立即安装'}else{$stage}
         $required=@($title,$button)
-        if($stage -eq '安装'){$required+='在开始菜单创建快捷方式'}
+        if($stage -eq '安装'){$required+=@('浏览…','创建桌面快捷方式','在开始菜单创建快捷方式','开机自动启动')}
         if($stage -eq '卸载'){$required+=@('清除可重建的文件索引缓存','删除设置、收藏和历史')}
         for($i=0;$i -lt 120;$i++){
             if($process.HasExited){throw "premature exit $stage $($process.ExitCode)"}
@@ -77,9 +86,28 @@ function Assert-FixturePage([string]$stage){
             Start-Sleep -Milliseconds 100
         }
         if($missing.Count){throw "missing controls for $title ($($missing -join ', '))"}
-        if($stage -eq '安装' -and $labels['在开始菜单创建快捷方式'] -ne 1){throw 'unexpected menu default'}
+        if($stage -eq '安装' -and ($labels['在开始菜单创建快捷方式'] -ne 1 -or
+            $labels['创建桌面快捷方式'] -ne 1 -or $labels['开机自动启动'] -ne 0)){throw 'unexpected setup defaults'}
         if($stage -eq '卸载' -and ($labels['清除可重建的文件索引缓存'] -ne 0 -or
             $labels['删除设置、收藏和历史'] -ne 0)){throw 'unexpected uninstall defaults'}
+        if($Complete){
+            if($Custom -and (![FlowWizard]::Click($process.Id,$window,'浏览…') -or
+                ![FlowWizard]::Click($process.Id,$window,'开机自动启动'))){throw 'Could not select custom options'}
+            if($stage -ne '安装' -or ![FlowWizard]::Click($process.Id,$window,$button)){throw 'Cannot start fixture install'}
+            for($i=0;$i -lt 450;$i++){
+                if($process.HasExited){throw "Missing finish page: $($process.ExitCode)"}
+                $labels=[FlowWizard]::Controls($process.Id,$window)
+                if($labels.ContainsKey('flowGo 安装成功') -and $labels.ContainsKey('立即体验') -and $labels.ContainsKey('稍后启动')){break}
+                Start-Sleep -Milliseconds 100
+            }
+            if($i -eq 450){throw "Incomplete finish page: $($labels.Keys -join ', ')"}
+            $finish=if($Custom){'立即体验'}else{'稍后启动'}
+            if(![FlowWizard]::Click($process.Id,$window,$finish) -or !$process.WaitForExit(8000) -or $process.ExitCode -ne 0){
+                throw "Finish action failed: $finish"
+            }
+            Write-Output "Interactive install and finish page passed: $finish"
+            return
+        }
         if(![FlowWizard]::Cancel($process.Id,$window) -or !$process.WaitForExit(8000) -or $process.ExitCode -ne 1){
             throw "cancel failed for $title"
         }

@@ -15,6 +15,7 @@ mod diagnostics;
 pub use diagnostics::RuntimeSnapshot;
 mod favorites;
 mod guide;
+mod hotkeys;
 mod index;
 mod manager;
 mod mcp;
@@ -35,6 +36,8 @@ pub enum LaunchTab {
     Policy,
 }
 
+pub const PAGE_HOTKEYS: usize = 11;
+
 const HOTKEYS: [(Shortcut, &str); 4] = [
     (Shortcut::AltSpace, "Alt + Space"),
     (Shortcut::CtrlSpace, "Ctrl + Space"),
@@ -46,11 +49,11 @@ const HOMES: [(Home, &str, &str); 3] = [
     (Home::List, "命令列表", "单列展示应用、命令和最近项目"),
     (Home::Minimal, "极简空框", "只显示搜索框，输入后展开结果"),
 ];
-const PAGES: [(&str, &str, &str); 11] = [
+const PAGES: [(&str, &str, &str); 12] = [
     (
         "常规",
-        "管理开机启动、唤醒快捷键与窗口行为",
-        "kjqd 开机自启动 启动与唤醒 热键 hotkey shortcut 隐藏 失去焦点 引导 恢复默认 界面语言 简体中文 英文 英语 language english chinese yuyan",
+        "管理语言、开机启动与窗口行为",
+        "kjqd 开机自启动 启动与唤醒 隐藏 失去焦点 引导 恢复默认 界面语言 简体中文 英文 英语 language english chinese yuyan",
     ),
     (
         "外观",
@@ -102,6 +105,11 @@ const PAGES: [(&str, &str, &str); 11] = [
         "当前版本、更新校验与便携显示设置",
         "更新 升级 签名 检查更新 便携模式 便携版 便携显示设置 version portable update installer verification package signature",
     ),
+    (
+        "快捷键",
+        "统一管理全局唤醒热键、冲突覆盖与常用快捷键",
+        "快捷键 热键 唤醒 冲突 覆盖 全局快捷键 录键 hotkey shortcut keybinding override",
+    ),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +154,11 @@ pub enum SettingEvent {
         approve: bool,
     },
     Save,
+    RetryHotkey(flowgo_core::hotkeys::HotkeySlot),
+    OverrideHotkey(flowgo_core::hotkeys::HotkeySlot),
+    DisableOverride(flowgo_core::hotkeys::HotkeySlot),
+    RevertHotkey(flowgo_core::hotkeys::HotkeySlot),
+    TogglePauseHotkeys,
     SaveAppearance(Appearance, flowgo_core::Accent),
     SaveFolder,
     SaveBindings,
@@ -182,13 +195,19 @@ enum Confirm {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum HotkeyStatus {
+    Unbound,
     Active,
+    ActiveOverride,
     Unavailable,
     Paused,
     ResumeFailed,
 }
 
 impl HotkeyStatus {
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Active | Self::ActiveOverride)
+    }
+
     fn pause_notice(self) -> Option<&'static str> {
         match self {
             Self::Paused => Some(tr("快捷键已暂停，请从托盘恢复")),
@@ -211,6 +230,7 @@ pub struct Status<'a> {
     pub log_failed: bool,
     pub dropped: u64,
     pub hotkey: HotkeyStatus,
+    pub hotkey_slots: [HotkeyStatus; 4],
     pub read_only: bool,
     pub damaged: bool,
     pub level: Option<Level>,
@@ -250,6 +270,7 @@ pub struct Settings {
     overview: Option<diagnostics::Overview>,
     points: Option<recovery::Points>,
     favorites: Option<favorites::Manager>,
+    hotkeys: hotkeys::Editor,
 }
 pub fn brand(ui: &mut Ui<'_>, name: &str, size: i32) {
     ui.row().items_center().gap(8).children(|ui| {
@@ -355,7 +376,7 @@ fn options<T: Copy + PartialEq>(
         }
     }
 }
-const PAGE_ICONS: [Icon; 11] = [
+const PAGE_ICONS: [Icon; 12] = [
     Icon::Gear,
     Icon::Palette,
     Icon::Home,
@@ -367,7 +388,9 @@ const PAGE_ICONS: [Icon; 11] = [
     Icon::List,
     Icon::Modules,
     Icon::Info,
+    Icon::Keyboard,
 ];
+const SIDEBAR_ORDER: [usize; 12] = [0, PAGE_HOTKEYS, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 fn find_page(term: &str) -> Option<usize> {
     let term = term.trim().to_lowercase();
     PAGES.iter().position(|(title, sub, keys)| {
@@ -390,6 +413,8 @@ impl Settings {
             || self.manager.filters.is_some()
             || self.repair.is_some()
             || self.confirm.is_some()
+            || self.hotkeys.recording.is_some()
+            || self.hotkeys.internal_conflict.is_some()
             || self.page == 5
             || (self.page == 7 && self.mcp.page == McpPage::Authorization)
             || !self.alias.is_empty()
@@ -426,9 +451,13 @@ impl Settings {
         let t = ui.theme();
         let before = self.draft.clone();
         if ui.input().preedit.is_empty()
+            && !(self.page == PAGE_HOTKEYS && self.hotkeys.recording.is_some())
             && ui.take_key(Key::Escape)
             && self.confirm.take().is_none()
         {
+            if self.page == PAGE_HOTKEYS && self.hotkeys.internal_conflict.take().is_some() {
+                return None;
+            }
             if self.reviewing_update() {
                 return Some(SettingEvent::Update(UpdateAction::Cancel));
             }
@@ -472,6 +501,7 @@ impl Settings {
                         .changed()
                     {
                         self.leave_subpage();
+                        self.hotkeys.clear_transient();
                         self.page = find_page(&self.filter).unwrap_or(PAGES.len());
                         if self.page == 0 {
                             self.language_collapsed = false;
@@ -480,7 +510,8 @@ impl Settings {
                     }
                     ui.scroll().fill().children(|ui| {
                         ui.column().w_fill().gap(2).children(|ui| {
-                            for (i, (name, _, _)) in PAGES.iter().enumerate() {
+                            for &i in &SIDEBAR_ORDER {
+                                let (name, _, _) = PAGES[i];
                                 let active = i == self.page;
                                 let t = crate::contrast::selected(t, active);
                                 let contrast = crate::contrast::active(t);
@@ -528,6 +559,7 @@ impl Settings {
                                     });
                                 if clicked || response.clicked() {
                                     self.leave_subpage();
+                                    self.hotkeys.clear_transient();
                                     self.close_overview();
                                     self.close_recovery();
                                     self.page = i;
@@ -799,6 +831,7 @@ impl Settings {
                                 }
                                 match self.page {
                                     0 => self.general(ui, &status, expanded, &mut event),
+                                    PAGE_HOTKEYS => self.hotkeys_page(ui, &status, &mut event),
                                     2 => {
                                         group(ui, tr("默认打开时的首页形态"), |ui| {
                                             options(ui, &mut self.draft.home, &HOMES)
@@ -985,24 +1018,6 @@ impl Settings {
                 height,
             );
             divider(ui);
-            settings_row(
-                ui,
-                tr("全局唤醒快捷键"),
-                status.hotkey.pause_notice().unwrap_or_else(|| {
-                    if status.hotkey == HotkeyStatus::Active {
-                        tr("按下快捷键可呼出或收起 flowGo")
-                    } else {
-                        tr("快捷键不可用，请更换或使用托盘")
-                    }
-                }),
-                height,
-                |ui| {
-                    ui.select(&mut self.draft.shortcut, &HOTKEYS)
-                        .w(190)
-                        .aria_label(tr("全局唤醒快捷键"));
-                },
-            );
-            divider(ui);
             let label = tr("失去焦点时自动隐藏");
             settings_row(
                 ui,
@@ -1010,8 +1025,7 @@ impl Settings {
                 tr("点击桌面其他窗口时自动收起启动器"),
                 height,
                 |ui| {
-                    crate::toggle::switch(ui, &mut self.draft.hide_on_blur)
-                        .aria_label(label);
+                    crate::toggle::switch(ui, &mut self.draft.hide_on_blur).aria_label(label);
                 },
             );
         };
@@ -1188,7 +1202,9 @@ fn search_keys() {
     }
     assert_eq!(find_page("installer"), Some(10));
     assert_eq!(find_page("kjqd"), Some(0));
-    assert_eq!(find_page("hotkey"), Some(0));
+    assert_eq!(find_page("hotkey"), Some(PAGE_HOTKEYS));
+    assert_eq!(find_page("快捷键"), Some(PAGE_HOTKEYS));
+    assert_eq!(find_page("覆盖"), Some(PAGE_HOTKEYS));
     assert_eq!(find_page("黑色"), Some(1));
     assert_eq!(find_page("missing"), None);
     assert_eq!(find_page("便携模式"), Some(10));

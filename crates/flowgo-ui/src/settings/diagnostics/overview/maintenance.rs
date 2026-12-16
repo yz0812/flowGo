@@ -137,10 +137,7 @@ impl Overview {
                             .aria_label(tr("选择授权卷"));
                         for r in scope.roots.iter().filter(|r| r.drive() == Some(*drive)) {
                             let label = format!("@{} · {}", r.alias, r.path.display());
-                            ui.text(&label)
-                                .text_size(13)
-                                .w_fill()
-                                .truncate();
+                            ui.text(&label).text_size(13).w_fill().truncate();
                         }
                     });
                 });

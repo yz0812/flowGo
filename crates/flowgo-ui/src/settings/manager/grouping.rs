@@ -134,20 +134,12 @@ impl Member {
                             if args.is_empty() { tr("无") } else { &args },
                         );
 
-                        ui.text(&text)
-                            .text_size(12)
-                            .muted()
-                            .w_fill()
-                            .truncate();
+                        ui.text(&text).text_size(12).muted().w_fill().truncate();
                         let path = match &a.target.destination {
                             super::Destination::Packaged(id) => id.as_str(),
                             _ => a.program.to_str().unwrap_or(tr("未提供")),
                         };
-                        ui.text(path)
-                            .text_size(12)
-                            .mono()
-                            .w_fill()
-                            .truncate();
+                        ui.text(path).text_size(12).mono().w_fill().truncate();
                     } else {
                         ui.text(tr("来源不可用，仍可拆分")).text_size(12).muted();
                     }
