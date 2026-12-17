@@ -2,12 +2,30 @@ use super::*;
 use serde_json::json;
 
 pub(super) fn configuration(client: usize, stdio: bool, url: &str) -> String {
+    agent_config(client, stdio, url, None)
+}
+
+pub(super) fn agent_config(client: usize, stdio: bool, url: &str, key: Option<&str>) -> String {
     let exe = std::env::current_exe()
         .ok()
         .and_then(|p| p.into_os_string().into_string().ok())
         .unwrap_or_else(|| "flowgo.exe".to_owned());
     if client == 1 {
-        let body = if stdio {
+        let body = if let Some(key) = key {
+            if stdio {
+                format!(
+                    "command = {}\nargs = [\"--mcp-stdio\"]\nenv = {{ FLOWGO_MCP_TOKEN = {} }}",
+                    json!(exe),
+                    json!(key)
+                )
+            } else {
+                format!(
+                    "url = {}\nhttp_headers = {{ Authorization = {} }}",
+                    json!(url),
+                    json!(format!("Bearer {key}"))
+                )
+            }
+        } else if stdio {
             format!(
                 "command = {}\nargs = [\"--mcp-stdio\"]\nenv_vars = [\"FLOWGO_MCP_TOKEN\"]",
                 json!(exe)
@@ -17,11 +35,11 @@ pub(super) fn configuration(client: usize, stdio: bool, url: &str) -> String {
         };
         return format!("[mcp_servers.flowgo]\n{body}");
     }
-    let placeholder = match client {
+    let placeholder = key.unwrap_or(match client {
         2 => "${FLOWGO_MCP_TOKEN}",
         3 => "${env:FLOWGO_MCP_TOKEN}",
         _ => "<PLACEHOLDER_TOKEN>",
-    };
+    });
     let mut spec = if stdio {
         json!({"command":exe,"args":["--mcp-stdio"],"env":{"FLOWGO_MCP_TOKEN":placeholder}})
     } else {

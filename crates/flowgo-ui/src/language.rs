@@ -944,8 +944,15 @@ catalog! {
     "已有不同的 flowgo 配置。确认替换将覆盖该项。" => "A different flowgo entry exists. Confirm to overwrite that entry.",
     "配置文件格式不受支持，未写入。" => "Unsupported configuration file. No changes made.",
     "写入失败，请检查文件权限或关闭客户端后重试。" => "Write failed. Check permissions or close the client and try again.",
-    "安装只写入连接配置。为每个客户端单独创建授权，将会话凭据设为该客户端进程的 FLOWGO_MCP_TOKEN，再重启客户端。" => "Installation adds connection settings only. Create a grant per client, set FLOWGO_MCP_TOKEN in its process environment and restart the client.",
-    "停服或退出后，请重新授权并更新环境变量。" => "After stopping the service or quitting, renew the grant and update the environment variable.",
+    "选择授权" => "Select a grant",
+    "授权详情" => "Grant details",
+    "保存授权" => "Save grant",
+    "保存后立即生效，当前凭据不变，正在执行的请求将取消。" => "Saving applies changes immediately and cancels active requests. The credential stays valid.",
+    "授权已更新，原凭据继续有效。" => "Grant updated. Your existing credential stays valid.",
+    "该授权已失效，请关闭弹框并重新创建。" => "This grant is no longer valid. Close this dialog and create a new grant.",
+    "已选中" => "Selected",
+    "请为每个客户端选择独立授权。安装会将新凭据明文写入客户端配置，原凭据立即失效。" => "Select a separate grant for each client. Installing saves a new credential in plain text in the client configuration and invalidates the previous credential immediately.",
+    "停服或退出后，请重新授权并安装。" => "After stopping the service or quitting, grant access again and reinstall.",
     "无法启动本机服务，请检查端口与传输方式" => "Cannot start local service. Check port and transport.",
     "服务已停止，全部会话授权已撤销。" => "Service stopped. All session access revoked.",
     "空格传参需要唯一的别名目标。" => "Arguments after Space require one alias target.",
@@ -2521,8 +2528,7 @@ pub(crate) fn clip_age(seconds: u64) -> String {
 message!(clip_excluded(n:usize) "已排除 {n} 个程序", "Excluded apps {n}");
 message!(clip_history(n:usize,mb:f32) "本机历史 · {n} 条 · {mb:.1} MiB 图片", "History · {n} items · Images {mb:.1} MiB");
 message!(tool_calls(n:u64) "{n} 次", "Calls {n}");
-message!(client_rights(n:usize,rights:&str,global:&str) "{n} 个目录 · {rights} · 全局名称{global}", "Folders {n} · {rights} · Global search · {global}");
-message!(client_details(name:&str,roots:&str,tools:&str) "{name} 的授权目录为 {roots}。工具为 {tools}", "{name} · Folders {roots} · Tools {tools}");
+message!(grant_summary(n:usize,count:usize,global:&str) "{n} 个目录 · {count} 个工具 · 全局名称{global}", "{n} folders · {count} tools · Global search · {global}");
 message!(client_change(name:&str,seconds:u64) "{name} 请求修改设置 · {seconds} 秒后拒绝", "{name} requests changes · Deny in {seconds} s");
 message!(client_request(name:&str,seconds:u64) "{name} 请求全局名称搜索 · {seconds} 秒后拒绝", "{name} requests global name search · Deny in {seconds} s");
 message!(client_hide(seconds:u64) "{seconds} 秒后隐藏", "Hidden in {seconds} s");

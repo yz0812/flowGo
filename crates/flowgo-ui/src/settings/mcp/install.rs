@@ -1,3 +1,5 @@
+use super::diagnostics::agent_config;
+#[cfg(test)]
 use super::diagnostics::configuration;
 use super::*;
 use serde_json::{Value, json};
@@ -109,12 +111,28 @@ impl Agent {
 }
 
 impl Editor {
-    fn save_agent(&mut self, agent: Agent, name: &str, path: &Path, replace: bool, url: &str) {
+    fn save_agent(
+        &mut self,
+        registry: &Registry,
+        agent: Agent,
+        name: &str,
+        path: &Path,
+        replace: bool,
+        url: &str,
+    ) {
         self.replace_agent = None;
-        let spec = configuration(agent as usize, self.stdio, url);
-        let result = match agent.install(path, &spec, replace) {
-            Ok(true) => tr("已安装，请重新加载客户端。"),
-            Ok(false) => tr("当前配置已安装。"),
+        let Some(id) = self.selected else {
+            return;
+        };
+        let result = match registry.rotate_with(id, |key| {
+            let spec = agent_config(agent as usize, self.stdio, url, Some(key));
+            agent.install(path, &spec, replace)
+        }) {
+            Ok(_) => {
+                self.selected = None;
+                self.key = None;
+                tr("已安装，请重新加载客户端。")
+            }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 self.replace_agent = Some(agent);
                 tr("已有不同的 flowgo 配置。确认替换将覆盖该项。")
@@ -127,7 +145,7 @@ impl Editor {
         self.notice = format!("{name} · {result}");
     }
 
-    fn agent_list(&mut self, ui: &mut Ui<'_>, ready: bool, url: &str) {
+    fn agent_list(&mut self, registry: &Registry, ui: &mut Ui<'_>, ready: bool, url: &str) {
         section(
             ui,
             tr("选择客户端"),
@@ -157,10 +175,10 @@ impl Editor {
                                 tr("安装")
                             })
                             .outline()
-                            .disabled(!ready || !path.is_absolute())
+                            .disabled(!ready || self.selected.is_none() || !path.is_absolute())
                             .clicked()
                         {
-                            self.save_agent(agent, name, &path, replace, url);
+                            self.save_agent(registry, agent, name, &path, replace, url);
                         }
                     });
                 }
@@ -168,14 +186,71 @@ impl Editor {
         );
     }
 
+    fn grant_picker(&mut self, ui: &mut Ui<'_>, s: &Status<'_>, ready: bool) -> bool {
+        let t = ui.theme();
+        let clients = s.mcp.clients();
+        if !clients.iter().any(|(id, _)| Some(*id) == self.selected) {
+            self.selected = None;
+            self.replace_agent = None;
+        }
+        let mut create = false;
+        section(
+            ui,
+            tr("选择授权"),
+            |ui| {
+                if ui
+                    .button(tr("创建授权"))
+                    .outline()
+                    .disabled(s.read_only)
+                    .clicked()
+                {
+                    create = true;
+                }
+            },
+            |ui| {
+                ui.column().w_fill().p(16).gap(6).children(|ui| {
+                            ui.text(tr("请为每个客户端选择独立授权。安装会将新凭据明文写入客户端配置，原凭据立即失效。")).w_fill().text_color(t.danger).text_size(13);
+                            ui.text(tr("停服或退出后，请重新授权并安装。")).muted().text_size(12).w_fill();
+                        });
+                for (id, g) in &clients {
+                    divider(ui);
+                    let selected = self.selected == Some(*id);
+                    row(
+                        ui,
+                        &format!("{} · {}", g.name, id.label()),
+                        &grant_summary(g),
+                        |ui| {
+                            if ui.button(tr("详情")).ghost().clicked() {
+                                self.open_grant(Some((*id, g.clone())));
+                            }
+                            if ui
+                                .button(if selected {
+                                    tr("已选中")
+                                } else {
+                                    tr("选择")
+                                })
+                                .outline()
+                                .disabled(!ready || selected)
+                                .clicked()
+                            {
+                                self.selected = Some(*id);
+                                self.replace_agent = None;
+                                self.notice.clear();
+                            }
+                        },
+                    );
+                }
+            },
+        );
+        create
+    }
+
     pub(in crate::settings) fn install_page(&mut self, ui: &mut Ui<'_>, s: &Status<'_>) {
-        if ui.take_key(Key::Escape) {
+        if !self.auth_open && ui.take_key(Key::Escape) {
             self.reset();
             return;
         }
-        let hint = tr(
-            "安装只写入连接配置。为每个客户端单独创建授权，将会话凭据设为该客户端进程的 FLOWGO_MCP_TOKEN，再重启客户端。",
-        );
+
         let t = ui.theme();
         let port = s.server.and_then(|v| v.port());
         let pipe = s.server.is_some_and(|v| v.stdio());
@@ -247,24 +322,14 @@ impl Editor {
                             self.notice.clear();
                         }
                     }
-                    self.agent_list(ui, ready, &url);
-                    if !self.notice.is_empty() {
+                    if self.grant_picker(ui, s, ready) {
+                        self.open_grant(None);
+                        return;
+                    }
+                    self.agent_list(s.mcp, ui, ready, &url);
+                    if !self.auth_open && !self.notice.is_empty() {
                         ui.text(&self.notice).font_medium().text_size(13).w_fill();
                     }
-                    ui.column()
-                        .w_fill()
-                        .rounded(12)
-                        .bg(t.secondary)
-                        .p(16)
-                        .gap(6)
-                        .children(|ui| {
-                            ui.text(tr("客户端授权")).font_semibold().text_size(14);
-                            ui.text(hint).w_fill().text_size(13);
-                            ui.text(tr("停服或退出后，请重新授权并更新环境变量。"))
-                                .muted()
-                                .text_size(12)
-                                .w_fill();
-                        });
                 });
             });
         });
@@ -275,6 +340,69 @@ impl Editor {
 mod tests {
     use super::*;
     const URL: &str = "http://127.0.0.1:8286/mcp";
+
+    #[test]
+    fn installation_binds_only_the_selected_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Registry::new(dir.path().join("private"));
+        let (_, other) = r.create(Grant::software("other".into())).unwrap();
+        for agent in [Agent::Codex, Agent::Claude, Agent::Cursor] {
+            for stdio in [false, true] {
+                let path = dir.path().join("config");
+                let (id, old) = r
+                    .create(Grant::software(format!("test{}{}", agent as usize, stdio)))
+                    .unwrap();
+                let mut editor = Editor {
+                    stdio,
+                    ..Default::default()
+                };
+                editor.save_agent(&r, agent, "test", &path, false, URL);
+                assert!(!path.exists());
+                fs::write(&path, configuration(agent as usize, stdio, URL)).unwrap();
+                editor.selected = Some(id);
+                editor.save_agent(&r, agent, "test", &path, false, URL);
+                assert!(editor.replace_agent == Some(agent));
+                assert_eq!(r.authenticate(&old), Ok(id));
+                editor.save_agent(&r, agent, "test", &path, true, URL);
+                assert!(editor.selected.is_none());
+                let data = fs::read_to_string(&path).unwrap();
+                let raw = if agent == Agent::Codex {
+                    let doc = data.parse::<DocumentMut>().unwrap();
+                    let entry = &doc["mcp_servers"]["flowgo"];
+                    if stdio {
+                        &entry["env"]["FLOWGO_MCP_TOKEN"]
+                    } else {
+                        &entry["http_headers"]["Authorization"]
+                    }
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+                } else {
+                    let doc: Value = serde_json::from_str(&data).unwrap();
+                    let entry = &doc["mcpServers"]["flowgo"];
+                    if stdio {
+                        &entry["env"]["FLOWGO_MCP_TOKEN"]
+                    } else {
+                        &entry["headers"]["Authorization"]
+                    }
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+                };
+                let key = if stdio {
+                    raw.as_str()
+                } else {
+                    raw.strip_prefix("Bearer ").unwrap()
+                };
+                let active = r.authenticate(key).unwrap();
+                assert!(r.authenticate(&old).is_err());
+                assert_ne!(r.authenticate(&other).unwrap(), active);
+                assert!(!editor.notice.contains(key));
+                r.revoke(active);
+                fs::remove_file(path).unwrap();
+            }
+        }
+    }
 
     #[test]
     fn install_preserves_other_servers_and_requires_explicit_replacement() {

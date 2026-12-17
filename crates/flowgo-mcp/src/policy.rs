@@ -235,6 +235,28 @@ struct State {
     private: PathBuf,
 }
 impl State {
+    fn validate_grant(&self, grant: &mut Grant, editing: Option<Client>) -> Result<()> {
+        grant.name = grant.name.trim().to_owned();
+        if !grant.complete()
+            || grant.name.chars().count() > 48
+            || grant.name.chars().any(char::is_control)
+            || (editing.is_none() && self.accounts.len() >= 32)
+            || self.accounts.iter().any(|(id, a)| {
+                Some(*id) != editing && a.grant.name.eq_ignore_ascii_case(&grant.name)
+            })
+            || grant.roots.iter().enumerate().any(|(i, r)| {
+                !self.index.roots.contains(r)
+                    || grant.roots[..i].contains(r)
+                    || covered(&r.path, &self.private)
+                    || sensitive(&r.path)
+                    || directory_identity(&r.path).ok().as_ref() != Some(&r.identity)
+            })
+        {
+            return Err("INVALID_GRANT");
+        }
+        Ok(())
+    }
+
     fn cancel(&mut self, client: Option<Client>) {
         for ((id, _), task) in self.running.iter_mut() {
             if client.is_none_or(|target| target == *id) {
@@ -389,26 +411,20 @@ impl Registry {
             FileView::default()
         };
     }
-    pub fn create(&self, mut grant: Grant) -> Result<(Client, String)> {
-        grant.name = grant.name.trim().to_owned();
+    pub fn update_grant(&self, id: Client, mut grant: Grant) -> Result<()> {
         let mut s = self.lock();
-        if !grant.complete()
-            || grant.name.chars().count() > 48
-            || grant.name.chars().any(char::is_control)
-            || s.accounts.len() >= 32
-            || s.accounts
-                .values()
-                .any(|a| a.grant.name.eq_ignore_ascii_case(&grant.name))
-            || grant.roots.iter().enumerate().any(|(i, r)| {
-                !s.index.roots.contains(r)
-                    || grant.roots[..i].contains(r)
-                    || covered(&r.path, &s.private)
-                    || sensitive(&r.path)
-                    || directory_identity(&r.path).ok().as_ref() != Some(&r.identity)
-            })
-        {
-            return Err("INVALID_GRANT");
+        if !s.accounts.contains_key(&id) {
+            return Err("UNAUTHORIZED");
         }
+        s.validate_grant(&mut grant, Some(id))?;
+        s.cancel(Some(id));
+        s.accounts.get_mut(&id).ok_or("UNAUTHORIZED")?.grant = grant;
+        Ok(())
+    }
+
+    pub fn create(&self, mut grant: Grant) -> Result<(Client, String)> {
+        let mut s = self.lock();
+        s.validate_grant(&mut grant, None)?;
         let id = Client(Uuid::new_v4());
         let (key, digest) = issue();
         s.accounts.insert(
@@ -422,13 +438,27 @@ impl Registry {
         Ok((id, key))
     }
     pub fn rotate(&self, id: Client) -> Result<String> {
+        self.rotate_with(id, |key| Ok(key.to_owned()))
+            .map_err(|_| "UNAUTHORIZED")
+    }
+
+    /// Commit only after the local writer succeeds. It must not reenter the registry.
+    pub fn rotate_with<T>(
+        &self,
+        id: Client,
+        write: impl FnOnce(&str) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
         let mut s = self.lock();
-        let mut account = s.accounts.remove(&id).ok_or("UNAUTHORIZED")?;
-        s.cancel(Some(id));
+        if !s.accounts.contains_key(&id) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
         let (key, digest) = issue();
+        let value = write(&key)?;
+        let mut account = s.accounts.remove(&id).expect("checked under lock");
+        s.cancel(Some(id));
         account.digest = digest;
         s.accounts.insert(Client(Uuid::new_v4()), account);
-        Ok(key)
+        Ok(value)
     }
     pub fn revoke(&self, id: Client) {
         let mut s = self.lock();

@@ -154,24 +154,46 @@ function Test-FlowMcp([IntPtr]$settings){
     Set-FlowControl $settings '两者'
     Invoke-FlowButton $settings '启动服务'
     if(!(Get-FlowControls $settings | Where-Object { $_.Current.Name -eq '停止服务' })){throw 'server did not start'}
-    Invoke-FlowButton $settings '安装到 AI Agent'
-    $labels = Get-FlowControls $settings | ForEach-Object { $_.Current.Name }
-    Save-FlowWindow $settings 'mcp-install'
     $configs=@('.codex/config.toml','.claude.json','.cursor/mcp.json')
     for($i=0;$i -lt $configs.Count;$i++){
+        Invoke-FlowButton $settings '创建授权'
+        Set-FlowControl $settings '客户端名称' "install-$i"
+        Invoke-FlowButton $settings '生成一次凭据'
+        Invoke-FlowButton $settings '立即隐藏'
+        Invoke-FlowButton $settings '详情'
+        if($i -eq 0){Save-FlowWindow $settings 'mcp-grant-details'}
+        Set-FlowControl $settings '客户端名称' "cancel-$i"
+        Invoke-FlowButton $settings '取消'
+        Invoke-FlowButton $settings '详情'
+        Set-FlowControl $settings '客户端名称' "updated-$i"
+        Invoke-FlowButton $settings '保存授权'
+        if(!(Get-FlowControls $settings | Where-Object { $_.Current.Name -like "updated-$i*" })){throw 'Grant update failed'}
+        Invoke-FlowButton $settings '安装到 AI Agent'
+        Invoke-FlowButton $settings '选择'
+        Invoke-FlowButton $settings '详情'
+        Set-FlowControl $settings '软件管理'
+        Invoke-FlowButton $settings '保存授权'
+        $labels = Get-FlowControls $settings | ForEach-Object { $_.Current.Name }
+        if($i -eq 0){Save-FlowWindow $settings 'mcp-install'}
+        foreach($client in 'Codex','Claude Code','Cursor'){
+            if($labels -notcontains $client){throw "Missing install target $client"}
+        }
         $path=[IO.Path]::GetFullPath((Join-Path $root $configs[$i]))
         if($labels -notcontains $path){throw 'Refusing to install outside the fixture'}
         Invoke-FlowButton $settings '安装' $i
         $config=Get-Content -LiteralPath $path -Raw
-        if(!$config.Contains("http://127.0.0.1:$port/mcp") -or !$config.Contains('FLOWGO_MCP_TOKEN')){
-            throw 'Missing endpoint or credential reference'
+        $endpoint="http://127.0.0.1:$port/mcp"
+        if(!$config.Contains($endpoint) -or $config -cnotmatch 'Bearer fg_[0-9a-f]{64}'){
+            throw 'Missing endpoint or credential'
         }
+        $headers=@{Authorization=$Matches[0];'MCP-Protocol-Version'='2025-11-25'}
+        $request='{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+        $reply=Invoke-RestMethod -Method Post -Uri $endpoint -ContentType 'application/json' -Headers $headers -Body $request -NoProxy -TimeoutSec 5
+        if($reply.result.tools.name -contains 'count' -or $reply.result.tools.name -notcontains 'get_settings'){throw 'Installed credential failed'}
+        Invoke-FlowButton $settings '返回服务管理'
+        Invoke-FlowButton $settings '撤权'
+        Invoke-FlowButton $settings '确认'
     }
-    $labels = Get-FlowControls $settings | ForEach-Object { $_.Current.Name }
-    foreach($client in 'Codex','Claude Code','Cursor'){
-        if($labels -notcontains $client){throw "Missing install target $client"}
-    }
-    Invoke-FlowButton $settings '返回服务管理'
     Invoke-FlowButton $settings '创建授权'
     Set-FlowControl $settings '客户端名称' 'fixture'
     Set-FlowControl $settings '文件搜索'

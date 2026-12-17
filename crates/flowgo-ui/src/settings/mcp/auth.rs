@@ -36,9 +36,27 @@ fn advance_tab(ui: &mut Ui<'_>, order: &[Response]) {
 }
 
 impl Editor {
+    pub(super) fn open_grant(&mut self, existing: Option<(Client, Grant)>) {
+        self.close_grant();
+        self.auth_open = true;
+        self.replace_agent = None;
+        if let Some((id, grant)) = existing {
+            self.editing = Some(id);
+            self.grant = Some(grant);
+        }
+    }
+
+    fn close_grant(&mut self) {
+        self.auth_open = false;
+        self.editing = None;
+        self.grant = None;
+        self.preset = Preset::Custom;
+        self.notice.clear();
+        self.key = None;
+    }
+
     pub(super) fn reveal(&mut self, key: String) {
-        self.reset();
-        self.page = McpPage::Authorization;
+        self.open_grant(None);
         self.key = Some((key, Instant::now() + Duration::from_secs(60)));
     }
     pub(super) fn review(&self, ui: &mut Ui<'_>, r: &Registry, stop: &mut impl FnMut(Response)) {
@@ -104,10 +122,28 @@ impl Editor {
         s: &Status<'_>,
         index: &IndexSettings,
     ) {
-        if ui.input().preedit.is_empty() && ui.take_key(Key::Escape) {
-            self.reset();
+        const DIALOG: &str = "flowgo-mcp-grant";
+        if !self.auth_open {
+            if ui.is_dialog_open(DIALOG) {
+                ui.close_dialog(DIALOG);
+            }
             return;
         }
+        if !ui.is_dialog_open(DIALOG) {
+            ui.open_dialog(DIALOG);
+        }
+        ui.sheet(DIALOG).size(900).children(|ui| {
+            self.authorization_body(ui, s, index);
+        });
+        if ui.dialog_dismissed(DIALOG) {
+            self.close_grant();
+        }
+        if !self.auth_open {
+            ui.close_dialog(DIALOG);
+        }
+    }
+
+    fn authorization_body(&mut self, ui: &mut Ui<'_>, s: &Status<'_>, index: &IndexSettings) {
         let t = ui.theme();
         if s.server.is_some() {
             ui.request_repaint_after(Duration::from_millis(400));
@@ -127,22 +163,40 @@ impl Editor {
                 .gap(12)
                 .items_center()
                 .children(|ui| {
-                    super::super::brand(ui, tr("客户端授权"), 30);
+                    super::super::brand(
+                        ui,
+                        if self.editing.is_some() {
+                            tr("授权详情")
+                        } else {
+                            tr("客户端授权")
+                        },
+                        30,
+                    );
                     ui.text(tr("本机连接 · 仅本次会话有效"))
                         .w_fill()
                         .muted()
                         .text_size(12);
-                    let back = ui.button(tr("返回服务管理")).outline().response();
+                    let back = ui
+                        .button(if self.key.is_some() {
+                            tr("关闭")
+                        } else {
+                            tr("取消")
+                        })
+                        .outline()
+                        .response();
                     stop(back);
                     if back.clicked() {
-                        self.reset();
+                        self.close_grant();
                     }
                 });
+            if !self.auth_open {
+                return;
+            }
             divider(ui);
             if let Some((key, until)) = &self.key {
                 let left = until.saturating_duration_since(Instant::now());
                 if left.is_zero() {
-                    self.reset();
+                    self.close_grant();
                     self.notice = tr("凭据已隐藏。如未保存，请轮换凭据。").into();
                     return;
                 }
@@ -181,7 +235,7 @@ impl Editor {
                     );
                 });
                 if done {
-                    self.reset();
+                    self.close_grant();
                     self.notice = tr("凭据已隐藏，可前往配置诊断复制模板。").into();
                 }
                 return;
@@ -208,12 +262,18 @@ impl Editor {
                         tr("未发现可授权的本机固定磁盘。")
                     } else if incomplete {
                         tr("请填写客户端名称并选择工具。文件查询还需选择目录。")
+                    } else if self.editing.is_some() {
+                        tr("保存后立即生效，当前凭据不变，正在执行的请求将取消。")
                     } else {
                         tr("本次会话有效。凭据仅显示一次，复制后立即隐藏。")
                     };
                     ui.text(hint).w_fill().text_size(12).muted().line_clamp(2);
                     let create = ui
-                        .button(tr("生成一次凭据"))
+                        .button(if self.editing.is_some() {
+                            tr("保存授权")
+                        } else {
+                            tr("生成一次凭据")
+                        })
                         .primary()
                         .disabled(s.read_only || incomplete)
                         .response();
@@ -221,8 +281,24 @@ impl Editor {
                         stop(create);
                     }
                     if create.clicked() {
-                        match s.mcp.create(grant.clone()) {
-                            Ok((_, key)) => self.reveal(key),
+                        let result = match self.editing {
+                            Some(id) => s.mcp.update_grant(id, grant.clone()).map(|_| None),
+                            None => s.mcp.create(grant.clone()).map(Some),
+                        };
+                        match result {
+                            Ok(Some((id, key))) => {
+                                if self.page == McpPage::Install {
+                                    self.selected = Some(id);
+                                }
+                                self.reveal(key);
+                            }
+                            Ok(None) => {
+                                self.close_grant();
+                                self.notice = tr("授权已更新，原凭据继续有效。").into();
+                            }
+                            Err("UNAUTHORIZED") => {
+                                self.notice = tr("该授权已失效，请关闭弹框并重新创建。").into();
+                            }
                             Err(_) => {
                                 self.notice =
                                     tr("授权失败。请检查重名、目录身份和授权范围。").into()
@@ -243,7 +319,11 @@ impl Editor {
         let write = [1, 3, 4, 6].iter().any(|&i| g.management[i]);
         section(
             ui,
-            tr("新建客户端授权"),
+            &if let Some(id) = self.editing {
+                format!("{} · {}", tr("客户端授权"), id.label())
+            } else {
+                tr("新建客户端授权").to_owned()
+            },
             |ui| {
                 ui.text(if write {
                     tr("已授权设置写入")

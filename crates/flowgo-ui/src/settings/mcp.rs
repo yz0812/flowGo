@@ -51,6 +51,9 @@ pub(super) struct Editor {
     notice: String,
     key: Option<(String, Instant)>,
     confirm: Option<Confirm>,
+    selected: Option<Client>,
+    pub(super) auth_open: bool,
+    editing: Option<Client>,
     replace_agent: Option<install::Agent>,
     template: usize,
     stdio: bool,
@@ -66,6 +69,9 @@ impl Default for Editor {
             notice: String::new(),
             key: None,
             confirm: None,
+            selected: None,
+            auth_open: false,
+            editing: None,
             replace_agent: None,
             template: 0,
             stdio: false,
@@ -76,7 +82,11 @@ impl Settings {
     pub fn open_mcp(&mut self, page: McpPage) {
         self.page = 7;
         self.mcp.reset();
-        self.mcp.page = page;
+        if page == McpPage::Authorization {
+            self.mcp.auth_open = true;
+        } else {
+            self.mcp.page = page;
+        }
     }
     pub fn mcp_notice(&mut self, message: String) {
         self.mcp.notice = message;
@@ -111,6 +121,21 @@ fn metrics(ui: &mut Ui<'_>, items: &[(&str, String)]) {
         }
     });
 }
+fn grant_summary(g: &Grant) -> String {
+    let global = match g.global {
+        Global::Deny => tr("拒绝"),
+        Global::Ask => tr("逐次审核"),
+        Global::Allow => tr("允许"),
+    };
+    let count = NAMES
+        .iter()
+        .chain(&flowgo_mcp::EXTRA)
+        .chain(&MANAGEMENT)
+        .filter(|n| g.enabled(n))
+        .count();
+    language::grant_summary(g.roots.len(), count, global)
+}
+
 fn tools(ui: &mut Ui<'_>, stats: Option<&Stats>) {
     let t = ui.theme();
     let labels = [
@@ -195,6 +220,9 @@ fn tools(ui: &mut Ui<'_>, stats: Option<&Stats>) {
 
 impl Editor {
     pub fn reset(&mut self) {
+        self.selected = None;
+        self.auth_open = false;
+        self.editing = None;
         self.replace_agent = None;
         self.page = McpPage::Manage;
         self.grant = None;
@@ -306,7 +334,7 @@ impl Editor {
                             ui.text(tr("只读模式下不能启动服务或新增授权。"))
                                 .text_color(t.danger);
                         }
-                        if !self.notice.is_empty() {
+                        if !self.auth_open && !self.notice.is_empty() {
                             ui.text(&self.notice).w_fill().text_size(12).line_clamp(3);
                         }
                         if diagnostic {
@@ -454,63 +482,13 @@ impl Editor {
                     if i > 0 {
                         divider(ui);
                     }
-                    let mut rights = vec![];
-                    if g.names {
-                        rights.push(tr("名称"));
-                    }
-                    if g.content {
-                        rights.push(tr("正文"));
-                    }
-                    if g.history {
-                        rights.push(tr("历史"));
-                    }
-                    if g.extra[7] {
-                        rights.push("search_apps")
-                    }
-                    if g.extra[8] {
-                        rights.push("search_bookmarks")
-                    }
-                    if g.management[0] {
-                        rights.push(tr("读取设置"));
-                    }
-                    if g.management[1] {
-                        rights.push(tr("修改设置"));
-                    }
-                    if g.management[2..].iter().any(|enabled| *enabled) {
-                        rights.push(tr("应用和收藏"));
-                    }
-                    let global = match g.global {
-                        Global::Deny => tr("拒绝"),
-                        Global::Ask => tr("逐次审核"),
-                        Global::Allow => tr("允许"),
-                    };
-                    let hint = if g.roots.is_empty() {
-                        rights.join(tr("、"))
-                    } else {
-                        language::client_rights(g.roots.len(), &rights.join(tr("、")), global)
-                    };
                     row(
                         ui,
                         &format!("{}   ·   {}", g.name, id.label()),
-                        &hint,
+                        &grant_summary(g),
                         |ui| {
                             if ui.button(tr("详情")).outline().clicked() {
-                                self.notice = language::client_details(
-                                    &g.name,
-                                    &g.roots
-                                        .iter()
-                                        .map(|r| r.path.display().to_string())
-                                        .collect::<Vec<_>>()
-                                        .join(tr("、")),
-                                    &NAMES
-                                        .iter()
-                                        .chain(&flowgo_mcp::EXTRA)
-                                        .chain(&MANAGEMENT)
-                                        .copied()
-                                        .filter(|n| g.enabled(n))
-                                        .collect::<Vec<_>>()
-                                        .join(tr("、")),
-                                );
+                                self.open_grant(Some((*id, g.clone())));
                             }
                             if ui.button(tr("轮换凭据")).outline().clicked() {
                                 self.confirm = Some(Confirm::Rotate(*id));
@@ -524,8 +502,7 @@ impl Editor {
             },
         );
         if create {
-            self.reset();
-            self.page = McpPage::Authorization;
+            self.open_grant(None);
         }
         tools(ui, None);
     }

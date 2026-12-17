@@ -428,7 +428,7 @@ impl Settings {
             || self.hotkeys.internal_conflict.is_some()
             || self.page == 5
             || (self.page == 7
-                && matches!(self.mcp.page, McpPage::Authorization | McpPage::Install))
+                && (self.mcp.auth_open || self.mcp.page == McpPage::Install))
             || !self.alias.is_empty()
     }
     pub fn for_prefs(p: &Preferences) -> Self {
@@ -446,9 +446,6 @@ impl Settings {
         }
         if self.page == 7 && self.mcp.page == McpPage::Install {
             self.mcp.install_page(ui, &status);
-            return None;
-        }
-        if self.page == 7 && self.mcp.page == McpPage::Authorization {
             self.mcp.authorize(ui, &status, &self.draft.files);
             return None;
         }
@@ -683,6 +680,7 @@ impl Settings {
             }
             if self.page == 7 {
                 event = self.mcp.show(ui, &status);
+                self.mcp.authorize(ui, &status, &self.draft.files);
                 return;
             }
             if self.page == 6 {

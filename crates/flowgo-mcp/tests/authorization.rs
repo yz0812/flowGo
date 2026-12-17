@@ -6,6 +6,41 @@ use serde_json::json;
 use std::{fs, time::Instant};
 
 #[test]
+fn editing_permissions_preserves_the_key_and_cancels_only_the_changed_client() {
+    let f = Fixture::new();
+    let r = &f.registry;
+    let (id, key) = r.create(f.grant()).unwrap();
+    let (second, _) = r
+        .create(Grant {
+            name: "other".into(),
+            ..f.grant()
+        })
+        .unwrap();
+    let running = r.begin(id, "1", "count", false, 5000).unwrap();
+    let unaffected = r.begin(second, "1", "count", false, 5000).unwrap();
+    assert_eq!(
+        r.update_grant(id, Grant::software(" OTHER ".into())),
+        Err("INVALID_GRANT")
+    );
+    assert!(running.status().is_ok());
+    let mut restricted = f.grant();
+    restricted.tools[2] = false;
+    r.update_grant(id, restricted).unwrap();
+    assert_eq!(running.finish(None, 0), Err("CANCELLED"));
+    assert!(unaffected.finish(None, 0).is_ok());
+    assert_eq!(r.authenticate(&key), Ok(id));
+    assert_eq!(
+        r.begin(id, "2", "count", false, 5000).err(),
+        Some("TOOL_DISABLED")
+    );
+    r.update_grant(id, f.grant()).unwrap();
+    assert!(r.begin(id, "3", "count", false, 5000).is_ok());
+    r.revoke(id);
+    assert_eq!(r.update_grant(id, f.grant()), Err("UNAUTHORIZED"));
+    assert!(r.authenticate(&key).is_err());
+}
+
+#[test]
 fn key_rotation_revokes_existing_and_in_flight_access() {
     let f = Fixture::new();
     let r = &f.registry;
