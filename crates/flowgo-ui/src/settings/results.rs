@@ -3,14 +3,13 @@ use super::{Preferences, Ui, divider, group, row, toggle};
 use crate::language::tr;
 use flowgo_core::search::{MatchMode, WindowScope};
 
-fn choice<T: Copy + Eq>(ui: &mut Ui<'_>, selected: &mut T, items: [(T, &str); 2], disabled: bool) {
+fn choice<T: Copy + Eq>(ui: &mut Ui<'_>, selected: &mut T, items: [(T, &str); 2]) {
     ui.row().items_center().gap(4).children(|ui| {
         for (value, label) in items {
             let on = *selected == value;
             if ui
                 .button(label)
                 .small()
-                .disabled(disabled)
                 .when(on, |b| b.primary())
                 .when(!on, |b| b.outline())
                 .clicked()
@@ -39,7 +38,6 @@ pub(super) fn show(ui: &mut Ui<'_>, draft: &mut Preferences) {
                         (MatchMode::Strict, tr("严格")),
                         (MatchMode::Relaxed, tr("宽松")),
                     ],
-                    false,
                 );
             },
         );
@@ -71,7 +69,6 @@ pub(super) fn show(ui: &mut Ui<'_>, draft: &mut Preferences) {
                     ui,
                     &mut p.grouped,
                     [(true, tr("分组")), (false, tr("混排"))],
-                    false,
                 );
             },
         );
@@ -87,11 +84,14 @@ pub(super) fn show(ui: &mut Ui<'_>, draft: &mut Preferences) {
             },
             &mut p.windows,
         );
+        if !p.windows {
+            return;
+        }
         divider(ui);
         row(
             ui,
             tr("检索范围"),
-            tr("仅当前桌面可核验的普通权限程序。隐私模式下暂停。"),
+            tr("可检索同一用户的普通和管理员窗口。隐私模式下暂停。"),
             |ui| {
                 choice(
                     ui,
@@ -100,11 +100,13 @@ pub(super) fn show(ui: &mut Ui<'_>, draft: &mut Preferences) {
                         (WindowScope::Included, tr("已收录应用")),
                         (WindowScope::CurrentUser, tr("当前用户")),
                     ],
-                    !p.windows,
                 );
             },
         );
     });
+    if !p.windows {
+        return;
+    }
     group(ui, tr("快捷筛选示例"), |ui| {
         let t = ui.theme();
         row(

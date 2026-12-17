@@ -29,7 +29,6 @@ enum Transport {
 }
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Confirm {
-    Restart,
     Stop,
     Clear,
     Revoke(Client),
@@ -281,15 +280,6 @@ impl Editor {
                             if ui.button(tr("停止服务")).outline().clicked() {
                                 self.confirm = Some(Confirm::Stop);
                             }
-                        } else if s.elevated {
-                            if ui
-                                .button(tr("以普通权限重启"))
-                                .primary()
-                                .disabled(s.read_only)
-                                .clicked()
-                            {
-                                self.confirm = Some(Confirm::Restart);
-                            }
                         } else if ui
                             .button(tr("启动服务"))
                             .primary()
@@ -315,14 +305,6 @@ impl Editor {
                         if s.read_only {
                             ui.text(tr("只读模式下不能启动服务或新增授权。"))
                                 .text_color(t.danger);
-                        }
-                        if s.elevated {
-                            ui.text(tr(
-                                "当前以管理员身份运行。MCP 仅支持普通权限，请重启后再启动服务。",
-                            ))
-                            .w_fill()
-                            .text_size(13)
-                            .text_color(t.danger);
                         }
                         if !self.notice.is_empty() {
                             ui.text(&self.notice).w_fill().text_size(12).line_clamp(3);
@@ -372,7 +354,7 @@ impl Editor {
                 row(
                     ui,
                     tr("传输协议"),
-                    tr("仅允许本机普通用户访问"),
+                    tr("stdio 要求客户端与 flowGo 以相同权限运行"),
                     |ui| {
                         if running {
                             ui.text(match self.mode {
@@ -551,9 +533,6 @@ impl Editor {
         let mut event = None;
         let t = ui.theme();
         let label = match action {
-            Confirm::Restart => {
-                tr("重启将关闭当前窗口并清除会话授权。以普通权限重新打开 MCP 页面？")
-            }
             Confirm::Clear => tr("撤销所有客户端凭据并取消正在执行的请求？"),
             Confirm::Stop => tr("停止服务并撤销全部授权？"),
             Confirm::Revoke(_) => tr("撤销该客户端并取消其正在执行的请求？"),
@@ -575,7 +554,6 @@ impl Editor {
                     self.confirm = None;
                     self.notice.clear();
                     match action {
-                        Confirm::Restart => event = Some(SettingEvent::McpRestartStandard),
                         Confirm::Clear => r.clear(),
                         Confirm::Stop => event = Some(SettingEvent::McpStop),
                         Confirm::Revoke(id) => r.revoke(id),

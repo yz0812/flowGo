@@ -413,6 +413,30 @@ impl Snapshot {
             SnapshotInner::Memory(_) => Ok(None),
         }
     }
+    pub(crate) fn same_disk_segment(&self, other: &Self) -> bool {
+        match (&self.inner, &other.inner) {
+            (SnapshotInner::Disk(a), SnapshotInner::Disk(b)) => a.same_segment(b),
+            _ => false,
+        }
+    }
+    pub(crate) fn delta_dir_number(&self, number: u64) -> Option<Option<PathBuf>> {
+        match &self.inner {
+            SnapshotInner::Disk(d) => d.delta_dir_number(number),
+            SnapshotInner::Memory(_) => None,
+        }
+    }
+    pub(crate) fn segment_dir_number(&self, number: u64) -> io::Result<Option<PathBuf>> {
+        match &self.inner {
+            SnapshotInner::Disk(d) => d.segment_dir_number(number),
+            SnapshotInner::Memory(_) => Ok(None),
+        }
+    }
+    pub(crate) fn is_disk_delta_overridden(&self, path: &Path) -> bool {
+        match &self.inner {
+            SnapshotInner::Disk(d) => d.is_delta_overridden(path),
+            SnapshotInner::Memory(_) => false,
+        }
+    }
     pub fn len(&self) -> usize {
         match &self.inner {
             SnapshotInner::Memory(root) => root.count,
@@ -497,6 +521,22 @@ impl Snapshot {
                     }
                     Err(_) => false,
                 }
+            }
+        }
+    }
+
+    /// Insert or replace the entry only if it differs from the current value.
+    /// Avoids cloning copy-on-write state on no-op updates.
+    pub fn upsert(&mut self, path: impl AsRef<Path>, entry: Entry) -> bool {
+        let path = path.as_ref();
+        match &mut self.inner {
+            SnapshotInner::Disk(d) => Arc::make_mut(d).upsert(path, entry),
+            SnapshotInner::Memory(_) => {
+                if self.get(path) == Some(entry) {
+                    return false;
+                }
+                self.insert(path, entry);
+                true
             }
         }
     }

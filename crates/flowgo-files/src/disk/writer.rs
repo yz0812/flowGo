@@ -425,6 +425,7 @@ impl SegmentWriter {
             dir_num_fence: dir_num_fence.into_boxed_slice(),
             trigram_fence: trigram_fence.into_boxed_slice(),
             trigram_cache: Mutex::new(HashMap::new()),
+            block_cache: Mutex::new(Default::default()),
         }))
     }
 }

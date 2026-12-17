@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
-const PORTABLE_REFRESH_COOLDOWN: Duration = Duration::from_secs(15 * 60);
+const PORTABLE_REFRESH_COOLDOWN: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Default)]
 pub(super) struct Indexed {
@@ -66,6 +66,15 @@ fn collect_with_cache(
             }
             continue;
         }
+        let root_ok = flowgo_platform::windows::directory_identity(&c.root.path)
+            .ok()
+            .as_deref()
+            == Some(c.root.identity.as_str());
+        if !root_ok {
+            report.errors += 1;
+            found.reports.push(report);
+            continue;
+        }
         let start = Instant::now();
         let mut checked = 0;
         let mut cancelled = false;
@@ -96,7 +105,6 @@ fn collect_with_cache(
             };
             let app = if let Some((old_entry, cached_app)) = cached.get(&hit.path)
                 && *old_entry == entry
-                && files.verify_hit(&hit).is_ok()
             {
                 cached_app.clone()
             } else {

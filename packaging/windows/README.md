@@ -73,11 +73,31 @@
 |---|---|
 | `FLOWGO_RELEASE_MODULUS` | RSA-3072 公开模数的 768 个十六进制字符，指数 65537。不得填写私钥。 |
 | `FLOWGO_RELEASE_CHANNEL` | 不设置时为 stable。预览使用 preview。 |
-| `FLOWGO_RELEASE_BASE` | 以斜杠结尾的 HTTPS 基地址，禁止账号、密码、查询和片段。缺失或无效时关闭在线检查。 |
+| `FLOWGO_RELEASE_BASE` | 以斜杠结尾的 HTTPS 基地址，禁止账号、密码、查询和片段。不设置时使用 `https://github.com/yz0812/flowGo/releases/latest/download/`，无效时关闭在线检查。 |
 
-在已获授权的构建会话内，向 `./scripts/build-installer.ps1 -NoticeKey $key -Changes $changes -Permissions $permissions` 传入已加载的 RSA 对象及两段变更说明。脚本只导出公钥用于比对。输出目录的 `stable` 或 `preview` 子目录包含 `flowgo.exe` 安装包及同名追加 `.json`、`.sig` 的文件。顶层同名文件是桌面程序。签名后改动安装包将使清单失效。脚本不会上传文件或添加 Authenticode 签名。
+在已获授权的构建会话内，向 `./scripts/build-installer.ps1 -NoticeKey $key -Changes $changes -Permissions $permissions` 传入已加载的 RSA 对象及两段变更说明。脚本只导出公钥用于比对。输出目录的 `release` 子目录是可直接上传到 GitHub 发布页的平铺文件：
 
-在「方案与同步」的版本通知区域主动勾选后，启动时和每 24 小时只读取对应渠道的清单和签名。可立即复查或关闭。成功只说明该渠道的清单可信。用户下载三件文件后仍需本机核对安装包完整性和版本并确认安装。开发检查可运行 `./scripts/test-release-notice.ps1`，使用进程内临时密钥与不可执行的合成内容交叉验证两条路径。
+| 文件 | 用途 |
+|---|---|
+| `flowGo-<版本>-windows-x64-setup.exe` | 安装包 |
+| `flowGo-<版本>-windows-x64-setup.exe.json`、`.sig` | 安装包的签名清单，与安装包放在同一目录即可离线校验 |
+| `flowgo-<渠道>.json`、`.sig` | 与上一行内容相同，作为版本通知读取的固定更新源 |
+
+顶层的 `flowgo.exe` 是桌面程序。签名后改动安装包将使清单失效。脚本不会上传文件或添加 Authenticode 签名。
+
+在「方案与同步」的版本通知区域主动勾选后，启动时和每 24 小时读取 `<基地址>flowgo-<渠道>.json` 及 `.sig`，允许 HTTPS 重定向（GitHub 的 `latest/download` 会跳转到资源主机）。可立即复查或关闭。成功只说明该渠道的清单可信。发现新版本时显示 `<基地址>flowGo-<版本>-windows-x64-setup.exe` 下载地址，用户下载安装包及同名 `.json`、`.sig` 后仍需本机核对安装包完整性和版本并确认安装。开发检查可运行 `./scripts/test-release-notice.ps1`，使用进程内临时密钥与不可执行的合成内容交叉验证两条路径。
+
+### GitHub 发布
+
+推送 `v*` 标签后，`.github/workflows/release.yml` 构建便携包、单文件程序和安装包并发布到 GitHub。首次启用在线更新前，在仓库外生成一次发布密钥：
+
+```powershell
+./scripts/new-release-key.ps1 -Out $HOME/flowgo-release-key.pem
+```
+
+按脚本提示把私钥保存为仓库 Secret `FLOWGO_RELEASE_KEY`，公开模数保存为仓库变量 `FLOWGO_RELEASE_MODULUS`，并妥善离线备份私钥。更换密钥后，旧版本程序无法再验证新清单，只能手动安装新版本。两项都存在时，工作流以 stable 渠道固定发布者和 GitHub 更新源，签名安装包并上传清单与更新源；缺少任一项时只上传未签名安装包，程序内不启用在线更新。变更摘要默认取标签所指提交的标题，手动触发时可通过 `changes`、`permissions` 输入覆盖，各不超过 180 个字符。
+
+`releases/latest` 不包含预发布版本，所以工作流以正式版发布并标记为最新。预览渠道需要另行配置 `FLOWGO_RELEASE_BASE` 指向固定的发布地址。
 
 ## 两类本地包的内容核对
 

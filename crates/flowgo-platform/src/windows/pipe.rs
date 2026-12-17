@@ -65,65 +65,6 @@ pub fn is_elevated() -> bool {
         .is_ok_and(|info| info.2 != 0)
 }
 
-/// Restart the same executable with this user's filtered UAC token.
-pub fn relaunch_standard_mcp() -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::System::Threading::{
-        CreateProcessWithTokenW, PROCESS_INFORMATION, STARTUPINFOW,
-    };
-    let (_, current) = identity(std::process::id())?;
-    let mut pair = TOKEN_LINKED_TOKEN::default();
-    // SAFETY: the output buffer is sized for TokenLinkedToken. On success we own the handle.
-    let linked = unsafe {
-        if GetTokenInformation(
-            current.as_raw_handle(),
-            TokenLinkedToken,
-            (&raw mut pair).cast(),
-            size_of_val(&pair) as u32,
-            &mut 0,
-        ) == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        OwnedHandle::from_raw_handle(pair.LinkedToken)
-    };
-    if token_info(linked.as_raw_handle(), &mut [0; 64])?.2 != 0 {
-        return Err(denial());
-    }
-    let path: Vec<u16> = env::current_exe()?
-        .as_os_str()
-        .encode_wide()
-        .chain([0])
-        .collect();
-    let mut args: Vec<_> = "flowgo.exe --relaunch-mcp\0".encode_utf16().collect();
-    let start = STARTUPINFOW {
-        cb: size_of::<STARTUPINFOW>() as u32,
-        ..Default::default()
-    };
-    let mut child = PROCESS_INFORMATION::default();
-    // SAFETY: the explicit image path and writable command line are NUL terminated.
-    // Both returned handles are ours, the new process continues independently.
-    unsafe {
-        if CreateProcessWithTokenW(
-            linked.as_raw_handle(),
-            0,
-            path.as_ptr(),
-            args.as_mut_ptr(),
-            0,
-            null(),
-            null(),
-            &start,
-            &mut child,
-        ) == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        drop(OwnedHandle::from_raw_handle(child.hThread));
-        drop(OwnedHandle::from_raw_handle(child.hProcess));
-    }
-    Ok(())
-}
-
 pub fn require_unelevated() -> io::Result<()> {
     let (_process, token) = identity(std::process::id())?;
     if token_info(token.as_raw_handle(), &mut [0; 64])?.2 != 0 {
@@ -132,7 +73,7 @@ pub fn require_unelevated() -> io::Result<()> {
     Ok(())
 }
 
-fn verify(pipe: &File, server: bool) -> io::Result<()> {
+fn verify(pipe: &File, server: bool, policy: Policy) -> io::Result<()> {
     let mut pid = 0;
     // SAFETY: a connected pipe and a live u32 output are supplied.
     let ok = unsafe {
@@ -147,13 +88,18 @@ fn verify(pipe: &File, server: bool) -> io::Result<()> {
     }
     let (_our_process, ours) = identity(std::process::id())?;
     let (_peer, theirs) = identity(pid)?;
-    compare_tokens(&ours, &theirs)
+    check_identity(&ours, &theirs, policy)
 }
 
-/// Same interactive logon and user, both unelevated. A window search does not
-/// require the peer to be flowGo, unlike either endpoint of the local pipe.
+/// Same interactive logon and user, both unelevated.
 pub(super) fn same_logon(pid: u32) -> io::Result<OwnedHandle> {
     let (_ours, token) = identity(std::process::id())?;
+    let (process, peer) = process_token(pid)?;
+    compare_tokens(&token, &peer)?;
+    Ok(process)
+}
+
+fn process_token(pid: u32) -> io::Result<(OwnedHandle, OwnedHandle)> {
     let mut raw = null_mut();
     // SAFETY: owned handles are adopted only when both queries succeed. Keep
     // the process alive across caller checks to avoid reusing a closed PID.
@@ -168,11 +114,55 @@ pub(super) fn same_logon(pid: u32) -> io::Result<OwnedHandle> {
         }
         (process, OwnedHandle::from_raw_handle(raw))
     };
-    compare_tokens(&token, &peer)?;
-    Ok(process)
+    Ok((process, peer))
+}
+
+/// Only for launcher window discovery and foreground activation. A split UAC
+/// token can have a different authentication ID from its linked counterpart.
+pub(super) struct WindowLogon {
+    token: OwnedHandle,
+    linked: Option<Logon>,
+}
+
+impl WindowLogon {
+    pub(super) fn current() -> io::Result<Self> {
+        let (_, token) = process_token(std::process::id())?;
+        Self::from_token(token)
+    }
+
+    fn from_token(token: OwnedHandle) -> io::Result<Self> {
+        token_info(token.as_raw_handle(), &mut [0; 64])?;
+        let mut pair = TOKEN_LINKED_TOKEN::default();
+        let mut used = 0;
+        // SAFETY: the output is a correctly sized structure. On success the
+        // caller owns the returned handle. Only query its identity.
+        let linked = unsafe {
+            (GetTokenInformation(
+                token.as_raw_handle(),
+                TokenLinkedToken,
+                (&raw mut pair).cast(),
+                size_of_val(&pair) as u32,
+                &mut used,
+            ) != 0
+                && !pair.LinkedToken.is_null())
+            .then(|| OwnedHandle::from_raw_handle(pair.LinkedToken))
+        };
+        let linked = linked.and_then(|t| token_info(t.as_raw_handle(), &mut [0; 64]).ok());
+        Ok(Self { token, linked })
+    }
+
+    pub(super) fn check(&self, pid: u32) -> io::Result<OwnedHandle> {
+        let (process, peer) = process_token(pid)?;
+        check_identity(&self.token, &peer, Policy::Launcher(self.linked))?;
+        Ok(process)
+    }
 }
 
 fn compare_tokens(ours: &OwnedHandle, theirs: &OwnedHandle) -> io::Result<()> {
+    check_identity(ours, theirs, Policy::Standard)
+}
+
+fn check_identity(ours: &OwnedHandle, theirs: &OwnedHandle, policy: Policy) -> io::Result<()> {
     let mut a = [0usize; 64];
     let mut b = [0usize; 64];
     let local = token_info(ours.as_raw_handle(), &mut a)?;
@@ -184,10 +174,76 @@ fn compare_tokens(ours: &OwnedHandle, theirs: &OwnedHandle) -> io::Result<()> {
             (*b.as_ptr().cast::<TOKEN_USER>()).User.Sid,
         )
     };
-    if same == 0 || local != peer || local.2 != 0 {
+    if same == 0 || !allowed_logon(local, peer, policy) {
         return Err(denial());
     }
     Ok(())
+}
+
+type Logon = (u32, i32, u32);
+
+#[derive(Clone, Copy)]
+enum Policy {
+    Standard,
+    MatchingElevation,
+    Launcher(Option<Logon>),
+}
+
+fn allowed_logon(local: Logon, peer: Logon, policy: Policy) -> bool {
+    match policy {
+        Policy::Standard => local == peer && local.2 == 0,
+        Policy::MatchingElevation => local == peer,
+        Policy::Launcher(linked) => (local.0, local.1) == (peer.0, peer.1) || linked == Some(peer),
+    }
+}
+
+#[test]
+fn pipe_policies_match_logon_and_elevation() {
+    use Policy::{Launcher, MatchingElevation, Standard};
+    let normal = (1, 0, 0);
+    let admin = (2, 0, 1);
+    for (a, b) in [(normal, admin), (admin, normal)] {
+        assert!(allowed_logon(a, b, Launcher(Some(b))));
+        assert!(!allowed_logon(a, b, Standard));
+        assert!(!allowed_logon(a, b, MatchingElevation));
+        assert!(!allowed_logon(a, b, Launcher(None)));
+        assert!(!allowed_logon(a, (3, 0, 0), Launcher(Some(b))));
+    }
+    assert!(allowed_logon(normal, normal, Standard));
+    assert!(allowed_logon(normal, normal, MatchingElevation));
+    assert!(allowed_logon(admin, admin, MatchingElevation));
+    assert!(!allowed_logon(admin, (1, 0, 1), MatchingElevation));
+    assert!(!allowed_logon(normal, (1, 0, 1), MatchingElevation));
+    assert!(!allowed_logon(admin, admin, Standard));
+    assert!(allowed_logon(admin, admin, Launcher(None)));
+    assert!(allowed_logon(normal, (1, 0, 1), Launcher(None)));
+}
+
+#[test]
+#[ignore = "requires a pair of same-user processes at opposite UAC levels"]
+fn verify_live_window_logons_in_both_directions() {
+    let session = |key| {
+        let pid = std::env::var(key).unwrap().parse::<u32>().unwrap();
+        let (_, token) = process_token(pid).unwrap();
+        (pid, WindowLogon::from_token(token).unwrap())
+    };
+    let (admin_pid, admin) = session("FLOWGO_TEST_ADMIN_PID");
+    let (normal_pid, normal) = session("FLOWGO_TEST_NORMAL_PID");
+    assert_ne!(
+        token_info(admin.token.as_raw_handle(), &mut [0; 64])
+            .unwrap()
+            .2,
+        0
+    );
+    assert_eq!(
+        token_info(normal.token.as_raw_handle(), &mut [0; 64])
+            .unwrap()
+            .2,
+        0
+    );
+    admin.check(normal_pid).unwrap();
+    normal.check(admin_pid).unwrap();
+    assert!(compare_tokens(&admin.token, &normal.token).is_err());
 }
 
 fn token_info(token: HANDLE, user: &mut [usize; 64]) -> io::Result<(u32, i32, u32)> {
@@ -257,12 +313,20 @@ pub fn local_pipe_ready(pipe: &File) -> io::Result<bool> {
 }
 
 pub fn connect_local(tag: &str) -> io::Result<File> {
+    connect(tag, Policy::Standard)
+}
+
+pub fn connect_mcp(tag: &str) -> io::Result<File> {
+    connect(tag, Policy::MatchingElevation)
+}
+
+fn connect(tag: &str, policy: Policy) -> io::Result<File> {
     let pipe = File::options()
         .read(true)
         .write(true)
         .security_qos_flags(SECURITY_IDENTIFICATION | SECURITY_SQOS_PRESENT)
         .open(name(tag)?)?;
-    verify(&pipe, false)?;
+    verify(&pipe, false, policy)?;
     // SAFETY: the handle is open for duplex access, only the wait mode is changed.
     if unsafe { SetNamedPipeHandleState(pipe.as_raw_handle(), &PIPE_NOWAIT, null(), null()) } == 0 {
         return Err(io::Error::last_os_error());
@@ -273,12 +337,21 @@ pub fn connect_local(tag: &str) -> io::Result<File> {
 pub struct LocalListener {
     name: Vec<u16>,
     pipe: File,
+    policy: Policy,
 }
 impl LocalListener {
     pub fn bind(tag: &str) -> io::Result<Self> {
+        Self::bind_with_policy(tag, Policy::Standard)
+    }
+
+    pub fn bind_mcp(tag: &str) -> io::Result<Self> {
+        Self::bind_with_policy(tag, Policy::MatchingElevation)
+    }
+
+    fn bind_with_policy(tag: &str, policy: Policy) -> io::Result<Self> {
         let name: Vec<_> = name(tag)?.encode_utf16().chain([0]).collect();
         let pipe = Self::instance(&name, true)?;
-        Ok(Self { name, pipe })
+        Ok(Self { name, pipe, policy })
     }
     fn instance(name: &[u16], first: bool) -> io::Result<File> {
         let mode = PIPE_ACCESS_DUPLEX
@@ -315,7 +388,7 @@ impl LocalListener {
             Some(ERROR_PIPE_LISTENING) => Ok(None),
             Some(ERROR_PIPE_CONNECTED | ERROR_NO_DATA) => {
                 let active = std::mem::replace(&mut self.pipe, Self::instance(&self.name, false)?);
-                if verify(&active, true).is_err() {
+                if verify(&active, true, self.policy).is_err() {
                     return Ok(None);
                 }
                 Ok(Some(active))

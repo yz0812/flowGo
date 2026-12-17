@@ -197,66 +197,6 @@ impl Editor {
     }
 }
 
-fn preview(ui: &mut Ui<'_>) {
-    let t = ui.theme();
-    ui.column().w_fill().p(12).gap(8).children(|ui| {
-        ui.row()
-            .w_fill()
-            .h(38)
-            .items_center()
-            .px(12)
-            .gap(8)
-            .bg(t.background)
-            .rounded(8)
-            .border(1, crate::contrast::selected_border(t))
-            .children(|ui| {
-                ui.icon(Icon::Search).size(16).text_color(t.accent);
-                ui.text(tr("文稿")).text_size(14);
-                ui.column().size(2, 16).bg(t.ring).children(|_| {});
-            });
-        let row = crate::contrast::selected(t, true);
-        ui.row()
-            .w_fill()
-            .h(52)
-            .items_center()
-            .px(8)
-            .gap(12)
-            .rounded(8)
-            .bg(row.secondary)
-            .border(1, crate::contrast::selected_border(t))
-            .children(|ui| {
-                ui.column()
-                    .size(3, 32)
-                    .bg(row.accent)
-                    .rounded(2)
-                    .children(|_| {});
-                ui.icon(Icon::Edit).size(16).text_color(row.accent);
-                ui.column().w_fill().children(|ui| {
-                    ui.text(tr("文稿编辑器"))
-                        .text_size(14)
-                        .font_semibold()
-                        .text_color(crate::accent_text(row));
-                    ui.text(r"C:\Program Files\FlowDocs\DocEditor.exe")
-                        .text_size(12)
-                        .text_color(row.muted_foreground)
-                        .w_fill()
-                        .truncate();
-                });
-                ui.column()
-                    .size(54, 32)
-                    .rounded(7)
-                    .bg(t.accent)
-                    .center()
-                    .children(|ui| {
-                        ui.text(tr("打开"))
-                            .text_size(13)
-                            .font_semibold()
-                            .text_color(t.accent_foreground);
-                    });
-            });
-    });
-}
-
 impl Settings {
     pub fn appearance_preview(&self) -> Option<(Appearance, Accent)> {
         let edit = self.look.as_ref()?;
@@ -353,7 +293,17 @@ impl Settings {
                             edit.failed = None;
                         }
                         group(ui, tr("主题色"), |ui| edit.colors(ui, windows));
-                        group(ui, tr("示例预览"), preview);
+                        group(ui, tr("示例预览"), |ui| {
+                            ui.column().w_fill().p(12).children(|ui| {
+                                let theme = ui.theme();
+                                crate::launcher::theme_preview(
+                                    ui,
+                                    &self.draft.layout,
+                                    &crate::launcher::IconPack::new(),
+                                    theme,
+                                );
+                            });
+                        });
                     });
                 })
             });

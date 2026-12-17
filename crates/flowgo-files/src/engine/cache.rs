@@ -154,8 +154,8 @@ mod tests {
     use crate::{
         Entry, Snapshot,
         engine::{
-            CACHE, Coverage, FileView, Generation, clear_offline_cache, decode_manifest,
-            read_cache, save_cache,
+            CACHE, Coverage, DELTA_COMPACT_THRESHOLD, FileView, Generation, clear_offline_cache,
+            decode_manifest, read_cache, save_cache,
         },
     };
     use flate2::write::GzEncoder;
@@ -384,7 +384,14 @@ mod tests {
         view.checkpoints.insert(root_b.identity.clone(), cp_b_old);
 
         let mut persisted = PersistedSegments::new();
-        let first = save_cache_selective(&path, &scope, &view, &mut persisted, false, &ticket)?;
+        let first = save_cache_selective(
+            &path,
+            &scope,
+            &view,
+            &mut persisted,
+            DELTA_COMPACT_THRESHOLD,
+            &ticket,
+        )?;
         view.coverage[0].entries = Arc::new(first[0].clone().unwrap());
         view.coverage[1].entries = Arc::new(first[1].clone().unwrap());
 
@@ -418,7 +425,14 @@ mod tests {
         };
         view.checkpoints.insert(root_b.identity.clone(), cp_b_new);
 
-        let second = save_cache_selective(&path, &scope, &view, &mut persisted, false, &ticket)?;
+        let second = save_cache_selective(
+            &path,
+            &scope,
+            &view,
+            &mut persisted,
+            DELTA_COMPACT_THRESHOLD,
+            &ticket,
+        )?;
         assert!(second[1].is_none());
         let restored = read_cache(&path, &scope)?.unwrap();
         assert_eq!(restored.checkpoints.get(&root_b.identity), Some(&cp_b_old));

@@ -4,7 +4,7 @@
 use super::*;
 use flowgo_core::search::WindowScope;
 use flowgo_files::Phase;
-use flowgo_platform::windows::tasks::{SearchWindow, searchable_windows};
+use flowgo_platform::windows::tasks::{SearchWindow, WindowResults, launcher_windows};
 use flowgo_search::mixed::{equivalents, matching_windows, merge};
 use flowgo_ui::language::tr;
 use std::{
@@ -17,7 +17,7 @@ pub(in crate::desktop) enum Supplement {
     Files(Result<Page, Error>),
     Prune,
     Bookmarks(Vec<Target>, bool),
-    Windows(io::Result<(Vec<SearchWindow>, bool)>),
+    Windows(io::Result<WindowResults>),
 }
 impl From<Supplement> for Answer {
     fn from(reply: Supplement) -> Self {
@@ -283,7 +283,7 @@ impl Desktop {
                     let timed = ticket
                         .clone()
                         .until(Instant::now() + Duration::from_millis(450));
-                    Supplement::Windows(searchable_windows(included.as_ref(), || timed.current()))
+                    Supplement::Windows(launcher_windows(included.as_ref(), || timed.current()))
                 })
                 .is_ok();
             if !q.waiting_windows {
@@ -482,9 +482,11 @@ impl Desktop {
             Supplement::Windows(windows) => {
                 q.waiting_windows = false;
                 match windows {
-                    Ok((hits, partial))
-                        if self.prefs.search.windows && !self.prefs.private && !self.read_only =>
-                    {
+                    Ok(WindowResults {
+                        hits,
+                        partial,
+                        denied,
+                    }) if self.prefs.search.windows && !self.prefs.private && !self.read_only => {
                         q.window_partial = partial;
                         let mut hits: BTreeMap<_, _> =
                             hits.into_iter().map(|hit| (hit.id(), hit)).collect();
@@ -498,6 +500,16 @@ impl Desktop {
                             .into_iter()
                             .filter_map(|target| hits.remove(&target.id).map(|hit| (target, hit)))
                             .collect();
+                        if q.scope == Scope::Windows && q.windows.is_empty() && !partial {
+                            if self.prefs.search.window_scope == WindowScope::Included {
+                                q.window_error = Some(tr("仅搜索已收录应用，可改为“当前用户”"));
+                            } else if denied {
+                                q.window_error = Some(tr("部分窗口无法核验，已跳过"));
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                        q.window_error = Some(tr("无权读取窗口信息"));
                     }
                     _ => q.window_error = Some(tr("窗口检索未完成")),
                 }
@@ -585,8 +597,11 @@ impl Desktop {
         {
             return Err(stale.into());
         }
-        hit.activate()
-            .map_err(|_| tr("窗口已变化或系统拒绝切换，请核对窗口。"))?;
+        hit.activate().map_err(|error| match error.kind() {
+            io::ErrorKind::PermissionDenied => tr("系统拒绝切换，请用 Alt+Tab 切换窗口。"),
+            io::ErrorKind::NotFound => stale,
+            _ => tr("窗口已变化或系统拒绝切换，请核对窗口。"),
+        })?;
         self.sessions.remember(hit.window.key);
         Ok(())
     }

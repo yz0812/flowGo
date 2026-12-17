@@ -162,6 +162,20 @@ impl DiskSnapshot {
 
     pub fn insert(&mut self, path: &Path, entry: Entry) -> Option<Entry> {
         let old = self.get(path);
+        self.insert_with_old(path, entry, old);
+        old
+    }
+
+    pub fn upsert(&mut self, path: &Path, entry: Entry) -> bool {
+        let old = self.get(path);
+        if old == Some(entry) {
+            return false;
+        }
+        self.insert_with_old(path, entry, old);
+        true
+    }
+
+    fn insert_with_old(&mut self, path: &Path, entry: Entry, old: Option<Entry>) {
         let d = Arc::make_mut(&mut self.delta);
         if old.is_none() {
             d.len += 1;
@@ -188,7 +202,6 @@ impl DiskSnapshot {
         }
         d.changed_hashes.insert(hash_path(path));
         d.changes.insert(OrderedPath(path.to_path_buf()), Some(entry));
-        old
     }
 
     pub fn update(&mut self, path: &Path, f: impl FnOnce(&mut Entry)) -> bool {
@@ -261,9 +274,8 @@ impl DiskSnapshot {
         if !self.delta.is_masked_by_removed_subtrees(path)
             && let Ok(range) = self.segment.block_range_for_prefix(&comps)
         {
-            let mut buf = Vec::new();
             for block_id in range {
-                let _ = self.segment.visit_block_rows(block_id, &mut buf, |row| {
+                let _ = self.segment.visit_block_rows(block_id, |row| {
                     if is_strict_descendant(path, row.path) {
                         seg_has_descendants = true;
                         let rkey = OrderedPath(row.path.to_path_buf());
@@ -319,6 +331,25 @@ impl DiskSnapshot {
         total_removed
     }
 
+    pub fn same_segment(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.segment, &other.segment)
+    }
+
+    pub fn delta_dir_number(&self, number: u64) -> Option<Option<PathBuf>> {
+        self.delta
+            .dir_numbers
+            .get(&number)
+            .map(|o| o.as_ref().map(|p| p.0.clone()))
+    }
+
+    pub fn segment_dir_number(&self, number: u64) -> io::Result<Option<PathBuf>> {
+        self.segment.lookup_dir_number(number)
+    }
+
+    pub fn is_delta_overridden(&self, path: &Path) -> bool {
+        self.delta.override_for(path).is_some()
+    }
+
     pub fn lookup_dir_number(&self, number: u64) -> io::Result<Option<PathBuf>> {
         if let Some(override_path) = self.delta.dir_numbers.get(&number) {
             return Ok(override_path.as_ref().map(|p| p.0.clone()));
@@ -343,7 +374,6 @@ impl DiskSnapshot {
         if !self.delta.is_masked_by_removed_subtrees(parent)
             && let Ok(range) = self.segment.block_range_for_prefix(&comps)
         {
-            let mut buf = Vec::new();
             let mut last_seg_child: Option<OsString> = None;
             for block_id in range.clone() {
                 if let Some(prev) = last_seg_child.as_deref()
@@ -361,7 +391,7 @@ impl DiskSnapshot {
                 {
                     continue;
                 }
-                let _ = self.segment.visit_block_rows(block_id, &mut buf, |row| {
+                let _ = self.segment.visit_block_rows(block_id, |row| {
                     if row.depth > parent_depth
                         && (parent_depth == 0 || is_strict_descendant(parent, row.path))
                         && let Some(child_comp) = row.path.components().nth(parent_depth)
@@ -419,9 +449,8 @@ impl DiskSnapshot {
         if !self.delta.is_masked_by_removed_subtrees(parent)
             && let Ok(range) = self.segment.block_range_for_prefix(&comps)
         {
-            let mut buf = Vec::new();
             for block_id in range {
-                let _ = self.segment.visit_block_rows(block_id, &mut buf, |row| {
+                let _ = self.segment.visit_block_rows(block_id, |row| {
                     if row.depth == target_depth
                         && (parent_depth == 0 || is_strict_descendant(parent, row.path))
                         && self.delta.override_for(row.path).is_none()
@@ -714,9 +743,8 @@ impl DiskSnapshot {
             let Ok(range) = self.segment.block_range_for_prefix(&comps) else {
                 return;
             };
-            let mut buf = Vec::new();
             for block_id in range {
-                let _ = self.segment.visit_block_rows(block_id, &mut buf, |row| {
+                let _ = self.segment.visit_block_rows(block_id, |row| {
                     if is_strict_descendant(prefix, row.path) {
                         keys.insert(OrderedPath(row.path.to_path_buf()));
                     }

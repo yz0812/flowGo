@@ -32,11 +32,33 @@ pub fn app_icon() -> cpui::Bitmap {
     embedded_logo().clone()
 }
 
-/// Inter (OFL), Latin subset at the text optical size, weights 400–700.
-const LATIN_FONT: &[u8] = include_bytes!("../assets/fonts/Inter-flowgo.ttf");
+/// Inter (OFL), Latin subset at the text optical size, weights 400–700, gzip-compressed.
+const LATIN_FONT_GZ: &[u8] = include_bytes!("../assets/fonts/Inter-flowgo.ttf.gz");
 /// Noto Sans SC (OFL), subset to GB2312 plus every Han character in the sources and pinned
 /// to weights 400–700; `assets/fonts/subset_chars.py` documents how it was built.
-const CJK_FONT: &[u8] = include_bytes!("../assets/fonts/NotoSansSC-flowgo.ttf");
+const CJK_FONT_GZ: &[u8] = include_bytes!("../assets/fonts/NotoSansSC-flowgo.ttf.gz");
+
+fn inflate_font(compressed: &[u8], name: &str) -> Vec<u8> {
+    use std::io::Read;
+    let mut font = Vec::with_capacity(compressed.len() * 2);
+    flate2::read::GzDecoder::new(compressed)
+        .read_to_end(&mut font)
+        .unwrap_or_else(|e| panic!("embedded {name} font is not valid gzip: {e}"));
+    font
+}
+
+/// Fonts are decompressed once on first use; `FontSpec::Bytes` needs a `'static` slice.
+fn latin_font() -> &'static [u8] {
+    static FONT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    FONT.get_or_init(|| inflate_font(LATIN_FONT_GZ, "Inter"))
+        .as_slice()
+}
+
+fn cjk_font() -> &'static [u8] {
+    static FONT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    FONT.get_or_init(|| inflate_font(CJK_FONT_GZ, "Noto Sans SC"))
+        .as_slice()
+}
 
 /// Interface fonts before the system fallbacks: user choices first, then the bundled Inter
 /// for Latin and Noto Sans SC for Chinese. Characters outside both subsets still fall back
@@ -47,8 +69,8 @@ pub fn ui_fonts(custom: &[&str]) -> Vec<cpui::FontSpec> {
         .filter(|name| !name.is_empty())
         .map(|name| cpui::FontSpec::Name((*name).to_owned()))
         .chain([
-            cpui::FontSpec::Bytes(LATIN_FONT),
-            cpui::FontSpec::Bytes(CJK_FONT),
+            cpui::FontSpec::Bytes(latin_font()),
+            cpui::FontSpec::Bytes(cjk_font()),
         ])
         .collect()
 }
@@ -271,6 +293,15 @@ pub fn palette(dark: bool) -> Theme {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn embedded_fonts_inflate_once_to_ttf() {
+        for (font, compressed) in [(latin_font(), LATIN_FONT_GZ), (cjk_font(), CJK_FONT_GZ)] {
+            assert_eq!(&font[..4], b"\x00\x01\x00\x00");
+            assert!(font.len() > compressed.len());
+        }
+        assert_eq!(latin_font().as_ptr(), latin_font().as_ptr());
+        assert_eq!(cjk_font().as_ptr(), cjk_font().as_ptr());
+    }
     #[test]
     fn physical_origin_and_side_taskbar_survive_two_x_scaling() {
         let p = placement(-3760, -210, 3760, 2160, 192).unwrap();

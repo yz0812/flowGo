@@ -36,26 +36,37 @@ impl ChangeSignal {
     pub fn watch_tree(root: &Path, recursive: bool) -> io::Result<Self> {
         Self::subscribe(root, recursive, true)
     }
+    /// Only subscribe to file/directory name additions, removals, and renames,
+    /// ignoring file data writes, attribute updates, and ACL changes.
+    pub fn watch_names_tree(root: &Path, recursive: bool) -> io::Result<Self> {
+        Self::subscribe_mode(root, recursive, false, false)
+    }
     /// External snapshots only contain names. ACL and attribute changes can
     /// still affect visibility, but ordinary file writes need no directory walk.
     pub fn watch_names(root: &Path) -> io::Result<Self> {
         Self::subscribe(root, true, false)
     }
     fn subscribe(root: &Path, recursive: bool, writes: bool) -> io::Result<Self> {
+        Self::subscribe_mode(root, recursive, writes, true)
+    }
+    fn subscribe_mode(
+        root: &Path,
+        recursive: bool,
+        writes: bool,
+        attrs_and_acl: bool,
+    ) -> io::Result<Self> {
         let mut path: Vec<_> = root.as_os_str().encode_wide().collect();
         if path.contains(&0) || !root.is_absolute() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         path.push(0);
-        let flags = FILE_NOTIFY_CHANGE_FILE_NAME
-            | FILE_NOTIFY_CHANGE_DIR_NAME
-            | FILE_NOTIFY_CHANGE_SECURITY
-            | FILE_NOTIFY_CHANGE_ATTRIBUTES
-            | if writes {
-                FILE_NOTIFY_CHANGE_LAST_WRITE
-            } else {
-                0
-            };
+        let mut flags = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME;
+        if attrs_and_acl {
+            flags |= FILE_NOTIFY_CHANGE_SECURITY | FILE_NOTIFY_CHANGE_ATTRIBUTES;
+        }
+        if writes {
+            flags |= FILE_NOTIFY_CHANGE_LAST_WRITE;
+        }
         // SAFETY: nul-terminated buffer lives through this call; we exclusively own the result.
         let handle =
             unsafe { FindFirstChangeNotificationW(path.as_ptr(), recursive.into(), flags) };
@@ -124,6 +135,60 @@ fn with_journal<T>(drive: char, operation: impl Fn(&File, u32) -> io::Result<T>)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(format!(r"{drive}:\"))?;
     operation(&root, FSCTL_READ_UNPRIVILEGED_USN_JOURNAL)
+}
+
+/// Reusable volume/root journal handle so one refresh cycle avoids reopening `\\.\X:` repeatedly.
+pub struct VolumeJournal {
+    file: File,
+    control: u32,
+}
+
+impl VolumeJournal {
+    pub fn query_window(&self) -> io::Result<JournalWindow> {
+        query_window(&self.file)
+    }
+
+    pub fn read_batch(
+        &self,
+        journal_id: u64,
+        start_usn: i64,
+        max_records: usize,
+    ) -> io::Result<JournalBatch> {
+        if max_records == 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let query = journal_query(journal_id, start_usn);
+        let batch = read_batch(&self.file, self.control, &query)?;
+        Ok(limit_batch(batch, max_records))
+    }
+}
+
+pub fn open_usn_journal(drive: char) -> io::Result<VolumeJournal> {
+    if !drive.is_ascii_alphabetic() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    if let Ok(volume) = OpenOptions::new()
+        .read(true)
+        .share_mode(share)
+        .open(format!(r"\\.\{drive}:"))
+        && query_window(&volume).is_ok()
+    {
+        return Ok(VolumeJournal {
+            file: volume,
+            control: FSCTL_READ_USN_JOURNAL,
+        });
+    }
+    let root = OpenOptions::new()
+        .share_mode(share)
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(format!(r"{drive}:\"))?;
+    query_window(&root)?;
+    Ok(VolumeJournal {
+        file: root,
+        control: FSCTL_READ_UNPRIVILEGED_USN_JOURNAL,
+    })
 }
 
 /// Query an existing local volume journal. Never create a journal or request elevation.
@@ -257,6 +322,31 @@ fn parse_batch(buf: &[u8], strict: bool) -> io::Result<JournalBatch> {
     Ok(JournalBatch { next_usn, records })
 }
 
+fn journal_query(journal_id: u64, start_usn: i64) -> READ_USN_JOURNAL_DATA_V0 {
+    use windows_sys::Win32::System::Ioctl::{
+        USN_REASON_HARD_LINK_CHANGE, USN_REASON_REPARSE_POINT_CHANGE,
+    };
+    const MASK: u32 = usn_reason::USN_REASON_FILE_CREATE
+        | usn_reason::USN_REASON_FILE_DELETE
+        | usn_reason::USN_REASON_RENAME_OLD_NAME
+        | usn_reason::USN_REASON_RENAME_NEW_NAME
+        | usn_reason::USN_REASON_CLOSE
+        | usn_reason::USN_REASON_BASIC_INFO_CHANGE
+        | usn_reason::USN_REASON_DATA_OVERWRITE
+        | usn_reason::USN_REASON_DATA_EXTEND
+        | usn_reason::USN_REASON_DATA_TRUNCATION
+        | USN_REASON_HARD_LINK_CHANGE
+        | USN_REASON_REPARSE_POINT_CHANGE;
+    READ_USN_JOURNAL_DATA_V0 {
+        StartUsn: start_usn,
+        ReasonMask: MASK,
+        ReturnOnlyOnClose: 0,
+        Timeout: 0,
+        BytesToWaitFor: 0,
+        UsnJournalID: journal_id,
+    }
+}
+
 /// Read existing USN records without creating a journal or requesting elevation.
 pub fn read_usn_journal(
     drive: char,
@@ -267,14 +357,7 @@ pub fn read_usn_journal(
     if max_records == 0 {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let query = READ_USN_JOURNAL_DATA_V0 {
-        StartUsn: start_usn,
-        ReasonMask: u32::MAX,
-        ReturnOnlyOnClose: 0,
-        Timeout: 0,
-        BytesToWaitFor: 0,
-        UsnJournalID: journal_id,
-    };
+    let query = journal_query(journal_id, start_usn);
     let batch = with_journal(drive, |volume, control| read_batch(volume, control, &query))?;
     Ok(limit_batch(batch, max_records))
 }

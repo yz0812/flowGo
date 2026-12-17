@@ -249,6 +249,12 @@ impl Package {
     }
 }
 fn get(url: &str, t: &Ticket) -> R<Vec<u8>> {
+    fetch(url, t, 0)
+}
+
+/// Release feeds on GitHub answer with HTTPS redirects to the asset host.
+/// Redirects stay HTTPS-only and the signature check decides trust.
+fn fetch(url: &str, t: &Ticket, redirects: u32) -> R<Vec<u8>> {
     let address = Url::parse(url).map_err(|_| bad())?;
     if address.scheme() != "https"
         || !address.username().is_empty()
@@ -258,7 +264,8 @@ fn get(url: &str, t: &Ticket) -> R<Vec<u8>> {
         return Err(bad());
     }
     let config = ureq::Agent::config_builder()
-        .max_redirects(0)
+        .max_redirects(redirects)
+        .https_only(true)
         .timeout_global(Some(Duration::from_secs(12)))
         .build();
     let mut response = ureq::Agent::new_with_config(config)

@@ -197,6 +197,7 @@ fn near(a: &[u8], b: &[u8]) -> bool {
 #[derive(Default)]
 pub struct Catalog {
     entries: Vec<Record>,
+    review_terms: HashSet<String>,
     inferred: Vec<VersionFamily>,
     by_id: HashMap<String, usize>,
 }
@@ -258,6 +259,22 @@ impl Catalog {
         }
         catalog
     }
+    /// Keep only search terms for changed entries. They must never be
+    /// addressable by ID, returned as targets or exported as launchable apps.
+    pub fn with_pending_updates<'a>(mut self, titles: impl Iterator<Item = &'a str>) -> Self {
+        for title in titles {
+            let name = normalize(title);
+            let (full, initials) = romanize(&name);
+            self.review_terms.extend(
+                ranking::app_terms(&name)
+                    .split_whitespace()
+                    .map(str::to_owned),
+            );
+            self.review_terms.extend([name, full, initials]);
+        }
+        self
+    }
+
     pub fn with_versions(mut self, groups: Vec<VersionFamily>) -> Self {
         self.inferred = groups;
         self
@@ -472,11 +489,23 @@ impl Catalog {
             }
             _ => None,
         });
+        let pending = matches!(kind, "" | "app")
+            && !p.private
+            && !normalized.is_empty()
+            && aliases.is_none()
+            && (self.review_terms.contains(&normalized)
+                || normalized.chars().count() >= 4
+                    && self
+                        .review_terms
+                        .iter()
+                        .any(|name| name.starts_with(&normalized)));
         Matches {
             items,
             exact_alias: aliases.is_some(),
             require_choice: warning.is_some(),
-            warning,
+            warning: warning.or_else(|| {
+                pending.then_some("匹配的应用已变化，请在设置 → 应用管理 → 待确认中核对。")
+            }),
             ..Default::default()
         }
     }

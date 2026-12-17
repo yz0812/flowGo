@@ -8,6 +8,10 @@
 #   python subset_chars.py   # writes chars.txt: GB2312 + Han used in crates/ + Latin/punctuation
 #   python -m fontTools.varLib.instancer NotoSansSC.ttf wght=400:700 --update-name-table -o inst.ttf
 #   python -m fontTools.subset inst.ttf --text-file=chars.txt --layout-features='*' --name-IDs='*' --name-legacy --name-languages='*' --output-file=NotoSansSC-flowgo.ttf
+#
+# Both fonts are checked in gzip-compressed as .ttf.gz and inflated once at runtime.
+# After regenerating <name>.ttf, write <name>.ttf.gz and remove the source .ttf:
+#   python -c "import gzip,pathlib; p=pathlib.Path('<name>.ttf'); p.with_name(p.name+'.gz').write_bytes(gzip.compress(p.read_bytes(), 9, mtime=0)); p.unlink()"
 
 import pathlib, re
 s=set()

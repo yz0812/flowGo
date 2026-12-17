@@ -654,3 +654,42 @@ fn disk_child_names_skip_and_for_each_extension_match_memory() {
     drop(disk);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn disk_segment_block_cache_and_snapshot_upsert() {
+    let dir = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+    std::fs::create_dir(&dir).unwrap();
+    let seg_path = dir.join("cache.seg");
+
+    // Create 35 blocks (35,000 rows) to exceed BLOCK_CACHE_CAP (32).
+    let mut writer = crate::disk::SegmentWriter::create(seg_path.clone(), 64 * 1024 * 1024).unwrap();
+    for i in 0..35_000usize {
+        let p = PathBuf::from(format!(r"dir\file-{i:05}.txt"));
+        writer.push_path(&p, &entry(i as u64 + 1, false)).unwrap();
+    }
+    let seg = writer.finish(None).unwrap();
+    let mut raw = Vec::new();
+    for b in 0..seg.block_count() {
+        seg.read_block(b, &mut raw).unwrap();
+        let cached = seg.read_block_cached(b).unwrap();
+        assert_eq!(cached.as_ref(), raw.as_slice());
+        // Second read must return the identical cached Arc.
+        if b + 1 == seg.block_count() {
+            let hit = seg.read_block_cached(b).unwrap();
+            assert!(std::sync::Arc::ptr_eq(&cached, &hit));
+        }
+    }
+    assert!(seg.block_cache.lock().unwrap().entries.len() <= 32);
+
+    let mut snap = Snapshot::from_disk(seg);
+    let unchanged = entry(1, false);
+    assert!(!snap.upsert(r"dir\file-00000.txt", unchanged));
+    assert_eq!(snap.delta_len(), 0);
+    let modified = entry(999_999, false);
+    assert!(snap.upsert(r"dir\file-00000.txt", modified));
+    assert_eq!(snap.delta_len(), 1);
+    assert!(!snap.upsert(r"dir\file-00000.txt", modified));
+
+    drop(snap);
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -32,6 +32,30 @@ pub(super) fn configuration(client: usize, stdio: bool, url: &str) -> String {
     }
     serde_json::to_string_pretty(&json!({"mcpServers":{"flowgo":spec}})).unwrap_or_default()
 }
+fn detail(ui: &mut Ui<'_>, label: &str, value: impl FnOnce(&mut Ui<'_>)) {
+    ui.row()
+        .w_fill()
+        .min_h(22)
+        .gap(8)
+        .items_center()
+        .children(|ui| {
+            ui.text(label).w(64).text_size(12).muted();
+            value(ui);
+        });
+}
+fn chip(ui: &mut Ui<'_>, text: &str) {
+    let t = ui.theme();
+    ui.row()
+        .h(22)
+        .px(7)
+        .items_center()
+        .bg(t.muted)
+        .border(1, t.border)
+        .rounded(6)
+        .children(|ui| {
+            ui.text(text).mono().text_size(11);
+        });
+}
 impl Editor {
     pub(super) fn diagnostics(&mut self, ui: &mut Ui<'_>, s: &Status<'_>) {
         let t = ui.theme();
@@ -83,10 +107,13 @@ impl Editor {
             .children(|ui| {
                 ui.row()
                     .w_fill()
+                    .min_h(44)
                     .px(14)
-                    .h(26)
+                    .py(8)
+                    .gap(10)
                     .items_center()
                     .children(|ui| {
+                        ui.text(tr("目标客户端")).text_size(12).muted().w_fill();
                         ui.segmented(&mut self.template)
                             .aria_label(tr("客户端模板"))
                             .small()
@@ -102,21 +129,45 @@ impl Editor {
                 divider(ui);
                 ui.row()
                     .w_fill()
-                    .min_h(52)
                     .px(14)
-                    .py(8)
+                    .py(12)
                     .items_center()
-                    .gap(10)
+                    .gap(12)
                     .children(|ui| {
-                        let hint = if self.template == 0 {
-                            tr("替换凭据占位符，配置仅在本机使用。")
-                        } else {
-                            tr("在客户端环境设置 FLOWGO_MCP_TOKEN。")
+                        let (location, token, usage) = match self.template {
+                            1 => (
+                                Some("~/.codex/config.toml"),
+                                "FLOWGO_MCP_TOKEN",
+                                tr("从客户端环境读取"),
+                            ),
+                            2 => (
+                                Some("~/.claude.json"),
+                                "FLOWGO_MCP_TOKEN",
+                                tr("从客户端环境读取"),
+                            ),
+                            3 => (
+                                Some("~/.cursor/mcp.json"),
+                                "FLOWGO_MCP_TOKEN",
+                                tr("从客户端环境读取"),
+                            ),
+                            _ => (None, "<PLACEHOLDER_TOKEN>", tr("替换为授权凭据")),
                         };
-                        ui.text(hint).w_fill().text_size(12).muted().line_clamp(3);
+                        ui.column().w_fill().gap(6).children(|ui| {
+                            detail(ui, tr("配置位置"), |ui| match location {
+                                Some(path) => chip(ui, path),
+                                None => {
+                                    ui.text(tr("客户端的 MCP 配置")).text_size(12);
+                                }
+                            });
+                            detail(ui, tr("凭据"), |ui| {
+                                chip(ui, token);
+                                ui.text(usage).text_size(12).muted().truncate();
+                            });
+                        });
                         if ui
                             .button(tr("复制配置模板"))
                             .primary()
+                            .small()
                             .disabled(!valid && !self.stdio)
                             .clicked()
                         {

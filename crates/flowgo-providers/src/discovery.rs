@@ -85,6 +85,14 @@ fn candidate_cached(
         if let Some((size, modified, cached)) = cache.get(path)
             && *size == key.0
             && *modified == key.1
+            // An updater may replace the executable without touching the .lnk.
+            && cached.as_ref().is_none_or(|app| {
+                !matches!(app.target.destination, D::Link(_))
+                    || (app.health == Health::Available
+                        && app.program.parent().is_some_and(|dir| directory_identity(dir).is_ok())
+                        && plain(&app.program, false)
+                        && file_identity(&app.program).ok().as_ref() == app.program_id.as_ref())
+            })
         {
             return cached.clone();
         }
@@ -534,7 +542,7 @@ impl Watch {
             )
             && directory_identity(root).is_ok()
         {
-            self.signal = ChangeSignal::watch_tree(root, self.scope.rule.depth > 0).ok();
+            self.signal = ChangeSignal::watch_names_tree(root, self.scope.rule.depth > 0).ok();
         }
     }
 }
@@ -821,6 +829,14 @@ fn refresh_gap(elapsed: Duration) -> Duration {
         .clamp(REFRESH_MIN, REFRESH_MAX)
 }
 
+fn scope_refresh_gap(kind: K, elapsed: Duration) -> Duration {
+    let min_gap = match kind {
+        K::ProgramFiles | K::UserPrograms | K::Path => Duration::from_secs(120),
+        _ => REFRESH_MIN,
+    };
+    refresh_gap(elapsed).max(min_gap)
+}
+
 pub fn monitor(p: &Preferences, ticket: &Ticket, emit: impl FnMut(Batch) -> bool) {
     monitor_sources(p, ticket, None, emit);
 }
@@ -889,10 +905,10 @@ pub fn monitor_sources_cached(
             save_version_cache(path, v);
         }
         let finished = Instant::now();
-        let gap = refresh_gap(finished - started);
+        let elapsed = finished - started;
         for i in refreshed {
             waiting.remove(&i);
-            next_allowed[i] = finished + gap;
+            next_allowed[i] = finished + scope_refresh_gap(watches[i].scope.kind, elapsed);
         }
         let mut batch = combine(&watches, p);
         batch.requested = requested.take();
@@ -979,6 +995,33 @@ pub fn monitor_sources_cached(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_link_cannot_keep_a_replaced_program_alive() -> io::Result<()> {
+        let dir = env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+        fs::create_dir(&dir)?;
+        let exe = dir.join("Weixin.exe");
+        let link = dir.join("微信.lnk");
+        fs::write(&exe, b"old")?;
+        fs::write(&link, b"unchanged")?;
+        let mut app = inspect_program(&exe)?;
+        app.target.destination = D::Link(link.clone());
+        let meta = fs::metadata(&link)?;
+        let mut cache = CandidateCache::from([(
+            link.clone(),
+            (meta.len(), meta.modified().ok(), Some(app.clone())),
+        )]);
+        assert_eq!(
+            candidate_cached(&link, &mut cache, None).unwrap().target.id,
+            app.target.id
+        );
+        fs::rename(&exe, dir.join("old.exe"))?;
+        fs::write(&exe, b"new")?;
+        let refreshed = candidate_cached(&link, &mut cache, None).unwrap();
+        assert_ne!(refreshed.program_id, app.program_id);
+        assert_eq!(refreshed.health, Health::Unsupported);
+        fs::remove_dir_all(dir)
+    }
 
     #[test]
     fn refresh_gap_scales_with_walk_cost() {

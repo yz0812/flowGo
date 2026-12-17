@@ -17,6 +17,12 @@ impl Drop for Releases {
     }
 }
 
+/// Builds without `FLOWGO_RELEASE_BASE` follow the newest regular GitHub
+/// release. `latest` skips pre-releases, so the stable feed must be published
+/// as a regular release.
+const GITHUB_RELEASES: &str = "https://github.com/yz0812/flowGo/releases/latest/download/";
+
+/// Release assets are flat, so the channel is part of the file name.
 fn endpoint(base: &str, channel: Channel) -> Option<String> {
     let url = Url::parse(base).ok()?;
     if url.scheme() != "https"
@@ -32,11 +38,23 @@ fn endpoint(base: &str, channel: Channel) -> Option<String> {
         Channel::Stable => "stable",
         Channel::Preview => "preview",
     };
-    Some(format!("{url}{name}/flowgo.exe"))
+    Some(format!("{url}flowgo-{name}"))
 }
+
+fn base() -> &'static str {
+    option_env!("FLOWGO_RELEASE_BASE").unwrap_or(GITHUB_RELEASES)
+}
+
 fn configured() -> Option<String> {
     PUBLISHER?;
-    endpoint(option_env!("FLOWGO_RELEASE_BASE")?, release_channel())
+    endpoint(base(), release_channel())
+}
+
+/// The installer sits next to the feed with its own `.json` and `.sig`, so
+/// the three downloads can be verified offline without renaming.
+fn installer(version: [u32; 3]) -> String {
+    let [a, b, c] = version;
+    format!("{}flowGo-{a}.{b}.{c}-windows-x64-setup.exe", base())
 }
 
 impl Studio {
@@ -64,8 +82,8 @@ impl Studio {
             .spawn(move || {
                 while ticket.current() {
                     let result = (|| {
-                        let manifest = get(&format!("{url}.json"), &ticket).ok()?;
-                        let signature = get(&format!("{url}.sig"), &ticket).ok()?;
+                        let manifest = fetch(&format!("{url}.json"), &ticket, 5).ok()?;
+                        let signature = fetch(&format!("{url}.sig"), &ticket, 5).ok()?;
                         signed_notice(&manifest, &signature, release_channel(), key).ok()
                     })();
                     if !ticket.current() || tx.send(result).is_err() {
@@ -146,12 +164,14 @@ impl Studio {
                 hint(
                     ui,
                     l(
-                        "请将安装包和同名 .json、.sig 保存到同一目录，再进入更新检查。",
-                        "Save the installer and matching .json and .sig files together, then open verification.",
+                        "从 GitHub 发布页下载安装包及同名 .json、.sig 到同一目录，再在「版本与便携」中选择更新包。",
+                        "Download the installer and its .json and .sig from the GitHub release into one folder, then select it under Version.",
                     ),
                 );
+                let download = installer(info.version);
+                hint(ui, &download);
                 if button(ui, "复制下载地址", "Copy download URL") {
-                    ui.copy_text(url);
+                    ui.copy_text(download);
                 }
             }
             _ => hint(ui, l("当前渠道没有新版本。", "Up to date on this channel.")),
@@ -175,6 +195,10 @@ fn channel_and_origin_are_fixed() {
     }
     assert_eq!(
         endpoint("https://example.org/v1/", Channel::Preview).unwrap(),
-        "https://example.org/v1/preview/flowgo.exe"
+        "https://example.org/v1/flowgo-preview"
+    );
+    assert_eq!(
+        endpoint(GITHUB_RELEASES, Channel::Stable).unwrap(),
+        "https://github.com/yz0812/flowGo/releases/latest/download/flowgo-stable"
     );
 }

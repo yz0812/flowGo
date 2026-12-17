@@ -313,7 +313,7 @@ pub(super) fn pin_parents(root: &Path, expected: &str, path: &Path) -> io::Resul
     Ok(parents)
 }
 
-fn checked_data(path: &Path) -> io::Result<File> {
+pub(super) fn checked_data(path: &Path) -> io::Result<File> {
     use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
     let deny = || io::Error::from(io::ErrorKind::PermissionDenied);
     let data = File::options()

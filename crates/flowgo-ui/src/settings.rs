@@ -125,7 +125,6 @@ pub enum SettingEvent {
         stdio: bool,
     },
     McpStop,
-    McpRestartStandard,
     IndexExclude(Vec<PathBuf>),
     IndexRun(bool),
     LocateApp(PathBuf),
@@ -1078,20 +1077,6 @@ impl Settings {
                 },
             );
             divider(ui);
-            if expanded {
-                settings_row(
-                    ui,
-                    tr("彻底退出"),
-                    tr("退出后将停止后台运行并释放快捷键。"),
-                    height,
-                    |ui| {
-                        if quit_button(ui) {
-                            *event = Some(SettingEvent::Quit);
-                        }
-                    },
-                );
-                divider(ui);
-            }
             settings_row(
                 ui,
                 tr("恢复默认设置"),
@@ -1103,6 +1088,20 @@ impl Settings {
                     }
                 },
             );
+            if expanded {
+                divider(ui);
+                settings_row(
+                    ui,
+                    tr("彻底退出"),
+                    tr("退出后将停止后台运行并释放快捷键。"),
+                    height,
+                    |ui| {
+                        if quit_button(ui) {
+                            *event = Some(SettingEvent::Quit);
+                        }
+                    },
+                );
+            }
         };
         if expanded {
             language_picker(ui, &mut self.draft.language, status.read_only);

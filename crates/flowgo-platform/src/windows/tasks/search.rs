@@ -1,6 +1,9 @@
 //! On-demand lookup for the launcher's optional window source.
 use super::*;
-use crate::windows::{file_identity, pipe::same_logon};
+use crate::windows::{
+    file_identity,
+    pipe::{WindowLogon, same_logon},
+};
 use std::{os::windows::io::OwnedHandle, path::PathBuf};
 
 pub struct SearchWindow {
@@ -19,7 +22,7 @@ impl SearchWindow {
         )
     }
     pub fn activate(&self) -> io::Result<()> {
-        let _process = same_logon(self.window.key.process.pid)?;
+        let _process = WindowLogon::current()?.check(self.window.key.process.pid)?;
         self.window.activate(&self.path, &self.program_id)
     }
 }
@@ -32,8 +35,16 @@ struct Owner {
 }
 
 impl Owner {
-    fn resolve(pid: u32, included: Option<&BTreeMap<PathBuf, String>>) -> Option<Self> {
-        let handle = same_logon(pid).ok()?;
+    fn resolve(
+        pid: u32,
+        included: Option<&BTreeMap<PathBuf, String>>,
+        logon: Option<&WindowLogon>,
+        denied: &mut bool,
+    ) -> Option<Self> {
+        let handle = match logon {
+            Some(session) => session.check(pid).inspect_err(|_| *denied = true).ok()?,
+            None => same_logon(pid).ok()?,
+        };
         let stamp = ProcessStamp::from_handle(handle.as_raw_handle())?;
         let path = image(pid)?;
         if !fixed_path(&path) || !path.extension()?.eq_ignore_ascii_case("exe") {
@@ -43,10 +54,13 @@ impl Owner {
             Some(allowed) => allowed.get(&path)?.clone(),
             None => {
                 directory_identity(path.parent()?).ok()?;
-                file_identity(&path).ok()?
+                file_identity(&path)
+                    .inspect_err(|e| *denied |= e.kind() == io::ErrorKind::PermissionDenied)
+                    .ok()?
             }
         };
         if Program::check(&path, &program_id)
+            .inspect_err(|e| *denied |= e.kind() == io::ErrorKind::PermissionDenied)
             .ok()?
             .matching_process(pid)?
             != stamp
@@ -68,19 +82,45 @@ pub fn searchable_windows(
     included: Option<&BTreeMap<PathBuf, String>>,
     current: impl Fn() -> bool,
 ) -> io::Result<(Vec<SearchWindow>, bool)> {
+    let result = enumerate(included, current, None)?;
+    Ok((result.hits, result.partial))
+}
+
+#[derive(Default)]
+pub struct WindowResults {
+    pub hits: Vec<SearchWindow>,
+    pub partial: bool,
+    pub denied: bool,
+}
+
+/// The launcher may list and focus linked UAC windows. Management keeps the
+/// stricter non-elevated policy in searchable_windows.
+pub fn launcher_windows(
+    included: Option<&BTreeMap<PathBuf, String>>,
+    current: impl Fn() -> bool,
+) -> io::Result<WindowResults> {
+    enumerate(included, current, Some(&WindowLogon::current()?))
+}
+
+fn enumerate(
+    included: Option<&BTreeMap<PathBuf, String>>,
+    current: impl Fn() -> bool,
+    logon: Option<&WindowLogon>,
+) -> io::Result<WindowResults> {
     if included.is_some_and(BTreeMap::is_empty) || !current() {
-        return Ok((Vec::new(), false));
+        return Ok(WindowResults::default());
     }
     let mut processes = BTreeMap::new();
-    let mut result = vec![];
+    let mut result = WindowResults::default();
     let mut displays = None;
     for (index, (handle, pid, thread)) in handles(None)?.into_iter().enumerate() {
-        if !current() || index >= 512 || result.len() >= 256 {
-            return Ok((result, true));
+        if !current() || index >= 512 || result.hits.len() >= 256 {
+            result.partial = true;
+            return Ok(result);
         }
         let Some(app) = processes
             .entry(pid)
-            .or_insert_with(|| Owner::resolve(pid, included))
+            .or_insert_with(|| Owner::resolve(pid, included, logon, &mut result.denied))
         else {
             continue;
         };
@@ -94,7 +134,7 @@ pub fn searchable_windows(
         }
         // SAFETY: a borrowed, visible window of a checked process. Reads state only.
         let minimized = unsafe { IsIconic(hwnd) != 0 };
-        result.push(SearchWindow {
+        result.hits.push(SearchWindow {
             window: ProgramWindow {
                 key: WindowKey {
                     handle,
@@ -109,12 +149,30 @@ pub fn searchable_windows(
             program_id: app.program_id.clone(),
         });
     }
-    Ok((result, false))
+    Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a visible test window on the interactive desktop"]
+    fn finds_live_window() {
+        let pid = std::env::var("FLOWGO_TEST_WINDOW_PID")
+            .unwrap()
+            .parse::<u32>()
+            .unwrap();
+        let logon = WindowLogon::current().unwrap();
+        logon.check(pid).unwrap();
+        let report = launcher_windows(None, || true).unwrap();
+        assert!(
+            report
+                .hits
+                .iter()
+                .any(|hit| hit.window.key.process.pid == pid)
+        );
+    }
 
     #[test]
     fn no_enumeration_with_empty_scope_or_cancelled_request() {
@@ -125,7 +183,10 @@ mod tests {
                 .is_empty()
         );
         assert!(searchable_windows(None, || false).unwrap().0.is_empty());
-        let own = same_logon(std::process::id()).unwrap();
+        let own = WindowLogon::current()
+            .unwrap()
+            .check(std::process::id())
+            .unwrap();
         assert_eq!(
             ProcessStamp::from_handle(own.as_raw_handle()).unwrap().pid,
             std::process::id()

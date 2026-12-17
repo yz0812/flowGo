@@ -39,10 +39,11 @@ mod maintenance;
 pub use maintenance::clear_offline_cache;
 const CACHE: &str = "file-index-v1.cache";
 const HISTORY_LIMIT: usize = 4096;
-const JOURNAL_POLL: Duration = Duration::from_secs(3);
+const JOURNAL_POLL: Duration = Duration::from_secs(5);
 const CACHE_INTERVAL: Duration = Duration::from_secs(300);
 const CACHE_INTERVAL_MAX: Duration = Duration::from_secs(60 * 60);
-const DELTA_COMPACT_THRESHOLD: usize = 25_000;
+const DELTA_COMPACT_THRESHOLD: usize = 50_000;
+const TIMED_COMPACT_MIN_DELTA: usize = 5_000;
 const FALLBACK_SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// Serializing the whole view costs time proportional to its rows, so large
@@ -524,7 +525,7 @@ fn save_cache(
     ticket: &Ticket,
 ) -> io::Result<Vec<Option<Snapshot>>> {
     let mut persisted = PersistedSegments::new();
-    save_cache_selective(path, scope, view, &mut persisted, true, ticket)
+    save_cache_selective(path, scope, view, &mut persisted, 1, ticket)
 }
 
 fn save_cache_selective(
@@ -532,7 +533,7 @@ fn save_cache_selective(
     scope: &IndexSettings,
     view: &FileView,
     persisted: &mut PersistedSegments,
-    compact_all: bool,
+    min_compact_delta: usize,
     ticket: &Ticket,
 ) -> io::Result<Vec<Option<Snapshot>>> {
     let seg_dir = cache::seg_dir_for(path).ok_or(io::ErrorKind::InvalidInput)?;
@@ -556,8 +557,7 @@ fn save_cache_selective(
                 && seg.path().is_file()
                 && let Some(name) = seg.file_name()
                 && (!has_delta
-                    || (!compact_all
-                        && row.entries.delta_len() < DELTA_COMPACT_THRESHOLD
+                    || (row.entries.delta_len() < min_compact_delta
                         && persisted
                             .get(&row.root.identity)
                             .is_some_and(|(prev_name, _)| prev_name == name)))
@@ -1138,6 +1138,7 @@ fn run_messages<M: IntoWorkerMsg>(
                 if let Ok(incremental::Update {
                     entries,
                     checkpoint,
+                    base_checkpoint,
                     gap,
                 }) = result
                     && current(root)
@@ -1152,6 +1153,15 @@ fn run_messages<M: IntoWorkerMsg>(
                         view.checkpoints.insert(root.identity.clone(), cp);
                         last_scan[i] = Instant::now();
                         continue;
+                    }
+                    if let Some((seg, _)) = entries.disk_parts()
+                        && let Some(name) = seg.file_name()
+                        && let Some(base_cp) = base_checkpoint
+                        && persisted
+                            .get(&root.identity)
+                            .is_none_or(|(prev, _)| prev != name)
+                    {
+                        persisted.insert(root.identity.clone(), (name.to_owned(), Some(base_cp)));
                     }
                     let stamp = now();
                     if config.history {
@@ -1207,7 +1217,7 @@ fn run_messages<M: IntoWorkerMsg>(
                         &config,
                         &disk,
                         &mut persisted,
-                        false,
+                        DELTA_COMPACT_THRESHOLD,
                         &ticket,
                     );
                     oversized = too_large(&result);
@@ -1227,8 +1237,13 @@ fn run_messages<M: IntoWorkerMsg>(
                     .coverage
                     .iter()
                     .any(|c| c.entries.delta_len() >= DELTA_COMPACT_THRESHOLD);
-                let timed_save =
+                let any_timed_eligible = view
+                    .coverage
+                    .iter()
+                    .any(|c| c.entries.delta_len() >= TIMED_COMPACT_MIN_DELTA);
+                let timed_elapsed =
                     last_save.is_some_and(|t| t.elapsed() >= cache_interval(view.count()));
+                let timed_save = timed_elapsed && any_timed_eligible;
                 if pending_save && !oversized && (need_compact || timed_save) {
                     let disk = maintenance::disk_view(
                         &view,
@@ -1240,7 +1255,11 @@ fn run_messages<M: IntoWorkerMsg>(
                         &config,
                         &disk,
                         &mut persisted,
-                        timed_save,
+                        if need_compact {
+                            DELTA_COMPACT_THRESHOLD
+                        } else {
+                            TIMED_COMPACT_MIN_DELTA
+                        },
                         &ticket,
                     );
                     oversized = too_large(&result);
@@ -1255,6 +1274,8 @@ fn run_messages<M: IntoWorkerMsg>(
                     }
                     last_save = Some(Instant::now());
                     pending_save = false;
+                } else if timed_elapsed && !any_timed_eligible {
+                    last_save = Some(Instant::now());
                 }
                 let has_dir_signals = signals.iter().any(Option::is_some);
                 let mut sleep_dur = if has_dir_signals {
@@ -1264,11 +1285,13 @@ fn run_messages<M: IntoWorkerMsg>(
                     let next_check = ROOT_CHECK_INTERVAL.saturating_sub(last_check.elapsed());
                     next_poll.min(next_check).max(Duration::from_millis(50))
                 };
-                if pending_save && !oversized {
-                    if let Some(t) = last_save {
-                        let next_save = cache_interval(view.count()).saturating_sub(t.elapsed());
-                        sleep_dur = sleep_dur.min(next_save.max(Duration::from_millis(50)));
-                    }
+                if pending_save
+                    && !oversized
+                    && any_timed_eligible
+                    && let Some(t) = last_save
+                {
+                    let next_save = cache_interval(view.count()).saturating_sub(t.elapsed());
+                    sleep_dur = sleep_dur.min(next_save.max(Duration::from_millis(50)));
                 }
                 match rx.recv_timeout(sleep_dur) {
                     Ok(msg) => match msg.into_worker_msg() {

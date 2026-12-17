@@ -12,6 +12,8 @@ use std::{
 const ROOT: u64 = 0;
 /// The parent has no number of its own (rare); the path is in `orphans`.
 const ORPHAN: u64 = u64::MAX;
+const DISK_DIR_CACHE_CAP: usize = 4096;
+const EXTRA_RENAME_PAGES: usize = 4;
 
 #[derive(Default)]
 pub(super) struct Parents {
@@ -20,6 +22,8 @@ pub(super) struct Parents {
     /// baseline on demand, so this costs 16 bytes per directory, not a path.
     dirs: HashMap<u64, u64>,
     orphans: HashMap<u64, PathBuf>,
+    /// Persistent cache of resolved disk directory IDs across polls for the same segment.
+    disk_dir_cache: HashMap<u64, Option<PathBuf>>,
 }
 
 impl Parents {
@@ -27,9 +31,13 @@ impl Parents {
         if entries.is_disk() {
             self.dirs.clear();
             self.orphans.clear();
+            if !self.baseline.same_disk_segment(entries) {
+                self.disk_dir_cache.clear();
+            }
             self.baseline = entries.clone();
             return Ok(());
         }
+        self.disk_dir_cache.clear();
         if self.baseline.is_empty() {
             // No moves to reconcile yet. Build directly into the final table,
             // avoiding a second vector of every directory on the volume.
@@ -139,6 +147,27 @@ impl Parents {
         self.baseline.path_by_numbers(&start, &chain)
     }
 
+    fn resolve_cached(&mut self, id: u64) -> Option<PathBuf> {
+        if self.baseline.is_disk() {
+            if let Some(override_path) = self.baseline.delta_dir_number(id) {
+                return override_path;
+            }
+            if !self.disk_dir_cache.contains_key(&id) {
+                let seg_path = self.baseline.segment_dir_number(id).ok().flatten();
+                if self.disk_dir_cache.len() >= DISK_DIR_CACHE_CAP {
+                    self.disk_dir_cache.clear();
+                }
+                self.disk_dir_cache.insert(id, seg_path);
+            }
+            let path = self.disk_dir_cache.get(&id).and_then(|p| p.as_ref())?;
+            if self.baseline.is_disk_delta_overridden(path) {
+                return None;
+            }
+            return Some(path.clone());
+        }
+        self.resolve(id)
+    }
+
     pub(super) fn replay(
         &mut self,
         scan: &incremental::Scan<'_>,
@@ -154,18 +183,24 @@ impl Parents {
             .get();
         let mut cursor = start.next_usn;
         let mut parents = BTreeMap::new();
-        let mut resolved: HashMap<u64, Option<PathBuf>> = HashMap::new();
         let mut moving = HashSet::new();
         let mut all_named = true;
         let mut named_events = Vec::new();
+        let mut extra_pages = 0usize;
         for page in 0..4096 {
             if !scan.ticket.current() {
                 return Err(io::ErrorKind::Interrupted.into());
             }
             if page > 0 && cursor >= window.end {
-                break;
+                if moving.is_empty() || extra_pages >= EXTRA_RENAME_PAGES {
+                    break;
+                }
+                extra_pages += 1;
             }
             let batch = read(cursor)?;
+            if extra_pages > 0 && (batch.records.is_empty() || batch.next_usn <= cursor) {
+                break;
+            }
             if cursor == window.end && batch.next_usn == cursor && batch.records.is_empty() {
                 break;
             }
@@ -187,11 +222,8 @@ impl Parents {
                 }
                 let parent = if rec.parent_ref == root_id {
                     PathBuf::new()
-                } else if let Some(path) = resolved
-                    .entry(rec.parent_ref)
-                    .or_insert_with(|| self.resolve(rec.parent_ref))
-                {
-                    path.clone()
+                } else if let Some(path) = self.resolve_cached(rec.parent_ref) {
+                    path
                 } else {
                     // Outside the visible tree, or a new directory covered by
                     // the create/move record for its nearest existing ancestor.
@@ -244,6 +276,7 @@ impl Parents {
                 next_usn: cursor,
                 ..start
             }),
+            base_checkpoint: None,
             gap: false,
         })
     }
@@ -264,6 +297,17 @@ fn apply_named_events(
     const DIR_ATTR: u32 = 0x10;
     const REPARSE_ATTR: u32 = 0x400;
 
+    const RELEVANT_NAMED_REASONS: u32 = USN_REASON_FILE_CREATE
+        | USN_REASON_FILE_DELETE
+        | USN_REASON_RENAME_OLD_NAME
+        | USN_REASON_RENAME_NEW_NAME
+        | USN_REASON_CLOSE
+        | USN_REASON_BASIC_INFO_CHANGE;
+    const STRUCTURE_REASONS: u32 = USN_REASON_FILE_CREATE
+        | USN_REASON_FILE_DELETE
+        | USN_REASON_RENAME_OLD_NAME
+        | USN_REASON_RENAME_NEW_NAME;
+
     if events.is_empty() {
         return Ok(());
     }
@@ -275,6 +319,9 @@ fn apply_named_events(
         if !scan.ticket.current() {
             return Err(io::ErrorKind::Interrupted.into());
         }
+        if rec.reason & RELEVANT_NAMED_REASONS == 0 {
+            continue;
+        }
         if parent.as_os_str().is_empty() && crate::system_folder(OsStr::new(&rec.file_name)) {
             continue;
         }
@@ -285,7 +332,10 @@ fn apply_named_events(
         }
         let is_dir = (rec.attributes & DIR_ATTR) != 0;
         let removed = (rec.reason & (USN_REASON_FILE_DELETE | USN_REASON_RENAME_OLD_NAME)) != 0;
-        if !parent.as_os_str().is_empty() && next.contains_key(&parent) {
+        if (rec.reason & STRUCTURE_REASONS) != 0
+            && !parent.as_os_str().is_empty()
+            && next.contains_key(&parent)
+        {
             dir_meta.entry(parent.clone()).or_insert(rec.parent_ref);
         }
         if removed {
@@ -293,15 +343,11 @@ fn apply_named_events(
                 populate_dirs.retain(|p, _| !p.starts_with(&rel));
                 dir_meta.retain(|p, _| !p.starts_with(&rel));
                 pending_files.retain(|p| !p.starts_with(&rel));
-                if next.contains_key(&rel) {
-                    next.remove(&rel);
-                }
+                next.remove(&rel);
                 next.remove_subtree(&rel);
             } else {
                 pending_files.remove(&rel);
-                if next.contains_key(&rel) {
-                    next.remove(&rel);
-                }
+                next.remove(&rel);
             }
             continue;
         }
@@ -324,9 +370,7 @@ fn apply_named_events(
             continue;
         }
         let Ok(meta) = fs::symlink_metadata(&full) else {
-            if next.contains_key(&rel) {
-                next.remove(&rel);
-            }
+            next.remove(&rel);
             next.remove_subtree(&rel);
             continue;
         };
@@ -341,9 +385,7 @@ fn apply_named_events(
             created: meta.created().ok(),
             attributes: meta.file_attributes(),
         };
-        if next.get(&rel) != Some(dir_entry) {
-            next.insert(&rel, dir_entry);
-        }
+        next.upsert(&rel, dir_entry);
         let Ok(subtree) = crate::walk_matching(
             &full,
             scan.scope.history || scan.root.path.parent().is_some(),
@@ -368,9 +410,7 @@ fn apply_named_events(
         }
         let full = scan.root.path.join(&rel);
         let Ok(meta) = fs::symlink_metadata(&full) else {
-            if next.contains_key(&rel) {
-                next.remove(&rel);
-            }
+            next.remove(&rel);
             next.remove_subtree(&rel);
             continue;
         };
@@ -385,9 +425,7 @@ fn apply_named_events(
             created: meta.created().ok(),
             attributes: meta.file_attributes(),
         };
-        if next.get(&rel) != Some(entry) {
-            next.insert(&rel, entry);
-        }
+        next.upsert(&rel, entry);
     }
 
     for rel in pending_files {
@@ -412,9 +450,7 @@ fn apply_named_events(
                     created: meta.created().ok(),
                     attributes: meta.file_attributes(),
                 };
-                if next.get(&rel) != Some(entry) {
-                    next.insert(&rel, entry);
-                }
+                next.upsert(&rel, entry);
             }
             Err(e)
                 if matches!(
@@ -422,9 +458,7 @@ fn apply_named_events(
                     io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
                 ) =>
             {
-                if next.contains_key(&rel) {
-                    next.remove(&rel);
-                }
+                next.remove(&rel);
             }
             Err(e) if crate::skippable(&e) => (),
             Err(e) => return Err(e),
@@ -897,6 +931,136 @@ mod tests {
         )?;
         assert_eq!(vanished.entries, full()?);
         let _ = rid;
+        fs::remove_dir_all(dir)
+    }
+
+    #[test]
+    fn split_rename_across_window_and_noisy_data_overwrite_handled_cleanly() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+        let private = dir.join("private");
+        let sub = dir.join("sub");
+        let old_dir = sub.join("old");
+        let new_dir = sub.join("new");
+        fs::create_dir_all(&private)?;
+        fs::create_dir_all(&old_dir)?;
+        let f = old_dir.join("doc.txt");
+        fs::write(&f, "hello")?;
+
+        let mut scope = IndexSettings {
+            enabled: true,
+            use_journal: true,
+            ..Default::default()
+        };
+        let root = authorize(&dir, "sample", &scope, &private)?;
+        scope.roots.push(root.clone());
+        let ticket = Generation::default().begin();
+        let parents = RefCell::new(Parents::default());
+        let scan = incremental::Scan {
+            root: &root,
+            scope: &scope,
+            private: &private,
+            seg_dir: None,
+            ticket: &ticket,
+            volume: Some(&parents),
+        };
+        let full = || walk(&dir, true, |p| scan.excluded(p), |_| true);
+        let before = full()?;
+        let rid = history_number(&dir).unwrap().get();
+        let sid = history_number(&sub).unwrap().get();
+        let odid = history_number(&old_dir).unwrap().get();
+        let fid = history_number(&f).unwrap().get();
+        let _ = rid;
+
+        // 1. Unclosed DATA_OVERWRITE without CLOSE is ignored as noise on a disk-backed snapshot,
+        // or even in memory: modify file size without CLOSE and verify snapshot keeps prior size.
+        fs::write(&f, "hello world changed")?;
+        let cp1 = JournalCheckpoint {
+            journal_id: 9,
+            next_usn: 100,
+        };
+        let w1 = JournalWindow {
+            id: 9,
+            first: 0,
+            end: 101,
+        };
+        let ignored = parents.borrow_mut().replay(
+            &scan,
+            &before,
+            cp1,
+            w1,
+            |_| {
+                Ok(JournalBatch {
+                    next_usn: 101,
+                    records: vec![JournalRecord {
+                        usn: 100,
+                        parent_ref: odid,
+                        file_ref: fid,
+                        reason: USN_REASON_DATA_OVERWRITE,
+                        attributes: 0x20,
+                        file_name: "doc.txt".into(),
+                    }],
+                })
+            },
+            || Ok(w1),
+        )?;
+        assert_eq!(ignored.entries, before);
+
+        // 2. Rename whose OLD_NAME ends at window.end and NEW_NAME arrives in the next batch
+        // advances one extra page instead of discarding the snapshot.
+        fs::rename(&old_dir, &new_dir)?;
+        let cp2 = JournalCheckpoint {
+            journal_id: 9,
+            next_usn: 200,
+        };
+        let w2 = JournalWindow {
+            id: 9,
+            first: 0,
+            end: 201,
+        };
+        let w2_after = JournalWindow {
+            id: 9,
+            first: 0,
+            end: 202,
+        };
+        let split = parents.borrow_mut().replay(
+            &scan,
+            &before,
+            cp2,
+            w2,
+            |cursor| match cursor {
+                200 => Ok(JournalBatch {
+                    next_usn: 201,
+                    records: vec![JournalRecord {
+                        usn: 200,
+                        parent_ref: sid,
+                        file_ref: odid,
+                        reason: USN_REASON_RENAME_OLD_NAME,
+                        attributes: 0x10,
+                        file_name: "old".into(),
+                    }],
+                }),
+                201 => Ok(JournalBatch {
+                    next_usn: 202,
+                    records: vec![JournalRecord {
+                        usn: 201,
+                        parent_ref: sid,
+                        file_ref: odid,
+                        reason: USN_REASON_RENAME_NEW_NAME,
+                        attributes: 0x10,
+                        file_name: "new".into(),
+                    }],
+                }),
+                _ => Ok(JournalBatch {
+                    next_usn: cursor,
+                    records: vec![],
+                }),
+            },
+            || Ok(w2_after),
+        )?;
+        assert_eq!(split.checkpoint.unwrap().next_usn, 202);
+        assert!(split.entries.contains_key(Path::new("sub/new/doc.txt")));
+        assert!(!split.entries.contains_key(Path::new("sub/old/doc.txt")));
+
         fs::remove_dir_all(dir)
     }
 

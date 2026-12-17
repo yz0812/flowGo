@@ -17,4 +17,5 @@ flowgo-actions.workspace = true
 flowgo-platform.workspace = true
 flowgo-tools.workspace = true
 cpui-render = "=0.3.0"
+flate2 = "1"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }

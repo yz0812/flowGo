@@ -8,7 +8,7 @@ use crate::{Entry, tree::unpack_time};
 use sha2::{Digest, Sha256};
 use std::{
     cmp::Ordering,
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     ffi::{OsStr, OsString},
     fs::{self, File},
     io,
@@ -143,6 +143,14 @@ pub(crate) struct DecodedRow<'a> {
     pub directory: bool,
 }
 
+const BLOCK_CACHE_CAP: usize = 32;
+
+#[derive(Default)]
+pub(crate) struct BlockCache {
+    pub(crate) entries: HashMap<usize, Arc<[u8]>>,
+    order: VecDeque<usize>,
+}
+
 pub(crate) struct DiskSegment {
     pub(super) file: File,
     pub(super) path: PathBuf,
@@ -153,6 +161,7 @@ pub(crate) struct DiskSegment {
     pub(super) dir_num_fence: Box<[u64]>,
     pub(super) trigram_fence: Box<[u32]>,
     pub(super) trigram_cache: Mutex<HashMap<u32, Arc<[u32]>>>,
+    pub(crate) block_cache: Mutex<BlockCache>,
 }
 
 impl Drop for DiskSegment {
@@ -252,6 +261,7 @@ impl DiskSegment {
             dir_num_fence: dir_num_fence.into_boxed_slice(),
             trigram_fence: trigram_fence.into_boxed_slice(),
             trigram_cache: Mutex::new(HashMap::new()),
+            block_cache: Mutex::new(BlockCache::default()),
         }))
     }
 
@@ -307,6 +317,31 @@ impl DiskSegment {
         read_exact_from(&self.file, entry.offset, buf)
     }
 
+    pub fn read_block_cached(&self, block_id: usize) -> io::Result<Arc<[u8]>> {
+        if let Some(hit) = self.block_cache.lock().unwrap().entries.get(&block_id).cloned() {
+            return Ok(hit);
+        }
+        let entry = self
+            .block_index
+            .get(block_id)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let mut buf = vec![0u8; entry.len as usize];
+        read_exact_from(&self.file, entry.offset, &mut buf)?;
+        let arc: Arc<[u8]> = Arc::from(buf);
+        let mut cache = self.block_cache.lock().unwrap();
+        if let Some(hit) = cache.entries.get(&block_id).cloned() {
+            return Ok(hit);
+        }
+        if cache.entries.len() >= BLOCK_CACHE_CAP
+            && let Some(old) = cache.order.pop_front()
+        {
+            cache.entries.remove(&old);
+        }
+        cache.order.push_back(block_id);
+        cache.entries.insert(block_id, arc.clone());
+        Ok(arc)
+    }
+
     /// Read `count` contiguous blocks starting at `start_block` in a single syscall.
     pub fn read_block_run(&self, start_block: usize, count: usize, buf: &mut Vec<u8>) -> io::Result<()> {
         if count == 0 || start_block + count > self.block_index.len() {
@@ -336,11 +371,10 @@ impl DiskSegment {
     pub fn visit_block_rows<B>(
         &self,
         block_id: usize,
-        buf: &mut Vec<u8>,
         mut f: impl FnMut(DecodedRow<'_>) -> ControlFlow<B>,
     ) -> io::Result<ControlFlow<B>> {
-        self.read_block(block_id, buf)?;
-        visit_raw_block(block_id, buf, &mut f)
+        let raw = self.read_block_cached(block_id)?;
+        visit_raw_block(block_id, &raw, &mut f)
     }
 
     pub fn read_meta(&self, row_id: u32) -> io::Result<Entry> {
@@ -483,13 +517,12 @@ impl DiskSegment {
         let Some(block_id) = self.locate_block_for_key(target)? else {
             return Ok(None);
         };
-        let mut buf = Vec::new();
         let mut target_path = PathBuf::new();
         for c in target {
             target_path.push(c);
         }
         let mut found = None;
-        let _ = self.visit_block_rows(block_id, &mut buf, |row| {
+        let _ = self.visit_block_rows(block_id, |row| {
             if row.path == target_path {
                 found = Some(row.row_id);
                 return ControlFlow::Break(());
@@ -506,13 +539,12 @@ impl DiskSegment {
         let Some(block_id) = self.locate_block_for_key(target)? else {
             return Ok(false);
         };
-        let mut buf = Vec::new();
         let mut target_path = PathBuf::new();
         for c in target {
             target_path.push(c);
         }
         let mut found = false;
-        let _ = self.visit_block_rows(block_id, &mut buf, |row| {
+        let _ = self.visit_block_rows(block_id, |row| {
             if row.path == target_path {
                 found = true;
                 return ControlFlow::Break(());
@@ -528,9 +560,8 @@ impl DiskSegment {
         }
         let block_id = index / BLOCK_SIZE;
         let target_row_id = index as u32;
-        let mut buf = Vec::new();
         let mut path_out = None;
-        let _ = self.visit_block_rows(block_id, &mut buf, |row| {
+        let _ = self.visit_block_rows(block_id, |row| {
             if row.row_id == target_row_id {
                 path_out = Some(row.path.to_path_buf());
                 return ControlFlow::Break(());
@@ -582,9 +613,8 @@ impl DiskSegment {
             return Ok(None);
         };
         let block_id = (row_id as usize) / BLOCK_SIZE;
-        let mut buf = Vec::new();
         let mut out = None;
-        let _ = self.visit_block_rows(block_id, &mut buf, |row| {
+        let _ = self.visit_block_rows(block_id, |row| {
             if row.row_id == row_id {
                 out = Some(row.path.to_path_buf());
                 return ControlFlow::Break(());

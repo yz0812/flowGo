@@ -486,7 +486,12 @@ impl Launcher {
         if home && p.home == Home::Minimal && self.notice.is_none() {
             return 66;
         }
-        let mut h = 106 + 32;
+        // Header (64 + borders) and content padding; the footer is gone and
+        // only a notice line takes space at the bottom.
+        let mut h = 66 + 32;
+        if self.notice.is_some() {
+            h += NOTICE_HEIGHT;
+        }
         if self.has_clip_suggestion() {
             h += 76;
         }
@@ -504,7 +509,8 @@ impl Launcher {
             h += 66;
         }
         if tiles > 0 {
-            h += 112;
+            // Favorites header, gap, tiles and the layered panel padding.
+            h += 36 + TILE_HEIGHT + 20;
         } else if home && p.home != Home::Minimal {
             h += 44;
         }
@@ -529,7 +535,12 @@ impl Launcher {
             {
                 h += 24;
             }
-            h += 52 * rows - 4;
+            if home {
+                // Layered panel padding around the suggestion list.
+                h += 24 + (HOME_ROW + 4) * rows - 4;
+            } else {
+                h += 52 * rows - 4;
+            }
         }
         if n == 0 {
             h += 96;
@@ -1231,7 +1242,7 @@ impl Launcher {
                                     let start = self.page * columns;
                                     ui.stack()
                                         .w_fill()
-                                        .h(76)
+                                        .h(TILE_HEIGHT)
                                         .rounded(10)
                                         .overflow_hidden()
                                         .children(|ui| {
@@ -1239,12 +1250,12 @@ impl Launcher {
                                                 && !crate::contrast::active(theme)
                                                 && let Some(image) = &self.wallpaper
                                             {
-                                                ui.image(image).w(cpui::Sizing::FILL).h(76);
+                                                ui.image(image).w(cpui::Sizing::FILL).h(TILE_HEIGHT);
                                             }
                                             ui.grid_cols(columns as _)
                                                 .w_fill()
                                                 .gap(8)
-                                                .h(76)
+                                                .h(TILE_HEIGHT)
                                                 .children(|ui| {
                                                     for i in start..(start + columns).min(tiles) {
                                                         let item = &self.results.items[i];
@@ -1308,6 +1319,9 @@ impl Launcher {
                                         .scrollbar_gutter();
                                     let list = if grouped || suggestion {
                                         list.estimated_row_height(60)
+                                    } else if home {
+                                        // Bookmark rows keep their full height.
+                                        list.estimated_row_height(HOME_ROW + 4)
                                     } else {
                                         list.row_height(if self.results.directory.is_some() {
                                             60
@@ -1332,7 +1346,7 @@ impl Launcher {
                                             let item = &self.results.items[index];
                                             ui.column()
                                                 .w_fill()
-                                                .when(grouped, |b| b.pb(4))
+                                                .when(grouped || home, |b| b.pb(4))
                                                 .children(|ui| {
                                                     if grouped
                                                         && let Some(group) = self
@@ -1580,41 +1594,6 @@ impl Launcher {
                         }
                         return;
                     }
-                    let action = if matches!(self.results.directory, Some(Directory::Open(_))) {
-                        tr("打开目录")
-                    } else if choosing {
-                        tr("启动配置")
-                    } else if self.results.items.get(self.selected).is_some_and(|t| {
-                        matches!(
-                            t.destination,
-                            Destination::Copy(_) | Destination::Clip { .. }
-                        )
-                    }) {
-                        tr("复制")
-                    } else if self
-                        .results
-                        .items
-                        .get(self.selected)
-                        .is_some_and(|t| t.destination == Destination::Window)
-                    {
-                        if self.results.items[self.selected]
-                            .id
-                            .starts_with("temporary:tab:")
-                        {
-                            tr("切换标签页")
-                        } else {
-                            tr("切换窗口")
-                        }
-                    } else if self
-                        .results
-                        .items
-                        .get(self.selected)
-                        .is_some_and(|t| t.destination == Destination::Bookmark)
-                    {
-                        tr("默认浏览器打开")
-                    } else {
-                        tr("打开")
-                    };
                     self.quick.render(ui, now);
                     if inline {
                         let h = (ui.window_size().1 - 234.).clamp(88., 220.);
@@ -1634,61 +1613,8 @@ impl Launcher {
                                 );
                             });
                     }
-                    let (open, menu, more, preview) = footer(
-                        ui,
-                        p,
-                        self.notice.as_deref(),
-                        n > 0,
-                        if matches!(self.results.directory, Some(Directory::Unavailable(_))) {
-                            None
-                        } else {
-                            (!self.waiting_for_choice()).then_some(action)
-                        },
-                        if choosing {
-                            FooterMode::Choose
-                        } else if self.quick.waiting() {
-                            FooterMode::Countdown
-                        } else if files
-                            || self
-                                .results
-                                .items
-                                .get(self.selected)
-                                .is_some_and(|t| t.id.starts_with("temporary:file:"))
-                        {
-                            FooterMode::Files
-                        } else {
-                            FooterMode::Standard
-                        },
-                    );
-                    if !gated && preview && self.menu.is_none() {
-                        self.interrupt_quick();
-                        self.preview.toggle();
-                        self.focus = true;
-                        ui.request_repaint();
-                    }
-                    if !gated && more {
-                        if let Some(m) = &mut self.menu
-                            && choosing
-                        {
-                            m.profiles = None;
-                            m.focus = true;
-                        } else {
-                            intent = Some(Intent::Files);
-                        }
-                    }
-                    if !gated && open && !self.waiting_for_choice() {
-                        if choosing {
-                            keys.enter = true;
-                        } else {
-                            intent = Some(Intent::Act(Action::Open, self.selected));
-                        }
-                    }
-                    if !gated && menu {
-                        if self.menu.is_some() {
-                            self.close_menu()
-                        } else {
-                            self.open_menu(p)
-                        }
+                    if let Some(msg) = self.notice.as_deref() {
+                        notice_line(ui, msg);
                     }
                 });
                 if side {

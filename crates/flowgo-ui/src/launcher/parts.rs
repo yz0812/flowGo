@@ -100,7 +100,12 @@ pub(super) fn layered(t: cpui::Theme) -> bool {
     !crate::contrast::active(t)
 }
 
-const TILE_ICON_SIZE: i32 = 28;
+const TILE_ICON_SIZE: i32 = 22;
+/// Height of a home favorite tile.
+pub(super) const TILE_HEIGHT: i32 = 58;
+/// Height of a home suggestion row, excluding the list spacing.
+pub(super) const HOME_ROW: i32 = 40;
+pub(super) const NOTICE_HEIGHT: i32 = 30;
 
 impl Launcher {
     pub fn prefetch_home_icons(&self, p: &Preferences, theme: cpui::Theme, scale: f32) {
@@ -120,10 +125,9 @@ impl Launcher {
     }
 }
 
-fn badge(ui: &mut Ui<'_>, item: &Target, small: bool, skin: Skin<'_>) {
+fn badge(ui: &mut Ui<'_>, item: &Target, small: bool, side: i32, skin: Skin<'_>) {
     let t = ui.theme();
     let glyph = item.glyph;
-    let side = if small { 24 } else { TILE_ICON_SIZE };
     if let Some(windows) = skin.native {
         let dest = windows.get(&item.id).unwrap_or(&item.destination);
         if small && crate::native_icons::destination(ui, dest, side) {
@@ -187,12 +191,10 @@ fn badge(ui: &mut Ui<'_>, item: &Target, small: bool, skin: Skin<'_>) {
         .size(side, side)
         .when(crate::contrast::active(t), |c| c.border(1, t.border))
         .center()
-        .rounded(if small { 6 } else { 8 })
+        .rounded(if side <= 24 { 6 } else { 8 })
         .bg(bg)
         .children(|ui| {
-            ui.icon(icon)
-                .size(if small { 14 } else { 16 })
-                .text_color(fg);
+            ui.icon(icon).size((side * 3 / 5).max(12)).text_color(fg);
         });
 }
 
@@ -206,9 +208,9 @@ pub(super) fn tile(
     let t = crate::contrast::selected(ui.theme(), active);
     ui.column()
         .w_fill()
-        .h(76)
+        .h(TILE_HEIGHT)
         .rounded(skin.style.radius)
-        .gap(6)
+        .gap(3)
         .center()
         .when(active, |c| c.bg(t.secondary).border(2, t.accent))
         .when(!active && layered(t), |c| {
@@ -227,7 +229,7 @@ pub(super) fn tile(
                 {
                     ui.text(symbol.to_string()).text_size(22);
                 } else {
-                    badge(ui, item, false, skin);
+                    badge(ui, item, false, TILE_ICON_SIZE, skin);
                 }
                 ui.text(&item.title)
                     .text_size(skin.style.title_size - 3)
@@ -263,7 +265,7 @@ pub(super) fn bookmark_row(
         })
         .children_with_response(|ui| {
             ui.with_theme(t, |ui| {
-                badge(ui, item, true, skin);
+                badge(ui, item, true, 24, skin);
                 ui.column().w_fill().gap(2).children(|ui| {
                     ui.text(&item.title)
                         .text_size(skin.style.title_size - 1)
@@ -383,11 +385,13 @@ pub(super) fn result_row(
         quick,
     } = row;
     let t = crate::contrast::selected(ui.theme(), active);
+    // Home suggestion rows are denser so more of them fit under the favorites.
+    let compact = !search;
     ui.row()
         .w_fill()
-        .h(48)
+        .h(if compact { HOME_ROW } else { 48 })
         .rounded(skin.style.radius)
-        .px(13)
+        .px(if compact { 12 } else { 13 })
         .gap(12)
         .items_center()
         .when(active, |c| c.bg(t.secondary).border(1, t.accent))
@@ -405,7 +409,7 @@ pub(super) fn result_row(
         })
         .children_with_response(|ui| {
             ui.with_theme(t, |ui| {
-                badge(ui, item, true, skin);
+                badge(ui, item, true, if compact { 20 } else { 24 }, skin);
                 if item.id == "temporary:web"
                     && let Destination::Website(url) = &item.destination
                     && url.starts_with("https://github.com/search?")
@@ -588,100 +592,25 @@ pub(super) fn keycap(ui: &mut Ui<'_>, key: &str) {
         });
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum FooterMode {
-    Standard,
-    Files,
-    Choose,
-    Countdown,
-}
-
-pub(super) fn footer(
-    ui: &mut Ui<'_>,
-    p: &Preferences,
-    notice: Option<&str>,
-    enabled: bool,
-    action: Option<&str>,
-    mode: FooterMode,
-) -> (bool, bool, bool, bool) {
-    let private = p.private;
+/// Bottom status line, shown only while there is a notice to report.
+pub(super) fn notice_line(ui: &mut Ui<'_>, msg: &str) {
     let t = ui.theme();
     ui.column()
         .w_fill()
-        .h(40)
+        .h(NOTICE_HEIGHT)
         .bg(t.surface)
         .rounded_b(19)
         .children(|ui| {
             ui.row().w_fill().h(1).bg(t.border).children(|_| {});
-            ui.row()
-                .fill()
-                .items_center()
-                .px(16)
-                .gap(22)
-                .children(|ui| {
-                    ui.row().w_fill().items_center().gap(6).children(|ui| {
-                        crate::logo(ui, 18, private);
-                        if let Some(msg) = notice {
-                            ui.text(msg)
-                                .text_color(t.danger)
-                                .text_size(12)
-                                .truncate()
-                                .w_fill()
-                                .tooltip(msg);
-                        } else {
-                            ui.text(if private {
-                                tr("隐私模式")
-                            } else {
-                                "flowGo"
-                            })
-                            .text_size(13)
-                            .font_semibold();
-                        }
-                    });
-                    if !enabled {
-                        if mode == FooterMode::Files && action.is_none() {
-                            ui.row().items_center().gap(4).children(|ui| {
-                                ui.text(tr("清除输入")).text_size(12).muted();
-                                keycap(ui, "Esc");
-                            });
-                        }
-                        return (false, false, false, false);
-                    }
-                    let Some(action) = action else {
-                        ui.row().gap(6).items_center().children(|ui| {
-                            ui.text(tr("选择目标")).text_size(12).muted();
-                            keycap(ui, "↑");
-                            keycap(ui, "↓");
-                        });
-                        return (false, false, false, false);
-                    };
-                    let mut hint = |label: &str, key: &str| {
-                        let (clicked, area) =
-                            ui.row().items_center().gap(2).children_with_response(|ui| {
-                                let pressed = ui.button(label).small().ghost().clicked();
-                                keycap(ui, key);
-                                pressed
-                            });
-                        clicked || area.clicked()
-                    };
-                    let preview = matches!(mode, FooterMode::Standard | FooterMode::Files)
-                        && hint(tr("预览"), crate::preview::hotkey(p));
-                    let open = hint(action, "Enter");
-                    let more = if mode == FooterMode::Choose {
-                        hint(tr("返回操作"), "Esc")
-                    } else {
-                        mode == FooterMode::Files && hint(tr("查看全部"), "Ctrl F")
-                    };
-                    let menu = hint(tr("操作"), "Ctrl K");
-                    if mode == FooterMode::Countdown {
-                        ui.row().items_center().gap(4).children(|ui| {
-                            ui.text(tr("返回")).text_size(12).muted();
-                            keycap(ui, "Esc");
-                        });
-                    }
-                    (open, menu, more, preview)
-                })
-        })
+            ui.row().fill().items_center().px(16).children(|ui| {
+                ui.text(msg)
+                    .text_color(t.danger)
+                    .text_size(12)
+                    .truncate()
+                    .w_fill()
+                    .tooltip(msg);
+            });
+        });
 }
 
 pub(super) fn action_menu(

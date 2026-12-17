@@ -179,7 +179,7 @@ impl Editor {
         let t = ui.theme();
         let port = s.server.and_then(|v| v.port());
         let pipe = s.server.is_some_and(|v| v.stdio());
-        let ready = (port.is_some() || pipe) && !s.read_only && !s.elevated;
+        let ready = (port.is_some() || pipe) && !s.read_only;
         let url = format!("http://127.0.0.1:{}/mcp", port.unwrap_or_default());
         ui.column().fill().bg(t.background).children(|ui| {
             ui.row()
@@ -202,10 +202,14 @@ impl Editor {
             ui.scroll().fill().children(|ui| {
                 ui.column().w_fill().p(24).gap(16).children(|ui| {
                     if !ready {
-                        ui.text(tr("请先返回服务管理，以普通权限启动 MCP。"))
-                            .text_color(t.danger)
-                            .w_fill()
-                            .text_size(13);
+                        ui.text(if s.read_only {
+                            tr("只读模式下不能安装客户端配置。")
+                        } else {
+                            tr("请先返回服务管理，启动 MCP。")
+                        })
+                        .text_color(t.danger)
+                        .w_fill()
+                        .text_size(13);
                     } else {
                         if port.is_none() || !pipe {
                             self.stdio = pipe;

@@ -25,6 +25,8 @@ mod registrations;
 mod running;
 pub use recognition::{PdfOcr, ocr, ocr_pdf_pages, ocr_table, pdf_preview};
 mod shell;
+mod signer;
+pub use signer::verified_product;
 mod shortcut;
 mod startup;
 pub mod system_actions;
@@ -37,8 +39,8 @@ pub use appearance::{SystemColors, VisualSettings, english_ui, set_system_backdr
 pub use credential::{model_credential, set_profile_credential};
 pub use desktop::{Hotkey, WorkArea, place_window, process_memory};
 pub use directory::{
-    ChangeSignal, JournalBatch, JournalRecord, JournalWindow, journal_window, parse_usn_records,
-    read_usn_journal, usn_reason,
+    ChangeSignal, JournalBatch, JournalRecord, JournalWindow, VolumeJournal, journal_window,
+    open_usn_journal, parse_usn_records, read_usn_journal, usn_reason,
 };
 pub use keyboard::{KeyboardFrame, keyboard_current, keyboard_frame};
 pub use known_folders::{KnownFolder, known_folder};
@@ -47,8 +49,7 @@ pub use packages::{
     activate_package, package_icon, packaged_apps, valid_package_id, verify_package,
 };
 pub use pipe::{
-    LocalListener, connect_local, is_elevated, local_pipe_ready, relaunch_standard_mcp,
-    require_unelevated,
+    LocalListener, connect_local, connect_mcp, is_elevated, local_pipe_ready, require_unelevated,
 };
 pub use protect::{protect_local, unprotect_local};
 pub use registrations::{Registrations, SettingsSupport, distributions, registered_programs};

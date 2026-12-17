@@ -118,13 +118,19 @@ try {
         New-LocalInstaller 'setup-b' $next $notices
         New-LocalInstaller 'damaged' $next $bad
     }elseif($NoticeKey){
-        New-LocalInstaller 'setup' $version $notices
         $channel=if(!$env:FLOWGO_RELEASE_CHANNEL){'stable'}else{$env:FLOWGO_RELEASE_CHANNEL}
         if($channel -cnotin 'stable','preview'){throw 'Invalid release channel'}
-        $feed=New-Item -ItemType Directory -Path (Join-Path $folder $channel)
-        $installer=Join-Path $feed.FullName 'flowgo.exe'
-        Copy-Item -LiteralPath "$folder/setup.exe" -Destination $installer
+        # GitHub release assets are flat. The installer keeps its own sidecars for
+        # offline verification; flowgo-<channel>.json/.sig is the fixed notice feed.
+        $name="flowGo-$version-windows-x64-setup"
+        New-LocalInstaller $name $version $notices
+        $release=(New-Item -ItemType Directory -Path (Join-Path $folder 'release')).FullName
+        $installer=Join-Path $release "$name.exe"
+        Move-Item -LiteralPath "$folder/$name.exe" -Destination $installer
         ./scripts/new-release-notice.ps1 -Key $NoticeKey -Installer $installer -Program $program -Notices $notices -Version $version -Changes $Changes -Permissions $Permissions
+        foreach($ext in 'json','sig'){
+            Copy-Item -LiteralPath "$installer.$ext" -Destination (Join-Path $release "flowgo-$channel.$ext")
+        }
     }else{
         New-LocalInstaller "flowGo-$version-x64-local-unsigned" $version $notices
     }

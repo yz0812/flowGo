@@ -3,8 +3,8 @@
 use super::*;
 use crate::engine::cache::ManifestV2;
 use flowgo_platform::windows::{
-    JournalBatch, JournalWindow, history_number, protect_local, read_usn_journal, unprotect_local,
-    usn_reason::{USN_REASON_RENAME_NEW_NAME, USN_REASON_RENAME_OLD_NAME},
+    JournalBatch, JournalWindow, history_number, open_usn_journal, protect_local, read_usn_journal,
+    unprotect_local, usn_reason::{USN_REASON_RENAME_NEW_NAME, USN_REASON_RENAME_OLD_NAME},
 };
 use journal::{JournalDecision, reconcile_checkpoint};
 use sha2::{Digest, Sha256};
@@ -74,6 +74,7 @@ pub(super) struct Scan<'a> {
 pub(super) struct Update {
     pub entries: Snapshot,
     pub checkpoint: Option<JournalCheckpoint>,
+    pub base_checkpoint: Option<JournalCheckpoint>,
     pub gap: bool,
 }
 
@@ -102,13 +103,20 @@ impl Scan<'_> {
                 .map(char::from)
                 .ok_or(io::ErrorKind::Unsupported)
         };
+        let journal = drive().map_err(io::Error::from).and_then(open_usn_journal).ok();
         self.refresh_from(
             previous,
             saved,
             force,
             progress,
-            || journal_window(drive()?),
-            |journal_id, cursor| read_usn_journal(drive()?, journal_id, cursor, 1024),
+            || match &journal {
+                Some(j) => j.query_window(),
+                None => journal_window(drive()?),
+            },
+            |journal_id, cursor| match &journal {
+                Some(j) => j.read_batch(journal_id, cursor, 1024),
+                None => read_usn_journal(drive()?, journal_id, cursor, 1024),
+            },
         )
     }
 
@@ -231,6 +239,7 @@ impl Scan<'_> {
             };
             if let Ok(mut update) = catch_up(&entries, start, after, &mut progress) {
                 update.gap = gap;
+                update.base_checkpoint = Some(start);
                 return Ok(update);
             }
         }
@@ -240,6 +249,7 @@ impl Scan<'_> {
         Ok(Update {
             entries,
             checkpoint: None,
+            base_checkpoint: None,
             // A window was available before enumeration, but we could not
             // establish continuity through the walk, even on a forced scan.
             gap: gap || first.is_some(),
@@ -356,6 +366,7 @@ impl Scan<'_> {
                 next_usn: cursor,
                 ..start
             }),
+            base_checkpoint: None,
             gap: false,
         })
     }

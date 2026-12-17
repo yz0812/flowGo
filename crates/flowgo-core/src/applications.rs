@@ -466,19 +466,7 @@ impl Preferences {
             self.approved_apps.insert(new.clone());
             return true;
         }
-        self.collection.move_label(old, new);
-        for ids in self
-            .aliases
-            .values_mut()
-            .chain(std::iter::once(&mut self.favorites))
-        {
-            if ids.iter().any(|s| s == old) {
-                ids.retain(|s| s != new);
-                if let Some(slot) = ids.iter_mut().find(|s| *s == old) {
-                    *slot = new.clone();
-                }
-            }
-        }
+        self.move_search_bindings(old, new);
         for profile in self
             .launch_profiles
             .values_mut()
@@ -486,12 +474,6 @@ impl Preferences {
         {
             profile.application.clone_from(new);
         }
-        for preferred in self.alias_defaults.values_mut() {
-            if preferred == old {
-                preferred.clone_from(new);
-            }
-        }
-        self.prune_alias_defaults();
         if let Some(args) = self.arguments.remove(old) {
             self.arguments.insert(new.clone(), args);
         }
@@ -514,6 +496,34 @@ impl Preferences {
         self.approved_apps.insert(new.clone());
         self.hidden_apps.insert(old.into());
         true
+    }
+
+    /// For a verified replacement, move only search aliases and favorites.
+    /// Never transfer launch profiles, arguments, history or execution grants.
+    pub fn move_search_bindings(&mut self, old: &str, new: &str) {
+        if old == new {
+            return;
+        }
+        self.collection.move_label(old, new);
+        for ids in self
+            .aliases
+            .values_mut()
+            .chain(std::iter::once(&mut self.favorites))
+        {
+            if ids.iter().any(|s| s == old) {
+                ids.retain(|s| s != new);
+                if let Some(slot) = ids.iter_mut().find(|s| *s == old) {
+                    *slot = new.to_owned();
+                }
+            }
+        }
+        for preferred in self.alias_defaults.values_mut() {
+            if preferred == old {
+                *preferred = new.to_owned();
+            }
+        }
+        self.prune_alias_defaults();
+        self.prune_quick();
     }
 
     pub fn aliases_for<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {

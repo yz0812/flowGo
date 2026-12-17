@@ -18,6 +18,7 @@ mod studio;
 pub(crate) mod tabs;
 mod task_windows;
 mod update;
+mod upgrades;
 use files::{FileOps, file_window};
 use flowgo_actions::{Action, Outcome, PendingLaunch, Prepared, PreparedProfile, arguments, perform};
 use flowgo_app::logging::Log;
@@ -106,6 +107,7 @@ enum Message {
     Event(DesktopEvent),
     Hotkey(HotkeySlot, std::sync::Arc<()>),
     Batch(Ticket, Batch),
+    Signatures(Ticket, upgrades::Checks),
     Indexed(Ticket, portable::Found),
     Usage(
         Ticket,
@@ -262,6 +264,7 @@ pub struct Desktop {
     applications: Vec<Application>,
     reports: Vec<SourceReport>,
     app_cache: AppCache,
+    upgrades: upgrades::Verifier,
     index: Option<Controller>,
     file_ops: FileOps,
     files: FileView,
@@ -405,6 +408,7 @@ impl Desktop {
             applications: vec![],
             reports: vec![],
             app_cache,
+            upgrades: Default::default(),
             index: None,
             file_ops: Default::default(),
             files: FileView::default(),
@@ -490,14 +494,7 @@ impl Desktop {
             &batch.unavailable,
             &self.prefs,
         );
-        if !self.read_only
-            && let Err(e) = self.app_cache.save(&self.root)
-        {
-            self.source_warning = Some(ServiceWarning {
-                key: "无法保存本机应用缓存",
-                diagnostic: self.log_failure(Module::Provider, Stage::Commit, Code::SaveFailed, &e),
-            });
-        }
+        self.save_app_cache();
         self.reports = batch.reports;
         if self.prefs.source_options.system {
             let start = Instant::now();
@@ -523,6 +520,7 @@ impl Desktop {
             });
         }
         self.applications = batch.apps;
+        self.check_signatures();
         self.indexed
             .attach(&mut self.applications, &mut self.reports);
         self.rebuild_catalog(now());
@@ -597,6 +595,12 @@ impl Desktop {
         self.catalog = Catalog::new(
             all.into_iter()
                 .map(|target| self.prefs.collection.decorate(target)),
+        )
+        .with_pending_updates(
+            self.applications
+                .iter()
+                .filter(|a| a.changed && a.state_at(&self.prefs, stamp) == AppState::Review)
+                .map(|a| a.target.title.as_str()),
         )
         .with_versions(flowgo_core::applications::inferred_versions(
             &self.applications,
@@ -688,6 +692,7 @@ impl Desktop {
         }
     }
     fn rescan(&mut self) {
+        self.upgrades.cancel();
         let ticket = self.scan.begin();
         let Some(port) = self.port.clone() else {
             return;
@@ -1318,6 +1323,7 @@ impl Desktop {
         let language_changed = self.prefs.language != next.language;
         let mode_changed =
             self.prefs.private != next.private || self.prefs.onboarded != next.onboarded;
+        let approvals_changed = self.prefs.approved_apps != next.approved_apps;
         if mode_changed {
             self.tabs = Default::default();
             if matches!(
@@ -1393,6 +1399,9 @@ impl Desktop {
             self.rebuild();
         } else {
             self.refresh(!alias_changed);
+        }
+        if !sources && (mode_changed || approvals_changed) {
+            self.check_signatures();
         }
         Ok(())
     }
@@ -2358,12 +2367,6 @@ impl Desktop {
                     self.settings.clear_bookmark_form();
                 }
             }
-            Some(SettingEvent::McpRestartStandard) => match windows::relaunch_standard_mcp() {
-                Ok(()) => ui.quit(),
-                Err(_) => self
-                    .settings
-                    .mcp_notice(tr("无法自动重启。请从托盘退出，再用普通权限打开 flowGo。").into()),
-            },
             Some(SettingEvent::McpStart { port, stdio })
                 if !self.read_only && self.server.is_none() =>
             {
@@ -2385,13 +2388,8 @@ impl Desktop {
                             io::ErrorKind::PermissionDenied if e.raw_os_error() == Some(10013) => {
                                 tr("系统拒绝绑定端口，请更换本机端口。")
                             }
-                            io::ErrorKind::PermissionDenied
-                                if stdio && e.raw_os_error().is_some() =>
-                            {
+                            io::ErrorKind::PermissionDenied if stdio => {
                                 tr("管道被占用或拒绝访问，请关闭其他实例或改用 HTTP。")
-                            }
-                            io::ErrorKind::PermissionDenied => {
-                                tr("无法验证普通用户身份，请退出后以普通权限打开 flowGo。")
                             }
                             _ => tr("无法启动本机服务，请检查端口与传输方式"),
                         };
@@ -2853,6 +2851,9 @@ impl App for Desktop {
                     self.settings.finish_measurement(&ticket, totals);
                 }
                 Message::Batch(ticket, batch) if ticket.current() => self.publish(batch),
+                Message::Signatures(ticket, checks) if ticket.current() => {
+                    self.apply_signatures(checks)
+                }
                 Message::Indexed(ticket, batch) if ticket.current() => self.publish_indexed(batch),
                 Message::ManageFavorites(id) => {
                     self.open_settings(app);
@@ -3055,6 +3056,7 @@ impl Drop for Desktop {
         self.server = None;
         self.mcp.clear();
         self.scan.cancel();
+        self.upgrades.cancel();
         self.indexed.generation.cancel();
         self.clips = Default::default();
         self.hotkey = Default::default();

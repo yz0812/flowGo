@@ -1,6 +1,6 @@
 //! Owned by the desktop. No autostart, auto-indexing, or independent daemon.
 use crate::Registry;
-use flowgo_platform::windows::{LocalListener, require_unelevated};
+use flowgo_platform::windows::LocalListener;
 use sha2::{Digest, Sha256};
 use std::{
     io,
@@ -83,7 +83,6 @@ pub struct Server {
 }
 impl Server {
     pub fn start(registry: &Registry, port: Option<u16>, stdio: Option<&Path>) -> io::Result<Self> {
-        require_unelevated()?;
         if port.is_none() && stdio.is_none() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -96,7 +95,7 @@ impl Server {
         } else {
             None
         };
-        let local = stdio.map(|p| LocalListener::bind(&tag(p))).transpose()?;
+        let local = stdio.map(|p| LocalListener::bind_mcp(&tag(p))).transpose()?;
         let host = Host {
             registry: registry.clone(),
             stop: Arc::default(),

@@ -1373,6 +1373,7 @@ dependencies = [
  "chrono",
  "cpui",
  "cpui-render",
+ "flate2",
  "flowgo-actions",
  "flowgo-core",
  "flowgo-files",

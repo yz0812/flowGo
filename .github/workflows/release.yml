@@ -8,6 +8,12 @@ on:
       tag:
         description: 'Existing tag to build and publish, such as v0.1.0'
         required: true
+      changes:
+        description: 'Signed change summary shown in the app (defaults to the tagged commit subject)'
+        required: false
+      permissions:
+        description: 'Signed permission summary shown in the app'
+        required: false
 
 permissions:
   contents: write
@@ -53,6 +59,38 @@ jobs:
           }
           "VERSION=$version" | Out-File -Append $env:GITHUB_ENV
 
+      # Pin the publisher only when both halves exist. An empty variable would
+      # reach option_env! and fail the build, so it is never exported.
+      - name: Configure release signing
+        shell: pwsh
+        env:
+          MODULUS: ${{ vars.FLOWGO_RELEASE_MODULUS }}
+          HAS_KEY: ${{ secrets.FLOWGO_RELEASE_KEY != '' }}
+        run: |
+          $modulus = "$env:MODULUS".Trim()
+          if ($modulus -and $env:HAS_KEY -eq 'true') {
+              if ($modulus -notmatch '^[0-9A-Fa-f]{768}$') { throw 'FLOWGO_RELEASE_MODULUS must be 768 hex characters' }
+              "FLOWGO_RELEASE_MODULUS=$modulus" | Out-File -Append $env:GITHUB_ENV
+              "FLOWGO_RELEASE_CHANNEL=stable" | Out-File -Append $env:GITHUB_ENV
+              "FLOWGO_RELEASE_BASE=https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/" | Out-File -Append $env:GITHUB_ENV
+              "SIGNED=1" | Out-File -Append $env:GITHUB_ENV
+          } else {
+              Write-Warning 'FLOWGO_RELEASE_KEY or FLOWGO_RELEASE_MODULUS is missing: building an unsigned installer without online update checks.'
+              "SIGNED=0" | Out-File -Append $env:GITHUB_ENV
+          }
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis.exe -ErrorAction SilentlyContinue)) {
+              $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS'
+              if (-not (Test-Path (Join-Path $nsis 'makensis.exe'))) {
+                  choco install nsis -y --no-progress
+                  if ($LASTEXITCODE) { throw 'NSIS installation failed' }
+              }
+              $nsis | Out-File -Append $env:GITHUB_PATH
+          }
+
       - name: Build portable package
         shell: pwsh
         run: |
@@ -61,9 +99,44 @@ jobs:
           $fonts = 'crates/flowgo-ui/assets/fonts'
           Compress-Archive -Update -LiteralPath "$fonts/OFL-Inter.txt","$fonts/OFL-NotoSansSC.txt" -DestinationPath $archive
           New-Item -ItemType Directory -Force dist | Out-Null
-          $zip = "dist/flowGo-$env:VERSION-windows-x64-portable.zip"
-          Copy-Item $archive $zip
+          Copy-Item $archive "dist/flowGo-$env:VERSION-windows-x64-portable.zip"
           Copy-Item target/release/flowgo.exe "dist/flowgo-$env:VERSION-windows-x64.exe"
+
+      - name: Build installer
+        shell: pwsh
+        env:
+          RELEASE_KEY: ${{ secrets.FLOWGO_RELEASE_KEY }}
+          CHANGES: ${{ github.event.inputs.changes }}
+          PERMISSIONS: ${{ github.event.inputs.permissions }}
+        run: |
+          if ($env:SIGNED -ne '1') {
+              $folder = ./scripts/build-installer.ps1 | Select-Object -Last 1
+              Copy-Item "$folder/flowGo-$env:VERSION-x64-local-unsigned.exe" "dist/flowGo-$env:VERSION-windows-x64-setup.exe"
+              return
+          }
+          # The app shows these two lines only after the signature verifies.
+          function Get-Notice([string]$value, [string]$fallback) {
+              $text = ($value -replace '[\p{Cc}\u202a-\u202e\u2066-\u2069\u200e\u200f]', ' ').Trim()
+              if (-not $text) { $text = $fallback }
+              if ($text.Length -gt 180) { $text = $text.Substring(0, 179) + '…' }
+              $text
+          }
+          # git prints UTF-8; decode it as such instead of the console code page.
+          [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+          $changes = Get-Notice $env:CHANGES (Get-Notice (git log -1 --format=%s) "flowGo $env:TAG")
+          $permissions = Get-Notice $env:PERMISSIONS '不增加访问权限'
+          $key = [Security.Cryptography.RSA]::Create()
+          try {
+              $key.ImportFromPem($env:RELEASE_KEY)
+              $folder = ./scripts/build-installer.ps1 -NoticeKey $key -Changes $changes -Permissions $permissions | Select-Object -Last 1
+          } finally {
+              $key.Dispose()
+          }
+          Copy-Item "$folder/release/*" dist/
+
+      - name: Checksums
+        shell: pwsh
+        run: |
           # Collect the list first so the sums file is not hashed while it is being written.
           $files = @(Get-ChildItem dist -File)
           $sums = $files | ForEach-Object {
@@ -77,14 +150,23 @@ jobs:
           name: flowGo-${{ env.VERSION }}-windows-x64
           path: dist/*
 
+      # A regular (non-pre-release) release is required: the in-app update feed
+      # reads releases/latest/download/, which skips pre-releases.
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
+          $update = if ($env:SIGNED -eq '1') {
+              "- ``flowGo-$env:VERSION-windows-x64-setup.exe.json`` / ``.sig``：签名清单。在程序内更新时，将安装包与这两个文件下载到同一目录，在「设置 → 版本与便携 → 选择更新包」中选择安装包`n- ``flowgo-stable.json`` / ``.sig``：程序版本通知读取的更新源"
+          } else {
+              "- 本次构建未配置发布者签名，安装包仅用于初次安装，程序内不提供在线更新"
+          }
           $notes = @"
-          flowGo $env:TAG Windows x64 预览版（未签名）。
+          flowGo $env:TAG Windows x64（未做 Authenticode 签名）。
 
+          - ``flowGo-$env:VERSION-windows-x64-setup.exe``：安装包（当前用户安装）
+          $update
           - ``flowGo-$env:VERSION-windows-x64-portable.zip``：便携版，含第三方声明与字体许可
           - ``flowgo-$env:VERSION-windows-x64.exe``：单文件程序
           - ``SHA256SUMS.txt``：校验和
@@ -94,6 +176,9 @@ jobs:
           gh release view $env:TAG *> $null
           if ($LASTEXITCODE -eq 0) {
               gh release upload $env:TAG (Get-ChildItem dist).FullName --clobber
+              if ($LASTEXITCODE) { throw 'upload failed' }
+              gh release edit $env:TAG --prerelease=false --latest
           } else {
-              gh release create $env:TAG (Get-ChildItem dist).FullName --title "flowGo $env:TAG" --notes $notes --prerelease
+              gh release create $env:TAG (Get-ChildItem dist).FullName --title "flowGo $env:TAG" --notes $notes --latest
           }
+          if ($LASTEXITCODE) { throw 'release publish failed' }

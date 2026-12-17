@@ -1,6 +1,6 @@
 use super::{Host, MAX_REQUEST, TICK, tag};
 use crate::{Client, wire};
-use flowgo_platform::windows::connect_local;
+use flowgo_platform::windows::connect_mcp;
 use serde_json::Value;
 use std::{
     env,
@@ -174,7 +174,7 @@ fn connect(private: &Path, key: &str) -> io::Result<Channel> {
     if key.len() != 67 || !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    let mut pipe = Channel::new(connect_local(&tag(private))?);
+    let mut pipe = Channel::new(connect_mcp(&tag(private))?);
     pipe.send(key.as_bytes(), || true)?;
     if pipe.wait(12, || true)? != b"ok" {
         return Err(io::ErrorKind::PermissionDenied.into());
@@ -185,8 +185,11 @@ fn connect(private: &Path, key: &str) -> io::Result<Channel> {
 /// A separate invocation forwards stdin only. The desktop must already be running.
 pub fn forward_stdio(private: &Path) -> io::Result<()> {
     let key = env::var("FLOWGO_MCP_TOKEN").unwrap_or_default();
-    let mut pipe=connect(private,&key).map_err(|_|io::Error::other(
-        "请启动同一用户的普通权限 flowGo，在 MCP 设置启用 stdio，并指定有效的 FLOWGO_MCP_TOKEN。"))?;
+    let mut pipe = connect(private, &key).map_err(|_| {
+        io::Error::other(
+            "请在同一用户和登录会话中以相同权限运行 flowGo 与客户端，启用 stdio 并指定有效的 FLOWGO_MCP_TOKEN。",
+        )
+    })?;
     drop(key);
     let (tx, rx) = mpsc::sync_channel(4);
     thread::Builder::new()

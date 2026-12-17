@@ -22,6 +22,8 @@ struct Known {
     program: PathBuf,
     sources: Vec<Source>,
     changed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signature: Option<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -32,6 +34,41 @@ pub struct AppCache {
 }
 
 impl AppCache {
+    /// Only persistent sources can establish continuity. Older snapshots have
+    /// no verified signature, including entries already awaiting review.
+    pub fn signatures(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.items
+            .iter()
+            .map(|i| (i.id.as_str(), i.signature.as_deref()))
+    }
+
+    pub fn record_signatures(
+        &mut self,
+        mut verified: HashMap<String, String>,
+        upgrades: &HashSet<String>,
+    ) {
+        // A manual confirmation (e.g. after certificate renewal) also replaces
+        // the old baseline. Retain the old ID for history and repair only.
+        let covered: HashSet<_> = self
+            .items
+            .iter()
+            .filter(|i| verified.contains_key(&i.id))
+            .flat_map(|i| i.sources.iter().map(|s| s.path.clone()))
+            .collect();
+        for entry in &mut self.items {
+            if let Some(signature) = verified.remove(&entry.id) {
+                entry.signature = Some(signature);
+                if upgrades.contains(&entry.id) {
+                    entry.changed = false;
+                }
+            } else if !self.seen.contains_key(&entry.id)
+                && entry.sources.iter().any(|s| covered.contains(&s.path))
+            {
+                entry.signature = None;
+            }
+        }
+    }
+
     pub fn load(root: &Path) -> io::Result<Self> {
         match read(&root.join("applications-v1.cache")) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| invalid()),
@@ -190,6 +227,10 @@ impl AppCache {
                     .cloned()
                     .collect(),
                 changed: app.changed,
+                signature: by_id
+                    .get(&app.target.id)
+                    .filter(|old| old.program == app.program && old.program_id == app.program_id)
+                    .and_then(|old| old.signature.clone()),
             })
             .filter(|known| !known.sources.is_empty())
             .collect();
