@@ -44,8 +44,20 @@ try{
     if((Get-FlowUsage) -ne 1){throw 'first launch missing'}
     $launcher=Open-FlowWindowFixture
     Assert-FlowPicker $launcher
-    if(![FlowSmoke]::HeaderIsClient($app.Id,$launcher)){throw 'picker header is not in the client area'}
     if(![FlowSmoke]::IsIconic([FlowSmoke]::Find($number,'FlowFixture Beta'))){throw 'fixture window not minimized'}
+    $element=[System.Windows.Automation.AutomationElement]::FromHandle($launcher)
+    $nodes=$element.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+    $labels=$nodes | ForEach-Object { $_.Current.Name }
+    $positions=foreach($label in '*返回','刷新','新建窗口'){
+        $button=$nodes | Where-Object { $_.Current.Name -like $label -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button } | Select-Object -First 1
+        if(!$button){throw "Missing picker button $label"}
+        $rect=$button.Current.BoundingRectangle
+        [int](($rect.Left + $rect.Width / 2 - $element.Current.BoundingRectangle.Left) * 96 / [FlowSmoke]::GetDpiForWindow($launcher))
+    }
+    if(![FlowSmoke]::HeaderIsClient($app.Id,$launcher,[int[]]$positions)){throw 'picker header is not in the client area'}
+    if($labels -match '配置归属|切换窗口不会|无法确认启动配置|已核实配置|默认启动'){
+        throw 'Ordinary window picker showed launch profile information'
+    }
     Save-FlowWindow $launcher 'window-picker'
     Set-FlowValue $launcher '筛选窗口' 'Beta'
     Invoke-FlowButton $launcher '关闭'
@@ -99,13 +111,14 @@ try{
     if([FlowSmoke]::GetForegroundWindow() -ne $updated -or (Get-FlowUsage) -ne 3){throw 'single window not activated'}
     Invoke-FlowLaunch @('--query','FlowWindowFixture')
     $launcher=Find-FlowWindow 'flowGo'
-    Invoke-FlowButton $launcher '操作'
-    foreach($step in 1,2){
-        Assert-FlowPicker $launcher
-        [void][FlowSmoke]::PostMessage($launcher,256,40,0x01500001)
-        [void][FlowSmoke]::PostMessage($launcher,257,40,-1051721727)
-        Start-Sleep -Milliseconds 150
-    }
+    # Only send the action menu shortcut to the foreground fixture launcher.
+    Add-Type -AssemblyName System.Windows.Forms
+    Assert-FlowPicker $launcher
+    if([FlowSmoke]::GetForegroundWindow() -ne $launcher){throw 'fixture launcher lost focus'}
+    [System.Windows.Forms.SendKeys]::SendWait('^k')
+    Start-Sleep -Milliseconds 450
+    Save-FlowWindow $launcher 'window-menu'
+    Set-FlowValue $launcher '搜索操作' '选择已有窗口'
     Invoke-FlowEnter $launcher
     Start-Sleep -Milliseconds 450
     Assert-FlowPicker $launcher

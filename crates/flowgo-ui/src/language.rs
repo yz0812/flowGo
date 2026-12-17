@@ -1545,6 +1545,7 @@ catalog! {
     "‹  返回" => "‹  Back",
     "刷新" => "Refresh",
     "＋ 新建窗口" => "＋ New window",
+    "按窗口标题筛选" => "Filter by window title",
     "按窗口标题或已知项目路径筛选" => "Filter by window title or project path",
     "筛选窗口" => "Filter windows",
     "仅激活模式不会新建进程。切换窗口不会应用新的参数或环境。" => "Activate only. No new process, arguments or environment.",

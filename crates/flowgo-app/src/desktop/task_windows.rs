@@ -9,7 +9,7 @@ use flowgo_core::{
 };
 use flowgo_platform::windows::tasks::{self, ProcessStamp, ProgramWindow, WindowKey};
 use flowgo_ui::language::tr;
-use flowgo_ui::launcher::{WindowAction, WindowRow};
+use flowgo_ui::launcher::{PickerMode, WindowAction, WindowRow};
 use std::{collections::VecDeque, path::PathBuf};
 
 const CHANGED: &str = "启动目标或配置已变化，请返回搜索结果重新选择。";
@@ -314,13 +314,22 @@ impl Desktop {
             || r.target.title.clone(),
             |app| format!("{app} · {}", r.target.title),
         );
-        self.launcher.open_picker(
-            Some(r.program.clone()),
-            name,
-            rows,
-            r.profile.policy.mode != WindowMode::Only,
-            selection,
-        );
+        let mode = if r.profile.policy.mode == WindowMode::Only {
+            PickerMode::ActivateOnly
+        } else if r.profile.has_process_settings()
+            || is_profile(&r.target.id)
+            || self
+                .prefs
+                .launch_profiles
+                .values()
+                .any(|v| v.program_id == r.profile.program_id)
+        {
+            PickerMode::Profiles
+        } else {
+            PickerMode::Plain
+        };
+        self.launcher
+            .open_picker(Some(r.program.clone()), name, rows, mode, selection);
         self.sessions.picker = Some(snapshot);
     }
     /// True means an open completed. Merely displaying candidates never changes history.

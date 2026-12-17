@@ -33,7 +33,7 @@ use quick::{Edit, Quick};
 mod tools;
 mod windows;
 pub use directory::Directory;
-pub use windows::{WindowAction, WindowRow};
+pub use windows::{PickerMode, WindowAction, WindowRow};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Intent {

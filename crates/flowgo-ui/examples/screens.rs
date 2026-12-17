@@ -4,7 +4,7 @@ use flowgo_core::applications::{Application, Health, Source};
 use flowgo_core::{Destination as D, Glyph as G, Preferences, Target};
 use flowgo_ui::settings::{Guide, LaunchTab, Settings, Status};
 use flowgo_ui::{
-    launcher::{Intent, Launcher, Results, WindowRow},
+    launcher::{Intent, Launcher, PickerMode, Results, WindowRow},
     palette,
 };
 use std::{fs, io, path::PathBuf, time::Instant};
@@ -565,7 +565,7 @@ fn window_fixture() -> Screens {
                 directory: None,
             },
         ],
-        true,
+        PickerMode::Profiles,
         Some(0),
     );
     a
@@ -1651,7 +1651,7 @@ mod tests {
                 profile: None,
                 directory: None,
             }],
-            false,
+            PickerMode::ActivateOnly,
             None,
         );
         c.input.push_key(Key::Enter);
@@ -1667,7 +1667,7 @@ mod tests {
             Some(Intent::Window(WindowAction::Activate(0)))
         );
         a.launcher
-            .open_picker(None, "无窗口".into(), vec![], false, None);
+            .open_picker(None, "无窗口".into(), vec![], PickerMode::ActivateOnly, None);
         c.input.push_key(Key::Enter);
         c.frame(&mut s, &mut a);
         assert_eq!(a.intent, None);

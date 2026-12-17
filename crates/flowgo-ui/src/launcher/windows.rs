@@ -10,6 +10,34 @@ pub enum WindowAction {
     Activate(usize),
     Close(usize),
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickerMode {
+    Plain,
+    Profiles,
+    ActivateOnly,
+}
+
+impl PickerMode {
+    fn allow_new(self) -> bool {
+        self != Self::ActivateOnly
+    }
+
+    fn hint(self, unknown: bool) -> Option<&'static str> {
+        match self {
+            Self::Plain => None,
+            Self::ActivateOnly => Some(tr(
+                "仅激活模式不会新建进程。切换窗口不会应用新的参数或环境。",
+            )),
+            Self::Profiles if unknown => Some(tr(
+                "部分窗口的配置归属无法确认，请核对标题。切换窗口不会应用新的参数或环境。",
+            )),
+            Self::Profiles => Some(tr(
+                "切换窗口不会应用新的参数或环境。需要应用时请选择新建窗口。",
+            )),
+        }
+    }
+}
+
 pub struct WindowRow {
     pub title: String,
     pub screen: Option<u32>,
@@ -23,7 +51,7 @@ pub(super) struct Picker {
     name: String,
     program: Option<super::Destination>,
     rows: Vec<WindowRow>,
-    allow_new: bool,
+    mode: PickerMode,
     selection: Option<usize>,
     filter: String,
     confirming: Option<usize>,
@@ -37,7 +65,7 @@ impl Launcher {
         program: Option<std::path::PathBuf>,
         name: String,
         rows: Vec<WindowRow>,
-        allow_new: bool,
+        mode: PickerMode,
         selection: Option<usize>,
     ) {
         self.close_menu();
@@ -48,7 +76,7 @@ impl Launcher {
             name,
             program: program.map(super::Destination::Program),
             rows,
-            allow_new,
+            mode,
             selection,
             filter,
             confirming: None,
@@ -86,7 +114,7 @@ impl WindowRow {
                 .as_ref()
                 .is_some_and(|s| s.to_lowercase().contains(query))
     }
-    fn detail(&self) -> String {
+    fn detail(&self, mode: PickerMode) -> String {
         let screen = self
             .screen
             .map_or_else(|| tr("显示器未知").into(), language::screen);
@@ -97,6 +125,13 @@ impl WindowRow {
         } else {
             tr("窗口状态正常")
         };
+        if mode == PickerMode::Plain {
+            return if self.minimized {
+                screen
+            } else {
+                format!("{screen} · {state}")
+            };
+        }
         let profile = self.profile.as_deref().unwrap_or(tr("无法确认启动配置"));
         let mut detail = format!("{screen} · {state} · {profile}");
         if let Some(dir) = &self.directory {
@@ -128,7 +163,8 @@ impl Picker {
             return None;
         }
         let mut event = None;
-        if !locked && !gated && self.allow_new && ui.shortcut_pressed(Shortcut::command('n')) {
+        if !locked && !gated && self.mode.allow_new() && ui.shortcut_pressed(Shortcut::command('n'))
+        {
             event = Some(WindowAction::New);
         }
         let (wash, amber, _) = crate::contrast::caution(t);
@@ -183,7 +219,7 @@ impl Picker {
                             .button(tr("＋ 新建窗口"))
                             .small()
                             .primary()
-                            .disabled(locked || !self.allow_new)
+                            .disabled(locked || !self.mode.allow_new())
                             .aria_label(tr("新建窗口"))
                             .clicked()
                         {
@@ -201,7 +237,11 @@ impl Picker {
                         let r = ui
                             .text_input(&mut self.filter)
                             .w_fill()
-                            .placeholder(tr("按窗口标题或已知项目路径筛选"))
+                            .placeholder(if self.mode == PickerMode::Plain {
+                                tr("按窗口标题筛选")
+                            } else {
+                                tr("按窗口标题或已知项目路径筛选")
+                            })
                             .aria_label(tr("筛选窗口"))
                             .max_length(512)
                             .when(locked, |i| i.read_only())
@@ -215,30 +255,27 @@ impl Picker {
                             self.scroll = true;
                         }
                     });
-                let unknown = self.rows.iter().any(|r| r.profile.is_none());
-                let tip = notice.unwrap_or(if !self.allow_new {
-                    tr("仅激活模式不会新建进程。切换窗口不会应用新的参数或环境。")
-                } else if unknown {
-                    tr("部分窗口的配置归属无法确认，请核对标题。切换窗口不会应用新的参数或环境。")
-                } else {
-                    tr("切换窗口不会应用新的参数或环境。需要应用时请选择新建窗口。")
-                });
-                ui.row()
-                    .w_fill()
-                    .min_h(36)
-                    .bg(wash)
-                    .items_center()
-                    .px(17)
-                    .gap(7)
-                    .children(|ui| {
-                        ui.icon(Icon::Alert).size(15).text_color(amber);
-                        ui.text(tip)
-                            .text_size(12)
-                            .text_color(amber)
-                            .w_fill()
-                            .line_clamp(2)
-                            .tooltip(tip);
-                    });
+                if let Some(tip) = notice.or_else(|| {
+                    self.mode
+                        .hint(self.rows.iter().any(|r| r.profile.is_none()))
+                }) {
+                    ui.row()
+                        .w_fill()
+                        .min_h(36)
+                        .bg(wash)
+                        .items_center()
+                        .px(17)
+                        .gap(7)
+                        .children(|ui| {
+                            ui.icon(Icon::Alert).size(15).text_color(amber);
+                            ui.text(tip)
+                                .text_size(12)
+                                .text_color(amber)
+                                .w_fill()
+                                .line_clamp(2)
+                                .tooltip(tip);
+                        });
+                }
                 let matches = self.filtered();
                 let cursor = self
                     .selection
@@ -312,7 +349,7 @@ impl Picker {
                         } else {
                             ui.text(tr("切换")).text_size(12).muted();
                             keycap(ui, "Enter");
-                            if self.allow_new {
+                            if self.mode.allow_new() {
                                 ui.text(tr("新建")).text_size(12).muted();
                                 keycap(ui, "Ctrl N");
                             }
@@ -388,7 +425,7 @@ impl Picker {
                         if row.minimized {
                             tag(ui, tr("最小化"), t.muted_foreground, t.muted);
                         }
-                        if !confirm {
+                        if !confirm && self.mode != PickerMode::Plain {
                             if row.profile.is_some() {
                                 tag(ui, tr("已核实配置"), crate::accent_text(t), t.secondary);
                             } else {
@@ -402,7 +439,7 @@ impl Picker {
                             .text_size(12)
                             .text_color(t.danger);
                     } else {
-                        let detail = row.detail();
+                        let detail = row.detail(self.mode);
                         ui.text(&detail)
                             .w_fill()
                             .text_size(12)
@@ -457,5 +494,31 @@ impl Picker {
             ui.request_repaint();
         }
         event
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_picker_omits_profile_hints_and_repeated_minimized_state() {
+        let mut row = WindowRow {
+            title: "Example".into(),
+            screen: Some(1),
+            minimized: true,
+            recent: false,
+            profile: None,
+            directory: None,
+        };
+        for profile in [None, Some("default".into())] {
+            row.profile = profile;
+            let unknown = row.profile.is_none();
+            assert!(PickerMode::Plain.hint(unknown).is_none());
+            assert_eq!(row.detail(PickerMode::Plain), language::screen(1));
+            assert!(PickerMode::Profiles.hint(unknown).is_some());
+            assert!(PickerMode::ActivateOnly.hint(unknown).is_some());
+        }
+        assert!(!PickerMode::ActivateOnly.allow_new());
     }
 }
