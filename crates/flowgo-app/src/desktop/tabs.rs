@@ -1,6 +1,6 @@
 //! Explicit, profile-scoped browser connections. No URLs, profile directories
 //! or browser session files enter the desktop search cache.
-use super::studio::{button, field, hint, l};
+use super::ui_helpers::{button, field, hint, l};
 use super::*;
 use serde::Deserialize;
 use std::{
@@ -195,8 +195,8 @@ impl Hub {
         let warning = if connected == 0 {
             Some(
                 l(
-                    "暂无标签连接。请到效率中心 → 片段与来源配对。",
-                    "No connected tabs. Pair in Studio → Snippets & sources.",
+                    "暂无标签连接。请到 设置 → 插件与模块 → 配对浏览器。",
+                    "No connected tabs. Pair in Settings → Plugins & modules → Pair browser.",
                 )
                 .into(),
             )
@@ -329,7 +329,7 @@ impl Desktop {
         hint(
             ui,
             l(
-                "单独安装扩展，在目标浏览器配置中输入本次配对码。仅共享普通网页的标题、域名、窗口编号、标签位置和切换标识。关闭效率中心后连接保留至撤权、断开或退出。主搜索输入 tab 加空格。",
+                "单独安装扩展，在目标浏览器配置中输入本次配对码。仅共享普通网页的标题、域名、窗口编号、标签位置和切换标识。关闭此窗口后连接保留至撤权、断开或退出。主搜索输入 tab 加空格。",
                 "Load the extension in the desired profile, then pair. Shares regular web tab titles, domains and switch identifiers. Remains connected until revoked, disconnected or exit. Search with tab and a space.",
             ),
         );
@@ -488,5 +488,30 @@ impl Desktop {
             }
         }
         Ok(())
+    }
+}
+
+pub(super) fn pairing_window() -> Window {
+    Window::named("browser-tabs")
+}
+impl Desktop {
+    pub(super) fn open_tab_pairing(&mut self, app: &mut AppControl<'_>) {
+        self.present(
+            app,
+            pairing_window(),
+            self.window("flowGo", 760, 620)
+                .min_size(560, 420)
+                .decorations(false),
+        );
+    }
+    pub(super) fn tab_pairing_ui(&mut self, ui: &mut Ui<'_>) {
+        ui.scroll().w_fill().h_fill().children(|ui| {
+            ui.column().w_fill().p(16).gap(10).children(|ui| {
+                if let Err(e) = self.tab_sources(ui) {
+                    let danger = ui.theme().danger;
+                    ui.text(&e).text_size(12).text_color(danger);
+                }
+            });
+        });
     }
 }

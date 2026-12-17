@@ -1,6 +1,6 @@
 //! Produce the offline extension bundle only after an explicit user action.
 use super::{Browser, transport};
-use crate::desktop::studio::l;
+use crate::desktop::ui_helpers::l;
 use flowgo_platform::windows;
 use std::{
     fs,

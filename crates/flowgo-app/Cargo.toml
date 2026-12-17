@@ -19,16 +19,16 @@ flowgo-storage.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 sha2 = "0.10"
-zip = { version = "4", default-features = false, features = ["deflate"] }
 url = "2"
-ureq = { version = "3", features = ["json"] }
-rusqlite = { version = "0.37", features = ["bundled"] }
 cpui.workspace = true
 flowgo-platform.workspace = true
 flowgo-actions.workspace = true
 flowgo-providers.workspace = true
 flowgo-search.workspace = true
 flowgo-ui = { path = "../flowgo-ui" }
+flowgo-plugin.workspace = true
+flowgo-plugin-rpc.workspace = true
+flowgo-plugin-wasm.workspace = true
 
 [[bin]]
 name = "flowgo"

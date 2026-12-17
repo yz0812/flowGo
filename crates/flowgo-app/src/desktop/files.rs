@@ -459,46 +459,26 @@ impl Desktop {
                 self.query_files(false);
                 return Ok(());
             }
-            FileIntent::Studio | FileIntent::Organize | FileIntent::Compare | FileIntent::Shell => {
+            FileIntent::Shell => {
                 let b = &self.file_ops.browser;
-                let rows: Vec<_> = if b.batch.active() {
-                    b.batch.rows.iter().copied().collect()
-                } else if event == FileIntent::Studio {
-                    (0..b
-                        .result
-                        .as_ref()
-                        .and_then(|x| x.as_ref().ok())
-                        .map_or(0, |p| p.items.len()))
-                        .collect()
-                } else {
-                    b.selected.into_iter().collect()
-                };
-                let hits = rows
+                let hits = b
+                    .selected
                     .into_iter()
                     .filter_map(|i| b.hit(i).cloned())
                     .collect::<Vec<_>>();
-                if let FileIntent::Shell = event {
-                    if hits.len() != 1 || self.read_only || self.index_paused {
-                        return Err(tr("当前文件结果已过期").into());
-                    }
-                    let hit = &hits[0];
-                    self.files
-                        .verify_hit(hit)
-                        .and_then(|_| {
-                            windows::shell_item(
-                                handle(ui).ok_or(io::ErrorKind::InvalidInput)?,
-                                &hit.path,
-                            )
-                        })
-                        .map_err(|_| tr("当前文件结果已过期").to_owned())?;
-                } else if let Some(port) = &self.port {
-                    let page = match event {
-                        FileIntent::Compare => studio::Page::Read,
-                        FileIntent::Organize => studio::Page::Move,
-                        _ => studio::Page::Files,
-                    };
-                    port.send(Message::Studio(page, hits));
+                if hits.len() != 1 || self.read_only || self.index_paused {
+                    return Err(tr("当前文件结果已过期").into());
                 }
+                let hit = &hits[0];
+                self.files
+                    .verify_hit(hit)
+                    .and_then(|_| {
+                        windows::shell_item(
+                            handle(ui).ok_or(io::ErrorKind::InvalidInput)?,
+                            &hit.path,
+                        )
+                    })
+                    .map_err(|_| tr("当前文件结果已过期").to_owned())?;
                 return Ok(());
             }
             FileIntent::Navigate(nav) => {

@@ -47,6 +47,7 @@ fn data_files(root: &Path) -> io::Result<Vec<PathBuf>> {
         "file-index-v1.cache",
         "settings-position-v1.cache",
         "studio-v1.dat",
+        "studio-v1.dat.bak",
         "desktop.endpoint",
     ] {
         let path = root.join(name);

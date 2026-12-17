@@ -117,7 +117,6 @@ impl Desktop {
             return Err(tr("只读或刷新来源期间无法清理。").into());
         }
         windows::directory_identity(&self.root).map_err(|_| tr("本机数据目录不可用。"))?;
-        self.studio.reset();
         self.file_ops.clear_text();
         flowgo_files::text::cache::purge(&self.root).map_err(|_| {
             if flowgo_ui::language::english() {

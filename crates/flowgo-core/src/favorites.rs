@@ -30,7 +30,7 @@ impl Filter {
     pub fn title(&self) -> &str {
         match self {
             Self::All => "全部收藏",
-            Self::Unsorted => "未分类",
+            Self::Unsorted => "默认",
             Self::Group(group) => group,
         }
     }
@@ -109,7 +109,11 @@ impl Collection {
         name: &str,
     ) -> Result<String, &'static str> {
         let name = name.trim();
-        if !valid_group(name) {
+        // Older settings can already contain a user group called 默认 or Default.
+        // Reserve the display name for new edits without invalidating those files.
+        if !valid_group(name)
+            || (previous != Some(name) && (name == "默认" || name.eq_ignore_ascii_case("Default")))
+        {
             return Err("请填写 1 至 24 个字符的分类名，不能使用保留名称。");
         }
         if self
@@ -258,6 +262,20 @@ mod tests {
         assert!(p.move_favorite("a", "c", &Filter::All));
         assert_eq!(p.favorites, ["b", "c", "a", "d", "e"]);
     }
+    #[test]
+    fn default_group_keeps_existing_membership_and_legacy_names() {
+        let mut p = prefs();
+        assert_eq!(Filter::named("").title(), "默认");
+        assert!(p.collection.set_group(None, " 默认 ").is_err());
+        assert!(p.collection.set_group(None, "default").is_err());
+        p.collection.groups.push("默认".into());
+        p.label_favorite("a", "", "默认").unwrap();
+        assert!(p.collection.valid(&p.favorites));
+        assert!(!Filter::Unsorted.includes(&p.collection, "a"));
+        p.collection.delete_group("默认");
+        assert!(Filter::Unsorted.includes(&p.collection, "a"));
+    }
+
     #[test]
     fn groups_and_repair_preserve_names_but_not_other_bindings() {
         let mut p = prefs();

@@ -1,5 +1,24 @@
 [workspace]
 members = ["crates/*"]
+# flowgo-wasmc enables wasmtime's Cranelift compiler. Keeping it out of the default
+# members stops `cargo build --bin flowgo` from unifying that feature into flowgo.exe.
+# Build it explicitly with `cargo build -p flowgo-wasmc`.
+default-members = [
+    "crates/flowgo-actions",
+    "crates/flowgo-app",
+    "crates/flowgo-core",
+    "crates/flowgo-files",
+    "crates/flowgo-mcp",
+    "crates/flowgo-platform",
+    "crates/flowgo-plugin",
+    "crates/flowgo-plugin-rpc",
+    "crates/flowgo-plugin-wasm",
+    "crates/flowgo-providers",
+    "crates/flowgo-search",
+    "crates/flowgo-storage",
+    "crates/flowgo-tools",
+    "crates/flowgo-ui",
+]
 resolver = "3"
 
 [workspace.package]
@@ -22,6 +41,9 @@ flowgo-tools = { path = "crates/flowgo-tools" }
 flowgo-actions = { path = "crates/flowgo-actions" }
 flowgo-files = { path = "crates/flowgo-files" }
 flowgo-mcp = { path = "crates/flowgo-mcp" }
+flowgo-plugin = { path = "crates/flowgo-plugin" }
+flowgo-plugin-rpc = { path = "crates/flowgo-plugin-rpc" }
+flowgo-plugin-wasm = { path = "crates/flowgo-plugin-wasm" }
 
 [profile.dev]
 debug = 1

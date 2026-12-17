@@ -6,8 +6,8 @@ struct Drag(String);
 fn group_name(filter: &Filter) -> &str {
     match filter {
         Filter::All => tr("全部"),
-        Filter::Unsorted => tr("未分类"),
-        Filter::Group(name) => name,
+        Filter::Unsorted => tr("默认"),
+        Filter::Group(name) => language::favorite_category(name),
     }
 }
 
@@ -58,7 +58,7 @@ pub(super) fn header(
     ui.row()
         .w_fill()
         .h(28)
-        .gap(6)
+        .gap(4)
         .items_center()
         .children(|ui| {
             heading(ui, tr("固定收藏"));
@@ -71,7 +71,8 @@ pub(super) fn header(
                     .map(|s| s.chars().count())
                     .sum::<usize>()
                     > 8;
-            if compact {
+            let has_groups = !p.collection.groups.is_empty();
+            if has_groups && compact {
                 let mut current = view.category.clone();
                 let options = p
                     .collection
@@ -83,14 +84,15 @@ pub(super) fn header(
                     .collect::<Vec<_>>();
                 if ui
                     .select(&mut current, &options)
-                    .w(135)
+                    .small()
+                    .w(110)
                     .aria_label(tr("首页收藏分类"))
                     .disabled(blocked)
                     .changed()
                 {
                     intent = Some(Intent::Category(current));
                 }
-            } else {
+            } else if has_groups {
                 let scopes = std::iter::once(Filter::All)
                     .chain(p.collection.groups.iter().cloned().map(Filter::Group))
                     .chain([Filter::Unsorted]);
@@ -131,19 +133,27 @@ pub(super) fn header(
             }
             ui.spacer();
             if pages > 1 {
+                let prev = ui
+                    .button(tr("上一页"))
+                    .icon(Icon::ChevronLeft)
+                    .icon_only()
+                    .small()
+                    .ghost()
+                    .aria_label(tr("上一页"))
+                    .tooltip(tr("上一页"))
+                    .disabled(blocked || view.page == 0)
+                    .clicked();
                 ui.text(format!("{}/{}", view.page + 1, pages))
                     .muted()
                     .text_size(12);
-                let prev = ui
-                    .button(tr("上一页"))
-                    .small()
-                    .outline()
-                    .disabled(blocked || view.page == 0)
-                    .clicked();
                 let next = ui
                     .button(tr("下一页"))
+                    .icon(Icon::ChevronRight)
+                    .icon_only()
                     .small()
-                    .outline()
+                    .ghost()
+                    .aria_label(tr("下一页"))
+                    .tooltip(tr("下一页"))
                     .disabled(blocked || view.page + 1 >= pages)
                     .clicked();
                 if prev || next {
@@ -164,7 +174,7 @@ pub(super) fn header(
                     if ui
                         .button(name)
                         .small()
-                        .outline()
+                        .ghost()
                         .disabled(blocked || dest.is_none())
                         .clicked()
                         && let Some(i) = dest
@@ -178,8 +188,11 @@ pub(super) fn header(
             }
             if ui
                 .button(tr("管理"))
+                .icon(Icon::Edit)
+                .icon_only()
                 .small()
-                .outline()
+                .ghost()
+                .aria_label(tr("管理"))
                 .tooltip(tr("管理收藏和分类，支持拖动排序"))
                 .disabled(blocked)
                 .clicked()

@@ -399,6 +399,11 @@ impl Preferences {
     }
 
     pub fn bound(&self, id: &str) -> bool {
+        self.has_app_settings(id) || self.history.iter().any(|row| row.id == id)
+    }
+
+    /// Usage alone does not require a repair entry after uninstall.
+    pub fn has_app_settings(&self, id: &str) -> bool {
         self.favorite(id)
             || self.hidden_apps.contains(id)
             || self.approved_apps.contains(id)
@@ -409,7 +414,6 @@ impl Preferences {
             || self.arguments.contains_key(id)
             || self.profiles_for(id).next().is_some()
             || self.aliases.values().any(|ids| ids.iter().any(|s| s == id))
-            || self.history.iter().any(|row| row.id == id)
     }
 
     /// Conflicts must be resolved explicitly in the destination's own editor.

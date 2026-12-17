@@ -44,18 +44,16 @@ pub enum HotkeySlot {
     Launcher,
     Files,
     Clipboard,
-    Studio,
 }
 
 impl HotkeySlot {
-    pub const ALL: [Self; 4] = [Self::Launcher, Self::Files, Self::Clipboard, Self::Studio];
+    pub const ALL: [Self; 3] = [Self::Launcher, Self::Files, Self::Clipboard];
 
     pub const fn index(self) -> usize {
         match self {
             Self::Launcher => 0,
             Self::Files => 1,
             Self::Clipboard => 2,
-            Self::Studio => 3,
         }
     }
 }
@@ -151,9 +149,10 @@ pub struct HotkeySettings {
     pub clipboard: Option<HotkeyChord>,
     #[serde(skip_serializing_if = "is_false")]
     pub clipboard_override: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Retired with the productivity hub. Accepted when reading old settings, never written.
+    #[serde(default, skip_serializing)]
     pub studio: Option<HotkeyChord>,
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing)]
     pub studio_override: bool,
 }
 
@@ -167,7 +166,6 @@ impl HotkeySettings {
             HotkeySlot::Launcher => Some(self.launcher.unwrap_or_else(|| default_launcher.chord())),
             HotkeySlot::Files => self.files,
             HotkeySlot::Clipboard => self.clipboard,
-            HotkeySlot::Studio => self.studio,
         }
     }
 
@@ -176,7 +174,6 @@ impl HotkeySettings {
             HotkeySlot::Launcher => self.launcher_override,
             HotkeySlot::Files => self.files_override,
             HotkeySlot::Clipboard => self.clipboard_override,
-            HotkeySlot::Studio => self.studio_override,
         }
     }
 
@@ -185,14 +182,12 @@ impl HotkeySettings {
             HotkeySlot::Launcher => self.launcher_override = enabled,
             HotkeySlot::Files => self.files_override = enabled && self.files.is_some(),
             HotkeySlot::Clipboard => self.clipboard_override = enabled && self.clipboard.is_some(),
-            HotkeySlot::Studio => self.studio_override = enabled && self.studio.is_some(),
         }
     }
 
     pub fn valid(&self, default_launcher: Shortcut) -> bool {
         if (self.files.is_none() && self.files_override)
             || (self.clipboard.is_none() && self.clipboard_override)
-            || (self.studio.is_none() && self.studio_override)
         {
             return false;
         }
@@ -251,6 +246,9 @@ mod tests {
         }
 
         assert!(HotkeySettings::default().is_default());
+        // Settings written before the productivity hub was removed still load.
+        let old: HotkeySettings = serde_json::from_str(r#"{"studio_override":false}"#).unwrap();
+        assert!(old.is_default());
 
         let mut settings = HotkeySettings {
             files: Some(Shortcut::AltSpace.chord()),

@@ -83,6 +83,19 @@ foreach($key in $dependencies){
         $blob=git hash-object --no-filters -- $matchesFiles[0].FullName
         if($LASTEXITCODE -or $blob -cne 'cd496ba72eb37e83a44958358d1f89a8a28cbc15'){throw 'alloc-stdlib notice mismatch'}
     }
+    # Several Wasmtime crates omit the shared license. Only reuse the main
+    # crate's copy when both registry archives identify the same source commit.
+    if(!$matchesFiles.Count -and $package.license -eq 'Apache-2.0 WITH LLVM-exception' -and
+       $package.name -match '^(cranelift-bitset|pulley-|wasmtime-internal-)'){
+        $revision='af889753ac9218cb98eb0ed3ffd5e26ee8650c3e'
+        $shared=Split-Path -Parent $packages['wasmtime v51.0.1'].manifest_path
+        foreach($dir in $base,$shared){
+            if((Get-Content "$dir/.cargo_vcs_info.json" -Raw | ConvertFrom-Json).git.sha1 -cne $revision){throw "revision mismatch $key"}
+        }
+        $source="https://github.com/bytecodealliance/wasmtime/tree/$revision"
+        $base=$shared
+        $matchesFiles=@(Get-Item "$base/LICENSE")
+    }
     if(!$matchesFiles.Count){throw "missing notices for $key"}
     $dataSource=$null
     if($package.name -eq 'pinyin'){

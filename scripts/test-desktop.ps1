@@ -1132,7 +1132,7 @@ try{
         if($handoff.WaitForExit(1200)){throw "handoff returned while desktop was running ($($handoff.ExitCode))"}
         Invoke-FlowButton $settings '彻底退出 flowGo'
         if(!$app.WaitForExit(5000) -or $app.ExitCode -ne 0 -or (Test-Path "$root/flowGo/desktop.endpoint")){throw 'shutdown incomplete'}
-        if(!$handoff.WaitForExit(30000) -or $handoff.ExitCode -ne 17){throw "handoff failed ($($handoff.ExitCode))"}
+        if(!$handoff.WaitForExit(30000) -or $handoff.ExitCode -ne 0){throw "handoff failed ($($handoff.ExitCode))"}
         $saved=(Get-Content "$root/flowGo/config/settings.json" -Raw|ConvertFrom-Json).preferences
         if(!$saved.onboarded -or $saved.autostart -or $saved.files.enabled -or $saved.clipboard.history -or $saved.history.Count){
             throw 'unexpected installed defaults'

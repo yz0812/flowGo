@@ -103,7 +103,7 @@ impl SlotState {
 }
 
 pub(super) struct Session {
-    slots: [SlotState; 4],
+    slots: [SlotState; 3],
     paused: bool,
 }
 
@@ -112,7 +112,6 @@ impl Default for Session {
         Self {
             slots: [
                 SlotState::Unavailable,
-                SlotState::Unbound,
                 SlotState::Unbound,
                 SlotState::Unbound,
             ],
@@ -130,7 +129,7 @@ impl Session {
         self.slots[slot.index()].status()
     }
 
-    pub(super) fn all_statuses(&self) -> [HotkeyStatus; 4] {
+    pub(super) fn all_statuses(&self) -> [HotkeyStatus; 3] {
         HotkeySlot::ALL.map(|slot| self.slot_status(slot))
     }
 
@@ -220,7 +219,7 @@ impl Session {
         if self.paused {
             return;
         }
-        for slot in [HotkeySlot::Files, HotkeySlot::Clipboard, HotkeySlot::Studio] {
+        for slot in [HotkeySlot::Files, HotkeySlot::Clipboard] {
             if let Some(chord) = prefs.hotkey_chord(slot) {
                 match Binding::register_with_policy(
                     chord,
@@ -262,7 +261,7 @@ impl Session {
             }
         }
         let mut first_error = None;
-        for slot in [HotkeySlot::Files, HotkeySlot::Clipboard, HotkeySlot::Studio] {
+        for slot in [HotkeySlot::Files, HotkeySlot::Clipboard] {
             if let Some(chord) = prefs.hotkey_chord(slot) {
                 match Binding::register_with_policy(
                     chord,
@@ -300,7 +299,7 @@ impl Desktop {
         } else {
             self.hotkey.resume_all(&self.prefs, &port)
         };
-        self.sync_gestures();
+
         if let Some(tray) = &self.tray {
             tray.set_hotkey_paused(self.hotkey.paused());
         }
@@ -360,7 +359,7 @@ impl Desktop {
             if let Some(tray) = &self.tray {
                 tray.set_hotkey_paused(false);
             }
-            self.sync_gestures();
+
         }
         if self.hotkey.active() {
             self.launcher.notice = None;

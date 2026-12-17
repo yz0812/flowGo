@@ -18,6 +18,7 @@ use std::{
 #[derive(Debug, PartialEq, Eq)]
 enum Request {
     Desktop(Option<DesktopEvent>),
+    Background,
     Relaunch,
     RelaunchMcp,
     Safe,
@@ -53,7 +54,7 @@ fn request(mut args: impl Iterator<Item = String>) -> io::Result<Request> {
             }
             Some(DesktopEvent::Show(q))
         }
-        Some("--background") => None,
+        Some("--background") if args.next().is_none() => return Ok(Request::Background),
         _ => return Err(invalid()),
     };
     if args.next().is_some() {
@@ -201,6 +202,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let Some(_instance) = instance else {
         let event = match request {
+            Request::Background => return Ok(()),
             Request::Safe => {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
@@ -211,9 +213,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Request::Relaunch | Request::RelaunchMcp => Some(DesktopEvent::Settings),
             Request::Desktop(event) => event,
         };
-        if env::args().nth(1).as_deref() != Some("--background") {
-            send(&root, &event.unwrap_or(DesktopEvent::Show(String::new())))?;
-        }
+        send(&root, &event.unwrap_or(DesktopEvent::Show(String::new())))?;
         return Ok(());
     };
     let log = Log::open(root.join("logs"));
@@ -221,12 +221,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (prefs, protection) = load_preferences(&root, &store, &log, request == Request::Safe);
     log.configure(prefs.errors, prefs.private);
     let mcp = request == Request::RelaunchMcp && protection.is_none();
+    let background = request == Request::Background;
     let initial = match request {
+        Request::Background => None,
         Request::Desktop(event) if protection.is_none() => event,
-        Request::Relaunch if protection.is_none() => Some(DesktopEvent::Settings),
         _ => Some(DesktopEvent::Settings),
     };
     let mut app = Desktop::new(root, log, store, prefs, initial, protection);
+    app.background = background;
     if mcp {
         app.open_mcp_settings();
     }
@@ -241,6 +243,9 @@ mod tests {
     #[test]
     fn command_line_is_not_an_execution_channel() {
         let parse = |v: Vec<&str>| request(v.into_iter().map(str::to_owned));
+        assert_eq!(parse(vec![]).unwrap(), Request::Desktop(None));
+        assert_eq!(parse(vec!["--background"]).unwrap(), Request::Background);
+        assert!(parse(vec!["--background", "--show"]).is_err());
         assert_eq!(parse(vec!["--safe-mode"]).unwrap(), Request::Safe);
         assert_eq!(parse(vec!["--relaunch"]).unwrap(), Request::Relaunch);
         assert_eq!(parse(vec!["--relaunch-mcp"]).unwrap(), Request::RelaunchMcp);

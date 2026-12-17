@@ -24,6 +24,8 @@ mod version;
 pub use mcp::McpPage;
 pub use version::{DisplayAction, UpdateAction};
 mod modules;
+mod plugins;
+pub use plugins::{FeatureInfo, PluginInfo};
 mod recovery;
 pub use recovery::Choice as RecoveryChoice;
 mod repair;
@@ -96,9 +98,9 @@ const PAGES: [(&str, &str, &str); 12] = [
         "普通搜索 混合搜索 匹配模式 严格匹配 宽松匹配 模糊匹配 窗口检索 窗口标题 检索范围 已收录应用 当前用户 结果排列 分组 混排 match mode strict relaxed window w results",
     ),
     (
-        "功能模块",
-        "管理离线工具、智能建议和可选数据源",
-        "本地工具 工具箱 模块 智能建议 二维码 时间戳 单位换算 颜色 JSON URL Base64 文本 tools 浏览器 书签 收藏夹 授权 bm Chrome Edge 剪贴板 剪贴板历史 复制 排除 clip clipboard",
+        "插件与模块",
+        "管理内置功能、外部插件、网页搜索、片段与工作空间",
+        "插件 plugin 计算器 计算 时间 时区 now ip mac 网页搜索 片段 工作空间 workspace snippet 结束进程 kill uuid md5 hash wasm node python 安装插件 标签页 配对 本地工具 工具箱 模块 智能建议 二维码 时间戳 单位换算 颜色 JSON URL Base64 文本 tools 浏览器 书签 收藏夹 授权 bm Chrome Edge 剪贴板 剪贴板历史 复制 排除 clip clipboard",
     ),
     (
         "版本与便携",
@@ -114,7 +116,10 @@ const PAGES: [(&str, &str, &str); 12] = [
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingEvent {
-    Studio,
+    TabPairing,
+    PluginInstall(PathBuf),
+    PluginUninstall(String),
+    PluginReload,
     Display(DisplayAction),
     Update(UpdateAction),
     Bookmark(BookmarkEvent),
@@ -231,17 +236,20 @@ pub struct Status<'a> {
     pub log_failed: bool,
     pub dropped: u64,
     pub hotkey: HotkeyStatus,
-    pub hotkey_slots: [HotkeyStatus; 4],
+    pub hotkey_slots: [HotkeyStatus; 3],
     pub elevated: bool,
     pub read_only: bool,
     pub damaged: bool,
     pub level: Option<Level>,
     pub programs: &'a [(String, String)],
+    pub favorite_target: &'a dyn Fn(&str) -> Option<&'a flowgo_core::Target>,
     pub applications: &'a [flowgo_core::applications::Application],
     pub reports: &'a [flowgo_core::applications::SourceReport],
     pub scanning: bool,
     pub rescanning: Option<&'a flowgo_core::applications::SourceKey>,
     pub indexed_busy: bool,
+    pub plugins: &'a [PluginInfo],
+    pub plugin_problems: &'a [(PathBuf, String)],
 }
 
 #[derive(Default)]
@@ -273,6 +281,7 @@ pub struct Settings {
     points: Option<recovery::Points>,
     favorites: Option<favorites::Manager>,
     hotkeys: hotkeys::Editor,
+    plugins: plugins::Editor,
 }
 pub fn brand(ui: &mut Ui<'_>, name: &str, size: i32) {
     ui.row().items_center().gap(8).children(|ui| {
@@ -863,13 +872,10 @@ impl Settings {
                                     }
                                     8 => results::show(ui, &mut self.draft),
                                     9 => {
-                                        if ui
-                                            .button(tr("打开效率中心"))
-                                            .primary()
-                                            .disabled(status.read_only || self.draft.private)
-                                            .clicked()
+                                        if let Some(e) =
+                                            self.plugins.show(ui, &mut self.draft, &status)
                                         {
-                                            event = Some(SettingEvent::Studio)
+                                            event = Some(e);
                                         }
                                         modules::show(ui, &mut self.draft);
                                         match modules::sources(ui, &self.draft, &status) {

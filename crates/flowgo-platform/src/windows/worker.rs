@@ -1,5 +1,3 @@
-mod sandbox;
-pub use sandbox::TextSandbox;
 pub const WORKER_FLAG: &str = "--internal-transform-v1";
 
 use std::{

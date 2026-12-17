@@ -30,7 +30,6 @@ fn slot_title(slot: HotkeySlot) -> &'static str {
         HotkeySlot::Launcher => tr("唤醒主搜索"),
         HotkeySlot::Files => tr("全局文件搜索"),
         HotkeySlot::Clipboard => tr("全局剪贴板历史"),
-        HotkeySlot::Studio => tr("全局效率中心"),
     }
 }
 
@@ -63,7 +62,6 @@ fn slot_description(
             HotkeySlot::Launcher => tr("未设置"),
             HotkeySlot::Files => tr("随时直接打开文件搜索窗口"),
             HotkeySlot::Clipboard => tr("随时打开剪贴板历史记录"),
-            HotkeySlot::Studio => tr("随时打开效率中心面板"),
         },
     }
 }
@@ -494,25 +492,6 @@ impl Settings {
                     }
                 },
             );
-
-            divider(ui);
-            settings_row(
-                ui,
-                tr("更多触发方式"),
-                tr("在效率中心配置双击 Ctrl/Shift/Alt、鼠标手势与屏幕边角触发"),
-                62,
-                |ui| {
-                    if ui
-                        .button(tr("打开效率中心"))
-                        .outline()
-                        .small()
-                        .disabled(status.read_only || self.draft.private)
-                        .clicked()
-                    {
-                        *event = Some(SettingEvent::Studio);
-                    }
-                },
-            );
         });
 
         if status
@@ -536,7 +515,6 @@ impl Settings {
                 (tr("开关预览面板"), crate::preview::hotkey(&self.draft)),
                 (tr("固定或取消固定窗口"), "Ctrl + P"),
                 (tr("打开设置窗口"), "Ctrl + ,"),
-                (tr("打开效率中心或查找资料"), "Ctrl + J"),
                 (tr("复制路径或内容"), "Ctrl + Shift + C"),
                 (tr("快速选择第 1–9 项"), "Alt + 1..9"),
                 (tr("返回上一级、清空搜索或隐藏窗口"), "Esc"),

@@ -1,0 +1,21 @@
+[package]
+name = "hello-wasm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.64.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# 独立项目：空的 workspace 表，避免被当成 flowGo 主 workspace 的成员。
+[workspace]

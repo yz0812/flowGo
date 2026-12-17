@@ -185,6 +185,17 @@ fn plain(path: &Path, dir: bool) -> bool {
             .is_ok_and(|m| m.is_dir() == dir && m.file_attributes() & 0x400 == 0)
 }
 
+fn missing_program(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
+fn lost_target(app: &Application) -> bool {
+    app.health == Health::Available
+        && (matches!(app.target.destination, D::Link(_))
+            || matches!(app.sources[0].kind, K::Registered | K::Running))
+        && missing_program(&app.program)
+}
+
 fn plain_shortcut(link: &LinkInfo) -> bool {
     !link.elevated
         && link.show == 1
@@ -597,6 +608,10 @@ fn refresh(
                 if !ticket.current() {
                     return None;
                 }
+                // Stale App Paths entries can outlive the uninstaller.
+                if local(&path) && missing_program(&path) {
+                    continue;
+                }
                 if !path.parent().is_some_and(|d| directory_identity(d).is_ok())
                     || !plain(&path, false)
                 {
@@ -956,6 +971,10 @@ pub fn monitor_sources_cached(
                 if !watch.scope.rule.track {
                     continue;
                 }
+                // Removing an executable outside the watched tree leaves its .lnk unchanged.
+                if retry == 0 && watch.snapshot.items.iter().any(lost_target) {
+                    waiting.insert(i);
+                }
                 if let Some(signal) = &mut watch.signal {
                     match signal.changed(Duration::ZERO) {
                         Ok(true) => {
@@ -1016,7 +1035,9 @@ mod tests {
             app.target.id
         );
         fs::rename(&exe, dir.join("old.exe"))?;
+        assert!(lost_target(&app));
         fs::write(&exe, b"new")?;
+        assert!(!lost_target(&app));
         let refreshed = candidate_cached(&link, &mut cache, None).unwrap();
         assert_ne!(refreshed.program_id, app.program_id);
         assert_eq!(refreshed.health, Health::Unsupported);
@@ -1433,9 +1454,11 @@ mod tests {
         assert_eq!(second.apps[0].sources.len(), 1);
         assert_eq!(second.apps[0].target.id, first.apps[0].target.id);
         assert!(verify(&second.apps[0].target).is_ok());
+        fs::remove_file(b)?;
+        let last = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(last.apps.is_empty());
         generation.cancel();
         worker.join().unwrap();
-        fs::remove_file(b)?;
         fs::remove_dir(dir)
     }
 }

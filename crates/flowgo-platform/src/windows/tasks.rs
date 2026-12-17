@@ -1,14 +1,12 @@
 //! Explicit, per-program operations for the launcher. No window data is serialized.
 mod admin;
-mod chord;
-pub use chord::{Chord, ChordTarget};
 mod paste;
 mod selection;
 pub use selection::selected_text;
 mod search;
 pub use admin::{elevate_program, relaunch_elevated};
 pub use paste::PasteTarget;
-pub use search::{SearchWindow, WindowResults, launcher_windows, searchable_windows};
+pub use search::{SearchWindow, WindowResults, launcher_windows};
 
 use super::{
     directory_identity, fixed_path,

@@ -1,0 +1,19 @@
+{
+  "id": "com.flowgo.hello-wasm",
+  "name": "Hello WASM",
+  "version": "0.1.0",
+  "api": 1,
+  "description": "WASM 组件插件示例：反转文本、统计字符数、死循环超时测试",
+  "author": "flowGo",
+  "runtime": "wasm",
+  "main": "plugin.wasm",
+  "features": [
+    { "code": "rev", "explain": "反转文本", "cmds": ["rev"] },
+    {
+      "code": "count",
+      "explain": "统计字符数与字节数",
+      "cmds": [{ "type": "over", "minLength": 1, "maxLength": 200 }]
+    },
+    { "code": "loop", "explain": "故意死循环（测试超时）", "cmds": ["loop"] }
+  ]
+}

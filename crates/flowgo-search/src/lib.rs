@@ -5,7 +5,6 @@ use flowgo_core::{Destination as D, Glyph, Home, Preferences, Target};
 use pinyin::ToPinyin;
 use std::collections::{HashMap, HashSet};
 
-mod math;
 pub mod mixed;
 mod ranking;
 mod tools;
@@ -305,18 +304,6 @@ impl Catalog {
             return self.home_in(p, now, &flowgo_core::favorites::Filter::All);
         }
         let raw = input.trim_start();
-        if let Some(expr) = raw.strip_prefix('=') {
-            return match math::eval(expr) {
-                Some(value) => one(Target::new(
-                    "temporary:calc",
-                    value.to_string(),
-                    Glyph::Calculator,
-                    D::Copy(value.to_string()),
-                    "",
-                )),
-                None => warning("请输入有效的四则运算表达式"),
-            };
-        }
         if let Some(q) = raw.strip_prefix('?') {
             return web(q, "https://www.bing.com/search?q=", label("搜索网页"));
         }

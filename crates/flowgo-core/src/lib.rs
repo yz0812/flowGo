@@ -14,6 +14,8 @@ pub mod quick;
 pub mod recovery;
 pub mod search;
 pub mod update;
+pub mod workspace;
+pub mod plugins;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -259,6 +261,8 @@ pub struct Preferences {
     pub search: search::SearchOptions,
     #[serde(skip_serializing_if = "search::Modules::is_default")]
     pub modules: search::Modules,
+    #[serde(skip_serializing_if = "plugins::PluginSettings::is_default")]
+    pub plugins: plugins::PluginSettings,
     #[serde(skip_serializing_if = "bookmarks::Bookmarks::is_default")]
     pub bookmarks: bookmarks::Bookmarks,
     #[serde(skip_serializing_if = "clipboard::Clipboard::is_default")]
@@ -323,6 +327,7 @@ impl Default for Preferences {
             shortcuts: true,
             search: Default::default(),
             modules: Default::default(),
+            plugins: Default::default(),
             bookmarks: Default::default(),
             clipboard: Default::default(),
             source_options: applications::SourceOptions::fresh(),
@@ -409,12 +414,6 @@ impl Preferences {
                     self.hotkeys.clipboard_override = false;
                 }
             }
-            hotkeys::HotkeySlot::Studio => {
-                self.hotkeys.studio = chord;
-                if changed || chord.is_none() {
-                    self.hotkeys.studio_override = false;
-                }
-            }
         }
     }
 
@@ -493,6 +492,9 @@ pub enum Glyph {
     Download,
     Scissors,
     Globe,
+    Plugin,
+    Clock,
+    Network,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -517,6 +519,20 @@ pub enum Destination {
     Document(PathBuf),
     Website(String),
     Copy(String),
+    /// Transient plugin result. The registry resolves the action again before running it.
+    Plugin(Box<PluginTarget>),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginTarget {
+    pub plugin: String,
+    pub feature: String,
+    pub action: PluginAction,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PluginAction {
+    Paste(String),
+    /// Ask the plugin to run one of its own actions.
+    Callback { id: String, value: String },
 }
 impl Destination {
     pub fn is_clip(&self) -> bool {
@@ -543,6 +559,7 @@ impl Destination {
             Self::Document(_) => "文件",
             Self::Website(_) => "网页",
             Self::Copy(_) => "计算结果",
+            Self::Plugin(_) => "插件",
         }
     }
 }
@@ -603,6 +620,7 @@ impl Target {
                 | Destination::Bookmark
                 | Destination::Clip { .. }
                 | Destination::Tool
+                | Destination::Plugin(_)
         ) && !self.id.starts_with("temporary:")
     }
 }

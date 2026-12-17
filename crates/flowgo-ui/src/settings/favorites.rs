@@ -7,8 +7,8 @@ use edit::Edit;
 fn category_name(filter: &Filter) -> &str {
     match filter {
         Filter::All => tr("全部收藏"),
-        Filter::Unsorted => tr("未分类"),
-        Filter::Group(name) => name,
+        Filter::Unsorted => tr("默认"),
+        Filter::Group(name) => language::favorite_category(name),
     }
 }
 
@@ -297,11 +297,7 @@ impl Manager {
                             let sub = if available {
                                 format!(
                                     "{} · {}",
-                                    if category.is_empty() {
-                                        tr("未分类")
-                                    } else {
-                                        category
-                                    },
+                                    language::favorite_category(category),
                                     location(s, id)
                                         .as_deref()
                                         .unwrap_or_else(|| original.unwrap_or(id))
@@ -380,6 +376,11 @@ impl Manager {
                                                 ui.text(name).font_semibold();
                                             });
                                         }
+                                        crate::launcher::favorite_icon(
+                                            ui,
+                                            (s.favorite_target)(id),
+                                            28,
+                                        );
                                         ui.column().w_fill().gap(3).children(|ui| {
                                             ui.text(name)
                                                 .w_fill()
@@ -463,7 +464,7 @@ impl Manager {
                     });
                 }
                 Form::Delete(name) => {
-                    ui.text(language::remove_category(name))
+                    ui.text(language::remove_category(language::favorite_category(name)))
                         .w_fill()
                         .line_clamp(2);
                     ui.row().gap(8).children(|ui| {

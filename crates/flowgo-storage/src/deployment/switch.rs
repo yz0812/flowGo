@@ -248,7 +248,13 @@ impl Deployment {
                 return Err(invalid());
             }
             if let Some(prior) = &plan.original {
-                if exists(&before)? {
+                if prior.program.version == plan.target.version {
+                    // A rebuild of the same version must not displace the rollback point.
+                    if self.backup()? != plan.previous || exists(&retired)? {
+                        return Err(invalid());
+                    }
+                    prior.discard(&before)?;
+                } else if exists(&before)? {
                     if Snapshot::load(&before)?.0 != *prior {
                         return Err(invalid());
                     }

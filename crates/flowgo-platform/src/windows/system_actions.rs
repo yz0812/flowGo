@@ -147,6 +147,23 @@ impl Action {
 
 const CONFIRM_STYLE: u32 = MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND;
 
+/// Modal Yes/No confirmation owned by the launcher window (default No). True only for Yes.
+pub fn confirm(owner: isize, prompt: &str, english: bool) -> bool {
+    let message = HSTRING::from(prompt);
+    let language = if english { 0x0409 } else { 0x0804 };
+    // SAFETY: owner is borrowed for the dialog. Both strings outlive the call.
+    let reply = unsafe {
+        MessageBoxExW(
+            owner as HWND,
+            message.as_ptr(),
+            windows_sys::w!("FlowGo"),
+            CONFIRM_STYLE,
+            language,
+        )
+    };
+    reply == IDYES
+}
+
 /// Call on the launcher's UI thread with the owner HWND (or zero).
 /// Only ip and hostname return text for the caller to copy. A declined
 /// confirmation yields Interrupted. If an Explorer restart cannot be confirmed,

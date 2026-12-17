@@ -1,10 +1,10 @@
 //! Document text and trusted, out-of-band PDF page locations. Only the
 //! per-request child parses PDF data, decodes rendered images or performs OCR.
-use crate::{Thumbnail, worker::Task};
+use crate::worker::Task;
 use flowgo_core::Ticket;
 use flowgo_platform::windows;
 use std::{
-    io::{self, Cursor},
+    io,
     ops::Range,
     time::{Duration, Instant},
 };
@@ -138,22 +138,6 @@ pub(super) fn process(task: Task, data: &[u8], pages: &[u32]) -> io::Result<Vec<
             let result = windows::ocr_pdf_pages(data, pages, || true)?;
             Batch::bounded(result.total, result.pages)?
         }
-        Task::PdfPreview => {
-            let png = windows::pdf_preview(data, pages[0])?;
-            let mut reader =
-                image::ImageReader::with_format(Cursor::new(png), image::ImageFormat::Png);
-            let mut limits = image::Limits::default();
-            limits.max_image_width = Some(1200);
-            limits.max_image_height = Some(1200);
-            limits.max_alloc = Some(16 << 20);
-            reader.limits(limits);
-            let rgba = reader.decode().map_err(|_| invalid())?.into_rgba8();
-            let mut out = Vec::with_capacity(8 + rgba.len());
-            out.extend_from_slice(&rgba.width().to_le_bytes());
-            out.extend_from_slice(&rgba.height().to_le_bytes());
-            out.extend_from_slice(rgba.as_raw());
-            return Ok(out);
-        }
         _ => return Err(invalid()),
     };
     Ok(serde_json::to_vec(&batch)?)
@@ -278,25 +262,3 @@ pub(super) fn extract(data: &[u8], ticket: &Ticket) -> io::Result<Document> {
     })
 }
 
-pub(super) fn preview(data: &[u8], number: u32, ticket: &Ticket) -> io::Result<Thumbnail> {
-    let out = Task::PdfPreview.run_raw(data, ticket, &[number])?;
-    let mut bytes = Cursor::new(out.as_slice());
-    let mut word = [0; 4];
-    use io::Read;
-    bytes.read_exact(&mut word)?;
-    let width = u32::from_le_bytes(word);
-    bytes.read_exact(&mut word)?;
-    let height = u32::from_le_bytes(word);
-    if !(1..=1200).contains(&width)
-        || !(1..=1200).contains(&height)
-        || out.len() != 8 + (width * height * 4) as usize
-    {
-        return Err(invalid());
-    }
-    Ok(Thumbnail {
-        original: (width, height),
-        width,
-        height,
-        rgba: out[8..].into(),
-    })
-}

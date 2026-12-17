@@ -5,7 +5,7 @@ use windows::{
     Data::Pdf::{PdfDocument, PdfPageRenderOptions},
     Graphics::Imaging::{BitmapDecoder, BitmapEncoder},
     Media::Ocr::OcrEngine,
-    Storage::Streams::{DataReader, DataWriter, InMemoryRandomAccessStream},
+    Storage::Streams::{DataWriter, InMemoryRandomAccessStream},
     Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
 };
 type Stream = InMemoryRandomAccessStream;
@@ -72,24 +72,6 @@ fn render(doc: &PdfDocument, number: u32, edge: f32) -> WinResult<Stream> {
     let result = draw();
     page.Close()?;
     result
-}
-
-pub fn pdf_preview(data: &[u8], number: u32) -> io::Result<Vec<u8>> {
-    with_stream(data, |stream| {
-        let doc = open_pdf(stream)?;
-        let png = render(&doc, number, 1200.)?;
-        let len = png.Size()?;
-        if !(1..=8 << 20).contains(&len) {
-            return Err(unsupported());
-        }
-        let input = DataReader::CreateDataReader(&png.GetInputStreamAt(0)?)?;
-        if input.LoadAsync(len as u32)?.join()? != len as u32 {
-            return Err(unsupported());
-        }
-        let mut bytes = vec![0; len as usize];
-        input.ReadBytes(&mut bytes)?;
-        Ok(bytes)
-    })
 }
 
 pub struct PdfOcr {
@@ -195,9 +177,6 @@ fn image(data: &[u8], table: bool) -> io::Result<String> {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(text)
-}
-pub fn ocr_table(data: &[u8]) -> io::Result<String> {
-    image(data, true)
 }
 pub fn ocr(data: &[u8], pdf: bool, current: impl Fn() -> bool) -> io::Result<String> {
     if !current() {

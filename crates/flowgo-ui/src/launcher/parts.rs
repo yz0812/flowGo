@@ -142,6 +142,27 @@ fn badge(ui: &mut Ui<'_>, item: &Target, small: bool, side: i32, skin: Skin<'_>)
         ui.image(image).size(side, side);
         return;
     }
+    glyph_badge(ui, item, side);
+}
+
+pub(crate) fn favorite_icon(ui: &mut Ui<'_>, item: Option<&Target>, side: i32) {
+    let Some(item) = item else {
+        let color = ui.theme().muted_foreground;
+        ui.column().size(side, side).center().children(|ui| {
+            ui.icon(Icon::Star).size(18).text_color(color);
+        });
+        return;
+    };
+    if let Some(image) = crate::native_icons::tile_image(ui, &item.destination, side) {
+        ui.image(&image).size(side, side);
+    } else {
+        glyph_badge(ui, item, side);
+    }
+}
+
+fn glyph_badge(ui: &mut Ui<'_>, item: &Target, side: i32) {
+    let t = ui.theme();
+    let glyph = item.glyph;
     let (icon, bg, fg) = match glyph {
         Glyph::Folder | Glyph::Download => (
             if glyph == Glyph::Folder {
@@ -168,6 +189,9 @@ fn badge(ui: &mut Ui<'_>, item: &Target, small: bool, side: i32, skin: Skin<'_>)
         Glyph::File => (Icon::FileText, 0xf0faf4, 0x047236),
         Glyph::Application => (Icon::Modules, 0x06ad56, 0xffffff),
         Glyph::Search | Glyph::Globe => (Icon::Globe, 0xf0faf4, 0x047236),
+        Glyph::Plugin => (Icon::Zap, 0x4f46e5, 0xffffff),
+        Glyph::Clock => (Icon::Clock, 0x0e7490, 0xffffff),
+        Glyph::Network => (Icon::Wifi, 0x2563eb, 0xffffff),
     };
     let (icon, bg, fg) = if item.destination == Destination::Bookmark {
         (Icon::Bookmark, t.secondary, t.accent)

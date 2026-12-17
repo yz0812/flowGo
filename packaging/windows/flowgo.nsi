@@ -81,7 +81,7 @@ UninstPage custom un.Maintenance un.Confirm
       MessageBox MB_OK|MB_ICONEXCLAMATION "程序文件已处理，但部分快捷方式未能创建或移除。已有的同名快捷方式不会被覆盖。"
     SetErrorLevel 16
   ${ElseIf} $Status == 17
-    !insertmacro StopWith 17 "已有相同或更高版本。若要重新安装，请先卸载现有版本并保留个人数据。"
+    !insertmacro StopWith 17 "已安装更高版本，无法降级。请使用相同或更高版本的安装包。"
   ${ElseIf} $Status == 19
     !insertmacro StopWith 19 "${PATH_HELP}"
   ${ElseIf} $Status == 20
@@ -161,6 +161,9 @@ Function .onInit
   ClearErrors
   ${GetOptions} $0 "/FROMFLOWGO" $1
   ${IfNot} ${Errors}
+    !ifdef LOCAL_OVERWRITE
+      !insertmacro StopWith 15 "本地未签名包只能手动打开。"
+    !endif
     StrCpy $Retries 30
   ${EndIf}
   !insertmacro Init
@@ -311,7 +314,35 @@ Function InstallPage
     !insertmacro StopWith 14 "无法打开安装向导。"
   ${EndIf}
   ${VersionCompare} "$Current" "${VERSION}" $0
-  ${If} $0 == 2
+  ${If} $0 == 1
+    StrCpy $Action existing
+    !insertmacro MUI_HEADER_TEXT "已安装 flowGo" "当前版本 $Current，安装包版本 ${VERSION}。"
+    ${NSD_CreateLabel} 0 5u 100% 16u "已安装更高版本，安装位置："
+    Pop $0
+    ${NSD_CreateLabel} 0 58u 100% 44u "无法直接降级。请使用相同或更高版本的安装包。"
+    Pop $0
+    !insertmacro Button "关闭"
+    ShowWindow $mui.Button.Cancel ${SW_HIDE}
+  !ifdef LOCAL_OVERWRITE
+  ${Else}
+    StrCpy $Action overwrite
+  !else
+  ${ElseIf} $0 == 0
+  !endif
+    !insertmacro MUI_HEADER_TEXT "覆盖安装 flowGo" "$Current  →  ${VERSION}"
+    ${NSD_CreateLabel} 0 5u 100% 16u "将在原位置覆盖安装，无需卸载："
+    Pop $0
+    ${NSD_CreateLabel} 0 58u 100% 28u "保留设置、收藏、历史记录、快捷方式和开机启动选项。"
+    Pop $0
+    !ifdef LOCAL_OVERWRITE
+      ${NSD_CreateLabel} 0 90u 100% 40u "此本地安装包未签名。请确认来源可信后再继续。"
+    !else
+      ${NSD_CreateLabel} 0 90u 100% 40u "安装前将校验更新清单和签名。"
+    !endif
+    Pop $0
+    !insertmacro Button "覆盖安装"
+  !ifndef LOCAL_OVERWRITE
+  ${Else}
     !insertmacro MUI_HEADER_TEXT "升级 flowGo" "$Current  →  ${VERSION}"
     ${NSD_CreateLabel} 0 5u 100% 16u "将更新以下位置的程序："
     Pop $0
@@ -320,15 +351,7 @@ Function InstallPage
     ${NSD_CreateLabel} 0 90u 100% 40u "升级前请从托盘退出 flowGo。版本或签名校验不符时停止升级，旧版仍可使用。"
     Pop $0
     !insertmacro Button "升级"
-  ${Else}
-    StrCpy $Action existing
-    !insertmacro MUI_HEADER_TEXT "已安装 flowGo" "当前版本 $Current，安装包版本 ${VERSION}。"
-    ${NSD_CreateLabel} 0 5u 100% 16u "已安装相同或更高版本，安装位置："
-    Pop $0
-    ${NSD_CreateLabel} 0 58u 100% 44u "若要重新安装或更换安装位置，请先从托盘彻底退出 flowGo，再从 Windows 设置中卸载。卸载时不要勾选「删除设置、收藏和历史」。"
-    Pop $0
-    !insertmacro Button "关闭"
-    ShowWindow $mui.Button.Cancel ${SW_HIDE}
+  !endif
   ${EndIf}
   nsDialogs::CreateControl STATIC ${DEFAULT_STYLES}|${SS_NOPREFIX}|${SS_PATHELLIPSIS} 0 0 25u 100% 21u "$INSTDIR"
   Pop $0
@@ -373,6 +396,9 @@ FunctionEnd
 Function InstallProgress
   ${If} $Current == ""
     !insertmacro MUI_HEADER_TEXT "正在安装 flowGo" "正在准备程序文件和启动选项，请稍候。"
+  ${ElseIf} $Action == overwrite
+  ${OrIf} $Current == "${VERSION}"
+    !insertmacro MUI_HEADER_TEXT "正在覆盖安装 flowGo" "正在校验程序并保留原有配置，请稍候。"
   ${Else}
     !insertmacro MUI_HEADER_TEXT "正在升级 flowGo" "正在校验程序并保留原有配置，请稍候。"
   ${EndIf}
@@ -395,7 +421,10 @@ Function SuccessPage
   SetCtlColors $0 "" FFFFFF
   ${NSD_SetIconFromInstaller} $0 $BrandIcon
   StrCpy $1 "flowGo 安装成功"
-  ${If} $Current != ""
+  ${If} $Action == overwrite
+  ${OrIf} $Current == "${VERSION}"
+    StrCpy $1 "flowGo 覆盖安装成功"
+  ${ElseIf} $Current != ""
     StrCpy $1 "flowGo 升级成功"
   ${EndIf}
   nsDialogs::CreateControl STATIC ${DEFAULT_STYLES}|${SS_CENTER} 0 0 58u 100% 22u "$1"

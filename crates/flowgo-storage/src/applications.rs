@@ -140,9 +140,19 @@ impl AppCache {
             .flat_map(|i| i.sources.iter().map(move |s| (&s.path, &i.id)))
             .collect();
         let mut current = HashSet::new();
+        let mut replaced = HashSet::new();
+        let needs_repair = |id: &str, sources: &[Source]| {
+            prefs.has_app_settings(id)
+                || sources
+                    .iter()
+                    .any(|s| s.kind == SourceKind::Manual || unavailable.contains(&s.root))
+        };
         // A broken link's own file id is not the id of its previously verified target.
         // Keep the repairable record instead of displaying a second, unverified copy.
         live.retain(|app| {
+            if app.health == Health::Missing && !needs_repair(&app.target.id, &app.sources) {
+                return false;
+            }
             app.program_id.is_some()
                 || !app.sources.iter().any(|s| {
                     by_path
@@ -153,6 +163,13 @@ impl AppCache {
         for app in live.iter_mut() {
             let id = &app.target.id;
             current.insert(id.clone());
+            for src in &app.sources {
+                if let Some(&old) = by_path.get(&src.path)
+                    && old != id
+                {
+                    replaced.insert(old);
+                }
+            }
             let initial = by_id
                 .get(id)
                 .map_or(app.metadata.first_seen, |i| i.first_seen);
@@ -169,6 +186,12 @@ impl AppCache {
         self.seen.retain(|id, _| current.contains(id));
         for known in &self.items {
             if current.contains(&known.id) {
+                continue;
+            }
+            if !known.changed
+                && !needs_repair(&known.id, &known.sources)
+                && !replaced.contains(&known.id)
+            {
                 continue;
             }
             let entry = known.sources[0].path.clone();
@@ -319,6 +342,45 @@ mod tests {
         );
         assert_eq!(cache.items[0].sources.len(), 1);
         assert_eq!(cache.items[0].sources[0].kind, SourceKind::Folder);
+    }
+
+    #[test]
+    fn uninstall_prunes_history_only_entries_but_keeps_user_bindings() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir)?;
+        let roots = [Scope {
+            root: dir.clone(),
+            kind: SourceKind::Folder,
+            rule: Default::default(),
+        }];
+        let mut prefs = Preferences::default();
+        prefs.history.push(flowgo_core::Usage {
+            id: "app:used".into(),
+            last: 1,
+            count: 1,
+        });
+        prefs.toggle_favorite("app:pinned");
+        let mut cache = AppCache::default();
+        let mut live = vec![example(&dir, "app:used"), example(&dir, "app:pinned")];
+        live[1].sources[0].path = dir.join("pinned.exe");
+        cache.reconcile(&mut live, &roots, &HashSet::new(), &prefs);
+        live.clear();
+        cache.reconcile(&mut live, &roots, &HashSet::from([dir.clone()]), &prefs);
+        assert_eq!(live.len(), 2);
+        let mut broken = example(&dir, "app:dead-link");
+        broken.health = Health::Missing;
+        broken.program_id = None;
+        broken.sources[0].path = dir.join("dead.lnk");
+        live = vec![broken];
+        cache.reconcile(&mut live, &roots, &HashSet::new(), &prefs);
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].target.id, "app:pinned");
+        assert_eq!(live[0].health, Health::Missing);
+        cache.save(&dir)?;
+        let saved = AppCache::load(&dir)?;
+        assert_eq!(saved.items.len(), 1);
+        assert_eq!(saved.items[0].id, "app:pinned");
+        std::fs::remove_dir_all(dir)
     }
 
     #[test]

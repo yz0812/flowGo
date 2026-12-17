@@ -13,7 +13,6 @@ flowgo-storage.workspace = true
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 regex = "1"
-resvg = { version = "0.51", default-features = false }
 sha2 = "0.10"
 zip = { version = "4", default-features = false, features = ["deflate"] }
 quick-xml = "0.41"

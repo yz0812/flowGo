@@ -15,9 +15,6 @@ mod panel;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Intent {
-    Studio,
-    Organize,
-    Compare,
     Shell,
     Tab(usize),
     CloseTab,
@@ -413,16 +410,7 @@ impl Browser {
                     if self.tabs.len() > 1 && ui.button("×").clicked() {
                         event = Some(Intent::CloseTab)
                     }
-                    if ui.button(tr("文件工具")).outline().clicked() {
-                        event = Some(Intent::Studio)
-                    }
                     if self.selected.is_some() || self.batch.active() {
-                        if ui.button(tr("批量整理")).outline().clicked() {
-                            event = Some(Intent::Organize)
-                        }
-                        if ui.button(tr("阅读对比")).outline().clicked() {
-                            event = Some(Intent::Compare)
-                        }
                         if ui.button(tr("系统菜单")).outline().clicked() {
                             event = Some(Intent::Shell)
                         }

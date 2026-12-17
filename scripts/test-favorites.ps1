@@ -3,7 +3,7 @@ function Get-FlowFavoriteState {
     return (Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json -AsHashtable).preferences
 }
 Assert-FlowPreview $launcher 'flowGo' '配置工具' $true
-Invoke-FlowButton $launcher '未分类'
+Invoke-FlowButton $launcher '默认'
 Assert-FlowPreview $launcher 'flowGo' '这个分类暂无可用收藏' $true
 Invoke-FlowButton $launcher '工作'
 Assert-FlowPreview $launcher 'flowGo' '配置工具' $true
@@ -68,6 +68,7 @@ Invoke-FlowButton $settings 'English'
 Invoke-FlowButton $settings 'Home Layout'
 Invoke-FlowButton $settings 'Manage favorites'
 Assert-FlowPreview $settings 'flowGo Settings' '备用' $true
+Assert-FlowPreview $settings 'flowGo Settings' 'Default' $true
 Assert-FlowPreview $settings 'flowGo Settings' '配置中心' $true
 $before=Get-Content -LiteralPath $settingsFile -Raw
 Invoke-FlowButton $settings 'Edit'

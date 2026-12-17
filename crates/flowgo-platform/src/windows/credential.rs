@@ -75,9 +75,6 @@ pub fn set_profile_credential(
     child.env(variable, text);
     Ok(())
 }
-pub fn model_credential(reference: &str) -> io::Result<String> {
-    credential(&format!("ai-{reference}"))
-}
 fn credential(reference: &str) -> io::Result<String> {
     let name = target(reference)?;
     let mut record = ptr::null_mut();

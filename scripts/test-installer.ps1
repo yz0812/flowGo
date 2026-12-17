@@ -99,10 +99,10 @@ if($BaselineProgram){
     }
     if($BeforeFirstLaunch){
         # The user rolls back before the new launcher can migrate any settings.
-        Invoke-IsolatedMaintenance setup-a 17
+        Invoke-IsolatedMaintenance setup-a
         Assert-InstalledProgram $version
         if((Get-Content -LiteralPath $settings -Raw) -cne $legacy){
-            throw 'Rejected reinstall altered the legacy profile'
+            throw 'Same-version reinstall altered the legacy profile'
         }
     }else{
         ./scripts/test-desktop.ps1 -Release -InstalledFixture $folder
@@ -133,7 +133,11 @@ if((Test-Path "$local/TestStartup") -or (Test-Path "$data/desktop.endpoint")){th
 $original=(Get-FileHash -LiteralPath $settings).Hash
 $initial=(Get-FileHash -LiteralPath $marker).Hash
 Assert-FixturePage '升级'
-Invoke-IsolatedMaintenance setup-a 17
+Assert-FixturePage '覆盖安装' -Complete
+Assert-InstalledProgram $version
+if((Get-FileHash -LiteralPath $settings).Hash -ne $original){throw 'overwrite changed settings'}
+Invoke-IsolatedMaintenance setup-a
+Assert-InstalledProgram $version
 Invoke-IsolatedMaintenance damaged 11
 $package=Join-Path $folder 'setup-b.exe'
 $signature=[IO.File]::ReadAllBytes("$package.sig")
@@ -155,6 +159,7 @@ if((Get-FileHash -LiteralPath $marker).Hash -ne $initial -or (Get-FileHash -Lite
     throw 'invalid update replaced a live file'
 }
 Invoke-IsolatedMaintenance setup-b 0 '/FROMFLOWGO'
+Invoke-IsolatedMaintenance setup-a 17
 Assert-InstalledProgram $next
 if((Get-FileHash -LiteralPath $settings).Hash -ne $original -or !(Test-Path "$archive/program/flowgo.exe")){
     throw 'missing prior version or settings changed during upgrade'

@@ -37,7 +37,6 @@ pub use windows::{WindowAction, WindowRow};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Intent {
-    Studio,
     ManageFavorites,
     Category(flowgo_core::favorites::Filter),
     MoveFavorite(String, String),
@@ -816,10 +815,6 @@ impl Launcher {
                 } else {
                     return Some(Intent::Hide);
                 }
-            }
-            if !menu_at_start && ui.shortcut_pressed(Shortcut::command('j')) {
-                self.interrupt_quick();
-                return Some(Intent::Studio);
             }
             if ui.shortcut_pressed(Shortcut::command(',')) {
                 return Some(Intent::Settings);
@@ -1678,6 +1673,7 @@ impl Keys {
 }
 
 mod parts;
+pub(crate) use parts::favorite_icon;
 mod path_line;
 use path_line::path_line;
 mod profiles;

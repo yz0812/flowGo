@@ -38,9 +38,17 @@ pub(super) fn render(dark: bool, scale: f32) -> Result<(), Box<dyn std::error::E
     for (w, h) in [(1000., 720.), (780., 500.)] {
         for edit in [false, true] {
             let mut p = Preferences {
-                favorites: ["app:0", "notepad", "app:1", "missing"]
-                    .map(String::from)
-                    .into(),
+                favorites: [
+                    "explorer",
+                    "app:0",
+                    "notepad",
+                    "calculator",
+                    "app:1",
+                    "settings",
+                    "missing",
+                ]
+                .map(String::from)
+                .into(),
                 ..Default::default()
             };
             for g in ["日常", "开发", "工具"] {

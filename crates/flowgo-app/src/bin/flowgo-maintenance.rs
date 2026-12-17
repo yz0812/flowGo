@@ -299,8 +299,8 @@ fn run() -> io::Result<u8> {
         return Err(invalid());
     }
     match op {
-        op if op == "install" || op.starts_with("install-") => {
-            if current.as_ref().is_some_and(|r| r.version >= version) {
+        op if op == "overwrite" || op == "install" || op.starts_with("install-") => {
+            if current.as_ref().is_some_and(|r| r.version > version) {
                 return Ok(17);
             }
             let initial = if current.is_none() {
@@ -309,26 +309,31 @@ fn run() -> io::Result<u8> {
                     return Ok(19);
                 };
                 Some((target, choices))
-            } else if op == "install" {
+            } else if matches!(op, "install" | "overwrite") {
                 None
             } else {
                 return Err(invalid());
             };
             let program = option_env!("FLOWGO_PACKAGE_PROGRAM").ok_or_else(invalid)?;
             let notices = option_env!("FLOWGO_PACKAGE_NOTICES").ok_or_else(invalid)?;
-            let verified = if let Some(prior) = &current {
+            let verified = if op == "overwrite" {
+                // Local manual installs still verify the pinned payload below.
+                if current.is_none() || (!FIXTURE && publisher().is_some()) {
+                    return Ok(15);
+                }
+                None
+            } else if let Some(prior) = &current {
                 use flowgo_storage::update::{self, Channel};
                 let channel = if FIXTURE {
                     Channel::Preview
                 } else {
                     update::release_channel()
                 };
-                let Ok(review) = update::check(
+                let Ok(review) = update::check_install(
                     Path::new(package),
                     prior.version,
                     channel,
                     publisher().as_ref(),
-                    || true,
                 ) else {
                     return Ok(15);
                 };

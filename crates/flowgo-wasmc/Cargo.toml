@@ -1,0 +1,21 @@
+[package]
+name = "flowgo-wasmc"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "把 flowGo WASM 组件插件预编译为 .cwasm（安装时调用）"
+
+[[bin]]
+name = "flowgo-wasmc"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+flowgo-plugin-wasm.workspace = true
+# 与 flowgo-plugin-wasm 使用同一个 wasmtime 版本，额外开启 cranelift 编译器。
+wasmtime = { version = "=51.0.1", default-features = false, features = ["runtime", "component-model", "std", "cranelift"] }
+
+[dev-dependencies]
+flowgo-plugin.workspace = true

@@ -1,0 +1,76 @@
+// flowGo WASM 插件接口（API 1）。
+// 每个 record 与 `flowgo_plugin` crate 中同名 Rust 结构逐字段对应：
+// query ↔ Query、item-action ↔ ItemAction、item ↔ Item、reply ↔ Reply，
+// mode ↔ Mode、action-kind ↔ ActionKind。修改时必须同步两边。
+package flowgo:plugin@1.0.0;
+
+interface types {
+  /// 触发方式：关键字、正则、任意文本（over）、无关键字直接识别。
+  enum mode { keyword, regex, over, direct }
+
+  record query {
+    /// plugin.json 中 feature 的 code。
+    feature: string,
+    /// 触发时使用的关键字（非关键字触发时为空）。
+    keyword: string,
+    /// 关键字之后的文本，或整段输入（regex/over）。
+    text: string,
+    mode: mode,
+  }
+
+  /// copy：复制 value；paste：粘贴 value；open：打开 http(s) 链接；plugin：回调插件 action。
+  enum action-kind { copy, paste, open, plugin }
+
+  record item-action {
+    kind: action-kind,
+    id: string,
+    value: string,
+  }
+
+  record item {
+    title: string,
+    subtitle: string,
+    /// 图标名（calculator、clock、network、globe、terminal、file、folder、plugin…）。
+    icon: option<string>,
+    /// 0~255 的排序分数。
+    score: u8,
+    /// 第一个动作在回车时执行。
+    actions: list<item-action>,
+  }
+
+  record reply {
+    /// 替换当前结果列表。
+    items: list<item>,
+    /// 动作执行后隐藏启动器。
+    hide: bool,
+    /// 由宿主复制到剪贴板的文本。
+    copy: option<string>,
+  }
+}
+
+interface host {
+  enum level { info, warn, error }
+
+  /// 写一条插件日志（宿主保留最近 50 条）。
+  log: func(level: level, message: string);
+  /// Unix 毫秒时间戳。
+  now-ms: func() -> s64;
+  /// 界面语言，例如 `zh-CN`、`en-US`。
+  locale: func() -> string;
+  /// 读取插件私有键值。
+  kv-get: func(key: string) -> option<string>;
+  /// 写入插件私有键值，value 为空字符串表示删除；超出上限（256 个键 / 1 MiB，键不超过 256 字节）时返回 false。
+  kv-set: func(key: string, value: string) -> bool;
+}
+
+world plugin {
+  use types.{query, item, reply};
+  import host;
+
+  /// 首次加载时调用一次，config 目前固定为 "{}"。
+  export init: func(config: string) -> result<_, string>;
+  /// 返回结果行，宿主会截断到 64 条。
+  export query: func(q: query) -> list<item>;
+  /// 结果行 `plugin` 动作的回调。
+  export action: func(feature: string, id: string, value: string) -> reply;
+}

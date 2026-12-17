@@ -167,10 +167,6 @@ pub fn directory_identity(path: &Path) -> io::Result<String> {
     identity(path, true)
 }
 
-/// For explicit, names-only external scopes. Never use this as a local access grant.
-pub fn external_directory_identity(path: &Path) -> io::Result<String> {
-    identity(path, true).map(|id| format!("external:{id}"))
-}
 fn identity(path: &Path, directory: bool) -> io::Result<String> {
     let file = File::options()
         .access_mode(FILE_READ_ATTRIBUTES)

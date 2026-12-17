@@ -348,6 +348,7 @@ impl PreferencesScreen {
             self.guide
                 .show(ui, self.hotkey_status, &self.settings.draft);
         } else {
+            let builtins = fixture("");
             self.settings.show(
                 ui,
                 Status {
@@ -385,13 +386,23 @@ impl PreferencesScreen {
                         self.hotkey_status,
                         flowgo_ui::settings::HotkeyStatus::Unbound,
                         flowgo_ui::settings::HotkeyStatus::Unbound,
-                        flowgo_ui::settings::HotkeyStatus::Unbound,
                     ],
                     elevated: false,
                     read_only: self.settings.protected_start(),
                     damaged: self.settings.protected_start(),
                     level: None,
+                    favorite_target: &|id| {
+                        builtins.items.iter().find(|t| t.id == id).or_else(|| {
+                            self.applications
+                                .iter()
+                                .find(|a| a.target.id == id)
+                                .map(|a| &a.target)
+                        })
+                    },
                     programs: &[
+                        ("explorer".into(), flowgo_ui::language::tr("资源管理器").into()),
+                        ("calculator".into(), flowgo_ui::language::tr("计算器").into()),
+                        ("settings".into(), flowgo_ui::language::tr("设置").into()),
                         (
                             "notepad".to_owned(),
                             flowgo_ui::language::tr("记事本").to_owned(),
@@ -402,6 +413,8 @@ impl PreferencesScreen {
                     applications: &self.applications,
                     reports: &self.reports,
                     indexed_busy: false,
+                    plugins: &[],
+                    plugin_problems: &[],
                     scanning: self.rescanning.is_some(),
                     rescanning: self.rescanning.as_ref(),
                 },

@@ -1,5 +1,5 @@
 //! Ephemeral, bounded extraction. XML and PDF providers never resolve linked resources.
-use crate::{Document, FileView, Thumbnail, pdf, query::Hit, text};
+use crate::{Document, FileView, pdf, query::Hit, text};
 use flowgo_core::Ticket;
 use sha2::{Digest, Sha256};
 use std::{
@@ -171,23 +171,6 @@ impl FileView {
         Ok(data)
     }
 
-    pub fn pdf_preview(&self, hit: &Hit, number: u32, ticket: &Ticket) -> io::Result<Thumbnail> {
-        if !hit
-            .path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
-        {
-            return Err(invalid());
-        }
-        let data = self.document_bytes(hit, ticket)?;
-        let image = pdf::preview(&data, number, ticket)?;
-        self.verify_hit(hit)?;
-        if !ticket.current() {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        Ok(image)
-    }
-
     pub fn extract(&self, hit: &Hit, ticket: &Ticket, images: bool) -> io::Result<Document> {
         let data = self.document_bytes(hit, ticket)?;
         let ext = hit
@@ -217,38 +200,6 @@ impl FileView {
             return Err(invalid());
         }
         Ok(doc)
-    }
-
-    pub fn document(&self, hit: &Hit, ticket: &Ticket, images: bool) -> io::Result<String> {
-        let doc = self.extract(hit, ticket, images)?;
-        let Some(info) = &doc.pdf else {
-            return Ok(doc.text);
-        };
-        if doc.text.is_empty() {
-            return Err(invalid());
-        }
-        let mut out = String::new();
-        let mut covered = 0;
-        for page in info.pages.iter().filter(|p| !p.lines.is_empty()) {
-            let tag = if page.source == crate::PdfSource::Ocr {
-                "OCR"
-            } else {
-                "PDF"
-            };
-            out.push_str(&format!("[{tag} · p.{}]\n", page.number));
-            out.push_str(doc.page_text(page.number).ok_or_else(invalid)?);
-            covered += 1;
-        }
-        if info.partial() {
-            out.push_str(&format!(
-                "[PDF · {covered}/{} pages with extracted text]\n",
-                info.total
-            ));
-        }
-        if out.len() > LIMIT || !ticket.current() {
-            return Err(invalid());
-        }
-        Ok(out)
     }
 
     /// Hash only repeated sizes. A partial run can prove a match but never uniqueness.

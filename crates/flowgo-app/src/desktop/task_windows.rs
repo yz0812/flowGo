@@ -118,9 +118,6 @@ impl Desktop {
         self.launcher.close_picker();
     }
 
-    pub(super) fn workspace_launch(&self, id: &str) -> Option<flowgo_actions::workspace::Launch> {
-        self.workspace_template(id, false)
-    }
     pub(super) fn workspace_template(
         &self,
         id: &str,
@@ -150,26 +147,6 @@ impl Desktop {
         ) || r.profile.policy.administrator
             || r.profile.dynamic != dynamic
             || (dynamic && r.profile.policy.mode == flowgo_core::launch::WindowMode::Only)
-            || !r.profile.environment.credentials.is_empty()
-        {
-            return None;
-        }
-        Some(flowgo_actions::workspace::Launch {
-            program: r.program,
-            profile: r.profile,
-        })
-    }
-    // Commands are existing fixed profiles only. Dynamic arguments, credentials and
-    // elevation never cross from the action editor into a command interpreter.
-    pub(super) fn fixed_command(&self, id: &str) -> Option<flowgo_actions::workspace::Launch> {
-        let target = self.catalog.get(id)?;
-        if !is_profile(id) || !matches!(target.destination, Destination::Program(_)) {
-            return None;
-        }
-        let r = self.resolve_window_request(target).ok()?;
-        if r.profile.policy.administrator
-            || r.profile.dynamic
-            || r.profile.arguments.is_empty()
             || !r.profile.environment.credentials.is_empty()
         {
             return None;

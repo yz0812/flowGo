@@ -79,7 +79,9 @@ impl Edit {
                                     if ui.button(tr("恢复原名称")).outline().disabled(s.read_only).clicked(){self.value.name.clear();}
                                 });
                                 ui.text(tr("所属分类")).font_semibold().text_size(13);
-                                let choices=std::iter::once((String::new(),tr("未分类"))).chain(p.collection.groups.iter().map(|g|(g.clone(),g.as_str()))).collect::<Vec<_>>();
+                                let choices = std::iter::once((String::new(), tr("默认")))
+                                    .chain(p.collection.groups.iter().map(|g| (g.clone(), language::favorite_category(g))))
+                                    .collect::<Vec<_>>();
                                 ui.select(&mut self.value.category,&choices).aria_label(tr("所属分类")).w_fill().disabled(s.read_only);
                                 ui.text(tr("仅改变收藏显示和搜索名称，不修改原程序或磁盘文件。")).text_size(12).muted().w_fill();
                             }

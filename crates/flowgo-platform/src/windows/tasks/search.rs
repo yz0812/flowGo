@@ -76,16 +76,6 @@ impl Owner {
     }
 }
 
-/// Enumerate once, checking the logon and optional executable allowlist before
-/// requesting a title. No window thumbnails, command lines or disk caches.
-pub fn searchable_windows(
-    included: Option<&BTreeMap<PathBuf, String>>,
-    current: impl Fn() -> bool,
-) -> io::Result<(Vec<SearchWindow>, bool)> {
-    let result = enumerate(included, current, None)?;
-    Ok((result.hits, result.partial))
-}
-
 #[derive(Default)]
 pub struct WindowResults {
     pub hits: Vec<SearchWindow>,
@@ -175,14 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn no_enumeration_with_empty_scope_or_cancelled_request() {
-        assert!(
-            searchable_windows(Some(&BTreeMap::new()), || true)
-                .unwrap()
-                .0
-                .is_empty()
-        );
-        assert!(searchable_windows(None, || false).unwrap().0.is_empty());
+    fn own_process_shares_the_current_logon() {
         let own = WindowLogon::current()
             .unwrap()
             .check(std::process::id())

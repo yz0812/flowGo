@@ -268,9 +268,13 @@ impl Deployment {
     pub fn install(&mut self, expected: Option<&Release>, payload: Bundle) -> io::Result<()> {
         self.reconcile()?;
         if self.current()?.as_ref() != expected
-            || expected.is_some_and(|r| r.version >= payload.release.version)
+            || expected.is_some_and(|r| r.version > payload.release.version)
         {
             return Err(invalid());
+        }
+        // Identical releases would make recovery unable to distinguish the two trees.
+        if expected == Some(payload.release()) {
+            return Ok(());
         }
         self.switch(expected.cloned(), payload, None)
     }

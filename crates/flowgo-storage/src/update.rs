@@ -188,6 +188,27 @@ pub fn check(
     publisher: Option<&[u8; 384]>,
     active: impl Fn() -> bool,
 ) -> io::Result<Checked> {
+    check_version(installer, current, channel, publisher, active, false)
+}
+
+/// A manually opened signed installer can also replace the current version.
+pub fn check_install(
+    installer: &Path,
+    current: [u32; 3],
+    channel: Channel,
+    publisher: Option<&[u8; 384]>,
+) -> io::Result<Checked> {
+    check_version(installer, current, channel, publisher, || true, true)
+}
+
+fn check_version(
+    installer: &Path,
+    current: [u32; 3],
+    channel: Channel,
+    publisher: Option<&[u8; 384]>,
+    active: impl Fn() -> bool,
+    allow_same: bool,
+) -> io::Result<Checked> {
     if installer
         .extension()
         .is_none_or(|ext| !ext.eq_ignore_ascii_case("exe"))
@@ -217,7 +238,7 @@ pub fn check(
             .and_then(|s| <[u8; 384]>::try_from(s).ok())
             .is_some_and(|sig| verify_manifest_signature(key, &stamp, &sig))
     });
-    let compatible = manifest.version > current
+    let compatible = (manifest.version > current || allow_same && manifest.version == current)
         && manifest.platform == "x86_64-pc-windows-msvc"
         && match channel {
             Channel::Stable => manifest.channel == "stable",

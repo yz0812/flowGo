@@ -61,6 +61,7 @@ function Assert-FixturePage([string]$stage,[switch]$Complete,[switch]$Custom){
     $options=@{FilePath="$folder/setup-a.exe";WorkingDirectory=$folder;WindowStyle='Hidden';PassThru=$true}
     switch($stage){
         '安装' {}
+        '覆盖安装' {$options.FilePath="$folder/setup-local.exe"}
         '升级' {$options.FilePath="$folder/setup-b.exe"}
         {$_ -in '回退','卸载'} {
             $options.FilePath=Join-Path $folder ("dialog-"+[guid]::NewGuid().ToString('N')+'.exe')
@@ -93,11 +94,11 @@ function Assert-FixturePage([string]$stage,[switch]$Complete,[switch]$Custom){
         if($Complete){
             if($Custom -and (![FlowWizard]::Click($process.Id,$window,'浏览…') -or
                 ![FlowWizard]::Click($process.Id,$window,'开机自动启动'))){throw 'Could not select custom options'}
-            if($stage -ne '安装' -or ![FlowWizard]::Click($process.Id,$window,$button)){throw 'Cannot start fixture install'}
+            if($stage -notin '安装','覆盖安装' -or ![FlowWizard]::Click($process.Id,$window,$button)){throw 'Cannot start fixture install'}
             for($i=0;$i -lt 450;$i++){
                 if($process.HasExited){throw "Missing finish page: $($process.ExitCode)"}
                 $labels=[FlowWizard]::Controls($process.Id,$window)
-                if($labels.ContainsKey('flowGo 安装成功') -and $labels.ContainsKey('立即体验') -and $labels.ContainsKey('稍后启动')){break}
+                if($labels.ContainsKey("flowGo ${stage}成功") -and $labels.ContainsKey('立即体验') -and $labels.ContainsKey('稍后启动')){break}
                 Start-Sleep -Milliseconds 100
             }
             if($i -eq 450){throw "Incomplete finish page: $($labels.Keys -join ', ')"}

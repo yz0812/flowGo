@@ -61,6 +61,13 @@ Assert-FlowRecoveryExit
 Set-Content -LiteralPath $settingsFile -Value '{"version":9001,"unknown":{"next":true}}' -Encoding utf8NoBOM
 $future=(Get-FileHash -LiteralPath $settingsFile).Hash
 $app=Start-FlowRecovery '--background' 'future'
+for($attempt=0; $attempt -lt 100 -and !(Test-Path -LiteralPath "$root/flowGo/desktop.endpoint"); $attempt++){
+    Start-Sleep -Milliseconds 100
+}
+Start-Sleep -Milliseconds 500
+if($app.HasExited -or [FlowSmoke]::Find($app.Id,$recoveryTitle) -ne 0){throw 'background startup exited or opened recovery'}
+Assert-FlowProtected $future
+Invoke-FlowLaunch @('--settings')
 $settings=Find-FlowWindow $recoveryTitle
 Assert-FlowPreview $settings $recoveryTitle (Get-RecoveryText '新版配置受保护' 'Newer settings protected') $true
 Assert-FlowPreview $settings $recoveryTitle (Get-RecoveryText '预览' 'Preview') $false

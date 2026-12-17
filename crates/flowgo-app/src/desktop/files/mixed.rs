@@ -245,6 +245,9 @@ impl Desktop {
             return;
         };
         let input = self.launcher.effective_query();
+        if self.plugins.exclusive(&input, &self.prefs) {
+            return;
+        }
         let (term, scope) = match route(&input, &self.prefs) {
             Route::Windows(term) => (term, Scope::Windows),
             Route::Bookmarks(term) => (term, Scope::Bookmarks),
@@ -551,15 +554,31 @@ impl Desktop {
         } else if q.scope == Scope::Windows {
             results.items = windows;
         } else {
-            let ordered = merge(
+            // Leading plugin rows (calculator, time, ...) are answers, not title matches:
+            // keep them above files instead of ranking them by title.
+            let pinned = q
+                .local
+                .iter()
+                .take_while(|t| t.id.starts_with(flowgo_plugin::TARGET_PREFIX))
+                .count();
+            let mut ordered = merge(
                 &q.term,
                 &self.prefs,
-                &q.local,
+                &q.local[pinned..],
                 &files,
                 &windows,
                 &q.bookmarks,
             );
-            results.items = ordered.items;
+            if pinned > 0 {
+                if let Some(first) = ordered.groups.first_mut() {
+                    first.count += pinned;
+                }
+                for g in ordered.groups.iter_mut().skip(1) {
+                    g.start += pinned;
+                }
+            }
+            results.items = q.local[..pinned].to_vec();
+            results.items.append(&mut ordered.items);
             results.groups = ordered.groups;
         }
         let previous = if q.waiting_files {

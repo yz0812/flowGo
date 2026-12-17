@@ -95,6 +95,20 @@ pub fn path_input(text: &str) -> bool {
             .is_some_and(|s| s.eq_ignore_ascii_case("shell:"))
 }
 
+/// `25*25`, `(1+2)*3`, `2^10`: arithmetic, not a wildcard file pattern. The term must start
+/// and end with a digit or parenthesis, so `*.rs`, `2024*` and `*2024` stay file searches.
+fn arithmetic(term: &str) -> bool {
+    let edge = |c: char| c.is_ascii_digit() || matches!(c, '(' | ')' | '（' | '）');
+    term.starts_with(edge)
+        && term.ends_with(edge)
+        && term.contains(['+', '-', '*', '/', '%', '^', '×', '÷'])
+        && term.chars().all(|c| {
+            c.is_ascii_digit()
+                || c.is_whitespace()
+                || matches!(c, '+' | '-' | '*' | '/' | '%' | '^' | '.' | ',' | '(' | ')' | '×' | '÷' | '（' | '）')
+        })
+}
+
 pub fn route<'a>(input: &'a str, prefs: &Preferences) -> Route<'a> {
     let text = input.trim_start();
     if let Some(request) = Request::shortcut(text) {
@@ -129,6 +143,9 @@ pub fn route<'a>(input: &'a str, prefs: &Preferences) -> Route<'a> {
         return Route::Catalog;
     }
     let alias = prefs.aliases.contains_key(&term.to_lowercase());
+    if arithmetic(term) {
+        return Route::Catalog;
+    }
     if !alias
         && (term.contains(['*', '?'])
             || term.split_whitespace().any(|word| {
@@ -216,6 +233,10 @@ mod tests {
             ">cmd",
             ":demo",
             "s 系统",
+            "25*25",
+            "(1+2)*3",
+            "2 * 3.5",
+            "1,000*3",
         ] {
             assert_eq!(route(q, &p), Route::Catalog, "{q}");
         }
@@ -228,6 +249,9 @@ mod tests {
             "a size:>2mb",
             "content:abc",
             "*.log",
+            "2024*",
+            "*2024",
+            "report*2024",
         ] {
             assert!(matches!(route(q, &p), Route::File(_)), "{q}");
         }

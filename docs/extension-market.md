@@ -1,5 +1,7 @@
 # 发布 flowGo 静态扩展市场
 
+> 扩展中心已随效率中心移除，本文仅作历史参考。新的插件机制见[插件说明](plugins.md)。
+
 维护者可以在离线电脑上生成两个静态文件。用户在「扩展中心」读取 `catalog.json`，浏览器可打开同目录的 `index.html`。仓库不包含生产密钥，应用也不会默认连接任何市场。可先查看[示例市场](validation/m4-m5/market/index.html)和[分版本人工核查步骤](validation/m4-m5/README.md#t31-签名目录与吊销)。
 
 ## 准备

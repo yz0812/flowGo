@@ -14,7 +14,10 @@ mod portable;
 mod quick;
 mod recovery;
 mod settings_position;
-mod studio;
+mod migrate;
+mod plugins;
+mod ui_helpers;
+mod workspaces;
 pub(crate) mod tabs;
 mod task_windows;
 mod update;
@@ -91,10 +94,11 @@ fn guide_window() -> Window {
 }
 
 enum Message {
-    Studio(studio::Page, Vec<flowgo_files::query::Hit>),
-    Gesture(Ticket, usize, u8),
+    Plugins(plugins::Answer),
+    PluginAction(plugins::ActionAnswer),
+    WorkspaceTick,
+    TabPairing,
     BrowserTabs(String, tabs::Event),
-    Filter(flowgo_core::index::Request),
     Update(Ticket, Box<update::Answer>),
     Display(Ticket, io::Result<display_profile::ResultPage>),
     McpReview,
@@ -208,6 +212,17 @@ impl Port {
             self.wake.wake();
         }
     }
+    /// False once the desktop is gone. A full queue counts as delivered.
+    fn send_checked(&self, msg: Message) -> bool {
+        match self.tx.try_send(msg) {
+            Ok(()) => {
+                self.wake.wake();
+                true
+            }
+            Err(mpsc::TrySendError::Full(_)) => true,
+            Err(mpsc::TrySendError::Disconnected(_)) => false,
+        }
+    }
 }
 // Source and index warnings survive a language change. Keep their original operation IDs.
 struct ServiceWarning {
@@ -237,13 +252,16 @@ fn is_application(target: &Target) -> bool {
 }
 
 pub struct Desktop {
-    studio: studio::Studio,
+    plugins: plugins::Plugins,
+    workspaces: workspaces::Workspaces,
+    pending_copy: Option<String>,
     tabs: tabs::Hub,
     root: PathBuf,
     log: Log,
     store: Store,
     prefs: Preferences,
     initial: Option<DesktopEvent>,
+    pub(super) background: bool,
     read_only: bool,
     damaged: bool,
     repair: recovery::Repair,
@@ -297,7 +315,7 @@ fn view(
     q: &str,
     p: &Preferences,
     (problem, unavailable): (Option<&ServiceWarning>, bool),
-    (clips, tabs): (&clipboard::Clips, &tabs::Hub),
+    (clips, tabs, plugins): (&clipboard::Clips, &tabs::Hub, &plugins::Plugins),
     read_only: bool,
     category: &flowgo_core::favorites::Filter,
 ) -> Results {
@@ -319,11 +337,28 @@ fn view(
         Route::File(_) => return files::loading(p, q),
         _ => {}
     }
-    let m = if q.is_empty() {
+    let (exclusive, top, bottom) = if q.is_empty() || read_only {
+        (false, vec![], vec![])
+    } else {
+        plugins.view(q, p)
+    };
+    if exclusive {
+        return Results {
+            items: top,
+            ..Default::default()
+        };
+    }
+    let mut m = if q.is_empty() {
         catalog.home_in(p, now(), category)
     } else {
         catalog.query_with_labels(q, p, now(), tr)
     };
+    if !top.is_empty() || !bottom.is_empty() {
+        let mut items = top;
+        items.append(&mut m.items);
+        items.extend(bottom);
+        m.items = items;
+    }
     Results {
         items: m.items,
         tiles: m.tiles,
@@ -357,6 +392,11 @@ impl Desktop {
         initial: Option<DesktopEvent>,
         protection: Option<crate::Protection>,
     ) -> Self {
+        let prefs = if protection.is_none() && !prefs.private {
+            migrate::studio(&root, &store, prefs)
+        } else {
+            prefs
+        };
         let mut settings = Settings::for_prefs(&prefs);
         let read_only = protection.is_some();
         settings.publisher_pinned = flowgo_storage::update::PUBLISHER.is_some();
@@ -377,7 +417,9 @@ impl Desktop {
             })
         };
         let mut app = Self {
-            studio: studio::Studio::load(&root, read_only),
+            plugins: plugins::Plugins::new(&root, &prefs),
+            workspaces: Default::default(),
+            pending_copy: None,
             tabs: Default::default(),
             mcp: flowgo_mcp::Registry::new(root.clone()),
             mcp_version: 1,
@@ -388,6 +430,7 @@ impl Desktop {
             store,
             prefs,
             initial,
+            background: false,
             read_only,
             damaged: read_only,
             repair: Default::default(),
@@ -432,8 +475,6 @@ impl Desktop {
             pin_applied: false,
             history_saver: Default::default(),
         };
-        app.launcher.wallpaper = app.studio.wallpaper();
-        app.launcher.icons = app.studio.icon_pack();
         app.sync_language();
         app.rebuild();
         app.mcp.set_diagnostics(app.log.writer());
@@ -633,7 +674,7 @@ impl Desktop {
             &self.launcher.effective_query(),
             &self.prefs,
             (self.source_warning.as_ref(), self.app_search_unavailable),
-            (&self.clips, &self.tabs),
+            (&self.clips, &self.tabs, &self.plugins),
             self.read_only,
             &self.launcher.category,
         )
@@ -812,7 +853,7 @@ impl Desktop {
                 conflict_msg = Some((HotkeySlot::Launcher, msg));
             }
         }
-        for slot in [HotkeySlot::Files, HotkeySlot::Clipboard, HotkeySlot::Studio] {
+        for slot in [HotkeySlot::Files, HotkeySlot::Clipboard] {
             if let Some(chord) = self.prefs.hotkey_chord(slot) {
                 match hotkey::Binding::register_with_policy(
                     chord,
@@ -841,7 +882,6 @@ impl Desktop {
             self.settings.error = Some(msg);
             self.settings.set_hotkey_conflict(Some(slot));
         }
-        self.sync_gestures();
         if !self.settings.portable
             && !self.read_only
             && self.prefs.autostart
@@ -859,6 +899,10 @@ impl Desktop {
             && (self.prefs.files.enabled || flowgo_files::has_cache(&self.root))
         {
             self.configure_index(false);
+        }
+        // Logon still registers the tray and hotkeys. Wait for user input to open any UI.
+        if self.background {
+            return;
         }
         if !self.prefs.onboarded {
             self.open_guide(app);
@@ -933,7 +977,7 @@ impl Desktop {
         self.runtime.begin_wake(self.prefs.private);
         self.clips.paste = if user_wake
             && !self.active
-            && self.prefs.clipboard.history
+            && (self.prefs.clipboard.history || !self.prefs.plugins.snippets.is_empty())
             && !self.read_only
             && !self.prefs.private
         {
@@ -969,6 +1013,7 @@ impl Desktop {
         }
         self.sessions.reset_picker();
         self.file_ops.hide();
+        self.plugins.cancel();
         self.clips.paste = None;
         self.clips.focus.cancel();
         self.launcher.clear_clip_suggestion();
@@ -1022,9 +1067,6 @@ impl Desktop {
         };
         let wake = port.wake.clone();
         self.index_paused = paused && self.prefs.files.enabled;
-        if self.index_paused {
-            self.studio.reset()
-        }
         let mut scope = self.prefs.files.clone();
         scope.history &= !self.prefs.private;
         let start = (|| -> io::Result<()> {
@@ -1334,7 +1376,6 @@ impl Desktop {
             }
         }
         if mode_changed || index_changed {
-            self.studio.reset();
             self.file_ops.clear_text();
             for old in &self.prefs.files.roots {
                 if (!next.files.enabled
@@ -1357,12 +1398,10 @@ impl Desktop {
             self.mcp_version = self.mcp_version.wrapping_add(1);
         }
         self.prefs = next;
+        self.plugins.configure(&self.prefs);
         if mode_changed || index_changed {
             self.file_ops.browser.tabs.clear();
             self.file_ops.browser.tab = 0;
-        }
-        if mode_changed {
-            self.sync_gestures()
         }
         if language_changed {
             self.sync_language();
@@ -1576,6 +1615,14 @@ impl Desktop {
                 return Err(tr("剪贴板记录不能作为启动参数执行。").into());
             }
             return self.clip_entry(ui, item, clipboard::OperationKind::Act(action));
+        }
+        if let Destination::Plugin(target) = &item.destination {
+            if manual.is_some() || action != Action::Open {
+                return Err(tr("插件结果不支持该操作。").into());
+            }
+            let target = target.clone();
+            self.launcher.close_menu();
+            return self.plugin_action(ui, item, &target);
         }
         if let Destination::SystemAction(id) = item.destination
             && action == Action::Open
@@ -1924,7 +1971,7 @@ impl Desktop {
                         q,
                         &self.prefs,
                         (self.source_warning.as_ref(), self.app_search_unavailable),
-                        (&self.clips, &self.tabs),
+                        (&self.clips, &self.tabs, &self.plugins),
                         self.read_only,
                         &category,
                     );
@@ -1938,6 +1985,13 @@ impl Desktop {
             self.launcher.clear_clip_suggestion();
             self.file_ops.previous = None;
             self.query_files(true);
+            let input = self.launcher.effective_query().into_owned();
+            if !self.read_only {
+                self.plugins.start(&input, &self.prefs, self.port.as_ref());
+            }
+        }
+        if let Some(text) = self.pending_copy.take() {
+            ui.copy_text(text);
         }
         match event {
             Some(Intent::ManageFavorites) => self.manage_favorites(None),
@@ -1990,11 +2044,6 @@ impl Desktop {
                 self.hide(false);
                 ui.hide_window();
                 return;
-            }
-            Some(Intent::Studio) => {
-                if let Some(p) = &self.port {
-                    p.send(Message::Studio(studio::Page::Search, vec![]));
-                }
             }
             Some(Intent::Settings) => self
                 .port
@@ -2306,6 +2355,12 @@ impl Desktop {
         self.sample_status(ui);
         let (failed, dropped) = self.log.status();
         let index_error = self.index_error.as_ref().map(ServiceWarning::message);
+        // Only the plugins page reads these; skip the work elsewhere.
+        let plugin_infos = if self.settings.page == 9 {
+            self.plugins.infos(&self.settings.draft)
+        } else {
+            vec![]
+        };
         let status = Status {
             bookmarks: &self.bookmarks.states,
             clipboard: self.clips.status(self.launcher.has_clip_suggestion()),
@@ -2325,9 +2380,12 @@ impl Desktop {
             damaged: self.damaged,
             level: self.log.detail_level(),
             programs: &self.programs,
+            favorite_target: &|id| self.catalog.get(id),
             applications: &self.applications,
             reports: &self.reports,
             indexed_busy: self.indexed.busy,
+            plugins: &plugin_infos,
+            plugin_problems: &self.plugins.problems,
             scanning: self.scanning || self.rescanning.is_some(),
             rescanning: self.rescanning.as_ref(),
         };
@@ -2344,6 +2402,24 @@ impl Desktop {
             self.leave_update();
         }
         match event {
+            Some(SettingEvent::TabPairing) => {
+                if let Some(port) = &self.port {
+                    port.send(Message::TabPairing);
+                }
+            }
+            Some(SettingEvent::PluginInstall(dir)) => {
+                let result = self.install_plugin(ui, &dir);
+                self.settings.saved = result.is_ok();
+                self.settings.error = result.err();
+            }
+            Some(SettingEvent::PluginUninstall(id)) => {
+                let result = self.uninstall_plugin(ui, &id);
+                self.settings.error = result.err();
+            }
+            Some(SettingEvent::PluginReload) => {
+                self.plugins.reload();
+                self.settings.error = None;
+            }
             Some(SettingEvent::Update(action)) => self.request_update(action),
             Some(SettingEvent::Display(action)) => self.request_display(action),
             Some(SettingEvent::ReplaceFavorite(old, id, title)) => {
@@ -2599,11 +2675,6 @@ impl Desktop {
                 self.activate_visible(ui);
                 ui.request_repaint();
             }
-            Some(SettingEvent::Studio) => {
-                if let Some(port) = &self.port {
-                    port.send(Message::Studio(studio::Page::Panel, vec![]))
-                }
-            }
             Some(SettingEvent::Save) => match self.commit(self.settings.draft.clone()) {
                 Ok(()) => {
                     self.settings.saved = true;
@@ -2763,13 +2834,6 @@ impl App for Desktop {
             self.attach(app);
         }
         self.expire_rules(now());
-        self.studio.release_tick(
-            !self.read_only
-                && !self.prefs.private
-                && self.prefs.onboarded
-                && !self.settings.portable,
-            self.port.as_ref(),
-        );
         if let Some(files) = self.index.as_ref().and_then(Controller::take) {
             if files.cache_failed && !self.files.cache_failed {
                 self.log.writer().record(Event::failure(
@@ -2802,9 +2866,6 @@ impl App for Desktop {
                     .iter()
                     .zip(&files.coverage)
                     .any(|(a, b)| !std::sync::Arc::ptr_eq(&a.entries, &b.entries));
-            if indexed_changed {
-                self.studio.invalidate_files(&files)
-            }
             self.files = files;
             if indexed_changed && self.prefs.indexed_apps {
                 if structural_change {
@@ -2888,12 +2949,14 @@ impl App for Desktop {
                     );
                 }
                 Message::Event(event) => self.event(app, event),
-                Message::Studio(page, hits) => self.open_studio(app, page, hits),
+                Message::Plugins(answer) => self.plugin_answer(answer),
+                Message::TabPairing => self.open_tab_pairing(app),
+                Message::PluginAction(answer) => self.plugin_reply(answer),
+                Message::WorkspaceTick => {
+                    self.tick_workspace();
+                }
                 Message::BrowserTabs(id, event) => self.tab_event(app, id, event),
-                Message::Gesture(t, i, target) if t.current() => self.gesture(app, i, target),
-                Message::Filter(req) => self.show_file_request(app, req),
-                Message::Hotkey(slot, id)
-                    if self.hotkey.accepts(slot, &id) && self.studio.hotkey_allowed() =>
+                Message::Hotkey(slot, id) if self.hotkey.accepts(slot, &id) =>
                 {
                     match slot {
                         HotkeySlot::Launcher => self.event(app, DesktopEvent::Toggle),
@@ -2903,13 +2966,6 @@ impl App for Desktop {
                                 self.open_guide(app);
                             } else {
                                 self.show(app, "clip ".into(), true);
-                            }
-                        }
-                        HotkeySlot::Studio => {
-                            if !self.prefs.onboarded {
-                                self.open_guide(app);
-                            } else if !self.read_only && !self.prefs.private {
-                                self.open_studio(app, studio::Page::Panel, vec![]);
                             }
                         }
                     }
@@ -2980,8 +3036,8 @@ impl App for Desktop {
                 body(ui);
             });
         };
-        if ui.window() == studio::window() {
-            framed(ui, "flowGo", None, &mut |ui| self.studio_ui(ui));
+        if ui.window() == tabs::pairing_window() {
+            framed(ui, "flowGo", None, &mut |ui| self.tab_pairing_ui(ui));
         } else if ui.window() == Window::MAIN {
             self.launcher(ui);
         } else if ui.window() == file_window() {
@@ -3016,9 +3072,6 @@ impl App for Desktop {
         }
     }
     fn close_requested(&mut self, window: Window) -> bool {
-        if window == studio::window() {
-            self.studio.reset()
-        }
         if window == settings_window() {
             self.save_settings_position();
             self.settings.cancel_appearance();
@@ -3068,6 +3121,34 @@ impl Drop for Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arithmetic_with_wildcard_characters_reaches_the_calculator() {
+        let root = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+        let p = Preferences::default();
+        let plugins = plugins::Plugins::new(&root, &p);
+        let catalog = Catalog::default();
+        let run = |q: &str| {
+            view(
+                &catalog,
+                q,
+                &p,
+                (None, false),
+                (&Default::default(), &Default::default(), &plugins),
+                false,
+                &Default::default(),
+            )
+        };
+        for (q, answer) in [("25*25", "625"), ("1+2*3", "7"), ("(1+2)*3", "9"), ("=2^10", "1024")] {
+            let r = run(q);
+            assert_eq!(
+                r.items.first().map(|t| &t.destination),
+                Some(&Destination::Copy(answer.into())),
+                "{q}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
     use std::fs;
     #[test]
     fn remote_desktop_is_searchable_without_shortcut_index() {

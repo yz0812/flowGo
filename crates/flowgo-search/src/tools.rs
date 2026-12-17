@@ -41,30 +41,7 @@ pub(super) fn augment(items: &mut Vec<Target>, raw: &str, p: &Preferences, label
         t.keywords = label("使用默认浏览器打开 · 仅在确认后访问").into();
         return;
     }
-    if raw.contains("://") && !raw.starts_with(['{', '[']) {
-        return;
-    }
-    let Some(suggestion) = flowgo_tools::suggest(raw) else {
-        return;
-    };
-    let title = suggestion
-        .result
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut caption = label(suggestion.hint).to_owned();
-    if let Some(time) = suggestion.local_time {
-        caption.push_str("  ");
-        caption.push_str(&time);
-    }
-    let target = Target::new(
-        format!("temporary:suggest:{}", suggestion.tool.key()),
-        title,
-        Glyph::Calculator,
-        D::Copy(suggestion.result),
-        caption,
-    );
-    items.insert(0, target);
+    // Calculations, timestamps and conversions are offered by built-in plugins.
 }
 
 #[cfg(test)]
@@ -86,11 +63,8 @@ mod tests {
         assert!(!t.items[0].persistent());
         assert_eq!(query(":tools", &prefs).items[0].id, "temporary:tool:json");
         assert_eq!(query("二维码", &prefs).items[0].id, "temporary:tool:qr");
-        assert_eq!(
-            query("1700000000", &prefs).items[0].destination,
-            D::Copy("2023-11-14 22:13:20 UTC".into())
-        );
-        assert_eq!(query("app 1700000000", &prefs).items.len(), 0);
+        // Direct recognition moved to the built-in time plugin.
+        assert!(query("1700000000", &prefs).items.is_empty());
         assert_eq!(
             query("https://example.invalid/%20?q=test", &prefs).items[0].title,
             "https://example.invalid/%20"
@@ -99,8 +73,6 @@ mod tests {
             .aliases
             .insert("1700000000".into(), vec!["target".into()]);
         assert_eq!(query("1700000000", &prefs).items[0].id, "target");
-        prefs.modules.suggestions = false;
-        assert!(query("1700000001", &prefs).items.is_empty());
         assert_eq!(query(":time", &prefs).items.len(), 1);
         prefs.modules.tools = false;
         assert!(query(":time", &prefs).items.is_empty());

@@ -72,6 +72,9 @@ try {
         $options=@('-V2','-WX','-NOCD','-INPUTCHARSET','UTF8',"-DOUTPUT=$out","-DHELPER=$maintenance",
                    "-DPROGRAM=$payload","-DNOTICES=$materials","-DVERSION=$release")
         if($Fixture){$options+="-DTESTROOT=$folder"}
+        if($name -eq 'setup-local' -or (!$Fixture -and !$NoticeKey -and !$env:FLOWGO_RELEASE_MODULUS)){
+            $options+='-DLOCAL_OVERWRITE'
+        }
         & $compiler @options (Join-Path $root 'packaging/windows/flowgo.nsi') | Out-Host
         if($LASTEXITCODE -or !(Test-Path -LiteralPath $out -PathType Leaf)){throw 'installer compilation failed'}
         $size=(Get-Item -LiteralPath $out).Length
@@ -115,6 +118,7 @@ try {
             New-LocalInstaller 'setup-prior' '0.0.99' $notices $prior $priorHelper
         }
         New-LocalInstaller 'setup-a' $version $notices
+        New-LocalInstaller 'setup-local' $version $notices
         New-LocalInstaller 'setup-b' $next $notices
         New-LocalInstaller 'damaged' $next $bad
     }elseif($NoticeKey){
