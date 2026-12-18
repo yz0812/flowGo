@@ -27,7 +27,7 @@ Invoke-FlowButton $guide '跳过'
 Wait-DisplayFile $settingsFile
 Invoke-FlowLaunch @('--settings')
 $settings=Find-FlowWindow 'flowGo 设置'
-Invoke-FlowButton $settings '版本与便携'
+Invoke-FlowButton $settings '查看版本'
 Save-FlowWindow $settings 'version'
 Open-DisplayPreview
 Invoke-FlowButton $settings '保存显示设置'

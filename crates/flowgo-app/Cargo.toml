@@ -19,6 +19,8 @@ flowgo-storage.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 sha2 = "0.10"
+tempfile = "3"
+zip = { version = "4", default-features = false, features = ["deflate"] }
 url = "2"
 cpui.workspace = true
 flowgo-platform.workspace = true

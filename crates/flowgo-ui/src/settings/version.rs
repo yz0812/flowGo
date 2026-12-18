@@ -13,7 +13,21 @@ pub enum DisplayAction {
 }
 
 #[derive(Default)]
+pub enum OnlineUpdate {
+    #[default]
+    Idle,
+    Checking,
+    Latest(String),
+    Available(String),
+    Downloading,
+    Failed(&'static str),
+    Downloaded(PathBuf),
+    Replaced(PathBuf),
+}
+
+#[derive(Default)]
 pub(super) struct Version {
+    online: OnlineUpdate,
     update: Option<update::Review>,
     review: Option<(PathBuf, Option<DisplayProfile>)>,
     notice: Option<Result<String, String>>,
@@ -82,6 +96,14 @@ fn back(ui: &mut Ui<'_>) -> bool {
 }
 
 impl Settings {
+    pub fn checking_release(&self) -> bool {
+        matches!(self.version.online, OnlineUpdate::Checking)
+    }
+
+    pub fn set_online_update(&mut self, state: OnlineUpdate) {
+        self.version.online = state;
+    }
+
     pub fn version_open(&self) -> bool {
         self.page == 10
     }
@@ -98,12 +120,109 @@ impl Settings {
     pub fn reviewing_display(&self) -> bool {
         self.page == 10 && self.version.review.is_some()
     }
+    fn release_card(
+        &self,
+        ui: &mut Ui<'_>,
+        locked: bool,
+        busy: bool,
+        online: &mut Option<UpdateAction>,
+    ) {
+        group(ui, tr("GitHub 稳定版"), |ui| {
+            let state = &self.version.online;
+            let hint = match state {
+                OnlineUpdate::Idle if self.portable => {
+                    tr("检查更新后可下载便携包，备份并替换原目录中的程序。")
+                }
+                OnlineUpdate::Idle => {
+                    tr("点击检查更新，从 GitHub 获取最新的 Windows x64 安装包信息。")
+                }
+                OnlineUpdate::Checking => tr("正在查询 GitHub 最新版本…"),
+                OnlineUpdate::Latest(_) => tr("暂无可用更新。"),
+                OnlineUpdate::Available(_) if self.portable => {
+                    tr("仅校验 GitHub 摘要，未验证发布者签名。更新后请手动重启。")
+                }
+                OnlineUpdate::Available(_) => tr("下载并校验安装包。有可信签名时可在确认后安装。"),
+                OnlineUpdate::Downloading => tr("正在下载并核对 SHA-256…"),
+                OnlineUpdate::Failed(reason) => tr(reason),
+                OnlineUpdate::Downloaded(_) => {
+                    tr("安装包已下载，未验证发布者签名。请核对来源后手动安装。")
+                }
+                OnlineUpdate::Replaced(_) => {
+                    tr("便携版已更新。请退出后重新打开原程序。备份目录如下。")
+                }
+            };
+            let mut title = format!(
+                "flowGo  {}  ·  {}",
+                env!("CARGO_PKG_VERSION"),
+                if self.portable {
+                    tr("便携版")
+                } else {
+                    tr("桌面版")
+                }
+            );
+            if let OnlineUpdate::Available(v) | OnlineUpdate::Latest(v) = state {
+                title.push_str(&format!("  ·  GitHub  {v}"));
+            }
+            settings_row(ui, &title, hint, 62, |ui| {
+                if matches!(state, OnlineUpdate::Available(_))
+                    && ui
+                        .button(if self.portable {
+                            tr("备份并更新")
+                        } else {
+                            tr("下载安装包")
+                        })
+                        .primary()
+                        .disabled(locked)
+                        .clicked()
+                {
+                    *online = Some(UpdateAction::Download);
+                }
+            });
+            if let OnlineUpdate::Downloaded(path) | OnlineUpdate::Replaced(path) = state {
+                ui.column().w_fill().px(16).py(8).children(|ui| {
+                    ui.text(&path.display().to_string())
+                        .w_fill()
+                        .text_size(12)
+                        .muted();
+                });
+            }
+            if !self.portable {
+                divider(ui);
+                settings_row(
+                    ui,
+                    tr("本地校验"),
+                    if self.publisher_pinned {
+                        tr("版本、发布者签名和安装文件摘要均通过校验后，方可更换版本。")
+                    } else {
+                        tr("本地预览未配置可信发布者，只能检查文件。")
+                    },
+                    54,
+                    |ui| {
+                        if ui
+                            .button(tr("选择更新包"))
+                            .outline()
+                            .disabled(locked || busy)
+                            .clicked()
+                        {
+                            update::choose(ui);
+                        }
+                    },
+                );
+            }
+        });
+    }
+
     pub(super) fn version_page(
         &mut self,
         ui: &mut Ui<'_>,
         status: &Status<'_>,
     ) -> Option<SettingEvent> {
         let mut action = None;
+        let mut online = None;
+        let busy = matches!(
+            self.version.online,
+            OnlineUpdate::Checking | OnlineUpdate::Downloading
+        );
         let locked = status.read_only;
         if !locked
             && let Some(file) = ui
@@ -141,27 +260,35 @@ impl Settings {
                         ui.text(if active {
                             tr("设置中心  ·  便携目录确认")
                         } else {
-                            tr("设置中心  ·  版本与便携")
+                            tr("设置中心  ·  查看版本")
                         })
                         .muted()
                         .text_size(12);
                         ui.text(if active {
                             tr("便携版 · 目录确认")
                         } else {
-                            tr("版本与便携")
+                            tr("查看版本")
                         })
                         .text_size(20)
                         .font_semibold();
                     });
-                    ui.text(if locked {
-                        tr("只读安全模式")
-                    } else if active {
-                        tr("已通过可写性检查")
-                    } else {
-                        tr("默认不联网")
-                    })
-                    .text_color(crate::accent_text(t))
-                    .text_size(12);
+                    if locked || active {
+                        ui.text(if locked {
+                            tr("只读安全模式")
+                        } else {
+                            tr("已通过可写性检查")
+                        })
+                        .text_color(crate::accent_text(t))
+                        .text_size(12);
+                    } else if busy {
+                        if ui.button(tr("取消")).outline().clicked() {
+                            online = Some(UpdateAction::Cancel);
+                        }
+                    } else if !matches!(self.version.online, OnlineUpdate::Replaced(_))
+                        && ui.button(tr("检查更新")).primary().clicked()
+                    {
+                        online = Some(UpdateAction::Check);
+                    }
                 });
             divider(ui);
             ui.scroll().fill().children(|ui| {
@@ -187,7 +314,9 @@ impl Settings {
                             let local = labels(DisplayProfile::from(&self.draft));
                             let remote = profile.map(labels).unwrap_or([tr("尚未保存"); 3]);
                             group(ui, tr("本机设置与便携设置对比"), |ui| {
-                                for (i, name) in [tr("外观"), tr("首页布局"), tr("失焦隐藏")].iter().enumerate()
+                                for (i, name) in [tr("外观"), tr("首页布局"), tr("失焦隐藏")]
+                                    .iter()
+                                    .enumerate()
                                 {
                                     if i != 0 {
                                         divider(ui);
@@ -209,13 +338,11 @@ impl Settings {
                                                     ui.text(value)
                                                         .text_size(14)
                                                         .font_semibold()
-                                                        .text_color(
-                                                            if highlight {
-                                                                crate::accent_text(t)
-                                                            } else {
-                                                                t.foreground
-                                                            },
-                                                        );
+                                                        .text_color(if highlight {
+                                                            crate::accent_text(t)
+                                                        } else {
+                                                            t.foreground
+                                                        });
                                                 });
                                             }
                                         });
@@ -226,46 +353,7 @@ impl Settings {
                                 .text_size(13)
                                 .muted();
                         } else {
-                            group(ui, tr("当前程序版本与离线更新"), |ui| {
-                                settings_row(
-                                    ui,
-                                    &format!(
-                                        "flowGo  {}  ·  {}",
-                                        env!("CARGO_PKG_VERSION"),
-                                        if self.portable {
-                                            tr("便携版")
-                                        } else {
-                                            tr("桌面版")
-                                        }
-                                    ),
-                                    if self.publisher_pinned {
-                                        tr("手动检查 Windows x64 稳定版。")
-                                    } else {
-                                        tr("本地预览未配置可信发布者，只能检查文件。")
-                                    },
-                                    62,
-                                    |ui| {
-                                        if ui.with_theme(action_theme(t), |ui| {
-                                            ui.button(tr("选择更新包"))
-                                                .primary()
-                                                .disabled(locked)
-                                                .clicked()
-                                        }) {
-                                            update::choose(ui);
-                                        }
-                                    },
-                                );
-                                divider(ui);
-                                settings_row(
-                                    ui,
-                                    tr("本地校验"),
-                                    tr("版本、发布者签名和安装文件摘要均通过校验后，方可更换版本。"),
-                                    46,
-                                    |ui| {
-                                        ui.text(tr("未启用自动更新")).muted().text_size(12);
-                                    },
-                                );
-                            });
+                            self.release_card(ui, locked, busy, &mut online);
                             group(ui, tr("便携显示设置"), |ui| {
                                 settings_row(
                                     ui,
@@ -299,7 +387,10 @@ impl Settings {
                                 ui.row().w_fill().gap(12).p(14).children(|ui| {
                                     for (title, text) in [
                                         (tr("随目录携带"), tr("外观、首页布局、失焦隐藏")),
-                                        (tr("只留在本机"), tr("收藏、历史、路径、授权、凭据和缓存")),
+                                        (
+                                            tr("只留在本机"),
+                                            tr("收藏、历史、路径、授权、凭据和缓存"),
+                                        ),
                                     ] {
                                         ui.column()
                                             .w_fill()
@@ -336,11 +427,12 @@ impl Settings {
                         .gap(8)
                         .children(|ui| {
                             // Keep the write operation separate from the import action.
-                            if profile.is_some() && ui
-                                .button(tr("用本机设置覆盖文件"))
-                                .outline()
-                                .disabled(locked)
-                                .clicked()
+                            if profile.is_some()
+                                && ui
+                                    .button(tr("用本机设置覆盖文件"))
+                                    .outline()
+                                    .disabled(locked)
+                                    .clicked()
                             {
                                 action = Some(DisplayAction::Save);
                             }
@@ -360,6 +452,8 @@ impl Settings {
                 });
             }
         });
-        action.map(SettingEvent::Display)
+        online
+            .map(SettingEvent::Update)
+            .or_else(|| action.map(SettingEvent::Display))
     }
 }

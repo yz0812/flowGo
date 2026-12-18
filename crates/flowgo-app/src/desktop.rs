@@ -99,6 +99,7 @@ enum Message {
     TabPairing,
     BrowserTabs(String, tabs::Event),
     Update(Ticket, Box<update::Answer>),
+    Release(Ticket, io::Result<update::release::ResultPage>),
     Display(Ticket, io::Result<display_profile::ResultPage>),
     McpReview,
     McpRequest(Box<flowgo_mcp::DesktopRequest>),
@@ -2898,6 +2899,7 @@ impl App for Desktop {
                     self.settings.open_mcp(flowgo_ui::settings::McpPage::Manage);
                     self.open_settings(app);
                 }
+                Message::Release(ticket, result) if ticket.current() => self.release_answer(result),
                 Message::Update(ticket, answer) if ticket.current() => {
                     self.update_answer(*answer, app)
                 }

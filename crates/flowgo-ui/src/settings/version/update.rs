@@ -4,6 +4,8 @@ use flowgo_core::update::Verification;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateAction {
+    Check,
+    Download,
     Select(PathBuf),
     Install,
     Cancel,
@@ -131,7 +133,7 @@ impl Review {
                         event = Some(UpdateAction::Cancel);
                     }
                     ui.column().w_fill().gap(3).children(|ui| {
-                        ui.text(tr("版本与便携 · 本地校验")).text_size(12).muted();
+                        ui.text(tr("查看版本 · 本地校验")).text_size(12).muted();
                         ui.text(tr("检查更新")).text_size(20).font_semibold();
                     });
                     ui.text(tr("稳定渠道 · Windows x64")).text_size(12).muted();

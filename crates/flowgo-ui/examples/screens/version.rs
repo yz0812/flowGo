@@ -4,7 +4,9 @@ use flowgo_ui::language;
 
 fn check_actions(ctx: &Context, case: &str, width: f32, height: f32) {
     let labels: &[&str] = match case {
-        "main" => &["选择更新包", "使用程序目录", "选择目录"],
+        "installer-online" => &["检查更新", "下载安装包", "选择更新包", "选择目录"],
+        "portable-online" => &["检查更新", "备份并更新", "使用程序目录", "选择目录"],
+        "main" => &["检查更新", "使用程序目录", "选择目录"],
         "compare" => &["用本机设置覆盖文件", "取消", "使用便携设置"],
         "save" => &["取消", "保存显示设置"],
         _ => &["取消", "重新选择", "安装"],
@@ -66,12 +68,26 @@ pub(super) fn update_fixture(settings: &mut Settings, case: &str) {
 
 pub(super) fn render(dark: bool, scale: f32) -> Result<(), Box<dyn std::error::Error>> {
     for (width, height) in [(1000., 720.), (780., 500.)] {
-        for case in ["main", "compare", "save", "blocked", "missing", "ready"] {
+        for case in [
+            "main",
+            "installer-online",
+            "portable-online",
+            "compare",
+            "save",
+            "blocked",
+            "missing",
+            "ready",
+        ] {
             let p = Preferences::default();
             let mut settings = Settings::for_prefs(&p);
             settings.portable = true;
             settings.page = 10;
-            if matches!(case, "blocked" | "missing" | "ready") {
+            if case.ends_with("-online") {
+                settings.portable = case == "portable-online";
+                settings.set_online_update(flowgo_ui::settings::OnlineUpdate::Available(
+                    "0.4.0".into(),
+                ));
+            } else if matches!(case, "blocked" | "missing" | "ready") {
                 update_fixture(&mut settings, case);
             } else if case != "main" {
                 settings.review_display(

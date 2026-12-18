@@ -75,7 +75,7 @@ jobs:
               "FLOWGO_RELEASE_BASE=https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/" | Out-File -Append $env:GITHUB_ENV
               "SIGNED=1" | Out-File -Append $env:GITHUB_ENV
           } else {
-              Write-Warning 'FLOWGO_RELEASE_KEY or FLOWGO_RELEASE_MODULUS is missing: building an unsigned installer without online update checks.'
+              Write-Warning 'FLOWGO_RELEASE_KEY or FLOWGO_RELEASE_MODULUS is missing: building an unsigned installer for manual installation.'
               "SIGNED=0" | Out-File -Append $env:GITHUB_ENV
           }
 
@@ -150,17 +150,17 @@ jobs:
           name: flowGo-${{ env.VERSION }}-windows-x64
           path: dist/*
 
-      # A regular (non-pre-release) release is required: the in-app update feed
-      # reads releases/latest/download/, which skips pre-releases.
+      # A regular (non-pre-release) release is required: the in-app version check
+      # uses the GitHub latest release API, which skips pre-releases.
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
           $update = if ($env:SIGNED -eq '1') {
-              "- ``flowGo-$env:VERSION-windows-x64-setup.exe.json`` / ``.sig``：签名清单。在程序内更新时，将安装包与这两个文件下载到同一目录，在「设置 → 版本与便携 → 选择更新包」中选择安装包`n- ``flowgo-stable.json`` / ``.sig``：程序版本通知读取的更新源"
+              "- ``flowGo-$env:VERSION-windows-x64-setup.exe.json`` / ``.sig``：签名清单。离线校验时，将安装包与这两个文件下载到同一目录，在「设置 → 查看版本 → 选择更新包」中选择安装包`n- ``flowgo-stable.json`` / ``.sig``：程序版本通知读取的更新源"
           } else {
-              "- 本次构建未配置发布者签名，安装包仅用于初次安装，程序内不提供在线更新"
+              "- 本次构建未配置发布者签名，桌面版可下载并校验安装包，需手动确认来源并安装。便携版可在「查看版本」中备份并更新。"
           }
           $notes = @"
           flowGo $env:TAG Windows x64（未做 Authenticode 签名）。

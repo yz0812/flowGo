@@ -1480,7 +1480,7 @@ fn narrow_settings_scroll_reaches_controls_below_the_fold() {
                 .nodes
                 .iter()
                 .find_map(|(_, n)| {
-                    (n.label() == Some(flowgo_ui::language::tr("版本与便携")))
+                    (n.label() == Some(flowgo_ui::language::tr("查看版本")))
                         .then(|| n.bounds())
                         .flatten()
                 })

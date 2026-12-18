@@ -2,11 +2,14 @@
 //! separate confirmation and a second verification of the exact manifest.
 use super::*;
 use flowgo_storage::update::{self, Checked};
-use flowgo_ui::settings::UpdateAction;
+use flowgo_ui::settings::{OnlineUpdate, UpdateAction};
+pub(super) mod release;
 
 #[derive(Default)]
 pub(super) struct Session {
     jobs: Generation,
+    offer: Option<release::Offer>,
+    backup: Option<PathBuf>,
     reviewed: Option<(PathBuf, [u8; 32])>,
 }
 
@@ -55,6 +58,13 @@ impl Desktop {
     pub(super) fn leave_update(&mut self) {
         self.updates.jobs.cancel();
         self.updates.reviewed = None;
+        self.updates.offer = None;
+        self.settings.set_online_update(
+            self.updates
+                .backup
+                .clone()
+                .map_or(OnlineUpdate::Idle, OnlineUpdate::Replaced),
+        );
         self.settings.close_update();
     }
 
@@ -65,6 +75,13 @@ impl Desktop {
         }
         self.leave_display();
         let (path, expected) = match action {
+            UpdateAction::Check => return self.start_release(None),
+            UpdateAction::Download => {
+                if let Some(offer) = self.updates.offer.take() {
+                    self.start_release(Some(offer));
+                }
+                return;
+            }
             UpdateAction::Select(path) => (path, None),
             UpdateAction::Install if self.update_allowed() => {
                 let Some((path, stamp)) = self.updates.reviewed.take() else {
@@ -117,6 +134,93 @@ impl Desktop {
             self.settings
                 .check_update(path, Some(Err("无法启动校验，请稍后重试。")));
         }
+    }
+
+    fn start_release(&mut self, offer: Option<release::Offer>) {
+        self.leave_update();
+        let portable = self.settings.portable;
+        if self.updates.backup.is_some() || offer.as_ref().is_some_and(|r| r.portable != portable) {
+            return;
+        }
+        let downloading = offer.is_some();
+        if downloading && self.settings.draft != self.prefs {
+            self.settings
+                .set_online_update(OnlineUpdate::Failed("请先保存当前设置再更新。"));
+            return;
+        }
+        let Some(port) = self.port.clone() else {
+            return;
+        };
+        self.settings.set_online_update(if downloading {
+            OnlineUpdate::Downloading
+        } else {
+            OnlineUpdate::Checking
+        });
+        let ticket = self.updates.jobs.begin();
+        if thread::Builder::new()
+            .name("github-release".into())
+            .spawn(move || {
+                let result = match offer {
+                    Some(item) => release::prepare(&item, &ticket),
+                    None => release::check(portable, &ticket),
+                };
+                if ticket.current() {
+                    port.send(Message::Release(ticket, result));
+                }
+            })
+            .is_err()
+        {
+            self.settings
+                .set_online_update(OnlineUpdate::Failed("无法启动校验，请稍后重试。"));
+        }
+    }
+
+    pub(super) fn release_answer(&mut self, result: io::Result<release::ResultPage>) {
+        use release::ResultPage;
+        if self.read_only
+            || !self.settings.version_open()
+            || self.settings.reviewing_display()
+            || self.settings.reviewing_update()
+        {
+            self.leave_update();
+            return;
+        }
+        let state = match result {
+            Ok(ResultPage::Current(version)) => OnlineUpdate::Latest(version),
+            Ok(ResultPage::Available(offer)) => {
+                let version = offer.version.clone();
+                self.updates.offer = Some(offer);
+                OnlineUpdate::Available(version)
+            }
+            Ok(_) if self.settings.draft != self.prefs => {
+                OnlineUpdate::Failed("请先保存当前设置再更新。")
+            }
+            Ok(ResultPage::Installer(folder, path, signed)) if !self.settings.portable => {
+                let folder = folder.keep();
+                if signed && update::PUBLISHER.is_some() {
+                    self.request_update(UpdateAction::Select(path));
+                    return;
+                }
+                let _ = windows::shell_open(folder.as_os_str());
+                OnlineUpdate::Downloaded(path)
+            }
+            Ok(ResultPage::Portable(stage)) if self.settings.portable => {
+                match release::replace(stage) {
+                    Ok(backup) => {
+                        self.updates.backup = Some(backup.clone());
+                        OnlineUpdate::Replaced(backup)
+                    }
+                    Err(_) => {
+                        OnlineUpdate::Failed("无法替换便携版，请检查程序目录权限和备份文件。")
+                    }
+                }
+            }
+            _ if self.settings.checking_release() => {
+                OnlineUpdate::Failed("无法查询 GitHub 版本或缺少匹配的更新包，请稍后重试。")
+            }
+            _ => OnlineUpdate::Failed("下载或校验失败，请检查网络和目录权限后重试。"),
+        };
+        self.settings.set_online_update(state);
     }
 
     pub(super) fn update_answer(&mut self, answer: Answer, app: &mut AppControl<'_>) {

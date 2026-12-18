@@ -22,7 +22,7 @@ mod mcp;
 mod sources;
 mod version;
 pub use mcp::McpPage;
-pub use version::{DisplayAction, UpdateAction};
+pub use version::{DisplayAction, OnlineUpdate, UpdateAction};
 mod modules;
 mod plugins;
 pub use plugins::{FeatureInfo, PluginInfo};
@@ -103,9 +103,9 @@ const PAGES: [(&str, &str, &str); 12] = [
         "插件 plugin 计算器 计算 时间 时区 now ip mac 网页搜索 片段 工作空间 workspace snippet 结束进程 kill uuid md5 hash wasm node python 安装插件 标签页 配对 本地工具 工具箱 模块 智能建议 二维码 时间戳 单位换算 颜色 JSON URL Base64 文本 tools 浏览器 书签 收藏夹 授权 bm Chrome Edge 剪贴板 剪贴板历史 复制 排除 clip clipboard",
     ),
     (
-        "版本与便携",
+        "查看版本",
         "当前版本、更新校验与便携显示设置",
-        "更新 升级 签名 检查更新 便携模式 便携版 便携显示设置 version portable update installer verification package signature",
+        "GitHub 更新 升级 签名 检查更新 便携模式 便携版 便携显示设置 version portable update installer verification package signature",
     ),
     (
         "快捷键",
