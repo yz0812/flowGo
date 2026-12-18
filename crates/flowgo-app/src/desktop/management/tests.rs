@@ -2,14 +2,14 @@ use super::*;
 use flowgo_mcp::{Grant, Server};
 use std::{fs, time::Duration};
 
-fn invoke(d: &mut Desktop, client: Client, tool: &str, args: Value) -> Result<Value> {
+fn invoke(d: &mut Desktop, tool: &str, args: Value) -> Result<Value> {
     let r = d.mcp.clone();
     let (tx, rx) = mpsc::channel();
     let (ready, review) = mpsc::channel();
     r.on_desktop(move |request| tx.send(request).unwrap());
     r.on_review(move || ready.send(()).unwrap());
     thread::scope(|scope| {
-        let worker = scope.spawn(|| r.call(client, "test", tool, &args));
+        let worker = scope.spawn(|| r.call("test", tool, &args));
         loop {
             let req = rx.recv_timeout(Duration::from_secs(3)).unwrap();
             let response = d.manage(&req, true);
@@ -51,14 +51,14 @@ fn approved_and_immediate_edits_use_the_real_store() -> io::Result<()> {
     d.applications.extend([app, duplicate]);
     d.commit(p).unwrap();
     d.server = Some(Server::start(&d.mcp, Some(0), None)?);
-    let mut grant = Grant::software("test".into());
+    let mut grant = Grant::software();
     grant.extra[7] = true;
-    let (client, _) = d.mcp.create(grant).unwrap();
+    d.mcp.save_grant(grant).unwrap();
     let call = |d: &mut Desktop, tool: &str, mut args: Value| {
         if tool.starts_with("set_") || tool == "update_settings" {
             args["version"] = json!(d.mcp_version);
         }
-        invoke(d, client, tool, args).unwrap()
+        invoke(d, tool, args).unwrap()
     };
     let initial = call(&mut d, "get_settings", json!({}));
     assert_eq!(
@@ -87,7 +87,6 @@ fn approved_and_immediate_edits_use_the_real_store() -> io::Result<()> {
     assert_eq!(
         invoke(
             &mut d,
-            client,
             "update_settings",
             json!({"version":version,"columns":5,"accent":"#gggggg"})
         ),
@@ -110,7 +109,6 @@ fn approved_and_immediate_edits_use_the_real_store() -> io::Result<()> {
     assert_eq!(
         invoke(
             &mut d,
-            client,
             "update_settings",
             json!({"version":version,"columns":4})
         ),
@@ -124,7 +122,7 @@ fn approved_and_immediate_edits_use_the_real_store() -> io::Result<()> {
     );
     assert_ne!(apps["items"][0]["app_id"], apps["items"][1]["app_id"]);
     let handle = &apps["items"][0]["app_id"];
-    assert_eq!(handle, &client.app_id(&id));
+    assert_eq!(handle, &d.mcp.app_id(&id));
     call(
         &mut d,
         "set_app_alias",
@@ -181,7 +179,6 @@ fn approved_and_immediate_edits_use_the_real_store() -> io::Result<()> {
     assert_eq!(
         invoke(
             &mut d,
-            client,
             "update_settings",
             json!({"version":version,"columns":7})
         ),

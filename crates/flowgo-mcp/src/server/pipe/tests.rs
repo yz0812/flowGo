@@ -87,47 +87,51 @@ fn contract(dir: &Path, mut send: impl FnMut(&Value) -> Value) {
 fn both_transports_share_the_ten_cases_and_shutdown_releases_endpoints() {
     let f = Fixture::new();
     let registry = &f.registry;
-    let (_, key) = registry
-        .create(Grant {
+    registry
+        .save_grant(Grant {
             content: true,
             ..f.grant()
         })
         .unwrap();
     let server = Server::start(registry, Some(0), Some(&f.base)).unwrap();
     let port = server.port().unwrap();
-    let auth = format!("Authorization: Bearer {key}\r\nMCP-Protocol-Version: {VERSION}\r\n");
+    let headers = format!("MCP-Protocol-Version: {VERSION}\r\n");
     assert!(Server::start(registry, Some(port), None).is_err());
     let ping = json!({"jsonrpc":"2.0","method":"ping","id":1});
-    assert_eq!(post(port, "", &ping).0, 401);
+    assert_eq!(post(port, "", &ping).0, 400);
+    assert_eq!(post(port, &headers, &ping).0, 200);
     assert_eq!(
         post(
             port,
-            &format!("Origin: https://example.org\r\n{auth}"),
+            &format!("Origin: https://example.org\r\n{headers}"),
             &ping
         )
         .0,
         403
     );
     assert_eq!(
-        post(port, &format!("Host: localhost\r\n{auth}"), &ping).0,
+        post(port, &format!("Host: localhost\r\n{headers}"), &ping).0,
         400
     );
-    assert_eq!(post(port, &auth.replace(VERSION, "unknown"), &ping).0, 400);
+    assert_eq!(
+        post(port, &headers.replace(VERSION, "unknown"), &ping).0,
+        400
+    );
     assert_eq!(
         post(
             port,
-            &auth,
+            &headers,
             &json!({"jsonrpc":"2.0","method":"notifications/initialized"})
         )
         .0,
         202
     );
     contract(&f.base, |v| {
-        let (code, reply) = post(port, &auth, v);
+        let (code, reply) = post(port, &headers, v);
         assert_eq!(code, 200);
         reply
     });
-    let mut relay = connect(&f.base, &key).unwrap();
+    let mut relay = connect(&f.base).unwrap();
     contract(&f.base, |v| exchange(&mut relay, v));
     let mut index = f.config.clone();
     index.enabled = false;
@@ -135,35 +139,33 @@ fn both_transports_share_the_ten_cases_and_shutdown_releases_endpoints() {
     let count = json!({"id":20,"jsonrpc":"2.0","method":"tools/call",
         "params":{"name":"count","arguments":{"folder":index.roots[0].path}}});
     assert_eq!(
-        post(port, &auth, &count).1["result"]["structuredContent"]["code"],
+        post(port, &headers, &count).1["result"]["structuredContent"]["code"],
         "INDEX_DISABLED"
     );
     registry.publish(&f.config, &f.view);
     assert_eq!(
-        post(port, &auth, &count).1["result"]["structuredContent"]["count"],
+        post(port, &headers, &count).1["result"]["structuredContent"]["count"],
         6
     );
     drop(server);
     assert!(relay.wait(100, || true).is_err());
     drop(relay);
-    assert!(registry.authenticate(&key).is_err());
-    assert!(connect(&f.base, &key).is_err());
+    assert!(connect(&f.base).is_err());
     assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok());
 }
 
 #[test]
 fn pending_approval_is_cancelled_from_the_same_transport() {
     let f = Fixture::new();
-    let (_, key) = f
-        .registry
-        .create(Grant {
+    f.registry
+        .save_grant(Grant {
             global: Global::Ask,
             ..f.grant()
         })
         .unwrap();
     let server = Server::start(&f.registry, None, Some(&f.base)).unwrap();
     assert!(server.port().is_none());
-    let mut relay = connect(&f.base, &key).unwrap();
+    let mut relay = connect(&f.base).unwrap();
     let init =
         json!({"id":1,"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":VERSION}});
     assert!(exchange(&mut relay, &init)["result"].is_object());
@@ -183,11 +185,11 @@ fn pending_approval_is_cancelled_from_the_same_transport() {
 }
 
 #[test]
-fn concurrent_reviews_stop_on_revoke_or_root_removal() {
+fn concurrent_reviews_stop_on_clear_or_root_removal() {
     // Use fresh directories on the temp and build volumes. Single-volume
     // builders still exercise the two-root policy and both transports.
     let f = Fixture::new();
-    let second = Fixture::under(env::current_exe().unwrap().parent().unwrap());
+    let second = Fixture::under(std::env::current_exe().unwrap().parent().unwrap());
     let a = &f.config.roots[0];
     let b = &second.config.roots[1];
     let distinct = a.drive() != b.drive() && a.identity.get(4..12) != b.identity.get(4..12);
@@ -201,44 +203,42 @@ fn concurrent_reviews_stop_on_revoke_or_root_removal() {
     r.on_review(move || ready.send(()).unwrap());
     let server = Server::start(r, Some(0), Some(&f.base)).unwrap();
     let port = server.port().unwrap();
-    let (other, other_key) = r.create(f.grant()).unwrap();
     let args = |root: &Path| json!({"folder":root,"pattern":"ext:rs"});
+    let headers = format!("MCP-Protocol-Version: {VERSION}\r\n");
     for remove_root in [false, true] {
         r.publish(&config, &view);
-        let (client, key) = r
-            .create(Grant {
-                name: "both".into(),
-                roots: config.roots.clone(),
-                global: Global::Ask,
-                ..f.grant()
-            })
-            .unwrap();
-        let auth = format!("Authorization: Bearer {key}\r\nMCP-Protocol-Version: {VERSION}\r\n");
-        let mut relay = connect(&f.base, &key).unwrap();
+        r.save_grant(Grant {
+            roots: config.roots.clone(),
+            global: Global::Ask,
+            ..f.grant()
+        })
+        .unwrap();
+        let mut relay = connect(&f.base).unwrap();
         let init = json!({"id":1,"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":VERSION}});
         assert!(exchange(&mut relay, &init)["result"].is_object());
         // A has src/main.rs and target/main.rs, B has just main.rs.
         for (root, expected) in [(a, 2), (b, 1)] {
             let count = json!({"id":2,"jsonrpc":"2.0","method":"tools/call",
                 "params":{"name":"count","arguments":args(&root.path)}});
-            let (code, reply) = post(port, &auth, &count);
+            let (code, reply) = post(port, &headers, &count);
             assert_eq!(code, 200);
             assert_eq!(reply["result"]["structuredContent"]["count"], expected);
         }
-        assert_eq!(
-            r.call(other, "2", "count", &args(&b.path)).unwrap_err(),
-            "PATH_DENIED"
-        );
         // Two HTTP agents and a pipe reuse one request ID. Wait for all review
-        // callbacks so a fast revocation cannot bypass the in-flight case.
+        // callbacks so a fast policy change cannot bypass the in-flight case.
         let search = json!({"id":3,"jsonrpc":"2.0","method":"tools/call",
             "params":{"name":"search_everywhere","arguments":{"pattern":"main.rs"}}});
         relay.send(search.to_string().as_bytes(), || true).unwrap();
         thread::scope(|scope| {
             let http =
-                scope.spawn(|| post(port, &format!("{auth}X-FlowGo-Agent: Pi\r\n"), &search));
-            let second_http =
-                scope.spawn(|| post(port, &format!("{auth}X-FlowGo-Agent: Codex\r\n"), &search));
+                scope.spawn(|| post(port, &format!("{headers}X-FlowGo-Agent: Pi\r\n"), &search));
+            let second_http = scope.spawn(|| {
+                post(
+                    port,
+                    &format!("{headers}X-FlowGo-Agent: Codex\r\n"),
+                    &search,
+                )
+            });
             for _ in 0..3 {
                 reviews.recv_timeout(Duration::from_secs(2)).unwrap();
             }
@@ -251,35 +251,38 @@ fn concurrent_reviews_stop_on_revoke_or_root_removal() {
                 // The stale view still includes the removed root.
                 r.publish(&narrowed, &view);
             } else {
-                r.revoke(client);
+                r.clear_grant();
             }
             r.answer(pending.id, true);
             assert!(r.pending().is_none());
-            assert_eq!(http.join().unwrap(), (401, Value::Null));
-            assert_eq!(second_http.join().unwrap(), (401, Value::Null));
+            assert_eq!(http.join().unwrap().1["error"]["code"], -32800);
+            assert_eq!(second_http.join().unwrap().1["error"]["code"], -32800);
         });
-        let err = relay.wait(MAX_REPLY, || true).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
-        assert!(relay.buffer.is_empty());
-        assert_eq!(post(port, &auth, &search), (401, Value::Null));
-        assert!(connect(&f.base, &key).is_err());
+        let pipe_reply: Value =
+            serde_json::from_slice(&relay.wait(MAX_REPLY, || true).unwrap()).unwrap();
+        assert_eq!(pipe_reply["error"]["code"], -32800);
         assert_eq!(r.running(), 0);
-        assert_eq!(r.authenticate(&other_key), Ok(other));
-        assert_eq!(
-            r.call(other, "3", "count", &args(&a.path)).unwrap().data["count"],
-            2
-        );
+        if remove_root {
+            assert_eq!(
+                r.call("2", "count", &args(&b.path)).unwrap_err(),
+                "PATH_DENIED"
+            );
+            assert_eq!(
+                r.call("3", "count", &args(&a.path)).unwrap().data["count"],
+                2
+            );
+        }
     }
 }
 
 #[test]
 fn cancellation_sent_with_a_queued_settings_write_prevents_commit() {
     let f = Fixture::new();
-    let (_, key) = f.registry.create(Grant::software("agent".into())).unwrap();
+    f.registry.save_grant(Grant::software()).unwrap();
     let (tx, rx) = mpsc::channel();
     f.registry.on_desktop(move |req| tx.send(req).unwrap());
     let _server = Server::start(&f.registry, None, Some(&f.base)).unwrap();
-    let mut relay = connect(&f.base, &key).unwrap();
+    let mut relay = connect(&f.base).unwrap();
     let init =
         json!({"id":1,"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":VERSION}});
     assert!(exchange(&mut relay, &init)["result"].is_object());

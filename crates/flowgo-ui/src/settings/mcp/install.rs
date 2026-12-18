@@ -1,5 +1,3 @@
-use super::diagnostics::agent_config;
-#[cfg(test)]
 use super::diagnostics::configuration;
 use super::*;
 use serde_json::{Value, json};
@@ -10,7 +8,32 @@ use std::{
 };
 use toml_edit::DocumentMut;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AgentState {
+    NotInstalled,
+    Installed,
+    Outdated,
+    Other,
+}
+
+pub(super) struct ScanCache {
+    stdio: bool,
+    url: String,
+    states: [AgentState; AGENTS.len()],
+}
+
+fn read_config_file(path: &Path) -> io::Result<Option<String>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && meta.len() <= 16 * 1024 * 1024 => {
+            fs::read_to_string(path).map(Some)
+        }
+        Ok(_) => Err(io::ErrorKind::InvalidData.into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Agent {
     Codex = 1,
     Claude,
@@ -149,19 +172,35 @@ impl Agent {
         }
     }
 
+    fn inspect(self, path: &Path, spec: &str) -> AgentState {
+        if !path.is_absolute() {
+            return AgentState::NotInstalled;
+        }
+        let old = match read_config_file(path) {
+            Ok(Some(text)) => text,
+            Ok(None) => return AgentState::NotInstalled,
+            Err(_) => return AgentState::Other,
+        };
+        match self.merge(&old, spec, false) {
+            Ok(None) => AgentState::Installed,
+            Ok(Some(_)) => AgentState::NotInstalled,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => AgentState::Outdated,
+            Err(_) => {
+                if old.contains("flowgo") {
+                    AgentState::Other
+                } else {
+                    AgentState::NotInstalled
+                }
+            }
+        }
+    }
+
     fn install(self, path: &Path, spec: &str, replace: bool) -> io::Result<bool> {
         let parent = path
             .parent()
             .filter(|_| path.is_absolute())
             .ok_or(io::ErrorKind::InvalidInput)?;
-        let old = match fs::symlink_metadata(path) {
-            Ok(meta) if meta.is_file() && meta.len() <= 16 * 1024 * 1024 => {
-                Some(fs::read_to_string(path)?)
-            }
-            Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
+        let old = read_config_file(path)?;
         let empty = if self == Self::Codex { "" } else { "{}" };
         let Some(next) = self.merge(old.as_deref().unwrap_or(empty), spec, replace)? else {
             return Ok(false);
@@ -183,27 +222,12 @@ impl Agent {
 }
 
 impl Editor {
-    fn save_agent(
-        &mut self,
-        registry: &Registry,
-        agent: Agent,
-        path: &Path,
-        replace: bool,
-        url: &str,
-    ) {
+    fn save_agent(&mut self, agent: Agent, path: &Path, replace: bool, url: &str) {
         self.replace_agent = None;
-        let Some(id) = self.selected else {
-            return;
-        };
         let name = AGENTS[agent as usize - 1].1;
-        let result = match registry.install_credential(id, name, |key| {
-            let spec = agent_config(agent as usize, self.stdio, url, Some(key));
-            agent.install(path, &spec, replace)
-        }) {
-            Ok(_) => {
-                self.key = None;
-                tr("已安装，请重新加载客户端。")
-            }
+        let spec = configuration(agent as usize, self.stdio, url);
+        let result = match agent.install(path, &spec, replace) {
+            Ok(_) => tr("已安装，请重新加载客户端。"),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 self.replace_agent = Some(agent);
                 tr("已有不同的 flowgo 配置。确认替换将覆盖该项。")
@@ -213,27 +237,59 @@ impl Editor {
             }
             Err(_) => tr("写入失败，请检查文件权限或关闭客户端后重试。"),
         };
+        self.scanned_agents = None;
         self.notice = format!("{name} · {result}");
     }
 
-    fn agent_list(&mut self, registry: &Registry, ui: &mut Ui<'_>, ready: bool, url: &str) {
-        let installed = self
-            .selected
-            .map(|id| registry.installed_agents(id))
-            .unwrap_or_default();
+    fn agent_states(&mut self, url: &str) -> [AgentState; AGENTS.len()] {
+        if let Some(cache) = &self.scanned_agents
+            && cache.stdio == self.stdio
+            && cache.url == url
+        {
+            return cache.states;
+        }
+        let home = env::home_dir();
+        let states = AGENTS.map(|(agent, _)| match &home {
+            Some(home) => {
+                let spec = configuration(agent as usize, self.stdio, url);
+                agent.inspect(&agent.path(home), &spec)
+            }
+            None => AgentState::NotInstalled,
+        });
+        self.scanned_agents = Some(ScanCache {
+            stdio: self.stdio,
+            url: url.to_owned(),
+            states,
+        });
+        states
+    }
+
+    fn agent_list(
+        &mut self,
+        ui: &mut Ui<'_>,
+        ready: bool,
+        url: &str,
+        states: &[AgentState; AGENTS.len()],
+    ) {
+        let t = ui.theme();
+        let mut recheck = false;
         section(
             ui,
             tr("选择客户端"),
-            |_| {},
             |ui| {
-                for (agent, name) in AGENTS {
-                    if agent != Agent::Codex {
+                if ui.button(tr("重新检查")).ghost().clicked() {
+                    recheck = true;
+                }
+            },
+            |ui| {
+                for ((agent, name), &state) in AGENTS.iter().zip(states.iter()) {
+                    if *agent != Agent::Codex {
                         divider(ui);
                     }
                     let path = env::home_dir()
                         .map(|home| agent.path(&home))
                         .unwrap_or_default();
-                    let replace = self.replace_agent == Some(agent);
+                    let replace = self.replace_agent == Some(*agent);
                     super::super::settings_row_with_icon(
                         ui,
                         name,
@@ -241,6 +297,20 @@ impl Editor {
                         55,
                         Some(agent.icon()),
                         |ui| {
+                            match state {
+                                AgentState::Installed => {
+                                    ui.text(tr("已安装"))
+                                        .text_size(12)
+                                        .text_color(crate::accent_text(t));
+                                }
+                                AgentState::Outdated => {
+                                    ui.text(tr("配置需更新")).text_size(12).text_color(t.danger);
+                                }
+                                AgentState::Other => {
+                                    ui.text(tr("已有其他配置")).text_size(12).muted();
+                                }
+                                AgentState::NotInstalled => {}
+                            }
                             if replace && ui.button(tr("取消")).ghost().clicked() {
                                 self.replace_agent = None;
                                 self.notice.clear();
@@ -248,92 +318,31 @@ impl Editor {
                             if ui
                                 .button(if replace {
                                     tr("确认替换")
-                                } else if installed.iter().any(|n| n == name) {
+                                } else if state == AgentState::Installed {
                                     tr("重新安装")
                                 } else {
                                     tr("安装")
                                 })
                                 .outline()
-                                .disabled(!ready || self.selected.is_none() || !path.is_absolute())
+                                .disabled(!ready || !path.is_absolute())
                                 .clicked()
                             {
-                                self.save_agent(registry, agent, &path, replace, url);
+                                self.save_agent(*agent, &path, replace, url);
                             }
                         },
                     );
                 }
             },
         );
-    }
-
-    fn grant_picker(&mut self, ui: &mut Ui<'_>, s: &Status<'_>, ready: bool) -> bool {
-        let clients = s.mcp.clients();
-        if !clients.iter().any(|(id, _)| Some(*id) == self.selected) {
-            self.selected = None;
+        if recheck {
+            self.scanned_agents = None;
             self.replace_agent = None;
+            self.notice.clear();
         }
-        let mut create = false;
-        section(
-            ui,
-            tr("选择授权"),
-            |ui| {
-                if ui
-                    .button(tr("创建授权"))
-                    .outline()
-                    .disabled(s.read_only)
-                    .clicked()
-                {
-                    create = true;
-                }
-            },
-            |ui| {
-                ui.column().w_fill().p(16).gap(6).children(|ui| {
-                    ui.text(tr("同一凭证可安装到多个客户端，共享权限和调用统计。"))
-                        .w_fill()
-                        .text_size(13);
-                    ui.text(tr(
-                        "Token 会明文写入配置。轮换或撤销凭证会影响所有共用它的客户端。",
-                    ))
-                    .muted()
-                    .text_size(12)
-                    .w_fill();
-                });
-                for (id, g) in &clients {
-                    divider(ui);
-                    let selected = self.selected == Some(*id);
-                    let mut title = format!("{} · {}", g.name, id.label());
-                    let agents = s.mcp.installed_agents(*id);
-                    if !agents.is_empty() {
-                        title.push_str(" · ");
-                        title.push_str(&agents.join(" / "));
-                    }
-                    row(ui, &title, &grant_summary(g), |ui| {
-                        if ui.button(tr("详情")).ghost().clicked() {
-                            self.open_grant(Some((*id, g.clone())));
-                        }
-                        if ui
-                            .button(if selected {
-                                tr("已选中")
-                            } else {
-                                tr("选择")
-                            })
-                            .outline()
-                            .disabled(!ready || selected)
-                            .clicked()
-                        {
-                            self.selected = Some(*id);
-                            self.replace_agent = None;
-                            self.notice.clear();
-                        }
-                    });
-                }
-            },
-        );
-        create
     }
 
     pub(in crate::settings) fn install_page(&mut self, ui: &mut Ui<'_>, s: &Status<'_>) {
-        if !self.auth_open && ui.take_key(Key::Escape) {
+        if ui.take_key(Key::Escape) {
             self.reset();
             return;
         }
@@ -406,15 +415,13 @@ impl Editor {
                         );
                         if before != self.stdio {
                             self.replace_agent = None;
+                            self.scanned_agents = None;
                             self.notice.clear();
                         }
                     }
-                    if self.grant_picker(ui, s, ready) {
-                        self.open_grant(None);
-                        return;
-                    }
-                    self.agent_list(s.mcp, ui, ready, &url);
-                    if !self.auth_open && !self.notice.is_empty() {
+                    let states = self.agent_states(&url);
+                    self.agent_list(ui, ready, &url, &states);
+                    if !self.notice.is_empty() {
                         ui.text(&self.notice).font_medium().text_size(13).w_fill();
                     }
                 });
@@ -437,120 +444,6 @@ mod tests {
     }
 
     #[test]
-    fn one_credential_installs_all_agents_and_tracks_replacements() {
-        let dir = tempfile::tempdir().unwrap();
-        let registry = Registry::new(dir.path().join("private"));
-        let (id, key) = registry.create(Grant::software("shared".into())).unwrap();
-        for (agent, name) in AGENTS {
-            let path = dir.path().join(name);
-            let mut editor = Editor {
-                selected: Some(id),
-                stdio: agent as usize % 2 == 0,
-                ..Default::default()
-            };
-            for _ in 0..2 {
-                editor.save_agent(&registry, agent, &path, false, URL);
-                assert!(fs::read_to_string(&path).unwrap().contains(&key));
-            }
-        }
-        assert_eq!(registry.installed_agents(id), AGENTS.map(|(_, name)| name));
-        assert_eq!(registry.authenticate(&key), Ok(id));
-        let (other, _) = registry.create(Grant::software("other".into())).unwrap();
-        let mut editor = Editor {
-            selected: Some(other),
-            ..Default::default()
-        };
-        let path = dir.path().join("Cursor");
-        editor.save_agent(&registry, Agent::Cursor, &path, false, URL);
-        assert!(registry.installed_agents(other).is_empty());
-        assert!(registry.installed_agents(id).iter().any(|n| n == "Cursor"));
-        editor.save_agent(&registry, Agent::Cursor, &path, true, URL);
-        assert_eq!(registry.installed_agents(other), ["Cursor"]);
-        assert!(!registry.installed_agents(id).iter().any(|n| n == "Cursor"));
-        assert_eq!(registry.installed_agents(id).len(), 5);
-        let new_key = registry.rotate(id).unwrap();
-        assert!(registry.authenticate(&key).is_err());
-        let new_id = registry.authenticate(&new_key).unwrap();
-        assert!(registry.installed_agents(new_id).is_empty());
-        registry.revoke(new_id);
-        assert!(
-            registry
-                .install_credential(new_id, "Cursor", |_| Ok(()))
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn installation_binds_only_the_selected_grant() {
-        let dir = tempfile::tempdir().unwrap();
-        let r = Registry::new(dir.path().join("private"));
-        let (_, other) = r.create(Grant::software("other".into())).unwrap();
-        for (agent, _) in AGENTS {
-            for stdio in [false, true] {
-                let path = dir.path().join("config");
-                let (id, old) = r
-                    .create(Grant::software(format!("test{}{}", agent as usize, stdio)))
-                    .unwrap();
-                let mut editor = Editor {
-                    stdio,
-                    ..Default::default()
-                };
-                editor.save_agent(&r, agent, &path, false, URL);
-                assert!(!path.exists());
-                fs::write(&path, configuration(agent as usize, stdio, URL)).unwrap();
-                editor.selected = Some(id);
-                editor.save_agent(&r, agent, &path, false, URL);
-                assert!(editor.replace_agent == Some(agent));
-                assert_eq!(r.authenticate(&old), Ok(id));
-                editor.save_agent(&r, agent, &path, true, URL);
-                assert_eq!(editor.selected, Some(id));
-                let data = fs::read_to_string(&path).unwrap();
-                let raw = if agent == Agent::Codex {
-                    let doc = data.parse::<DocumentMut>().unwrap();
-                    let entry = &doc["mcp_servers"]["flowgo"];
-                    if stdio {
-                        &entry["env"]["FLOWGO_MCP_TOKEN"]
-                    } else {
-                        &entry["http_headers"]["Authorization"]
-                    }
-                    .as_str()
-                    .unwrap()
-                    .to_owned()
-                } else {
-                    let doc: Value = serde_json::from_str(&data).unwrap();
-                    let entry = if agent == Agent::OpenCode {
-                        &doc["mcp"]["servers"]["flowgo"]
-                    } else {
-                        &doc["mcpServers"]["flowgo"]
-                    };
-                    if stdio && agent == Agent::OpenCode {
-                        &entry["environment"]["FLOWGO_MCP_TOKEN"]
-                    } else if stdio {
-                        &entry["env"]["FLOWGO_MCP_TOKEN"]
-                    } else {
-                        &entry["headers"]["Authorization"]
-                    }
-                    .as_str()
-                    .unwrap()
-                    .to_owned()
-                };
-                let key = if stdio {
-                    raw.as_str()
-                } else {
-                    raw.strip_prefix("Bearer ").unwrap()
-                };
-                let active = r.authenticate(key).unwrap();
-                assert_eq!(active, id);
-                assert!(key == old);
-                assert_ne!(r.authenticate(&other).unwrap(), active);
-                assert!(!editor.notice.contains(key));
-                r.revoke(active);
-                fs::remove_file(path).unwrap();
-            }
-        }
-    }
-
-    #[test]
     fn install_preserves_other_servers_and_requires_explicit_replacement() {
         let dir = tempfile::tempdir().unwrap();
         for (agent, _) in AGENTS {
@@ -564,10 +457,15 @@ mod tests {
             fs::write(&path, old).unwrap();
             let http = configuration(agent as usize, false, URL);
             let pipe = configuration(agent as usize, true, URL);
+            assert_eq!(agent.inspect(&path, &http), AgentState::NotInstalled);
             assert!(agent.install(&path, &http, false).unwrap());
             assert!(!agent.install(&path, &http, false).unwrap());
+            assert_eq!(agent.inspect(&path, &http), AgentState::Installed);
             let saved = fs::read_to_string(&path).unwrap();
             assert!(saved.contains(URL));
+            assert!(!saved.contains("Authorization"));
+            assert!(!saved.contains("fg_"));
+            assert_eq!(agent.inspect(&path, &pipe), AgentState::Outdated);
             assert_eq!(
                 agent.install(&path, &pipe, false).unwrap_err().kind(),
                 io::ErrorKind::AlreadyExists
@@ -580,7 +478,9 @@ mod tests {
                     && new.contains("model")
                     && new.contains("--mcp-stdio")
                     && !new.contains(URL)
+                    && !new.contains("FLOWGO_MCP_TOKEN")
             );
+            assert_eq!(agent.inspect(&path, &pipe), AgentState::Installed);
             if agent == Agent::Codex {
                 assert!(new.contains("# keep"));
             }
@@ -588,16 +488,38 @@ mod tests {
     }
 
     #[test]
-    fn creates_missing_configs_and_leaves_invalid_files_untouched() {
+    fn creates_missing_configs_and_detects_legacy_credentials_as_outdated() {
         let dir = tempfile::tempdir().unwrap();
         for (agent, _) in AGENTS {
             let path = dir.path().join(format!("agent-{}/config", agent as usize));
             let spec = configuration(agent as usize, false, URL);
+            assert_eq!(agent.inspect(&path, &spec), AgentState::NotInstalled);
             assert!(agent.install(&path, &spec, false).unwrap());
             assert!(!agent.install(&path, &spec, false).unwrap());
-            fs::write(&path, "[invalid").unwrap();
+            assert_eq!(agent.inspect(&path, &spec), AgentState::Installed);
+
+            let legacy = if agent == Agent::Codex {
+                "[mcp_servers.flowgo]\nurl = \"http://127.0.0.1:8286/mcp\"\nhttp_headers = { Authorization = \"Bearer fg_old\" }\n".to_owned()
+            } else if agent == Agent::OpenCode {
+                r#"{"mcp":{"servers":{"flowgo":{"type":"remote","url":"http://127.0.0.1:8286/mcp","headers":{"Authorization":"Bearer fg_old"}}}}}"#.to_owned()
+            } else {
+                r#"{"mcpServers":{"flowgo":{"url":"http://127.0.0.1:8286/mcp","headers":{"Authorization":"Bearer fg_old"}}}}"#.to_owned()
+            };
+            fs::write(&path, legacy).unwrap();
+            assert_eq!(agent.inspect(&path, &spec), AgentState::Outdated);
+
+            let mut editor = Editor::default();
+            editor.save_agent(agent, &path, false, URL);
+            assert_eq!(editor.replace_agent, Some(agent));
+            editor.save_agent(agent, &path, true, URL);
+            assert_eq!(editor.replace_agent, None);
+            assert_eq!(agent.inspect(&path, &spec), AgentState::Installed);
+
+            fs::write(&path, "// comment\n{\"other\": 1}\n").unwrap();
+            assert_eq!(agent.inspect(&path, &spec), AgentState::NotInstalled);
+            fs::write(&path, "// comment\n{\"flowgo\": {}}\n").unwrap();
+            assert_eq!(agent.inspect(&path, &spec), AgentState::Other);
             assert!(agent.install(&path, &spec, true).is_err());
-            assert_eq!(fs::read_to_string(path).unwrap(), "[invalid");
         }
     }
 }

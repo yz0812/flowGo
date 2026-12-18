@@ -166,7 +166,7 @@ pub fn merge(
                 // Tool rows can be supplied independently of title matching.
                 direct = score.is_none_or(|rank| rank <= LAST_DIRECT);
                 let rank = score.unwrap_or(8);
-                if prefs.favorite(&item.id) && rank <= LAST_DIRECT {
+                if prefs.favorite(&item.id) && rank <= LAST_FAVORITE_PROMOTED {
                     2
                 } else if source == 0 && rank <= 2 {
                     // Exact local keywords (e.g. 时间) beat file-name prefixes.
@@ -383,5 +383,45 @@ mod tests {
         }
         assert!(!w.persistent());
         assert!(matching_windows("无关", [w], MatchMode::Strict).is_empty());
+    }
+
+    #[test]
+    fn favorite_keyword_match_stays_behind_exact_local_title_in_best_group() {
+        let catalog = Catalog::new([
+            Target::new(
+                "settings",
+                "设置",
+                Glyph::Settings,
+                D::Settings,
+                "flowgo settings",
+            ),
+            Target::new(
+                "flowgo_link",
+                "flowGo",
+                Glyph::Application,
+                D::Link(r"C:\Start\flowGo.lnk".into()),
+                "",
+            ),
+            Target::new(
+                "flowgo_exe",
+                "flowgo",
+                Glyph::Application,
+                D::Program(r"C:\Apps\flowgo.exe".into()),
+                "",
+            ),
+        ]);
+        let p = Preferences::default();
+        let local = catalog.query("flowgo", &p, 0);
+        let files = [
+            target("d1", "flowgo", D::Folder(r"D:\work\flowgo".into())),
+            target("d2", "flowgo", D::Folder(r"E:\src\flowgo".into())),
+        ];
+        let result = merge("flowgo", &p, &local.items, &files, &[], &[]);
+        assert_ne!(result.items[0].id, "settings");
+        assert_ne!(result.items[1].id, "settings");
+        assert_eq!(result.items[2].id, "settings");
+        assert_eq!(result.groups[0].label, "最佳匹配");
+        assert_eq!(result.groups[0].count, 3);
+        assert_eq!(result.groups[1].label, "文件夹");
     }
 }

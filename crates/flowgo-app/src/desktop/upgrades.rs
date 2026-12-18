@@ -63,7 +63,10 @@ fn predecessor<'a>(
     signatures: &HashMap<&str, Option<&str>>,
     prefs: &Preferences,
 ) -> Option<&'a Application> {
-    if !app.changed || prefs.discovery == Discovery::Review || app.state(prefs) != AppState::Review
+    if !app.changed
+        || prefs.discovery == Discovery::Review
+        || app.elevated
+        || app.state(prefs) != AppState::Included
     {
         return None;
     }
@@ -207,7 +210,7 @@ impl Desktop {
             if signatures.get(id.as_str()) != Some(&None) || !plain(app) {
                 continue;
             }
-            if app.state(&self.prefs) != AppState::Included {
+            if app.changed {
                 let Some(old) = predecessor(app, &self.applications, &signatures, &self.prefs)
                 else {
                     continue;
@@ -374,20 +377,18 @@ mod tests {
         desk.publish(batch(&exe)?);
         let id = desk.applications[0].target.id.clone();
         assert_ne!(id, old);
-        assert!(desk.catalog.get(&id).is_none());
+        assert!(desk.applications[0].changed);
+        assert!(desk.catalog.get(&id).is_some());
         for query in ["wx", "weix", "app wx", "微信"] {
-            assert!(
-                desk.catalog
-                    .query(query, &desk.prefs, now())
-                    .warning
-                    .is_some()
-            );
+            let matches = desk.catalog.query(query, &desk.prefs, now());
+            assert!(matches.warning.is_none());
+            assert_eq!(matches.items[0].id, id);
         }
         desk.apply_signatures(HashMap::from([(
             id.clone(),
             Some("another publisher".into()),
         )]));
-        assert!(desk.catalog.get(&id).is_none());
+        assert!(desk.applications[0].changed);
         assert!(desk.prefs.favorite(&old));
         let checks = results(&id);
         let original_cache = AppCache::load(&root)?;

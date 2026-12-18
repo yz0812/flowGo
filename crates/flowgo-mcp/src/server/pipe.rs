@@ -1,9 +1,8 @@
 use super::{Host, MAX_REQUEST, TICK, tag};
-use crate::{Client, wire};
+use crate::wire;
 use flowgo_platform::windows::connect_mcp;
 use serde_json::Value;
 use std::{
-    env,
     fs::File,
     io::{self, BufRead, Read, Write},
     path::Path,
@@ -87,14 +86,13 @@ impl Channel {
 
 struct Session<'a> {
     host: &'a Host,
-    client: Client,
     prefix: String,
     jobs: Vec<JoinHandle<()>>,
 }
 impl Drop for Session<'_> {
     fn drop(&mut self) {
         while self.jobs.iter().any(|t| !t.is_finished()) {
-            self.host.registry.cancel_channel(self.client, &self.prefix);
+            self.host.registry.cancel_channel(&self.prefix);
             thread::sleep(TICK);
         }
     }
@@ -102,22 +100,16 @@ impl Drop for Session<'_> {
 
 pub(super) fn serve(host: &Host, file: File) -> io::Result<()> {
     let mut pipe = Channel::new(file);
-    let key = pipe.wait(80, || host.active())?;
-    let Ok(client) = host
-        .registry
-        .authenticate(std::str::from_utf8(&key).unwrap_or(""))
-    else {
+    let active = || host.active() && !host.registry.is_stopped();
+    if !active() {
         pipe.send(b"denied", || host.active())?;
         return Ok(());
-    };
-    drop(key);
+    }
     let mut session = Session {
         host,
-        client,
         prefix: format!("{}:", Uuid::new_v4()),
         jobs: Vec::new(),
     };
-    let active = || host.active() && host.registry.grant(client).is_some();
     pipe.send(b"ok", active)?;
     let (tx, rx) = mpsc::sync_channel::<Value>(8);
     let mut initialized = false;
@@ -138,7 +130,7 @@ pub(super) fn serve(host: &Host, file: File) -> io::Result<()> {
         };
         session.jobs.retain(|j| !j.is_finished());
         if value["method"] == "tools/call" && initialized && session.jobs.len() < 4 {
-            let execute = host.registry.prepare_rpc(client, &session.prefix, &value);
+            let execute = host.registry.prepare_rpc(&session.prefix, &value);
             let tx = tx.clone();
             session.jobs.push(
                 thread::Builder::new()
@@ -154,7 +146,7 @@ pub(super) fn serve(host: &Host, file: File) -> io::Result<()> {
             } else if value["method"] == "tools/call" {
                 Some(wire::problem(-32000, "BUSY"))
             } else {
-                host.registry.dispatch(client, &session.prefix, &value)
+                host.registry.dispatch(&session.prefix, &value)
             };
             if let Some(mut result) = reply {
                 if init {
@@ -170,12 +162,8 @@ pub(super) fn serve(host: &Host, file: File) -> io::Result<()> {
     Ok(())
 }
 
-fn connect(private: &Path, key: &str) -> io::Result<Channel> {
-    if key.len() != 67 || !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
+fn connect(private: &Path) -> io::Result<Channel> {
     let mut pipe = Channel::new(connect_mcp(&tag(private))?);
-    pipe.send(key.as_bytes(), || true)?;
     if pipe.wait(12, || true)? != b"ok" {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
@@ -184,13 +172,11 @@ fn connect(private: &Path, key: &str) -> io::Result<Channel> {
 
 /// A separate invocation forwards stdin only. The desktop must already be running.
 pub fn forward_stdio(private: &Path) -> io::Result<()> {
-    let key = env::var("FLOWGO_MCP_TOKEN").unwrap_or_default();
-    let mut pipe = connect(private, &key).map_err(|_| {
+    let mut pipe = connect(private).map_err(|_| {
         io::Error::other(
-            "请在同一用户和登录会话中以相同权限运行 flowGo 与客户端，启用 stdio 并指定有效的 FLOWGO_MCP_TOKEN。",
+            "请在同一用户和登录会话中以相同权限运行 flowGo 与客户端，并启用 MCP stdio 传输。",
         )
     })?;
-    drop(key);
     let (tx, rx) = mpsc::sync_channel(4);
     thread::Builder::new()
         .name("mcp-stdin".into())

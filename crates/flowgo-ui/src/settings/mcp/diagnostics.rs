@@ -3,56 +3,32 @@ use super::*;
 use serde_json::json;
 
 pub(super) fn configuration(client: usize, stdio: bool, url: &str) -> String {
-    agent_config(client, stdio, url, None)
-}
-
-pub(super) fn agent_config(client: usize, stdio: bool, url: &str, key: Option<&str>) -> String {
     let exe = std::env::current_exe()
         .ok()
         .and_then(|p| p.into_os_string().into_string().ok())
         .unwrap_or_else(|| "flowgo.exe".to_owned());
     if client == 1 {
-        let body = if let Some(key) = key {
-            if stdio {
-                format!(
-                    "command = {}\nargs = [\"--mcp-stdio\"]\nenv = {{ FLOWGO_MCP_TOKEN = {} }}",
-                    json!(exe),
-                    json!(key)
-                )
-            } else {
-                format!(
-                    "url = {}\nhttp_headers = {{ Authorization = {}, X-FlowGo-Agent = \"Codex\" }}",
-                    json!(url),
-                    json!(format!("Bearer {key}"))
-                )
-            }
-        } else if stdio {
-            format!(
-                "command = {}\nargs = [\"--mcp-stdio\"]\nenv_vars = [\"FLOWGO_MCP_TOKEN\"]",
-                json!(exe)
-            )
+        let body = if stdio {
+            format!("command = {}\nargs = [\"--mcp-stdio\"]", json!(exe))
         } else {
-            format!("url = \"{url}\"\nbearer_token_env_var = \"FLOWGO_MCP_TOKEN\"\nhttp_headers = {{ X-FlowGo-Agent = \"Codex\" }}")
+            format!(
+                "url = {}\nhttp_headers = {{ X-FlowGo-Agent = \"Codex\" }}",
+                json!(url)
+            )
         };
         return format!("[mcp_servers.flowgo]\n{body}");
     }
-    let placeholder = key.unwrap_or(match client {
-        2 | 5 => "${FLOWGO_MCP_TOKEN}",
-        6 => "{env:FLOWGO_MCP_TOKEN}",
-        3 => "${env:FLOWGO_MCP_TOKEN}",
-        _ => "<PLACEHOLDER_TOKEN>",
-    });
     let mut spec = if stdio {
-        json!({"command":exe,"args":["--mcp-stdio"],"env":{"FLOWGO_MCP_TOKEN":placeholder}})
+        json!({"command":exe,"args":["--mcp-stdio"]})
     } else {
-        json!({"url":url,"headers":{"Authorization":format!("Bearer {placeholder}")}})
+        json!({"url":url})
     };
     if !stdio && let Some((_, name)) = AGENTS.iter().find(|(agent, _)| *agent as usize == client) {
-        spec["headers"]["X-FlowGo-Agent"] = json!(name.replace(' ', "-"));
+        spec["headers"] = json!({"X-FlowGo-Agent": name.replace(' ', "-")});
     }
     if client == Agent::OpenCode as usize {
         if stdio {
-            spec = json!({"type":"local","command":[exe,"--mcp-stdio"],"environment":spec["env"]});
+            spec = json!({"type":"local","command":[exe,"--mcp-stdio"]});
         } else {
             spec["type"] = json!("remote");
             spec["oauth"] = json!(false);
@@ -98,8 +74,8 @@ impl Editor {
         let t = ui.theme();
         let state = if let Some(server) = s.server {
             match (server.port(), server.stdio()) {
-                (Some(_), true) => tr("HTTP 和 stdio 已启动。连接需要有效的客户端凭据。"),
-                (Some(_), _) => tr("仅 HTTP 回环已启动。请使用当前端口和授权凭据。"),
+                (Some(_), true) => tr("HTTP 和 stdio 已启动。客户端可按当前权限直接连接。"),
+                (Some(_), _) => tr("仅 HTTP 回环已启动。客户端可按当前权限直接连接。"),
                 _ => tr("仅 stdio 已启动。转发进程必须与桌面程序使用同一账户和程序文件。"),
             }
         } else {
@@ -169,38 +145,14 @@ impl Editor {
                     .items_center()
                     .gap(12)
                     .children(|ui| {
-                        let (location, token, usage) = match self.template {
-                            1 => (
-                                Some("~/.codex/config.toml"),
-                                "FLOWGO_MCP_TOKEN",
-                                tr("从客户端环境读取"),
-                            ),
-                            2 => (
-                                Some("~/.claude.json"),
-                                "FLOWGO_MCP_TOKEN",
-                                tr("从客户端环境读取"),
-                            ),
-                            3 => (
-                                Some("~/.cursor/mcp.json"),
-                                "FLOWGO_MCP_TOKEN",
-                                tr("从客户端环境读取"),
-                            ),
-                            4 => (
-                                Some("~/.gemini/config/mcp_config.json"),
-                                "<PLACEHOLDER_TOKEN>",
-                                tr("替换为授权凭据"),
-                            ),
-                            5 => (
-                                Some("~/.pi/agent/mcp.json"),
-                                "FLOWGO_MCP_TOKEN",
-                                tr("从客户端环境读取"),
-                            ),
-                            6 => (
-                                Some("~/.config/opencode/opencode.json"),
-                                "FLOWGO_MCP_TOKEN",
-                                tr("从客户端环境读取"),
-                            ),
-                            _ => (None, "<PLACEHOLDER_TOKEN>", tr("替换为授权凭据")),
+                        let location = match self.template {
+                            1 => Some("~/.codex/config.toml"),
+                            2 => Some("~/.claude.json"),
+                            3 => Some("~/.cursor/mcp.json"),
+                            4 => Some("~/.gemini/config/mcp_config.json"),
+                            5 => Some("~/.pi/agent/mcp.json"),
+                            6 => Some("~/.config/opencode/opencode.json"),
+                            _ => None,
                         };
                         ui.column().w_fill().gap(6).children(|ui| {
                             detail(ui, tr("配置位置"), |ui| match location {
@@ -209,9 +161,8 @@ impl Editor {
                                     ui.text(tr("客户端的 MCP 配置")).text_size(12);
                                 }
                             });
-                            detail(ui, tr("凭据"), |ui| {
-                                chip(ui, token);
-                                ui.text(usage).text_size(12).muted().truncate();
+                            detail(ui, tr("认证方式"), |ui| {
+                                ui.text(tr("本机直连 · 无需凭据")).text_size(12).muted();
                             });
                         });
                         if ui
@@ -243,14 +194,6 @@ impl Editor {
                     .clicked()
                 {
                     action = Some(Confirm::Stop);
-                }
-                if ui
-                    .button(tr("全部撤权"))
-                    .outline()
-                    .disabled(s.mcp.clients().is_empty())
-                    .clicked()
-                {
-                    action = Some(Confirm::Clear);
                 }
             },
             |ui| {
@@ -316,6 +259,8 @@ fn templates_are_parseable_and_do_not_embed_credentials() {
         for pipe in [true, false] {
             let text = configuration(client, pipe, "http://127.0.0.1:8286/mcp");
             assert!(!text.contains("fg_"));
+            assert!(!text.contains("Authorization"));
+            assert!(!text.contains("FLOWGO_MCP_TOKEN"));
             assert_eq!(text.contains("--mcp-stdio"), pipe);
             if pipe {
                 assert!(text.contains(&json!(std::env::current_exe().unwrap()).to_string()));

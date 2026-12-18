@@ -189,7 +189,7 @@ fn details(ui: &mut Ui<'_>, app: &Application, s: &Status<'_>, p: &Preferences) 
         tr("尚无手动来源")
     };
     let mut review = !p.approved_apps.contains(id)
-        && (p.discovery == Discovery::Review || existing.is_some_and(|a| a.changed || a.elevated));
+        && (p.discovery == Discovery::Review || existing.is_some_and(|a| a.elevated));
     let mut hidden = p.hidden_apps.contains(id);
     let company = language::unchecked_company(metadata(&app.metadata.company));
     section(

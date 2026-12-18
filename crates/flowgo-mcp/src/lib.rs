@@ -13,7 +13,7 @@ pub use server::{Server, forward_stdio};
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 mod tests_support;
-pub use policy::{Client, Global, Grant, Registry, Review, ServiceSettings, Stats};
+pub use policy::{Global, Grant, Registry, Review, ServiceSettings, Stats};
 use serde_json::{Value, json};
 
 pub const NAMES: [&str; 8] = [

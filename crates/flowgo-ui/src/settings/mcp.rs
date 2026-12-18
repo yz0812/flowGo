@@ -1,8 +1,8 @@
-//! Management, one-time credentials and local diagnostics share the desktop registry.
+//! Management, local permissions and diagnostics share the desktop registry.
 use super::{Key, SettingEvent, Settings, Status, Ui, divider, index::section};
 use crate::language::{self, tr};
 use flowgo_core::index::IndexSettings;
-use flowgo_mcp::{Client, Global, Grant, MANAGEMENT, NAMES, Registry, Stats, VERSION};
+use flowgo_mcp::{Global, Grant, MANAGEMENT, NAMES, Registry, Stats, VERSION};
 use std::time::{Duration, Instant};
 mod auth;
 mod diagnostics;
@@ -30,9 +30,6 @@ enum Transport {
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Confirm {
     Stop,
-    Clear,
-    Revoke(Client),
-    Rotate(Client),
 }
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
@@ -49,12 +46,10 @@ pub(super) struct Editor {
     port: String,
     grant: Option<Grant>,
     notice: String,
-    key: Option<(String, Instant)>,
     confirm: Option<Confirm>,
-    selected: Option<Client>,
     pub(super) auth_open: bool,
-    editing: Option<Client>,
     replace_agent: Option<install::Agent>,
+    scanned_agents: Option<install::ScanCache>,
     template: usize,
     stdio: bool,
 }
@@ -67,12 +62,10 @@ impl Default for Editor {
             grant: None,
             preset: Preset::default(),
             notice: String::new(),
-            key: None,
             confirm: None,
-            selected: None,
             auth_open: false,
-            editing: None,
             replace_agent: None,
+            scanned_agents: None,
             template: 0,
             stdio: false,
         }
@@ -136,13 +129,7 @@ fn grant_summary(g: &Grant) -> String {
         Global::Ask => tr("逐次审核"),
         Global::Allow => tr("允许"),
     };
-    let count = NAMES
-        .iter()
-        .chain(&flowgo_mcp::EXTRA)
-        .chain(&MANAGEMENT)
-        .filter(|n| g.enabled(n))
-        .count();
-    language::grant_summary(g.roots.len(), count, global)
+    language::grant_summary(g.roots.len(), g.enabled_count(), global)
 }
 
 fn tools(ui: &mut Ui<'_>, stats: Option<&Stats>) {
@@ -229,14 +216,12 @@ fn tools(ui: &mut Ui<'_>, stats: Option<&Stats>) {
 
 impl Editor {
     pub fn reset(&mut self) {
-        self.selected = None;
         self.auth_open = false;
-        self.editing = None;
         self.replace_agent = None;
+        self.scanned_agents = None;
         self.page = McpPage::Manage;
         self.grant = None;
         self.preset = Preset::default();
-        self.key = None;
         self.confirm = None;
         self.notice.clear();
     }
@@ -285,7 +270,7 @@ impl Editor {
                         ui.text(if diagnostic {
                             tr("复制配置模板，查看工具状态与脱敏统计")
                         } else {
-                            tr("仅限本机客户端。重启或升级后保留授权和服务开关。")
+                            tr("仅限本机客户端。重启或升级后保留权限和服务开关。")
                         })
                         .text_size(12)
                         .muted()
@@ -340,7 +325,7 @@ impl Editor {
                     .children(|ui| {
                         self.review(ui, s.mcp, &mut |_| {});
                         if s.read_only {
-                            ui.text(tr("只读模式下不能启动服务或新增授权。"))
+                            ui.text(tr("只读模式下不能启动服务或修改权限。"))
                                 .text_color(t.danger);
                         }
                         if s.mcp.storage_failed() {
@@ -363,14 +348,14 @@ impl Editor {
     }
     fn management(&mut self, ui: &mut Ui<'_>, s: &Status<'_>) {
         let stats = s.mcp.stats();
-        let clients = s.mcp.clients();
+        let grant = s.mcp.grant();
         let running = s.server.is_some();
         metrics(
             ui,
             &[
                 (tr("累计调用"), stats.calls.to_string()),
                 (tr("策略拒绝次数"), stats.denied.to_string()),
-                (tr("已授权客户端"), clients.len().to_string()),
+                (tr("已启用工具"), grant.enabled_count().to_string()),
             ],
         );
         if let Some((code, op)) = stats.last_failure {
@@ -486,65 +471,46 @@ impl Editor {
             self.stdio = self.mode == Transport::Stdio;
             self.notice.clear();
         }
-        let mut create = false;
+        let mut edit = false;
+        let enabled = grant.enabled_count();
         section(
             ui,
-            tr("已授权客户端"),
+            tr("权限管理"),
             |ui| {
                 if ui
-                    .button(tr("创建授权"))
+                    .button(tr("编辑权限"))
                     .primary()
                     .disabled(s.read_only)
                     .clicked()
                 {
-                    create = true;
+                    edit = true;
                 }
             },
             |ui| {
-                if clients.is_empty() {
+                if enabled == 0 {
                     ui.column().p(16).children(|ui| {
-                        ui.text(tr("创建授权后，客户端可在服务运行时使用选定的工具。"))
-                            .text_size(12)
-                            .muted()
-                            .w_fill();
+                        ui.text(tr(
+                            "尚未启用任何工具。点击「编辑权限」选择允许的目录和工具。",
+                        ))
+                        .text_size(12)
+                        .muted()
+                        .w_fill();
                     });
-                }
-                for (i, (id, g)) in clients.iter().enumerate() {
-                    if i > 0 {
-                        divider(ui);
-                    }
-                    row(
-                        ui,
-                        &format!("{}   ·   {}", g.name, id.label()),
-                        &grant_summary(g),
-                        |ui| {
-                            if ui.button(tr("详情")).outline().clicked() {
-                                self.open_grant(Some((*id, g.clone())));
-                            }
-                            if ui.button(tr("轮换凭据")).outline().clicked() {
-                                self.confirm = Some(Confirm::Rotate(*id));
-                            }
-                            if ui.button(tr("撤权")).outline().clicked() {
-                                self.confirm = Some(Confirm::Revoke(*id));
-                            }
-                        },
-                    );
+                } else {
+                    row(ui, tr("当前权限"), &grant_summary(&grant), |_| {});
                 }
             },
         );
-        if create {
-            self.open_grant(None);
+        if edit {
+            self.open_grant(grant);
         }
         tools(ui, None);
     }
-    fn confirm(&mut self, ui: &mut Ui<'_>, r: &Registry, action: Confirm) -> Option<SettingEvent> {
+    fn confirm(&mut self, ui: &mut Ui<'_>, _r: &Registry, action: Confirm) -> Option<SettingEvent> {
         let mut event = None;
         let t = ui.theme();
         let label = match action {
-            Confirm::Clear => tr("撤销所有客户端凭据并取消正在执行的请求？"),
-            Confirm::Stop => tr("停止服务并保留授权？下次启动也将保持关闭。"),
-            Confirm::Revoke(_) => tr("撤销该客户端并取消其正在执行的请求？"),
-            Confirm::Rotate(_) => tr("生成新凭据？旧凭据和进行中的请求将立即失效。"),
+            Confirm::Stop => tr("停止服务并保留权限？下次启动也将保持关闭。"),
         };
         ui.row()
             .w_fill()
@@ -562,14 +528,7 @@ impl Editor {
                     self.confirm = None;
                     self.notice.clear();
                     match action {
-                        Confirm::Clear => r.clear(),
                         Confirm::Stop => event = Some(SettingEvent::McpStop),
-                        Confirm::Revoke(id) => r.revoke(id),
-                        Confirm::Rotate(id) => {
-                            if let Ok(key) = r.rotate(id) {
-                                self.reveal(key);
-                            }
-                        }
                     }
                 }
             });

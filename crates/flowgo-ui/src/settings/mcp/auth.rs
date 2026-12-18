@@ -1,9 +1,8 @@
 use super::*;
 use cpui::Response;
 
-fn file_grant(name: String, index: &IndexSettings) -> Grant {
+fn file_grant(index: &IndexSettings) -> Grant {
     Grant {
-        name,
         roots: index.roots.clone(),
         names: true,
         content: true,
@@ -36,28 +35,18 @@ fn advance_tab(ui: &mut Ui<'_>, order: &[Response]) {
 }
 
 impl Editor {
-    pub(super) fn open_grant(&mut self, existing: Option<(Client, Grant)>) {
+    pub(super) fn open_grant(&mut self, current: Grant) {
         self.close_grant();
         self.auth_open = true;
         self.replace_agent = None;
-        if let Some((id, grant)) = existing {
-            self.editing = Some(id);
-            self.grant = Some(grant);
-        }
+        self.grant = Some(current);
     }
 
     fn close_grant(&mut self) {
         self.auth_open = false;
-        self.editing = None;
         self.grant = None;
         self.preset = Preset::Custom;
         self.notice.clear();
-        self.key = None;
-    }
-
-    pub(super) fn reveal(&mut self, key: String) {
-        self.open_grant(None);
-        self.key = Some((key, Instant::now() + Duration::from_secs(60)));
     }
     pub(super) fn review(&self, ui: &mut Ui<'_>, r: &Registry, stop: &mut impl FnMut(Response)) {
         let Some(pending) = r.pending() else {
@@ -132,6 +121,9 @@ impl Editor {
         if !ui.is_dialog_open(DIALOG) {
             ui.open_dialog(DIALOG);
         }
+        if self.grant.is_none() {
+            self.grant = Some(s.mcp.grant());
+        }
         ui.sheet(DIALOG).size(900).children(|ui| {
             self.authorization_body(ui, s, index);
         });
@@ -163,27 +155,12 @@ impl Editor {
                 .gap(12)
                 .items_center()
                 .children(|ui| {
-                    super::super::brand(
-                        ui,
-                        if self.editing.is_some() {
-                            tr("授权详情")
-                        } else {
-                            tr("客户端授权")
-                        },
-                        30,
-                    );
-                    ui.text(tr("本机连接 · 授权加密保存"))
+                    super::super::brand(ui, tr("权限管理"), 30);
+                    ui.text(tr("本机连接 · 权限加密保存"))
                         .w_fill()
                         .muted()
                         .text_size(12);
-                    let back = ui
-                        .button(if self.key.is_some() {
-                            tr("关闭")
-                        } else {
-                            tr("取消")
-                        })
-                        .outline()
-                        .response();
+                    let back = ui.button(tr("取消")).outline().response();
                     stop(back);
                     if back.clicked() {
                         self.close_grant();
@@ -193,55 +170,6 @@ impl Editor {
                 return;
             }
             divider(ui);
-            if let Some((key, until)) = &self.key {
-                let left = until.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    self.close_grant();
-                    self.notice = tr("凭据已隐藏。如未保存，请轮换凭据。").into();
-                    return;
-                }
-                ui.request_repaint_after(Duration::from_millis(500));
-                let mut done = false;
-                ui.column().w_fill().p(24).gap(12).children(|ui| {
-                    section(
-                        ui,
-                        tr("已生成并保存凭据"),
-                        |ui| {
-                            ui.text(language::client_hide(left.as_secs() + 1))
-                                .muted()
-                                .text_size(12);
-                        },
-                        |ui| {
-                            ui.column().w_fill().p(16).gap(12).children(|ui| {
-                                ui.text(tr(
-                                    "仅展示一次。多个可信客户端可共用此凭证，重启或升级后继续有效。",
-                                ))
-                                .text_size(13)
-                                .w_fill();
-                                ui.text(key).mono().text_size(13).w_fill();
-                                ui.row().w_fill().items_center().gap(10).children(|ui| {
-                                    ui.text(tr("复制后请留意系统剪贴板历史。"))
-                                        .w_fill()
-                                        .text_size(12)
-                                        .muted();
-                                    if ui.button(tr("立即隐藏")).outline().clicked() {
-                                        done = true;
-                                    }
-                                    if ui.button(tr("复制并隐藏")).primary().clicked() {
-                                        ui.copy_text(key);
-                                        done = true;
-                                    }
-                                });
-                            });
-                        },
-                    );
-                });
-                if done {
-                    self.close_grant();
-                    self.notice = tr("凭据已隐藏，可前往配置诊断复制模板。").into();
-                }
-                return;
-            }
             ui.scroll().fill().children(|ui| {
                 ui.column().w_fill().px(24).py(14).gap(12).children(|ui| {
                     self.review(ui, s.mcp, &mut stop);
@@ -263,50 +191,30 @@ impl Editor {
                     } else if grant.needs_folder() && index.roots.is_empty() {
                         tr("未发现可授权的本机固定磁盘。")
                     } else if incomplete {
-                        tr("请填写客户端名称并选择工具。文件查询还需选择目录。")
-                    } else if self.editing.is_some() {
-                        tr("保存后立即生效，当前凭据不变，正在执行的请求将取消。")
+                        tr("文件查询还需选择目录。")
                     } else {
-                        tr("凭据会加密保存，仅显示一次，复制后立即隐藏。")
+                        tr("保存后立即生效，正在执行的请求将取消。")
                     };
                     ui.text(hint).w_fill().text_size(12).muted().line_clamp(2);
-                    let create = ui
-                        .button(if self.editing.is_some() {
-                            tr("保存授权")
-                        } else {
-                            tr("生成一次凭据")
-                        })
+                    let save = ui
+                        .button(tr("保存权限"))
                         .primary()
                         .disabled(s.read_only || incomplete)
                         .response();
                     if !s.read_only && !incomplete {
-                        stop(create);
+                        stop(save);
                     }
-                    if create.clicked() {
-                        let result = match self.editing {
-                            Some(id) => s.mcp.update_grant(id, grant.clone()).map(|_| None),
-                            None => s.mcp.create(grant.clone()).map(Some),
-                        };
-                        match result {
-                            Ok(Some((id, key))) => {
-                                if self.page == McpPage::Install {
-                                    self.selected = Some(id);
-                                }
-                                self.reveal(key);
-                            }
-                            Ok(None) => {
+                    if save.clicked() {
+                        match s.mcp.save_grant(grant.clone()) {
+                            Ok(()) => {
                                 self.close_grant();
-                                self.notice = tr("授权已更新，原凭据继续有效。").into();
+                                self.notice = tr("权限已保存，立即生效。").into();
                             }
                             Err("SAVE_FAILED") => {
                                 self.notice = tr("无法保存 MCP 配置，请检查本机数据目录。").into();
                             }
-                            Err("UNAUTHORIZED") => {
-                                self.notice = tr("该授权已失效，请关闭弹框并重新创建。").into();
-                            }
                             Err(_) => {
-                                self.notice =
-                                    tr("授权失败。请检查重名、目录身份和授权范围。").into()
+                                self.notice = tr("权限配置无效。请检查目录选择和工具依赖。").into();
                             }
                         }
                     }
@@ -316,19 +224,12 @@ impl Editor {
     }
     fn form(&mut self, ui: &mut Ui<'_>, index: &IndexSettings, stop: &mut impl FnMut(Response)) {
         // Snapshot roots once so a redraw never restores a deselected directory.
-        let g = self.grant.get_or_insert_with(|| Grant {
-            management: [true; MANAGEMENT.len()],
-            ..file_grant(String::new(), index)
-        });
+        let g = self.grant.get_or_insert_with(Grant::default);
         g.roots.retain(|r| index.roots.contains(r));
         let write = [1, 3, 4, 6].iter().any(|&i| g.management[i]);
         section(
             ui,
-            &if let Some(id) = self.editing {
-                format!("{} · {}", tr("客户端授权"), id.label())
-            } else {
-                tr("新建客户端授权").to_owned()
-            },
+            tr("权限配置"),
             |ui| {
                 ui.text(if write {
                     tr("已授权设置写入")
@@ -342,17 +243,9 @@ impl Editor {
                 let previous = self.preset;
                 row(
                     ui,
-                    tr("客户端名称"),
-                    tr("用于区分本机调用方"),
+                    tr("权限预设"),
+                    tr("按需选择预设或自定义目录与工具权限"),
                     |ui| {
-                        stop(
-                            ui.text_input(&mut g.name)
-                                .w(180)
-                                .max_length(48)
-                                .placeholder(tr("输入名称"))
-                                .aria_label(tr("客户端名称"))
-                                .response(),
-                        );
                         ui.segmented(&mut self.preset)
                             .small()
                             .aria_label(tr("授权预设"))
@@ -373,8 +266,8 @@ impl Editor {
                 if self.preset != previous {
                     self.notice.clear();
                     match self.preset {
-                        Preset::Files => *g = file_grant(g.name.clone(), index),
-                        Preset::Software => *g = Grant::software(g.name.clone()),
+                        Preset::Files => *g = file_grant(index),
+                        Preset::Software => *g = Grant::software(),
                         Preset::Custom => (),
                     }
                 }

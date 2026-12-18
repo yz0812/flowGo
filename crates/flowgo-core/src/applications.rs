@@ -794,7 +794,7 @@ mod tests {
         assert_eq!(p.display_rules.next_expiry(500), None);
         assert!(p.approved_apps.is_empty() && p.files.roots.is_empty());
         app.changed = true;
-        assert_eq!(app.state_at(&p, 499), AppState::Review);
+        assert_eq!(app.state_at(&p, 499), AppState::Included);
         app.changed = false;
         app.elevated = true;
         assert_eq!(app.state_at(&p, 499), AppState::Review);

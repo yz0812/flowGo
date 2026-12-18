@@ -405,7 +405,15 @@ mod tests {
         let mut cache = AppCache::load(&dir)?;
         let mut live = vec![example(&dir, "app:new")];
         cache.reconcile(&mut live, &roots, &HashSet::new(), &Preferences::default());
-        assert_eq!(live[0].state(&Preferences::default()), AppState::Review);
+        assert!(live[0].changed);
+        assert_eq!(live[0].state(&Preferences::default()), AppState::Included);
+        assert_eq!(
+            live[0].state(&Preferences {
+                discovery: flowgo_core::Discovery::Review,
+                ..Default::default()
+            }),
+            AppState::Review
+        );
         assert_eq!(live[1].health, Health::Missing);
         let mut offline = vec![];
         cache.reconcile(

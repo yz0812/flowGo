@@ -24,11 +24,20 @@ impl Default for ServiceSettings {
     }
 }
 
+#[derive(Deserialize)]
+struct LegacyAccount {
+    grant: Grant,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct Snapshot {
     service: ServiceSettings,
-    accounts: BTreeMap<Client, Account>,
+    #[serde(default)]
+    grant: Grant,
+    #[serde(default)]
     stats: Stats,
+    #[serde(default, skip_serializing)]
+    accounts: BTreeMap<Uuid, LegacyAccount>,
 }
 
 #[derive(Default)]
@@ -38,7 +47,7 @@ pub(super) struct Disk {
     pub(super) dirty: bool,
     pub(super) stopped: bool,
     failed: bool,
-    unreadable: bool,
+    pub(super) unreadable: bool,
 }
 
 impl State {
@@ -52,8 +61,9 @@ impl State {
         let result = (|| {
             let snapshot = Snapshot {
                 service: self.disk.service,
-                accounts: self.accounts.clone(),
+                grant: self.grant.clone(),
                 stats: self.stats.clone(),
+                accounts: BTreeMap::new(),
             };
             let bytes = protect_local(&serde_json::to_vec(&snapshot)?, CONTEXT)?;
             if bytes.len() > 4 * 1024 * 1024 {
@@ -89,28 +99,45 @@ impl Registry {
         }
         // Do not rewrite the snapshot if an authorized volume is temporarily offline.
         // Removed roots and changed identities still invalidate the grant below.
-        for root in saved.accounts.values().flat_map(|a| &a.grant.roots) {
+        for root in saved
+            .grant
+            .roots
+            .iter()
+            .chain(saved.accounts.values().flat_map(|a| &a.grant.roots))
+        {
             if s.index.roots.contains(root) {
                 directory_identity(&root.path)?;
             }
         }
-        s.accounts.clear();
         s.stats = saved.stats;
-        let mut revoked = false;
-        for (id, mut account) in saved.accounts {
-            if s.validate_grant(&mut account.grant, None).is_err() {
-                revoked = true;
-                continue;
+        let mut changed = !saved.accounts.is_empty();
+        let mut grant = if let Some(account) = saved.accounts.into_values().find_map(|mut a| {
+            s.prune_roots(&mut a.grant);
+            s.validate_grant(&a.grant).ok().map(|()| a.grant)
+        }) {
+            account
+        } else {
+            let mut grant = saved.grant;
+            if s.prune_roots(&mut grant) {
+                changed = true;
             }
-            s.accounts.insert(id, account);
+            if s.validate_grant(&grant).is_err() {
+                grant = Grant::default();
+                changed = true;
+            }
+            grant
+        };
+        if s.prune_roots(&mut grant) {
+            changed = true;
         }
+        s.grant = grant;
         s.disk = Disk {
             service,
             path: Some(path),
             stopped: true,
             ..Default::default()
         };
-        if revoked {
+        if changed {
             s.persist()?;
         }
         Ok(service)
@@ -149,20 +176,18 @@ impl Registry {
 
     pub(crate) fn offline(&self) {
         let mut s = self.lock();
-        s.cancel(None);
+        s.cancel();
         s.disk.stopped = true;
-        if s.disk.path.is_none() {
-            s.accounts.clear();
-        } else if s.disk.dirty {
+        if s.disk.path.is_some() && s.disk.dirty {
             let _ = s.persist();
         }
     }
 
-    /// Drop in-memory authority without revoking saved grants.
+    /// Drop in-memory authority without erasing saved permissions.
     pub fn suspend(&self) {
         self.offline();
         let mut s = self.lock();
-        s.accounts.clear();
+        s.grant = Grant::default();
         s.disk.path = None;
     }
 }
@@ -173,7 +198,7 @@ mod tests {
     use crate::{Server, tests_support::Fixture};
 
     #[test]
-    fn restart_keeps_shared_credentials_permissions_settings_and_usage() -> io::Result<()> {
+    fn restart_keeps_permissions_settings_and_usage() -> io::Result<()> {
         let f = Fixture::new();
         let root = f.base.join("项目甲/state");
         let original = &f.registry;
@@ -186,23 +211,20 @@ mod tests {
             port: server.port().unwrap(),
         };
         original.save_service(config)?;
-        let (id, key) = original.create(f.grant()).unwrap();
-        for client in ["Codex", "Cursor"] {
-            original.install_credential(id, client, |_| Ok(()))?;
-        }
+        original.save_grant(f.grant()).unwrap();
         original
-            .begin(id, "req", "count", false, 5000)
+            .begin("req", "count", false, 5000)
             .unwrap()
             .finish(None, 123)
             .unwrap();
         let mut edited = f.grant();
         edited.tools[2] = false;
-        original.update_grant(id, edited.clone()).unwrap();
+        original.save_grant(edited.clone()).unwrap();
         drop(server);
-        assert!(original.authenticate(&key).is_err());
+        assert!(original.begin("after", "count", false, 5000).is_err());
         original.suspend();
         let bytes = std::fs::read(root.join("mcp-v1.dat"))?;
-        assert!(!bytes.windows(key.len()).any(|w| w == key.as_bytes()));
+        assert!(!bytes.windows(3).any(|w| w == b"fg_"));
         let reopen = || {
             let r = Registry::new(root.clone());
             r.publish(&f.config, &f.view);
@@ -211,48 +233,87 @@ mod tests {
         };
         let (r, saved) = reopen();
         assert_eq!(saved, config);
-        assert_eq!(r.clients(), [(id, edited)]);
-        assert_eq!(r.installed_agents(id), ["Codex", "Cursor"]);
+        assert_eq!(r.grant(), edited);
         assert_eq!(r.stats().bytes, 123);
-        let server = Server::start(&r, Some(saved.port), Some(&f.base))?;
-        assert_eq!(r.authenticate(&key), Ok(id));
+        let _server = Server::start(&r, Some(saved.port), Some(&f.base))?;
         assert_eq!(
-            r.begin(id, "x", "count", false, 1000).err(),
+            r.begin("x", "count", false, 1000).err(),
             Some("TOOL_DISABLED")
         );
-        let rotated = r.rotate(id).unwrap();
-        drop(server);
+        drop(_server);
         r.save_service(ServiceSettings {
             enabled: false,
             ..config
         })?;
         let (r, saved) = reopen();
         assert!(!saved.enabled);
-        assert!(r.authenticate(&rotated).is_err());
         let _server = Server::start(&r, Some(saved.port), Some(&f.base))?;
-        assert!(r.authenticate(&key).is_err());
-        let id = r.authenticate(&rotated).unwrap();
-        r.revoke(id);
-        assert!(reopen().0.clients().is_empty());
+        r.clear_grant();
+        assert_eq!(reopen().0.grant(), Grant::default());
         Ok(())
     }
 
     #[test]
-    fn removed_roots_do_not_restore_and_bad_snapshots_are_not_replaced() -> io::Result<()> {
+    fn legacy_snapshot_migrates_first_valid_grant_without_credentials() -> io::Result<()> {
+        let f = Fixture::new();
+        let root = f.base.join("项目甲/state");
+        let legacy_id = Uuid::new_v4();
+        let mut legacy_grant = f.grant();
+        legacy_grant.history = true;
+        let legacy = serde_json::json!({
+            "service": ServiceSettings { enabled: true, port: 8286, http: true, stdio: false },
+            "accounts": {
+                legacy_id.to_string(): {
+                    "key": "fg_legacy_secret_token_should_not_remain",
+                    "installed_agents": ["Codex"],
+                    "grant": {
+                        "name": "legacy",
+                        "roots": legacy_grant.roots,
+                        "names": legacy_grant.names,
+                        "content": legacy_grant.content,
+                        "history": legacy_grant.history,
+                        "global": legacy_grant.global,
+                        "tools": legacy_grant.tools,
+                        "extra": legacy_grant.extra,
+                        "management": legacy_grant.management,
+                    },
+                    "stats": Stats::default(),
+                }
+            },
+            "stats": Stats::default(),
+        });
+        flowgo_storage::atomic_write(
+            &root.join("mcp-v1.dat"),
+            &protect_local(&serde_json::to_vec(&legacy)?, CONTEXT)?,
+        )?;
+        let restored = Registry::new(root.clone());
+        restored.publish(&f.config, &f.view);
+        assert!(restored.restore(&root)?.enabled);
+        assert_eq!(restored.grant(), legacy_grant);
+        let raw = unprotect_local(&std::fs::read(root.join("mcp-v1.dat"))?, CONTEXT)?;
+        let text = String::from_utf8_lossy(&raw);
+        assert!(!text.contains("fg_legacy_secret_token"));
+        assert!(!text.contains("accounts"));
+        Ok(())
+    }
+
+    #[test]
+    fn removed_roots_are_pruned_and_bad_snapshots_are_not_replaced() -> io::Result<()> {
         let f = Fixture::new();
         let root = f.base.join("项目甲/state");
         f.registry.restore(&root)?;
-        f.registry.create(f.grant()).unwrap();
-        f.registry.create(Grant::software("local".into())).unwrap();
+        f.registry.save_grant(f.grant()).unwrap();
         let fresh = Registry::new(root.clone());
         fresh.restore(&root)?;
-        assert_eq!(fresh.clients().len(), 1);
-        fresh.clear();
+        assert!(fresh.grant().roots.is_empty());
+        assert!(!fresh.grant().enabled("count"));
+        assert!(fresh.grant().enabled("server_diagnostics"));
+        fresh.clear_grant();
         let path = root.join("mcp-v1.dat");
         std::fs::write(&path, b"damaged")?;
         let broken = Registry::new(root.clone());
         assert!(broken.restore(&root).is_err());
-        assert!(broken.create(Grant::software("test".into())).is_err());
+        assert!(broken.save_grant(Grant::software()).is_err());
         assert!(Server::start(&broken, Some(0), None).is_err());
         assert_eq!(std::fs::read(path)?, b"damaged");
         Ok(())

@@ -66,8 +66,8 @@ impl Fixture {
     }
     pub fn grant(&self) -> Grant {
         Grant {
-            name: "test".into(),
             roots: vec![self.config.roots[0].clone()],
+            names: true,
             tools: [true; 8],
             ..Default::default()
         }

@@ -2,7 +2,7 @@
 //! preferences on each pass, including after a human approval.
 use super::*;
 use flowgo_core::{Accent, bookmarks::safe_text, favorites::Filter, quick::valid_alias};
-use flowgo_mcp::{Client, DesktopReply, DesktopRequest, Result, settings_schema};
+use flowgo_mcp::{DesktopReply, DesktopRequest, Result, settings_schema};
 use serde_json::{Value, json};
 
 const INVALID: &str = "INVALID_PARAMS";
@@ -194,7 +194,7 @@ fn page(rows: impl Iterator<Item = Value>, a: &Value, version: u32) -> Value {
 }
 
 impl Desktop {
-    fn managed_apps(&self, client: Client, a: &Value) -> Value {
+    fn managed_apps(&self, req: &DesktopRequest, a: &Value) -> Value {
         let p = &self.prefs;
         let query = a["query"].as_str().unwrap_or_default().to_lowercase();
         // Resolve ordinary aliases once, instead of scanning every binding for every app.
@@ -222,7 +222,7 @@ impl Desktop {
                     return None;
                 }
                 Some(json!({
-                    "app_id":client.app_id(id), "title":title(&name),
+                    "app_id":req.app_id(id), "title":title(&name),
                     "original_title":title(&app.target.title),
                     "hidden":p.hidden_apps.contains(id),
                     "aliases":&names[..names.len().min(100)], "aliases_partial":names.len()>100
@@ -230,12 +230,12 @@ impl Desktop {
             });
         page(rows, a, self.mcp_version)
     }
-    fn managed_favorites(&self, client: Client, a: &Value) -> Value {
+    fn managed_favorites(&self, req: &DesktopRequest, a: &Value) -> Value {
         let p = &self.prefs;
         let rows = p.favorites.iter().enumerate().map(|(i, id)| {
             let target = self.catalog.get(id);
             let name = p.collection.display(id, target.map_or("", |t|t.title.as_str()));
-            json!({"app_id":client.app_id(id), "title":title(name), "position":i+1, "available":target.is_some()})
+            json!({"app_id":req.app_id(id), "title":title(name), "position":i+1, "available":target.is_some()})
         });
         page(rows, a, self.mcp_version)
     }
@@ -244,7 +244,6 @@ impl Desktop {
             return Err("CANCELLED");
         }
         let a = req.args();
-        let client = req.client();
         let p = &self.prefs;
         if p.private && !matches!(req.tool(), "get_settings" | "update_settings") {
             return Err("PRIVATE_MODE");
@@ -255,8 +254,8 @@ impl Desktop {
                     json!({"version":self.mcp_version,"settings":settings(p),"options":settings_schema()}),
                 ));
             }
-            "list_managed_apps" => return Ok(DesktopReply::Done(self.managed_apps(client, a))),
-            "list_favorites" => return Ok(DesktopReply::Done(self.managed_favorites(client, a))),
+            "list_managed_apps" => return Ok(DesktopReply::Done(self.managed_apps(req, a))),
+            "list_favorites" => return Ok(DesktopReply::Done(self.managed_favorites(req, a))),
             _ => (),
         }
         if a["version"] != self.mcp_version {
@@ -285,14 +284,14 @@ impl Desktop {
                     self.applications
                         .iter()
                         .find(|app| {
-                            client.app_id(&app.target.id) == a["app_id"]
+                            req.app_id(&app.target.id) == a["app_id"]
                                 && app.state(p) == AppState::Included
                         })
                         .map(|app| &app.target.id)
                 } else {
                     p.favorites
                         .iter()
-                        .find(|id| client.app_id(id) == a["app_id"])
+                        .find(|id| req.app_id(id) == a["app_id"])
                 }
                 .ok_or(MISSING)?;
                 let position = |prefs: &Preferences| json!({"position":prefs.favorites.iter().position(|s|s==id).map(|i|i+1)});
@@ -303,7 +302,7 @@ impl Desktop {
                 let app = self
                     .applications
                     .iter()
-                    .find(|app| client.app_id(&app.target.id) == a["app_id"] && manageable(app, p))
+                    .find(|app| req.app_id(&app.target.id) == a["app_id"] && manageable(app, p))
                     .ok_or(MISSING)?;
                 let id = &app.target.id;
                 if req.tool() == "set_app_display" {
@@ -318,7 +317,7 @@ impl Desktop {
                     review_target = Some(format!(
                         "{} · {}",
                         title(&app.display(p)),
-                        &client.app_id(id)[..8]
+                        &req.app_id(id)[..8]
                     ));
                     let state = |prefs: &Preferences| {
                         let mut names = Vec::new();

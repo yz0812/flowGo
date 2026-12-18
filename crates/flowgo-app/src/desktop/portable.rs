@@ -431,7 +431,7 @@ mod tests {
             .iter()
             .find(|a| a.program == exe)
             .unwrap();
-        assert!(changed.changed && changed.state(&p) == AppState::Review);
+        assert!(changed.changed && changed.state(&p) == AppState::Included);
         let in_flight = desktop.indexed.generation.begin();
         p.files.revoke(&grant.identity);
         desktop.commit(p.clone()).unwrap();

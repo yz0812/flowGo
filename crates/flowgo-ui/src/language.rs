@@ -861,8 +861,27 @@ catalog! {
     "全局名称搜索" => "Global name search",
     "仅在勾选的目录内查名。逐次审核超时自动拒绝。" => "Selected folders only. Unanswered requests expire and are denied.",
     "允许使用的工具" => "Allowed tools",
-    "HTTP 和 stdio 已启动。连接需要有效的客户端凭据。" => "HTTP and stdio are running. A valid credential is required.",
-    "仅 HTTP 回环已启动。请使用当前端口和授权凭据。" => "Only loopback HTTP is running. Use the current port and credential.",
+    "HTTP 和 stdio 已启动。客户端可按当前权限直接连接。" => "HTTP and stdio are running. Clients can connect directly under the current permissions.",
+    "仅 HTTP 回环已启动。客户端可按当前权限直接连接。" => "HTTP loopback only is running. Clients can connect directly under the current permissions.",
+    "认证方式" => "Authentication",
+    "本机直连 · 无需凭据" => "Local direct · No credential",
+    "配置需更新" => "Update needed",
+    "权限管理" => "Permissions",
+    "编辑权限" => "Edit permissions",
+    "保存权限" => "Save permissions",
+    "权限配置" => "Permission settings",
+    "权限预设" => "Preset",
+    "按需选择预设或自定义目录与工具权限" => "Choose a preset or customize folders and tools",
+    "当前权限" => "Current permissions",
+    "尚未启用任何工具。点击「编辑权限」选择允许的目录和工具。" => "No tools enabled yet. Click Edit permissions to choose allowed folders and tools.",
+    "停止服务并保留权限？下次启动也将保持关闭。" => "Stop the service and keep permissions? It will stay off on the next launch.",
+    "本机连接 · 权限加密保存" => "Local only · Permissions encrypted at rest",
+    "保存后立即生效，正在执行的请求将取消。" => "Saving applies changes immediately and cancels active requests.",
+    "权限已保存，立即生效。" => "Permissions saved and applied immediately.",
+    "权限配置无效。请检查目录选择和工具依赖。" => "Invalid permissions. Check folder selection and tool dependencies.",
+    "已启用工具" => "Enabled tools",
+    "仅限本机客户端。重启或升级后保留权限和服务开关。" => "Local clients only. Permissions and service switch persist across restarts and upgrades.",
+    "只读模式下不能启动服务或修改权限。" => "Cannot start the service or change permissions in read-only mode.",
     "仅 stdio 已启动。转发进程必须与桌面程序使用同一账户和程序文件。" => "Only stdio is running. Use the same account and executable as the desktop app.",
     "服务已停止。当前没有监听端口，也不接受 stdio 转发。" => "Stopped. No listening port or stdio forwarding.",
     "客户端配置模板" => "Client templates",
@@ -951,6 +970,11 @@ catalog! {
     "系统拒绝绑定端口，请更换本机端口。" => "Windows denied access to the port. Choose another local port.",
     "管道被占用或拒绝访问，请关闭其他实例或改用 HTTP。" => "Pipe busy or access denied. Close other instances or use HTTP.",
     "重新安装" => "Reinstall",
+    "已安装" => "Installed",
+    "凭据已失效" => "Credential expired",
+    "已有其他配置" => "Other configuration",
+    "请先选择上方授权" => "Select a grant above first",
+    "重新检查" => "Recheck",
     "安装到 AI Agent" => "Install to AI agent",
     "用户配置 · 仅本机" => "User configuration · Local only",
     "请先返回服务管理，启动 MCP。" => "Go back to service management and start MCP.",
@@ -2542,7 +2566,6 @@ message!(tool_calls(n:u64) "{n} 次", "Calls {n}");
 message!(grant_summary(n:usize,count:usize,global:&str) "{n} 个目录 · {count} 个工具 · 全局名称{global}", "{n} folders · {count} tools · Global search · {global}");
 message!(client_change(name:&str,seconds:u64) "{name} 请求修改设置 · {seconds} 秒后拒绝", "{name} requests changes · Deny in {seconds} s");
 message!(client_request(name:&str,seconds:u64) "{name} 请求全局名称搜索 · {seconds} 秒后拒绝", "{name} requests global name search · Deny in {seconds} s");
-message!(client_hide(seconds:u64) "{seconds} 秒后隐藏", "Hidden in {seconds} s");
 message!(client_tools(n:usize) "已选 {n} / 18 项", "Selected {n} / 18");
 message!(client_stats(success:&str,avg:u64,p95:u64,bytes:u64) "成功率 {success}  ·  平均 {avg} ms  ·  P95 {p95} ms  ·  结果 {bytes} B", "Success {success} · Avg {avg} ms · P95 {p95} ms · Results {bytes} B");
 message!(client_error(kind:&str) "最近错误类别  {kind}", "Last error  {kind}");
@@ -2774,7 +2797,7 @@ message!(source_errors(n:usize) " · {n} 处缺失或不可读"," · {n} missing
 message!(folder_rules(n:usize) "已配置 {n} 条目录规则","Folder rules: {n}");
 message!(enabled_sources(n:usize,total:usize) "本机应用来源（已启用 {n} / {total}）","Local sources ({n} / {total} enabled)");
 message!(launch_entries(n:usize) "启动列表共 {n} 项","Launcher entries: {n}");
-message!(protocol(version:&str,n:usize) "协议 {version}  ·  {n} 个目录就绪  ·  配置模板不含凭据","Protocol {version} · {n} folders ready · Templates omit credentials");
+message!(protocol(version:&str,n:usize) "协议 {version}  ·  {n} 个目录就绪","Protocol {version} · {n} folders ready");
 
 #[test]
 fn tray_uses_one_language_and_offers_the_next_action() {

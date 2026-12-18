@@ -1,5 +1,5 @@
 //! One JSON-RPC endpoint. HTTP requests are stateless. A pipe has its own request IDs.
-use crate::{Client, Registry, VERSION};
+use crate::{Registry, VERSION};
 use serde_json::{Value, json};
 
 fn error(id: &Value, code: i64, msg: &str) -> Value {
@@ -24,7 +24,6 @@ impl Registry {
     /// cancellation sent immediately after a write must not overtake it.
     pub(crate) fn prepare_rpc(
         &self,
-        client: Client,
         prefix: &str,
         value: &Value,
     ) -> impl FnOnce() -> Value + use<> {
@@ -38,7 +37,6 @@ impl Registry {
                 .ok_or("INVALID_PARAMS")
                 .and_then(|name| {
                     self.prepare(
-                        client,
                         &format!("{prefix}{id}"),
                         name,
                         params.get("arguments").unwrap_or(&json!({})),
@@ -50,7 +48,7 @@ impl Registry {
         let registry = self.clone();
         move || {
             let outcome = prepared.and_then(|execute| execute());
-            registry.report(client, operation, start, outcome.as_ref().err().copied());
+            registry.report(operation, start, outcome.as_ref().err().copied());
             let (data, body, is_error) = match outcome {
                 Ok(out) => (out.data, out.body, false),
                 Err("INVALID_REQUEST") => return problem(-32600, "INVALID_REQUEST"),
@@ -70,22 +68,23 @@ impl Registry {
             )
         }
     }
-    pub(crate) fn dispatch(&self, client: Client, prefix: &str, value: &Value) -> Option<Value> {
+    pub(crate) fn dispatch(&self, prefix: &str, value: &Value) -> Option<Value> {
         let method = value["method"].as_str()?;
         let id = &value["id"];
         let params = &value["params"];
         if value.get("id").is_none() && method.starts_with("notifications/") {
             if method == "notifications/cancelled" && valid_id(&params["requestId"]) {
-                self.cancel(client, &format!("{prefix}{}", params["requestId"]));
+                self.cancel(&format!("{prefix}{}", params["requestId"]));
             }
             return None;
         }
         if !valid_id(id) || value["jsonrpc"] != "2.0" {
             return Some(problem(-32600, "INVALID_REQUEST"));
         }
-        let Some(grant) = self.grant(client) else {
+        if self.is_stopped() {
             return Some(error(id, -32001, "UNAUTHORIZED"));
-        };
+        }
+        let grant = self.grant();
         Some(match method {
             "initialize" if params["protocolVersion"] != VERSION => {
                 error(id, -32602, "UNSUPPORTED_PROTOCOL_VERSION")
@@ -101,7 +100,7 @@ impl Registry {
                 json!({"tools":crate::all_tools().into_iter()
                 .filter(|t|grant.enabled(t["name"].as_str().unwrap())).collect::<Vec<_>>()}),
             ),
-            "tools/call" => self.prepare_rpc(client, prefix, value)(),
+            "tools/call" => self.prepare_rpc(prefix, value)(),
             _ => error(id, -32601, "METHOD_NOT_FOUND"),
         })
     }

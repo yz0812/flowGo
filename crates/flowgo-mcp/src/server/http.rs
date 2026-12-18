@@ -1,5 +1,5 @@
 use super::{Host, MAX_REQUEST};
-use crate::{Client, VERSION, wire};
+use crate::{VERSION, wire};
 use serde_json::Value;
 use std::{
     io::{self, Read, Write},
@@ -13,7 +13,7 @@ fn inspect(
     req: &httparse::Request<'_, '_>,
     host: &Host,
     port: u16,
-) -> Result<(Client, usize, bool, String), Failure> {
+) -> Result<(usize, bool, String), Failure> {
     let header = |name: &str| -> Result<Option<&str>, Failure> {
         let mut fields = req
             .headers
@@ -54,10 +54,9 @@ fn inspect(
     }) {
         return Err(415);
     }
-    let bearer = header("Authorization")?
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .ok_or(401u16)?;
-    let client = host.registry.authenticate(bearer).map_err(|_| 401u16)?;
+    if !host.active() || host.registry.is_stopped() {
+        return Err(401);
+    }
     let version = header("MCP-Protocol-Version")?;
     if version.is_some_and(|v| v != VERSION) {
         return Err(400);
@@ -69,7 +68,7 @@ fn inspect(
     if size > MAX_REQUEST {
         return Err(413);
     }
-    // Shared grants may receive identical JSON-RPC IDs from different agents.
+    // Distinct agents may reuse identical JSON-RPC IDs across requests.
     let prefix = match header("X-FlowGo-Agent")? {
         Some(name)
             if (1..=64).contains(&name.len())
@@ -80,13 +79,10 @@ fn inspect(
         Some(_) => return Err(400),
         None => "http:".to_owned(),
     };
-    Ok((client, size, version.is_some(), prefix))
+    Ok((size, version.is_some(), prefix))
 }
 
-fn receive(
-    host: &Host,
-    stream: &mut TcpStream,
-) -> Result<(Client, Vec<u8>, bool, String), Failure> {
+fn receive(host: &Host, stream: &mut TcpStream) -> Result<(Vec<u8>, bool, String), Failure> {
     let port = stream.local_addr().map_err(|_| 400u16)?.port();
     let start = Instant::now();
     let mut data = Vec::new();
@@ -116,18 +112,18 @@ fn receive(
             match req.parse(&data).map_err(|_| 400u16)? {
                 httparse::Status::Partial if data.len() < MAX_HEADER => continue,
                 httparse::Status::Complete(n) if n <= MAX_HEADER => {
-                    let (client, len, version, prefix) = inspect(&req, host, port)?;
-                    checked = Some((client, n, len, version, prefix));
+                    let (len, version, prefix) = inspect(&req, host, port)?;
+                    checked = Some((n, len, version, prefix));
                 }
                 _ => return Err(413),
             }
         }
-        if let Some((client, offset, len, version, ref prefix)) = checked {
+        if let Some((offset, len, version, ref prefix)) = checked {
             if data.len() > offset + len {
                 return Err(400);
             }
             if data.len() == offset + len {
-                return Ok((client, data.split_off(offset), version, prefix.clone()));
+                return Ok((data.split_off(offset), version, prefix.clone()));
             }
         }
     }
@@ -145,11 +141,7 @@ fn respond(stream: &mut TcpStream, code: u16, data: Option<Value>) -> io::Result
         415 => "Unsupported Media Type",
         _ => "Bad Request",
     };
-    let extra = match code {
-        405 => "Allow: POST\r\n",
-        401 => "WWW-Authenticate: Bearer\r\n",
-        _ => "",
-    };
+    let extra = if code == 405 { "Allow: POST\r\n" } else { "" };
     let body = data.map(|v| v.to_string()).unwrap_or_default();
     let head = format!(
         "HTTP/1.1 {code} {reason}\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
@@ -163,7 +155,7 @@ pub(super) fn serve(host: &Host, mut stream: TcpStream) -> io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_millis(100)))?;
     stream.set_write_timeout(Some(Duration::from_millis(400)))?;
-    let (client, data, version, prefix) = match receive(host, &mut stream) {
+    let (data, version, prefix) = match receive(host, &mut stream) {
         Ok(v) => v,
         Err(code) => return respond(&mut stream, code, None),
     };
@@ -174,8 +166,8 @@ pub(super) fn serve(host: &Host, mut stream: TcpStream) -> io::Result<()> {
     if !version && value["method"] != "initialize" {
         return respond(&mut stream, 400, None);
     }
-    let reply = host.registry.dispatch(client, &prefix, &value);
-    if !host.active() || host.registry.grant(client).is_none() {
+    let reply = host.registry.dispatch(&prefix, &value);
+    if !host.active() || host.registry.is_stopped() {
         return respond(&mut stream, 401, None);
     }
     respond(&mut stream, if reply.is_some() { 200 } else { 202 }, reply)

@@ -18,7 +18,6 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, mpsc},
     time::{Duration, Instant},
 };
-use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -31,7 +30,6 @@ pub enum Global {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grant {
-    pub name: String,
     pub roots: Vec<Root>,
     pub names: bool,
     pub content: bool,
@@ -44,27 +42,31 @@ pub struct Grant {
 impl Default for Grant {
     fn default() -> Self {
         Self {
-            name: String::new(),
             roots: vec![],
-            names: true,
+            names: false,
             content: false,
             history: false,
             global: Global::Deny,
             extra: [false; 10],
             management: [false; 7],
-            tools: [true, true, true, false, false, false, false, true],
+            tools: [false; 8],
         }
     }
 }
 impl Grant {
-    pub fn software(name: String) -> Self {
+    pub fn software() -> Self {
         Self {
-            name,
-            names: false,
-            tools: [false; 8],
             management: [true; 7],
             ..Self::default()
         }
+    }
+    pub fn enabled_count(&self) -> usize {
+        NAMES
+            .iter()
+            .chain(&crate::EXTRA)
+            .chain(&MANAGEMENT)
+            .filter(|n| self.enabled(n))
+            .count()
     }
     pub fn needs_folder(&self) -> bool {
         NAMES
@@ -74,14 +76,7 @@ impl Grant {
     }
     pub fn complete(&self) -> bool {
         let [read, update, apps, display, alias, favorites, edit] = self.management;
-        !self.name.trim().is_empty()
-            && self
-                .tools
-                .iter()
-                .chain(&self.extra)
-                .chain(&self.management)
-                .any(|v| *v)
-            && (!self.needs_folder() || !self.roots.is_empty())
+        (!self.needs_folder() || !self.roots.is_empty())
             && (!update || read)
             && (!(display || alias) || apps)
             && (!edit || (apps && favorites))
@@ -124,22 +119,22 @@ impl Grant {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Client(Uuid);
-impl Client {
-    pub fn label(self) -> String {
-        self.0.simple().to_string()[..8].to_owned()
-    }
+fn hash_app_id(salt: Uuid, target: &str) -> String {
+    let mut hash = sha2::Sha256::new();
+    use sha2::Digest;
+    hash.update(salt.as_bytes());
+    hash.update(target.as_bytes());
+    format!("{:x}", hash.finalize())
 }
-#[derive(Clone, Serialize, Deserialize)]
-struct Account {
-    key: String,
-    installed_agents: Vec<String>,
-    grant: Grant,
-    stats: Stats,
-}
-fn issue() -> String {
-    format!("fg_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+
+fn request_source(request: &str) -> String {
+    request
+        .strip_prefix("http:")
+        .and_then(|rest| rest.split_once(':'))
+        .map(|(agent, _)| agent)
+        .filter(|agent| !agent.is_empty())
+        .unwrap_or("MCP")
+        .to_owned()
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -233,57 +228,73 @@ struct State {
     diagnostics: Option<Arc<dyn Diagnostics>>,
     desktop: Option<desktop::Handler>,
     review_waker: Option<Arc<dyn Fn() + Send + Sync>>,
-    accounts: BTreeMap<Client, Account>,
-    running: BTreeMap<(Client, String), Task>,
+    grant: Grant,
+    salt: Uuid,
+    running: BTreeMap<String, Task>,
     stats: Stats,
     index: IndexSettings,
     view: FileView,
     private: PathBuf,
 }
 impl State {
-    fn validate_grant(&self, grant: &mut Grant, editing: Option<Client>) -> Result<()> {
-        grant.name = grant.name.trim().to_owned();
+    fn valid_root(&self, r: &Root) -> bool {
+        self.index.roots.contains(r)
+            && !covered(&r.path, &self.private)
+            && !sensitive(&r.path)
+            && directory_identity(&r.path).ok().as_ref() == Some(&r.identity)
+    }
+
+    fn prune_roots(&self, grant: &mut Grant) -> bool {
+        let before = grant.roots.clone();
+        let mut kept = Vec::with_capacity(grant.roots.len());
+        for r in &grant.roots {
+            if self.valid_root(r) && !kept.contains(r) {
+                kept.push(r.clone());
+            }
+        }
+        grant.roots = kept;
+        let changed = grant.roots != before;
+        if changed && grant.roots.is_empty() {
+            grant.names = false;
+            grant.content = false;
+            grant.history = false;
+            grant.global = Global::Deny;
+            for (flag, name) in grant.tools.iter_mut().zip(NAMES) {
+                if !matches!(access(name), Some(Access::Diagnostics)) {
+                    *flag = false;
+                }
+            }
+            for (flag, name) in grant.extra.iter_mut().zip(crate::EXTRA) {
+                if !matches!(access(name), Some(Access::Diagnostics)) {
+                    *flag = false;
+                }
+            }
+        }
+        changed
+    }
+
+    fn validate_grant(&self, grant: &Grant) -> Result<()> {
         if !grant.complete()
-            || grant.name.chars().count() > 48
-            || grant.name.chars().any(char::is_control)
-            || (editing.is_none() && self.accounts.len() >= 32)
-            || self.accounts.iter().any(|(id, a)| {
-                Some(*id) != editing && a.grant.name.eq_ignore_ascii_case(&grant.name)
-            })
-            || grant.roots.iter().enumerate().any(|(i, r)| {
-                !self.index.roots.contains(r)
-                    || grant.roots[..i].contains(r)
-                    || covered(&r.path, &self.private)
-                    || sensitive(&r.path)
-                    || directory_identity(&r.path).ok().as_ref() != Some(&r.identity)
-            })
+            || grant
+                .roots
+                .iter()
+                .enumerate()
+                .any(|(i, r)| grant.roots[..i].contains(r) || !self.valid_root(r))
         {
             return Err("INVALID_GRANT");
         }
         Ok(())
     }
 
-    fn cancel(&mut self, client: Option<Client>) {
-        for ((id, _), task) in self.running.iter_mut() {
-            if client.is_none_or(|target| target == *id) {
-                task.generation.cancel();
-                task.review = None;
-            }
+    fn cancel(&mut self) {
+        for task in self.running.values_mut() {
+            task.generation.cancel();
+            task.review = None;
         }
     }
-    fn record(
-        &mut self,
-        id: Client,
-        tool: &str,
-        error: Option<&'static str>,
-        bytes: usize,
-        ms: u64,
-    ) {
+    fn record(&mut self, tool: &str, error: Option<&'static str>, bytes: usize, ms: u64) {
         self.disk.dirty = true;
         self.stats.record(tool, error, bytes, ms);
-        if let Some(ac) = self.accounts.get_mut(&id) {
-            ac.stats.record(tool, error, bytes, ms);
-        }
     }
 }
 
@@ -292,6 +303,7 @@ pub struct Registry(Arc<Mutex<State>>);
 impl Registry {
     pub fn new(private: PathBuf) -> Self {
         Self(Arc::new(Mutex::new(State {
+            salt: Uuid::new_v4(),
             private: flowgo_core::portable::data_boundary(&private).to_owned(),
             ..Default::default()
         })))
@@ -305,21 +317,12 @@ impl Registry {
     pub fn set_diagnostics(&self, writer: impl Diagnostics + 'static) {
         self.lock().diagnostics = Some(Arc::new(writer));
     }
-    pub(crate) fn report(
-        &self,
-        id: Client,
-        operation: Operation,
-        start: Instant,
-        error: Option<&'static str>,
-    ) {
+    pub(crate) fn report(&self, operation: Operation, start: Instant, error: Option<&'static str>) {
         let mut state = self.lock();
         let (stage, level, code) = match error {
             Some("CANCELLED" | "TIMEOUT" | "INVALID_PARAMS" | "UNKNOWN_TOOL" | "BUSY") => return,
             Some(kind) => {
                 state.stats.last_failure = Some((kind, operation));
-                if let Some(account) = state.accounts.get_mut(&id) {
-                    account.stats.last_failure = Some((kind, operation));
-                }
                 if matches!(
                     kind,
                     "GLOBAL_SEARCH_DISABLED"
@@ -354,23 +357,22 @@ impl Registry {
     pub fn on_review(&self, wake: impl Fn() + Send + Sync + 'static) {
         self.lock().review_waker = Some(Arc::new(wake));
     }
-    pub(crate) fn grant(&self, id: Client) -> Option<Grant> {
-        self.lock().accounts.get(&id).map(|a| a.grant.clone())
+    pub fn grant(&self) -> Grant {
+        self.lock().grant.clone()
     }
-    pub(crate) fn cancel_channel(&self, id: Client, prefix: &str) {
-        for ((client, request), task) in self.lock().running.iter_mut() {
-            if id == *client && request.starts_with(prefix) {
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.lock().disk.stopped
+    }
+    pub fn app_id(&self, target: &str) -> String {
+        hash_app_id(self.lock().salt, target)
+    }
+    pub(crate) fn cancel_channel(&self, prefix: &str) {
+        for (request, task) in self.lock().running.iter_mut() {
+            if request.starts_with(prefix) {
                 task.generation.cancel();
                 task.review = None;
             }
         }
-    }
-    pub fn clients(&self) -> Vec<(Client, Grant)> {
-        self.lock()
-            .accounts
-            .iter()
-            .map(|(id, a)| (*id, a.grant.clone()))
-            .collect()
     }
     pub fn running(&self) -> usize {
         self.lock().running.len()
@@ -379,8 +381,8 @@ impl Registry {
         let mut s = self.lock();
         let idx = usize::from(bookmarks);
         if *s.titles[idx] != rows {
-            for ((id, _), task) in &s.running {
-                if task.tool == crate::EXTRA[7 + idx] && s.accounts.contains_key(id) {
+            for task in s.running.values_mut() {
+                if task.tool == crate::EXTRA[7 + idx] {
                     task.generation.cancel()
                 }
             }
@@ -395,23 +397,19 @@ impl Registry {
             IndexSettings::default()
         };
         if s.index != next {
-            let before = s.accounts.len();
-            s.accounts
-                .retain(|_, a| a.grant.roots.iter().all(|r| next.roots.contains(r)));
-            if before != s.accounts.len() {
+            s.index = next;
+            let mut grant = s.grant.clone();
+            if s.prune_roots(&mut grant) {
+                s.grant = grant;
                 // A narrowed scope must take effect even on a read-only disk.
                 let _ = s.persist();
             }
-            let State {
-                running, accounts, ..
-            } = &mut *s;
-            for ((client, _), task) in running {
-                if !MANAGEMENT.contains(&task.tool.as_str()) || !accounts.contains_key(client) {
+            for task in s.running.values_mut() {
+                if !MANAGEMENT.contains(&task.tool.as_str()) {
                     task.generation.cancel();
                     task.review = None;
                 }
             }
-            s.index = next;
         }
         s.view = if s.index.enabled {
             let mut authorized = view.clone();
@@ -423,122 +421,25 @@ impl Registry {
             FileView::default()
         };
     }
-    pub fn update_grant(&self, id: Client, mut grant: Grant) -> Result<()> {
+    pub fn save_grant(&self, grant: Grant) -> Result<()> {
         let mut s = self.lock();
-        if !s.accounts.contains_key(&id) {
-            return Err("UNAUTHORIZED");
+        if s.disk.unreadable {
+            return Err("SAVE_FAILED");
         }
-        s.validate_grant(&mut grant, Some(id))?;
-        s.cancel(Some(id));
-        let previous = std::mem::replace(&mut s.accounts.get_mut(&id).unwrap().grant, grant);
+        s.validate_grant(&grant)?;
+        s.cancel();
+        let previous = std::mem::replace(&mut s.grant, grant);
         if s.persist().is_err() {
-            s.accounts.get_mut(&id).unwrap().grant = previous;
+            s.grant = previous;
             return Err("SAVE_FAILED");
         }
         Ok(())
     }
-
-    pub fn create(&self, mut grant: Grant) -> Result<(Client, String)> {
+    pub fn clear_grant(&self) {
         let mut s = self.lock();
-        s.validate_grant(&mut grant, None)?;
-        let id = Client(Uuid::new_v4());
-        let key = issue();
-        s.accounts.insert(
-            id,
-            Account {
-                key: key.clone(),
-                installed_agents: Vec::new(),
-                grant,
-                stats: Stats::default(),
-            },
-        );
-        if s.persist().is_err() {
-            s.accounts.remove(&id);
-            return Err("SAVE_FAILED");
-        }
-        Ok((id, key))
-    }
-    pub fn installed_agents(&self, id: Client) -> Vec<String> {
-        self.lock()
-            .accounts
-            .get(&id)
-            .map(|a| a.installed_agents.clone())
-            .unwrap_or_default()
-    }
-
-    /// Serialize installation with rotation and revocation. A failed write
-    /// (including a pending overwrite prompt) leaves the previous installation intact.
-    /// The writer must not reenter this registry.
-    pub fn install_credential<T>(
-        &self,
-        id: Client,
-        agent: &'static str,
-        write: impl FnOnce(&str) -> std::io::Result<T>,
-    ) -> std::io::Result<T> {
-        let mut s = self.lock();
-        let account = s
-            .accounts
-            .get_mut(&id)
-            .ok_or(std::io::ErrorKind::PermissionDenied)?;
-        let result = write(&account.key)?;
-        // Each agent has one flowgo entry, but a credential can serve many agents.
-        if !account.installed_agents.iter().any(|a| a == agent) {
-            account.installed_agents.push(agent.to_owned());
-            for (other, account) in &mut s.accounts {
-                if *other != id {
-                    account.installed_agents.retain(|name| name != agent);
-                }
-            }
-            s.persist()?;
-        }
-        Ok(result)
-    }
-
-    pub fn rotate(&self, id: Client) -> Result<String> {
-        let mut s = self.lock();
-        let mut account = s.accounts.remove(&id).ok_or("UNAUTHORIZED")?;
-        s.cancel(Some(id));
-        let key = issue();
-        let old_key = std::mem::replace(&mut account.key, key.clone());
-        let installed = std::mem::take(&mut account.installed_agents);
-        let replacement = Client(Uuid::new_v4());
-        s.accounts.insert(replacement, account);
-        if s.persist().is_err() {
-            let mut old = s.accounts.remove(&replacement).unwrap();
-            old.key = old_key;
-            old.installed_agents = installed;
-            s.accounts.insert(id, old);
-            return Err("SAVE_FAILED");
-        }
-        Ok(key)
-    }
-    pub fn revoke(&self, id: Client) {
-        let mut s = self.lock();
-        s.cancel(Some(id));
-        s.accounts.remove(&id);
+        s.cancel();
+        s.grant = Grant::default();
         let _ = s.persist();
-    }
-    pub fn clear(&self) {
-        let mut s = self.lock();
-        s.cancel(None);
-        s.accounts.clear();
-        let _ = s.persist();
-    }
-    pub fn authenticate(&self, key: &str) -> Result<Client> {
-        if key.len() != 67 || !key.starts_with("fg_") {
-            return Err("UNAUTHORIZED");
-        }
-        let mut found = None;
-        let state = self.lock();
-        if state.disk.stopped {
-            return Err("UNAUTHORIZED");
-        }
-        for (id, a) in &state.accounts {
-            if bool::from(a.key.as_bytes().ct_eq(key.as_bytes())) {
-                found = Some(*id);
-            }
-        }
-        found.ok_or("UNAUTHORIZED")
     }
     pub fn pending(&self) -> Option<Review> {
         self.lock()
@@ -559,42 +460,30 @@ impl Registry {
             }
         }
     }
-    pub fn cancel(&self, id: Client, request: &str) {
-        if let Some(t) = self.lock().running.get_mut(&(id, request.into())) {
+    pub fn cancel(&self, request: &str) {
+        if let Some(t) = self.lock().running.get_mut(request) {
             t.generation.cancel();
             t.review = None;
         }
     }
-    pub fn begin(
-        &self,
-        id: Client,
-        request: &str,
-        tool: &str,
-        body: bool,
-        timeout_ms: u64,
-    ) -> Result<Call> {
+    pub fn begin(&self, request: &str, tool: &str, body: bool, timeout_ms: u64) -> Result<Call> {
         let mut s = self.lock();
         if s.disk.stopped {
             return Err("UNAUTHORIZED");
         }
-        let account = s.accounts.get(&id).ok_or("UNAUTHORIZED")?;
-        if let Err(e) = account.grant.permits(tool, body) {
-            s.record(id, tool, Some(e), 0, 0);
+        if let Err(e) = s.grant.permits(tool, body) {
+            s.record(tool, Some(e), 0, 0);
             return Err(e);
         }
-        let grant = account.grant.clone();
+        let grant = s.grant.clone();
         if request.len() > 512 || !(1..=300_000).contains(&timeout_ms) {
             return Err("INVALID_PARAMS");
         }
-        let key = (id, request.to_owned());
+        let key = request.to_owned();
         let content = body || access(tool) == Some(Access::Content);
         if s.running.contains_key(&key)
             || s.running.len() >= 16
-            || s.running
-                .iter()
-                .filter(|((i, _), t)| *i == id && (!content || t.content))
-                .count()
-                >= if content { 2 } else { 4 }
+            || (content && s.running.values().filter(|t| t.content).count() >= 2)
         {
             return Err("BUSY");
         }
@@ -616,6 +505,8 @@ impl Registry {
         );
         Ok(Call {
             registry: self.clone(),
+            salt: s.salt,
+            source: request_source(&key),
             key,
             tool: tool.into(),
             grant,
@@ -632,7 +523,9 @@ impl Registry {
 
 pub struct Call {
     registry: Registry,
-    key: (Client, String),
+    salt: Uuid,
+    source: String,
+    key: String,
     tool: String,
     pub(crate) grant: Grant,
     pub(crate) view: FileView,
@@ -673,7 +566,7 @@ impl Call {
         let until = self.end.min(Instant::now() + Duration::from_secs(30));
         let info = Review {
             id: Uuid::new_v4(),
-            client: self.grant.name.clone(),
+            client: self.source.clone(),
             pattern: pattern.into(),
             roots: if changes.is_empty() {
                 self.grant.roots.iter().map(|r| r.path.clone()).collect()
@@ -743,12 +636,7 @@ impl Call {
         self.view.coverage.iter().filter(|c| c.visible()).count()
     }
     pub fn stats(&self) -> Result<Stats> {
-        self.registry
-            .lock()
-            .accounts
-            .get(&self.key.0)
-            .map(|a| a.stats.clone())
-            .ok_or("UNAUTHORIZED")
+        Ok(self.registry.lock().stats.clone())
     }
     pub fn finish(mut self, error: Option<&'static str>, bytes: usize) -> Result<()> {
         let mut s = self.registry.lock();
@@ -758,7 +646,6 @@ impl Call {
             self.status()
         };
         s.record(
-            self.key.0,
             &self.tool,
             status.err().or(error),
             bytes,
@@ -776,7 +663,6 @@ impl Drop for Call {
         }
         if !self.recorded {
             s.record(
-                self.key.0,
                 &self.tool,
                 Some("CANCELLED"),
                 0,

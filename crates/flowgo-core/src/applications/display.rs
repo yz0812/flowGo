@@ -222,7 +222,7 @@ impl Application {
         {
             return (AppState::Hidden, Some(i));
         }
-        if self.changed || self.elevated || p.discovery == Discovery::Review {
+        if self.elevated || p.discovery == Discovery::Review {
             return (AppState::Review, None);
         }
         if let Some((i, _)) = hit {

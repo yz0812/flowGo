@@ -1,4 +1,4 @@
-# Loaded by test-desktop.ps1 -Mcp. All credentials belong to the isolated fixture.
+﻿# Loaded by test-desktop.ps1 -Mcp.
 function Get-FlowControls([IntPtr]$window){
     $node=[System.Windows.Automation.AutomationElement]::FromHandle($window)
     $node.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
@@ -37,19 +37,14 @@ function Wait-FlowResult([scriptblock]$condition){
     }
 }
 function Test-FlowAgentSettings($settings,$info,$endpoint){
-    Invoke-FlowButton $settings '创建授权'
-    Set-FlowControl $settings '客户端名称' 'agent-fixture'
+    Invoke-FlowButton $settings '编辑权限'
     Set-FlowControl $settings '软件管理'
-    Invoke-FlowButton $settings '生成一次凭据'
-    $key=Get-FlowControls $settings | ForEach-Object { $_.Current.Name } | Where-Object { $_ -cmatch '^fg_[0-9a-f]{64}$' } | Select-Object -First 1
-    if(!$key){throw 'software grant without folders failed'}
-    Invoke-FlowButton $settings '立即隐藏'
-    $headers=@{Authorization="Bearer $key";'MCP-Protocol-Version'='2025-11-25'}
+    Invoke-FlowButton $settings '保存权限'
+    $headers=@{'MCP-Protocol-Version'='2025-11-25'}
     $get=@{jsonrpc='2.0';id=71;method='tools/call';params=@{name='get_settings';arguments=@{}}}
     $initial=Invoke-RestMethod -Method Post -Uri $endpoint -ContentType 'application/json' -Headers $headers -Body ($get|ConvertTo-Json -Depth 6 -Compress) -NoProxy -TimeoutSec 5
     $v=$initial.result.structuredContent.version
     if(!$v){throw 'HTTP settings unavailable'}
-    $info.Environment['FLOWGO_MCP_TOKEN']=$key
     $client=[System.Diagnostics.Process]::Start($info)
     try{
         $init=Invoke-FlowRpc $client @{jsonrpc='2.0';id=1;method='initialize';params=@{protocolVersion='2025-11-25'}}
@@ -82,16 +77,13 @@ function Test-FlowAgentSettings($settings,$info,$endpoint){
         if(!$stored.search.windows){throw 'approved edit not persisted'}
         $conflict=(Invoke-FlowRpc $client $change).result.structuredContent
         if($conflict.code -ne 'VERSION_CONFLICT'){throw 'stale edit was accepted'}
-        Invoke-FlowButton $settings '撤权'
-        Invoke-FlowButton $settings '确认'
-        if(!$client.WaitForExit(4500)){throw 'agent session still active'}
         Write-Output 'MCP folder-free agent, preview, direct edit, denial, approval, persistence and conflict passed'
     }finally{
         if(!$client.HasExited){$client.Kill()}
         $client.Dispose()
     }
 }
-function Test-FlowTemplatePreview([IntPtr]$settings,[string]$endpoint,[string]$fixtureKey){
+function Test-FlowTemplatePreview([IntPtr]$settings,[string]$endpoint){
     # Inspect the preview through the isolated window. Never touch the clipboard.
     foreach($transport in 'HTTP 回环模板','stdio 管道模板'){
         if($transport -eq 'stdio 管道模板'){Set-FlowControl $settings $transport}
@@ -99,27 +91,17 @@ function Test-FlowTemplatePreview([IntPtr]$settings,[string]$endpoint,[string]$f
             Set-FlowControl $settings $client
             $names=@(Get-FlowControls $settings | ForEach-Object {$_.Current.Name})
             $body=$names -join "`n"
-            if($body.Contains($fixtureKey)){throw 'Fixture credential visible in diagnostics'}
-            foreach($label in '配置模板预览','复制配置模板','停止服务','全部撤权','返回服务管理'){
+            if($body.Contains('fg_') -or $body.Contains('FLOWGO_MCP_TOKEN')){throw 'Unexpected credential in diagnostics'}
+            foreach($label in '配置模板预览','复制配置模板','停止服务','返回服务管理'){
                 if($label -notin $names){throw "Missing diagnostics control $label"}
             }
-            $marker=switch($client){
-                '通用' {'<PLACEHOLDER_TOKEN>'}
-                'Codex' {'[mcp_servers.flowgo]'}
-                'Claude Code' {'${FLOWGO_MCP_TOKEN}'}
-                'Antigravity' {'<PLACEHOLDER_TOKEN>'}
-                'Pi' {'${FLOWGO_MCP_TOKEN}'}
-                'OpenCode' {'{env:FLOWGO_MCP_TOKEN}'}
-                'Cursor' {'${env:FLOWGO_MCP_TOKEN}'}
-            }
             $pipe=$transport -eq 'stdio 管道模板'
-            if(!$body.Contains($marker) -or $body.Contains('--mcp-stdio') -ne $pipe -or
-                $body.Contains($endpoint) -eq $pipe){
+            if($body.Contains('--mcp-stdio') -ne $pipe -or $body.Contains($endpoint) -eq $pipe){
                 throw "Unexpected configuration in $transport for $client"
             }
         }
     }
-    Write-Output 'Verified 14 template previews with no fixture credential exposed'
+    Write-Output 'Verified 14 template previews with no credentials'
 }
 function Measure-FlowTransport([string]$name,[scriptblock]$request){
     # Time the complete client round trip including PowerShell response decoding.
@@ -139,17 +121,16 @@ function Measure-FlowTransport([string]$name,[scriptblock]$request){
         Write-Output ("{0} round {1}, n=200, P50={2:F2} ms, P95={3:F2} ms, P99={4:F2} ms" -f $name,$round,$samples[99],$samples[189],$samples[197])
     }
 }
-function Assert-FlowMcpNoPlaintext([string]$token){
-    # Agent configs outside flowGo intentionally contain plaintext. This is not a DPAPI test.
+function Assert-FlowMcpNoCredentialFiles{
     foreach($file in (Get-ChildItem -LiteralPath "$root/flowGo" -File -Recurse -Force)){
-        if([System.IO.File]::ReadAllText($file.FullName).Contains($token)){throw 'plaintext MCP credential in flowGo data'}
+        if([System.IO.File]::ReadAllText($file.FullName) -cmatch 'fg_[0-9a-f]{64}'){throw 'MCP credential in flowGo data'}
     }
 }
-function Restart-FlowMcpFixture([IntPtr]$window,[string]$phase,[string]$token){
+function Restart-FlowMcpFixture([IntPtr]$window,[string]$phase){
     Invoke-FlowButton $window '常规'
     Invoke-FlowButton $window '彻底退出 flowGo'
     if(!$app.WaitForExit(5000) -or $app.ExitCode -ne 0){throw "shutdown failed before $phase"}
-    Assert-FlowMcpNoPlaintext $token
+    Assert-FlowMcpNoCredentialFiles
     # Keep the outer test-desktop.ps1 cleanup and Find-FlowWindow on the current process.
     $script:app=Start-Process -FilePath $exe -ArgumentList '--settings' -PassThru -WindowStyle Hidden -Environment $envTest -RedirectStandardError "$root/mcp-$phase.err"
     $window=Find-FlowWindow 'flowGo 设置'
@@ -177,23 +158,11 @@ function Test-FlowMcp([IntPtr]$settings){
     if(!(Get-FlowControls $settings | Where-Object { $_.Current.Name -eq '停止服务' })){throw 'server did not start'}
     $configs=@('.codex/config.toml','.claude.json','.cursor/mcp.json')
     for($i=0;$i -lt $configs.Count;$i++){
-        Invoke-FlowButton $settings '创建授权'
-        Set-FlowControl $settings '客户端名称' "install-$i"
-        Invoke-FlowButton $settings '生成一次凭据'
-        Invoke-FlowButton $settings '立即隐藏'
-        Invoke-FlowButton $settings '详情'
+        Invoke-FlowButton $settings '编辑权限'
         if($i -eq 0){Save-FlowWindow $settings 'mcp-grant-details'}
-        Set-FlowControl $settings '客户端名称' "cancel-$i"
-        Invoke-FlowButton $settings '取消'
-        Invoke-FlowButton $settings '详情'
-        Set-FlowControl $settings '客户端名称' "updated-$i"
-        Invoke-FlowButton $settings '保存授权'
-        if(!(Get-FlowControls $settings | Where-Object { $_.Current.Name -like "updated-$i*" })){throw 'Grant update failed'}
-        Invoke-FlowButton $settings '安装到 AI Agent'
-        Invoke-FlowButton $settings '选择'
-        Invoke-FlowButton $settings '详情'
         Set-FlowControl $settings '软件管理'
-        Invoke-FlowButton $settings '保存授权'
+        Invoke-FlowButton $settings '保存权限'
+        Invoke-FlowButton $settings '安装到 AI Agent'
         $labels = Get-FlowControls $settings | ForEach-Object { $_.Current.Name }
         if($i -eq 0){Save-FlowWindow $settings 'mcp-install'}
         foreach($client in 'Codex','Claude Code','Cursor','Antigravity','Pi','OpenCode'){
@@ -204,45 +173,38 @@ function Test-FlowMcp([IntPtr]$settings){
         Invoke-FlowButton $settings '安装' $i
         $config=Get-Content -LiteralPath $path -Raw
         $endpoint="http://127.0.0.1:$port/mcp"
-        if(!$config.Contains($endpoint) -or $config -cnotmatch 'Bearer fg_[0-9a-f]{64}'){
-            throw 'Missing endpoint or credential'
+        if(!$config.Contains($endpoint) -or $config -cmatch 'fg_[0-9a-f]{64}' -or $config.Contains('Authorization')){
+            throw 'Missing endpoint or unexpected credential'
         }
-        $headers=@{Authorization=$Matches[0];'MCP-Protocol-Version'='2025-11-25'}
+        $headers=@{'MCP-Protocol-Version'='2025-11-25'}
         $request='{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
         $reply=Invoke-RestMethod -Method Post -Uri $endpoint -ContentType 'application/json' -Headers $headers -Body $request -NoProxy -TimeoutSec 5
-        if($reply.result.tools.name -contains 'count' -or $reply.result.tools.name -notcontains 'get_settings'){throw 'Installed credential failed'}
+        if($reply.result.tools.name -contains 'count' -or $reply.result.tools.name -notcontains 'get_settings'){throw 'Installed permission scope failed'}
         Invoke-FlowButton $settings '返回服务管理'
-        Invoke-FlowButton $settings '撤权'
-        Invoke-FlowButton $settings '确认'
     }
-    Invoke-FlowButton $settings '创建授权'
-    Set-FlowControl $settings '客户端名称' 'fixture'
+    Invoke-FlowButton $settings '编辑权限'
     Set-FlowControl $settings '文件搜索'
     Set-FlowControl $settings '正文权限'
     Set-FlowControl $settings '逐次审核'
-    Invoke-FlowButton $settings '生成一次凭据'
-    $key=Get-FlowControls $settings | ForEach-Object { $_.Current.Name } | Where-Object { $_ -cmatch '^fg_[0-9a-f]{64}$' } | Select-Object -First 1
-    if(!$key){throw 'fixture key unavailable'}
-    Invoke-FlowButton $settings '立即隐藏'
-    if(Get-FlowControls $settings | Where-Object { $_.Current.Name -eq $key }){throw 'credential still visible'}
-    $headers=@{Authorization="Bearer $key";'MCP-Protocol-Version'='2025-11-25'}
+    Invoke-FlowButton $settings '保存权限'
+    $headers=@{'MCP-Protocol-Version'='2025-11-25'}
     $endpoint="http://127.0.0.1:$port/mcp"
     $message=@{jsonrpc='2.0';id=2;method='tools/call';params=@{name='count';arguments=@{folder=(Join-Path $root 'Project');pattern='ext:rs'}}}
     $data=$message|ConvertTo-Json -Compress -Depth 8
     Invoke-FlowButton $settings '停止服务'
     Invoke-FlowButton $settings '确认'
     foreach($phase in 'stopped','restart-off'){
-        if($phase -eq 'restart-off'){$settings=Restart-FlowMcpFixture $settings $phase $key}
+        if($phase -eq 'restart-off'){$settings=Restart-FlowMcpFixture $settings $phase}
         if(!(Get-FlowControls $settings | Where-Object { $_.Current.Name -eq '启动服务' })){throw "MCP still enabled at $phase"}
         $probe=[System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,$port)
         try{$probe.Start()}finally{$probe.Stop()}
     }
-    # Do not reselect either transport, re-enter the port or issue a new grant.
+    # Do not reselect either transport or re-enter the port.
     Invoke-FlowButton $settings '启动服务'
     $list='{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
     $reply=Invoke-RestMethod -Method Post -Uri $endpoint -ContentType 'application/json' -Headers $headers -Body $list -NoProxy -TimeoutSec 5
-    if($reply.result.tools.name -notcontains 'count'){throw 'grant unavailable after manual start'}
-    $settings=Restart-FlowMcpFixture $settings 'restart-on' $key
+    if($reply.result.tools.name -notcontains 'count'){throw 'permissions unavailable after manual start'}
+    $settings=Restart-FlowMcpFixture $settings 'restart-on'
     Wait-FlowResult { Get-FlowControls $settings | Where-Object { $_.Current.Name -eq '停止服务' } }
     # The restored listener can accept requests before the index is ready.
     Wait-FlowResult {
@@ -260,7 +222,6 @@ function Test-FlowMcp([IntPtr]$settings){
     $info.StandardInputEncoding=[System.Text.UTF8Encoding]::new($false)
     $info.StandardOutputEncoding=[System.Text.UTF8Encoding]::new($false)
     $info.Environment['LOCALAPPDATA']=$root
-    $info.Environment['FLOWGO_MCP_TOKEN']=$key
     $relay=[System.Diagnostics.Process]::Start($info)
     try{
         $init=Invoke-FlowRpc $relay @{jsonrpc='2.0';id=1;method='initialize';params=@{protocolVersion='2025-11-25';capabilities=@{};clientInfo=@{name='fixture';version='1'}}}
@@ -325,21 +286,21 @@ function Test-FlowMcp([IntPtr]$settings){
         if((Invoke-FlowRpc $relay $history).result.structuredContent.count -ne 0){throw 'old name exposed after removal'}
         Write-Output 'MCP one-time review, denial, create, rename, delete and history filtering passed'
         Invoke-FlowButton $settings '运行配置诊断'
-        Test-FlowTemplatePreview $settings $endpoint $key
+        Test-FlowTemplatePreview $settings $endpoint
         Invoke-FlowButton $settings '返回服务管理'
-        Invoke-FlowButton $settings '撤权'
-        Invoke-FlowButton $settings '确认'
-        if(!$relay.WaitForExit(4500)){throw 'relay left running after revocation'}
-        $denied=Invoke-WebRequest -Method Post -Uri $endpoint -ContentType 'application/json' -Headers $headers -Body $data -NoProxy -TimeoutSec 5 -SkipHttpErrorCheck
-        if($denied.StatusCode -ne 401){throw 'old client survived revocation'}
         Test-FlowAgentSettings $settings $info $endpoint
+        Invoke-FlowButton $settings '停止服务'
+        Invoke-FlowButton $settings '确认'
+        if(!$relay.WaitForExit(4500)){throw 'relay left running after stop'}
+        $denied=Invoke-WebRequest -Method Post -Uri $endpoint -ContentType 'application/json' -Headers $headers -Body $data -NoProxy -TimeoutSec 5 -SkipHttpErrorCheck
+        if($denied.StatusCode -ne 401){throw 'old client survived stop'}
         Invoke-FlowButton $settings '常规'
         Invoke-FlowButton $settings '彻底退出 flowGo'
         if(!$app.WaitForExit(4500) -or $app.ExitCode -ne 0){throw 'shutdown failed'}
         $probe=[System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,$port)
         $probe.Start()
         $probe.Stop()
-        Assert-FlowMcpNoPlaintext $key
+        Assert-FlowMcpNoCredentialFiles
         $events=Get-ChildItem -LiteralPath "$root/flowGo/logs" -Filter '*.jsonl' -File |
             ForEach-Object {Get-Content -LiteralPath $_.FullName} | ForEach-Object {
                 if($_.Contains('main.rs') -or $_.Contains('ext:rs') -or $_.Contains('smoke-')){throw 'raw request in diagnostic log'}
@@ -347,7 +308,7 @@ function Test-FlowMcp([IntPtr]$settings){
             }
         $match=@($events | Where-Object { $_.operation -eq $operation -and $_.event -eq 'AccessDenied' -and $_.stage -eq 'Authorize' })
         if($match.Count -ne 1){throw 'diagnostic reference mismatch'}
-        Write-Output 'MCP stop, restart, HTTP, stdio, tool scope, revoke, plaintext scan and shutdown passed'
+        Write-Output 'MCP stop, restart, HTTP, stdio, tool scope, plaintext scan and shutdown passed'
     }finally{
         if(!$relay.HasExited){$relay.Kill()}
         $relay.Dispose()

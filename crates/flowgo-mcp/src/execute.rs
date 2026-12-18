@@ -1,6 +1,4 @@
-use crate::{
-    Client, GREP_BYTES, GREP_FILES, Global, PATH_BYTES, Registry, Result, VERSION, policy::Call,
-};
+use crate::{GREP_BYTES, GREP_FILES, Global, PATH_BYTES, Registry, Result, VERSION, policy::Call};
 use chrono::{DateTime, Utc};
 use flowgo_files::{
     ChangeKind, Entry,
@@ -121,13 +119,12 @@ fn pattern(text: &str, insensitive: bool) -> Result<Regex> {
 }
 
 impl Registry {
-    pub fn call(&self, id: Client, request: &str, tool: &str, arguments: &Value) -> Result<Output> {
-        self.prepare(id, request, tool, arguments)?()
+    pub fn call(&self, request: &str, tool: &str, arguments: &Value) -> Result<Output> {
+        self.prepare(request, tool, arguments)?()
     }
 
     pub(crate) fn prepare(
         &self,
-        id: Client,
         request: &str,
         tool: &str,
         arguments: &Value,
@@ -138,7 +135,6 @@ impl Registry {
             return Err(INVALID);
         }
         let job = self.begin(
-            id,
             request,
             tool,
             content,
@@ -283,8 +279,7 @@ impl Call {
                 || matches!(
                     tool,
                     "get_folder_size" | "find_duplicates" | "search_documents" | "search_recent"
-                )
-            {
+                ) {
                 Category::Files
             } else {
                 Category::All

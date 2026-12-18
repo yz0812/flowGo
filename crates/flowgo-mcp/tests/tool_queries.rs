@@ -1,6 +1,6 @@
 mod common;
 use common::Fixture;
-use flowgo_mcp::{Client, FILE_BYTES, Global, Grant, LINE_CHARS, Registry, Result};
+use flowgo_mcp::{FILE_BYTES, Global, Grant, LINE_CHARS, Registry, Result};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
@@ -31,14 +31,13 @@ fn history_checks_current_objects_and_hides_old_names() {
         }
     };
     sync("说明.txt");
-    let (id, _) = f
-        .registry
-        .create(Grant {
+    f.registry
+        .save_grant(Grant {
             history: true,
             ..f.grant()
         })
         .unwrap();
-    let query = |kind: &str| invoke(&f, id, "index_changes", json!({"action":kind})).unwrap();
+    let query = |kind: &str| invoke(&f, "index_changes", json!({"action":kind})).unwrap();
     fs::rename(dir.join("说明.txt"), dir.join("new.txt")).unwrap();
     sync("new.txt");
     let changed = query("renamed");
@@ -53,25 +52,24 @@ fn history_checks_current_objects_and_hides_old_names() {
     fs::write(&next, "different object").unwrap();
     assert_eq!(query("moved")["count"], 0);
     assert_eq!(
-        invoke(&f, id, "index_changes", json!({"action":"deleted"})),
+        invoke(&f, "index_changes", json!({"action":"deleted"})),
         Err("HISTORY_UNAVAILABLE")
     );
 }
-fn invoke(f: &Fixture, id: Client, tool: &str, args: Value) -> Result<Value> {
-    f.registry.call(id, "1", tool, &args).map(|r| r.data)
+fn invoke(f: &Fixture, tool: &str, args: Value) -> Result<Value> {
+    f.registry.call("1", tool, &args).map(|r| r.data)
 }
 #[test]
 fn filtered_counts_pages_and_aliases_agree_on_both_sides_of_a_grant() {
     let f = Fixture::new();
     let dir = &f.config.roots[0].path;
-    let (id, _) = f
-        .registry
-        .create(Grant {
+    f.registry
+        .save_grant(Grant {
             global: Global::Allow,
             ..f.grant()
         })
         .unwrap();
-    let run = |tool, args| invoke(&f, id, tool, args);
+    let run = |tool, args| invoke(&f, tool, args);
     let list = run("list_folder", json!({"folder":dir})).unwrap();
     assert_eq!(list["count"], 3);
     assert_eq!(list["items"][0]["size"], 0);
@@ -124,14 +122,13 @@ fn filtered_counts_pages_and_aliases_agree_on_both_sides_of_a_grant() {
 fn text_windows_are_bounded_and_never_open_sensitive_or_linked_files() {
     let f = Fixture::new();
     let dir = &f.config.roots[0].path;
-    let (id, _) = f
-        .registry
-        .create(Grant {
+    f.registry
+        .save_grant(Grant {
             content: true,
             ..f.grant()
         })
         .unwrap();
-    let read = |args| f.registry.call(id, "1", "read_file", &args);
+    let read = |args| f.registry.call("1", "read_file", &args);
     let path = dir.join("说明.txt");
     let tail = read(json!({"path":path,"tail_lines":2,"line_numbers":true})).unwrap();
     assert_eq!(tail.body.unwrap(), "2: 第二行\n3: 第三行");
@@ -168,9 +165,8 @@ fn text_windows_are_bounded_and_never_open_sensitive_or_linked_files() {
 fn grep_has_three_consistent_modes_and_scans_only_filtered_candidates() {
     let f = Fixture::new();
     let dir = &f.config.roots[0].path;
-    let (id, _) = f
-        .registry
-        .create(Grant {
+    f.registry
+        .save_grant(Grant {
             content: true,
             ..f.grant()
         })
@@ -182,7 +178,6 @@ fn grep_has_three_consistent_modes_and_scans_only_filtered_candidates() {
     ] {
         let v = invoke(
             &f,
-            id,
             "grep",
             json!({"folder":dir,"pattern":"^FN MAIN","case_insensitive":true,
             "output_mode":mode,"filter":"ext:rs","exclude":["target"],"context_lines":1}),
@@ -195,7 +190,6 @@ fn grep_has_three_consistent_modes_and_scans_only_filtered_candidates() {
     }
     let grep = invoke(
         &f,
-        id,
         "grep",
         json!({"folder":dir,"pattern":"第二","context_lines":1}),
     )
@@ -204,7 +198,6 @@ fn grep_has_three_consistent_modes_and_scans_only_filtered_candidates() {
     assert_eq!(grep["matches"][0]["after"], json!(["第三行"]));
     let count = invoke(
         &f,
-        id,
         "count",
         json!({"folder":dir,"pattern":"ext:rs content:\"fn main\"","exclude":"target"}),
     )
@@ -212,7 +205,6 @@ fn grep_has_three_consistent_modes_and_scans_only_filtered_candidates() {
     assert_eq!(count["count"], 1);
     let hidden = invoke(
         &f,
-        id,
         "count",
         json!({"folder":dir,"pattern":"content:private"}),
     )
@@ -222,29 +214,28 @@ fn grep_has_three_consistent_modes_and_scans_only_filtered_candidates() {
 #[test]
 fn disabled_history_and_snapshot_unavailability_are_explicit() {
     let mut f = Fixture::new();
-    let (id, _) = f
-        .registry
-        .create(Grant {
+    f.registry
+        .save_grant(Grant {
             content: true,
             history: true,
             ..f.grant()
         })
         .unwrap();
     assert_eq!(
-        invoke(&f, id, "index_changes", json!({})),
+        invoke(&f, "index_changes", json!({})),
         Err("HISTORY_DISABLED")
     );
     f.config.enabled = false;
     f.registry.publish(&f.config, &f.view);
     let dir = &f.config.roots[0].path;
     assert_eq!(
-        invoke(&f, id, "list_folder", json!({"folder":dir})),
+        invoke(&f, "list_folder", json!({"folder":dir})),
         Err("INDEX_DISABLED")
     );
-    let stats = invoke(&f, id, "server_diagnostics", json!({})).unwrap();
+    let stats = invoke(&f, "server_diagnostics", json!({})).unwrap();
     assert_eq!(stats["index"], "off");
     assert!(!stats.to_string().contains("项目甲"));
-    assert!(invoke(&f, id, "read_file", json!({"path":dir.join("说明.txt")})).is_ok());
+    assert!(invoke(&f, "read_file", json!({"path":dir.join("说明.txt")})).is_ok());
 }
 
 #[test]
@@ -258,23 +249,11 @@ fn all_eight_tools_enforce_errors_and_cancellation_matrix() {
     let missing = dir.join("missing");
     let text_file = dir.join("说明.txt");
 
-    let (full_id, _) = f
-        .registry
-        .create(Grant {
-            name: "full".into(),
+    f.registry
+        .save_grant(Grant {
             content: true,
             history: true,
             global: Global::Allow,
-            ..f.grant()
-        })
-        .unwrap();
-    let (denied_global_id, _) = f
-        .registry
-        .create(Grant {
-            name: "restricted".into(),
-            content: true,
-            history: true,
-            global: Global::Deny,
             ..f.grant()
         })
         .unwrap();
@@ -321,11 +300,7 @@ fn all_eight_tools_enforce_errors_and_cancellation_matrix() {
         ),
         ("server_diagnostics", json!({"extra": true})),
     ] {
-        assert_eq!(
-            invoke(&f, full_id, tool, args),
-            Err("INVALID_PARAMS"),
-            "{tool}"
-        );
+        assert_eq!(invoke(&f, tool, args), Err("INVALID_PARAMS"), "{tool}");
     }
 
     for (tool, args) in [
@@ -339,21 +314,28 @@ fn all_eight_tools_enforce_errors_and_cancellation_matrix() {
         ("read_file", json!({"path": sibling.join("main.rs")})),
         ("index_changes", json!({"path": sibling})),
     ] {
-        assert_eq!(
-            invoke(&f, full_id, tool, args),
-            Err("PATH_DENIED"),
-            "{tool}"
-        );
+        assert_eq!(invoke(&f, tool, args), Err("PATH_DENIED"), "{tool}");
     }
+    f.registry
+        .save_grant(Grant {
+            content: true,
+            history: true,
+            global: Global::Deny,
+            ..f.grant()
+        })
+        .unwrap();
     assert_eq!(
-        invoke(
-            &f,
-            denied_global_id,
-            "search_everywhere",
-            json!({"pattern": "main"})
-        ),
+        invoke(&f, "search_everywhere", json!({"pattern": "main"})),
         Err("GLOBAL_SEARCH_DISABLED")
     );
+    f.registry
+        .save_grant(Grant {
+            content: true,
+            history: true,
+            global: Global::Allow,
+            ..f.grant()
+        })
+        .unwrap();
 
     for (tool, args) in [
         ("list_folder", json!({"folder": missing})),
@@ -364,21 +346,17 @@ fn all_eight_tools_enforce_errors_and_cancellation_matrix() {
         ),
         ("grep", json!({"folder": missing, "pattern": "fn"})),
     ] {
-        assert_eq!(
-            invoke(&f, full_id, tool, args),
-            Err("FOLDER_UNAVAILABLE"),
-            "{tool}"
-        );
+        assert_eq!(invoke(&f, tool, args), Err("FOLDER_UNAVAILABLE"), "{tool}");
     }
 
     assert_eq!(
-        invoke(&f, full_id, "index_changes", json!({"action": "deleted"})),
+        invoke(&f, "index_changes", json!({"action": "deleted"})),
         Err("HISTORY_UNAVAILABLE")
     );
     f.config.history = false;
     f.registry.publish(&f.config, &f.view);
     assert_eq!(
-        invoke(&f, full_id, "index_changes", json!({})),
+        invoke(&f, "index_changes", json!({})),
         Err("HISTORY_DISABLED")
     );
 
@@ -399,11 +377,7 @@ fn all_eight_tools_enforce_errors_and_cancellation_matrix() {
         ("search_everywhere", json!({"pattern": "main"})),
         ("index_changes", json!({})),
     ] {
-        assert_eq!(
-            invoke(&f, full_id, tool, args),
-            Err("INDEX_NOT_READY"),
-            "{tool}"
-        );
+        assert_eq!(invoke(&f, tool, args), Err("INDEX_NOT_READY"), "{tool}");
     }
 
     f.config.enabled = false;
@@ -419,15 +393,11 @@ fn all_eight_tools_enforce_errors_and_cancellation_matrix() {
         ("search_everywhere", json!({"pattern": "main"})),
         ("index_changes", json!({})),
     ] {
-        assert_eq!(
-            invoke(&f, full_id, tool, args),
-            Err("INDEX_DISABLED"),
-            "{tool}"
-        );
+        assert_eq!(invoke(&f, tool, args), Err("INDEX_DISABLED"), "{tool}");
     }
-    assert!(invoke(&f, full_id, "read_file", json!({"path": text_file})).is_ok());
+    assert!(invoke(&f, "read_file", json!({"path": text_file})).is_ok());
     assert_eq!(
-        invoke(&f, full_id, "server_diagnostics", json!({})).unwrap()["index"],
+        invoke(&f, "server_diagnostics", json!({})).unwrap()["index"],
         "off"
     );
 
@@ -435,11 +405,8 @@ fn all_eight_tools_enforce_errors_and_cancellation_matrix() {
     f.registry.publish(&f.config, &f.view);
     for (i, tool) in flowgo_mcp::NAMES.iter().enumerate() {
         let req_id = format!("cancel-{i}");
-        let job = f
-            .registry
-            .begin(full_id, &req_id, tool, false, 5000)
-            .unwrap();
-        f.registry.cancel(full_id, &req_id);
+        let job = f.registry.begin(&req_id, tool, false, 5000).unwrap();
+        f.registry.cancel(&req_id);
         assert_eq!(job.status().err(), Some("CANCELLED"), "{tool}");
         assert_eq!(job.finish(None, 0), Err("CANCELLED"), "{tool}");
     }
@@ -463,9 +430,8 @@ fn extra_tools_respect_depth_limits_exclusions_budgets_and_named_diagnostics() {
     f.view.coverage[0].entries = std::sync::Arc::new(flowgo_files::scan(&dir).unwrap());
     f.registry.publish(&f.config, &f.view);
 
-    let (id, _) = f
-        .registry
-        .create(Grant {
+    f.registry
+        .save_grant(Grant {
             content: true,
             extra: [true; 10],
             management: [true; 7],
@@ -476,7 +442,6 @@ fn extra_tools_respect_depth_limits_exclusions_budgets_and_named_diagnostics() {
     // 1. search_documents: non-document binary files do not mark partial or consume budget.
     let docs_clean = invoke(
         &f,
-        id,
         "search_documents",
         json!({"folder": dir, "query": "needle", "exclude": "skip"}),
     )
@@ -487,7 +452,6 @@ fn extra_tools_respect_depth_limits_exclusions_budgets_and_named_diagnostics() {
 
     let docs_limited = invoke(
         &f,
-        id,
         "search_documents",
         json!({"folder": dir, "query": "needle", "exclude": "skip", "max_results": 1}),
     )
@@ -501,7 +465,6 @@ fn extra_tools_respect_depth_limits_exclusions_budgets_and_named_diagnostics() {
     f.registry.publish(&f.config, &f.view);
     let docs_with_large = invoke(
         &f,
-        id,
         "search_documents",
         json!({"folder": dir, "query": "needle", "exclude": "skip"}),
     )
@@ -512,7 +475,6 @@ fn extra_tools_respect_depth_limits_exclusions_budgets_and_named_diagnostics() {
     // 3. get_folder_tree & get_folder_size: max_depth is pushed down and exclude works.
     let tree = invoke(
         &f,
-        id,
         "get_folder_tree",
         json!({"folder": dir, "max_depth": 1, "exclude": ["target", "skip"]}),
     )
@@ -525,7 +487,6 @@ fn extra_tools_respect_depth_limits_exclusions_budgets_and_named_diagnostics() {
 
     let size_shallow = invoke(
         &f,
-        id,
         "get_folder_size",
         json!({"folder": dir, "max_depth": 1, "exclude": ["target", "skip", "src", "00_large.txt", "img.png", "a.md", "b.md", "说明.txt"]}),
     )
@@ -535,7 +496,6 @@ fn extra_tools_respect_depth_limits_exclusions_budgets_and_named_diagnostics() {
 
     let size_no_deep = invoke(
         &f,
-        id,
         "get_folder_size",
         json!({"folder": dir, "max_depth": 1, "exclude": ["target", "skip", "src", "deep", "00_large.txt", "img.png", "a.md", "b.md", "说明.txt"]}),
     )
@@ -546,7 +506,6 @@ fn extra_tools_respect_depth_limits_exclusions_budgets_and_named_diagnostics() {
     // 4. search_recent: returns files only, honors max_results and exclude.
     let recent = invoke(
         &f,
-        id,
         "search_recent",
         json!({"folder": dir, "max_results": 2, "exclude": ["target", "skip"]}),
     )
@@ -557,11 +516,10 @@ fn extra_tools_respect_depth_limits_exclusions_budgets_and_named_diagnostics() {
     assert_eq!(recent["partial"], true);
 
     // 5. find_duplicates: honors exclude.
-    let dups_all = invoke(&f, id, "find_duplicates", json!({"folder": dir})).unwrap();
+    let dups_all = invoke(&f, "find_duplicates", json!({"folder": dir})).unwrap();
     assert_eq!(dups_all["items"].as_array().unwrap().len(), 2);
     let dups_filtered = invoke(
         &f,
-        id,
         "find_duplicates",
         json!({"folder": dir, "exclude": ["target", "skip"]}),
     )
@@ -569,8 +527,8 @@ fn extra_tools_respect_depth_limits_exclusions_budgets_and_named_diagnostics() {
     assert!(dups_filtered["items"].as_array().unwrap().is_empty());
 
     // 6. server_diagnostics: returns named JSON objects for tool counters.
-    invoke(&f, id, "count", json!({"folder": dir})).unwrap();
-    let diag = invoke(&f, id, "server_diagnostics", json!({})).unwrap();
+    invoke(&f, "count", json!({"folder": dir})).unwrap();
+    let diag = invoke(&f, "server_diagnostics", json!({})).unwrap();
     assert!(diag["by_tool"].is_object());
     assert!(diag["additional_calls"].is_object());
     assert!(diag["management_calls"].is_object());

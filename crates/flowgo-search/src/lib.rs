@@ -13,6 +13,8 @@ use flowgo_core::search::{MatchMode, normalize};
 
 // Names, pinyin and keywords occupy ranks 0–4. Higher ranks are fallbacks.
 const LAST_DIRECT: u8 = 4;
+// Favorites only outrank stronger non-favorite hits on exact/prefix/pinyin matches.
+const LAST_FAVORITE_PROMOTED: u8 = 1;
 
 fn prefer_direct<T>(mode: MatchMode, hits: &mut Vec<T>, direct: impl Fn(&T) -> bool) {
     if mode == MatchMode::Strict && hits.iter().any(&direct) {
@@ -421,7 +423,7 @@ impl Catalog {
                 };
                 let fixed = p.favorites.iter().position(|s| s == &t.id);
                 (
-                    if fixed.is_some() && rank <= LAST_DIRECT {
+                    if fixed.is_some() && rank <= LAST_FAVORITE_PROMOTED {
                         1
                     } else {
                         2
@@ -1240,5 +1242,37 @@ mod tests {
 
         p.home = Home::Minimal;
         assert!(c.query("", &p, 40).items.is_empty());
+    }
+
+    #[test]
+    fn favorite_keyword_match_does_not_outrank_exact_title() {
+        let catalog = Catalog::new([
+            Target::new(
+                "settings",
+                "设置",
+                Glyph::Settings,
+                D::Settings,
+                "flowgo settings",
+            ),
+            Target::new(
+                "app:flowgo",
+                "flowGo",
+                Glyph::Application,
+                D::Program(r"C:\Apps\flowgo.exe".into()),
+                "",
+            ),
+            Target::new("other", "说明", Glyph::Settings, D::Settings, "flowgo"),
+        ]);
+        let p = Preferences::default();
+        let ids: Vec<_> = catalog
+            .query("flowgo", &p, 0)
+            .items
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(ids, ["app:flowgo", "settings", "other"]);
+        for q in ["设置", "shezhi", "sz"] {
+            assert_eq!(catalog.query(q, &p, 0).items[0].id, "settings", "{q}");
+        }
     }
 }

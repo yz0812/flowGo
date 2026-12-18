@@ -6,8 +6,7 @@
     "headers": {
       "Content-Type": "application/json",
       "MCP-Protocol-Version": "2025-11-25",
-      "Accept": "application/json, text/event-stream",
-      "Authorization": "Bearer <credential>"
+      "Accept": "application/json, text/event-stream"
     }
   },
   "stdio": {
