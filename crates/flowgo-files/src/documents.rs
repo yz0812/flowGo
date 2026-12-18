@@ -171,7 +171,25 @@ impl FileView {
         Ok(data)
     }
 
+    pub fn supports_extract(path: &std::path::Path, images: bool) -> bool {
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match ext.as_str() {
+            "pdf" | "docx" | "pptx" | "xlsx" | "odt" | "txt" | "json" | "md" | "csv" | "rs"
+            | "py" | "js" | "toml" | "ts" | "log" | "c" | "h" | "cpp" | "go" | "xml" | "yaml"
+            | "html" => true,
+            "png" | "jpeg" | "jpg" | "bmp" => images,
+            _ => false,
+        }
+    }
+
     pub fn extract(&self, hit: &Hit, ticket: &Ticket, images: bool) -> io::Result<Document> {
+        if !Self::supports_extract(&hit.path, images) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         let data = self.document_bytes(hit, ticket)?;
         let ext = hit
             .path

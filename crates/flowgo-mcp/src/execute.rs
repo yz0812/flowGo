@@ -161,6 +161,14 @@ impl Registry {
     }
 }
 
+fn counts(names: &[&str], values: &[u64]) -> serde_json::Map<String, Value> {
+    names
+        .iter()
+        .zip(values)
+        .map(|(&name, &count)| (name.to_owned(), json!(count)))
+        .collect()
+}
+
 impl Call {
     fn execute(&self, tool: &str, a: &Value, content: bool) -> Result<Output> {
         self.status()?;
@@ -185,7 +193,11 @@ impl Call {
                 "index":index,"roots_ready":self.coverage_count(),"history":self.index.history && self.grant.history,
                 "global_search":match self.grant.global {Global::Allow=>"allow",Global::Ask=>"ask",Global::Deny=>"deny"},
                 "calls":stats.calls,"succeeded":stats.succeeded,"denied":stats.denied,"last_error":stats.last_error,
-                "average_ms":stats.average_ms(),"p95_ms":stats.p95_ms(),"bytes":stats.bytes,"by_tool":stats.by_tool,"additional_calls":stats.by_extra,"management_calls":stats.by_management,"last_tool":stats.last_tool}).into());
+                "average_ms":stats.average_ms(),"p95_ms":stats.p95_ms(),"bytes":stats.bytes,
+                "by_tool":counts(&crate::NAMES, &stats.by_tool),
+                "additional_calls":counts(&crate::EXTRA, &stats.by_extra),
+                "management_calls":counts(&crate::MANAGEMENT, &stats.by_management),
+                "last_tool":stats.last_tool}).into());
         }
         if tool == "read_file" {
             return self.read(a);
@@ -266,7 +278,13 @@ impl Call {
             .collect::<Result<Vec<_>>>()?;
         let mut req = Request {
             input: text.into(),
-            category: if grep || content {
+            category: if grep
+                || content
+                || matches!(
+                    tool,
+                    "get_folder_size" | "find_duplicates" | "search_documents" | "search_recent"
+                )
+            {
                 Category::Files
             } else {
                 Category::All
@@ -318,6 +336,8 @@ impl Call {
         } else {
             None
         };
+        let max_depth = a["max_depth"].as_u64().map(|d| d as usize);
+        let mut depth_skipped = false;
         let mut bytes = 0;
         let mut files = 0;
         let mut err = None;
@@ -326,6 +346,8 @@ impl Call {
             if !self.allowed(root, &path)
                 || (!global && (!path.starts_with(folder) || path == folder))
                 || (tool == "list_folder" && path.parent() != Some(folder))
+                || (tool == "search_documents"
+                    && !flowgo_files::FileView::supports_extract(&path, false))
                 || name_filter
                     .as_ref()
                     .is_some_and(|re| !re.is_match(&rel.file_name().unwrap().to_string_lossy()))
@@ -348,6 +370,16 @@ impl Call {
                     })
                 })
             {
+                return Ok(false);
+            }
+            if let Some(depth) = max_depth
+                && path
+                    .strip_prefix(folder)
+                    .map_or(true, |p| p.components().count() > depth)
+            {
+                if tool == "get_folder_size" && !entry.directory {
+                    depth_skipped = true;
+                }
                 return Ok(false);
             }
             if let Some(re) = &predicate {
@@ -374,12 +406,14 @@ impl Call {
         for c in &view.coverage {
             self.root(&c.root.path)?;
         }
-        result.map_err(|e| match e {
+        let mut page = result.map_err(|e| match e {
             Error::Unavailable => "INDEX_NOT_READY",
             Error::UnknownRoot => "PATH_DENIED",
             Error::Cancelled => "CANCELLED",
             _ => INVALID,
-        })
+        })?;
+        page.partial |= depth_skipped;
+        Ok(page)
     }
     fn history(&self, a: &Value) -> Result<Output> {
         if !self.index.history {

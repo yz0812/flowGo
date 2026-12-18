@@ -1,6 +1,9 @@
 use super::*;
 use crate::EXTRA;
 pub(crate) fn schemas() -> Vec<Value> {
+    let string = json!({"type":"string"});
+    let exclude = json!({"oneOf":[string,{"type":"array","items":string}]});
+    let max_results = json!({"type":"integer","minimum":1,"maximum":2000,"default":50});
     EXTRA.iter().map(|&name|{
         let path=json!({"type":"string","minLength":1});
         let term=json!({"type":"string","minLength":2});
@@ -8,8 +11,10 @@ pub(crate) fn schemas() -> Vec<Value> {
             "get_file_info"=>(vec!["path"],json!({"path":path})),
             "get_index_status"|"list_volumes"=>(vec![],json!({})),
             "search_apps"|"search_bookmarks"=>(vec!["query"],json!({"query":term})),
-            "search_documents"=>(vec!["folder","query"],json!({"folder":path,"query":term})),
-            "get_folder_tree"|"get_folder_size"=>(vec!["folder"],json!({"folder":path,"max_depth":{"type":"integer","minimum":1,"maximum":64,"default":16}})),
+            "search_documents"=>(vec!["folder","query"],json!({"folder":path,"query":term,"max_results":max_results,"exclude":exclude})),
+            "get_folder_tree"|"get_folder_size"=>(vec!["folder"],json!({"folder":path,"max_depth":{"type":"integer","minimum":1,"maximum":64,"default":16},"exclude":exclude})),
+            "search_recent"=>(vec!["folder"],json!({"folder":path,"max_results":max_results,"exclude":exclude})),
+            "find_duplicates"=>(vec!["folder"],json!({"folder":path,"exclude":exclude})),
             _=>(vec!["folder"],json!({"folder":path})),
         };
         json!({"name":name,"annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false},
@@ -62,24 +67,20 @@ impl Call {
             }
             return Ok(json!({"directory":hit.entry.directory,"bytes":hit.entry.size,"modified":hit.entry.modified.map(timestamp)}).into());
         }
-        let mut args = json!({"folder":a["folder"],"max_results":2000,"sort":"path"});
-        if tool == "search_recent" {
-            args["sort"] = json!("modified");
-            args["descending"] = json!(true);
+        let mut args = if tool == "search_recent" {
+            json!({"folder":a["folder"],"max_results":a["max_results"],"sort":"modified","descending":true})
+        } else {
+            json!({"folder":a["folder"],"max_results":2000,"sort":"path"})
+        };
+        if let Some(exclude) = a.get("exclude") {
+            args["exclude"] = exclude.clone();
         }
-        let mut page = self.candidates(tool, &args, false)?;
+        if let Some(max_depth) = a.get("max_depth") {
+            args["max_depth"] = max_depth.clone();
+        }
+        let page = self.candidates(tool, &args, false)?;
         let mut partial = page.partial || page.items.len() < page.total;
         let folder = Path::new(string(a, "folder"));
-        if let Some(depth) = a["max_depth"].as_u64() {
-            page.items.retain(|h| {
-                let keep = h
-                    .path
-                    .strip_prefix(folder)
-                    .is_ok_and(|p| p.components().count() <= depth as usize);
-                partial |= !keep;
-                keep
-            });
-        }
         let mut rows = vec![];
         let mut remaining = PATH_BYTES;
         let mut push = |v: Value| {
@@ -114,17 +115,31 @@ impl Call {
                 }
             }
             "search_documents" => {
+                let limit = num(a, "max_results").max(1);
+                let mut matched = 0usize;
                 let mut budget = GREP_BYTES as u64;
                 for h in page.items.iter().filter(|h| !h.entry.directory) {
                     self.status()?;
+                    if !flowgo_files::FileView::supports_extract(&h.path, false) {
+                        continue;
+                    }
+                    if h.entry.size > crate::FILE_BYTES as u64 {
+                        partial = true;
+                        continue;
+                    }
                     if h.entry.size > budget {
                         partial = true;
                         break;
                     }
                     budget -= h.entry.size;
-                    let Ok(doc) = self.view.extract(h, &self.ticket, false) else {
-                        partial = true;
-                        continue;
+                    let doc = match self.view.extract(h, &self.ticket, false) {
+                        Ok(doc) => doc,
+                        Err(e) => {
+                            if e.kind() != std::io::ErrorKind::Unsupported {
+                                partial = true;
+                            }
+                            continue;
+                        }
                     };
                     self.status()?;
                     partial |= doc.pdf.as_ref().is_some_and(flowgo_files::PdfInfo::partial);
@@ -134,6 +149,10 @@ impl Call {
                         .enumerate()
                         .find(|(_, s)| s.to_lowercase().contains(&q))
                     {
+                        if matched >= limit {
+                            partial = true;
+                            break;
+                        }
                         let excerpt: String = line.chars().take(400).collect();
                         partial |= excerpt.len() < line.len();
                         let mut item = json!({"path":h.path,"line":i+1,"text":excerpt});
@@ -149,6 +168,7 @@ impl Call {
                             partial = true;
                             break;
                         }
+                        matched += 1;
                     }
                 }
             }

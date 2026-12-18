@@ -69,11 +69,11 @@
 | 工具 | 必填参数 | 返回范围 |
 |---|---|---|
 | `get_file_info` | path | 已授权的索引条目属性 |
-| `get_folder_tree`、`get_folder_size` | folder | 目录条目与相对深度或文件逻辑大小合计。可传 max_depth，默认 16，上限 64 |
-| `search_recent` | folder | 按修改时间倒序列出子项 |
+| `get_folder_tree`、`get_folder_size` | folder | 目录条目与相对深度或文件逻辑大小合计。可传 `max_depth`（默认 16，上限 64）和 `exclude` |
+| `search_recent` | folder | 按修改时间倒序列出最近文件。可传 `max_results`（默认 50，上限 2000）和 `exclude` |
 | `get_index_status`、`list_volumes` | 无 | 当前客户端可见的已验证根或卷 |
-| `find_duplicates` | folder | 另需正文权限，按大小和 SHA-256 分组，最多读取 128 MiB |
-| `search_documents` | folder、query | 另需正文权限，按文字查找文档，返回各文件首个匹配行。PDF 提取前 512 页文本层，按页序对前 8 个缺文字页尝试本机 OCR。PDF 命中额外返回原页码 `page` 和来源 `source`（`text` 或 `ocr`），`line` 从抽取正文第一行连续计数。未覆盖页面或命中行超过 400 字时标记 `partial`。单份文档上限 8 MiB，不读取桌面端的持久化正文索引 |
+| `find_duplicates` | folder | 另需正文权限，按大小和 SHA-256 分组，最多读取 128 MiB。可传 `exclude` |
+| `search_documents` | folder、query | 另需正文权限，按文字查找文档，返回各文件首个匹配行。可传 `max_results`（默认 50，上限 2000）和 `exclude`。PDF 提取前 512 页文本层，按页序对前 8 个缺文字页尝试本机 OCR。PDF 命中额外返回原页码 `page` 和来源 `source`（`text` 或 `ocr`），`line` 从抽取正文第一行连续计数。未覆盖页面或命中行超过 400 字时标记 `partial`。单份文档上限 8 MiB，不读取桌面端的持久化正文索引 |
 | `search_apps`、`search_bookmarks` | query | 独立标题授权，返回最多 100 个本机已收录标题，不提供路径、网址、凭据或启动动作 |
 
 query 至少两个字符。目录查询最多处理 2000 个匹配项。遇到上限、无法完成的统计或不完整覆盖时请检查 `partial`。普通索引授权不会启用外部共享或语义库。文件工具保持只读。管理工具不会写入任意文件、启动应用、执行命令、修改 MCP 授权或向模型提交数据。

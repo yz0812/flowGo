@@ -1,6 +1,6 @@
 mod common;
 use common::Fixture;
-use flowgo_mcp::{Client, Global, Grant, LINE_CHARS, Registry, Result};
+use flowgo_mcp::{Client, FILE_BYTES, Global, Grant, LINE_CHARS, Registry, Result};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
@@ -444,4 +444,138 @@ fn all_eight_tools_enforce_errors_and_cancellation_matrix() {
         assert_eq!(job.finish(None, 0), Err("CANCELLED"), "{tool}");
     }
     assert_eq!(f.registry.running(), 0);
+}
+
+#[test]
+fn extra_tools_respect_depth_limits_exclusions_budgets_and_named_diagnostics() {
+    let mut f = Fixture::new();
+    let dir = f.config.roots[0].path.clone();
+    fs::create_dir_all(dir.join("deep/a/b")).unwrap();
+    fs::create_dir_all(dir.join("skip")).unwrap();
+    fs::write(dir.join("top.txt"), "top").unwrap();
+    fs::write(dir.join("deep/a/b/c.txt"), "deep content").unwrap();
+    fs::write(dir.join("img.png"), [0x89, b'P', b'N', b'G']).unwrap();
+    fs::write(dir.join("a.md"), "first needle").unwrap();
+    fs::write(dir.join("b.md"), "second needle").unwrap();
+    fs::write(dir.join("skip/c.md"), "excluded needle").unwrap();
+    fs::write(dir.join("src/dup.txt"), "same-bytes").unwrap();
+    fs::write(dir.join("skip/dup.txt"), "same-bytes").unwrap();
+    f.view.coverage[0].entries = std::sync::Arc::new(flowgo_files::scan(&dir).unwrap());
+    f.registry.publish(&f.config, &f.view);
+
+    let (id, _) = f
+        .registry
+        .create(Grant {
+            content: true,
+            extra: [true; 10],
+            management: [true; 7],
+            ..f.grant()
+        })
+        .unwrap();
+
+    // 1. search_documents: non-document binary files do not mark partial or consume budget.
+    let docs_clean = invoke(
+        &f,
+        id,
+        "search_documents",
+        json!({"folder": dir, "query": "needle", "exclude": "skip"}),
+    )
+    .unwrap();
+    let doc_items = docs_clean["items"].as_array().unwrap();
+    assert_eq!(doc_items.len(), 2);
+    assert_eq!(docs_clean["partial"], false);
+
+    let docs_limited = invoke(
+        &f,
+        id,
+        "search_documents",
+        json!({"folder": dir, "query": "needle", "exclude": "skip", "max_results": 1}),
+    )
+    .unwrap();
+    assert_eq!(docs_limited["items"].as_array().unwrap().len(), 1);
+    assert_eq!(docs_limited["partial"], true);
+
+    // 2. search_documents: oversized (> 8 MiB) file marks partial=true without aborting later files.
+    fs::write(dir.join("00_large.txt"), vec![b'x'; FILE_BYTES + 1]).unwrap();
+    f.view.coverage[0].entries = std::sync::Arc::new(flowgo_files::scan(&dir).unwrap());
+    f.registry.publish(&f.config, &f.view);
+    let docs_with_large = invoke(
+        &f,
+        id,
+        "search_documents",
+        json!({"folder": dir, "query": "needle", "exclude": "skip"}),
+    )
+    .unwrap();
+    assert_eq!(docs_with_large["items"].as_array().unwrap().len(), 2);
+    assert_eq!(docs_with_large["partial"], true);
+
+    // 3. get_folder_tree & get_folder_size: max_depth is pushed down and exclude works.
+    let tree = invoke(
+        &f,
+        id,
+        "get_folder_tree",
+        json!({"folder": dir, "max_depth": 1, "exclude": ["target", "skip"]}),
+    )
+    .unwrap();
+    let tree_items = tree["items"].as_array().unwrap();
+    assert!(tree_items.iter().all(|item| item["depth"] == 1));
+    assert!(tree_items.iter().any(|item| item["path"] == json!(dir.join("top.txt"))));
+    assert!(!tree_items.iter().any(|item| item["path"] == json!(dir.join("skip"))));
+    assert_eq!(tree["partial"], false);
+
+    let size_shallow = invoke(
+        &f,
+        id,
+        "get_folder_size",
+        json!({"folder": dir, "max_depth": 1, "exclude": ["target", "skip", "src", "00_large.txt", "img.png", "a.md", "b.md", "说明.txt"]}),
+    )
+    .unwrap();
+    assert_eq!(size_shallow["bytes"], 3);
+    assert_eq!(size_shallow["partial"], true);
+
+    let size_no_deep = invoke(
+        &f,
+        id,
+        "get_folder_size",
+        json!({"folder": dir, "max_depth": 1, "exclude": ["target", "skip", "src", "deep", "00_large.txt", "img.png", "a.md", "b.md", "说明.txt"]}),
+    )
+    .unwrap();
+    assert_eq!(size_no_deep["bytes"], 3);
+    assert_eq!(size_no_deep["partial"], false);
+
+    // 4. search_recent: returns files only, honors max_results and exclude.
+    let recent = invoke(
+        &f,
+        id,
+        "search_recent",
+        json!({"folder": dir, "max_results": 2, "exclude": ["target", "skip"]}),
+    )
+    .unwrap();
+    let recent_items = recent["items"].as_array().unwrap();
+    assert_eq!(recent_items.len(), 2);
+    assert!(recent_items.iter().all(|item| item["directory"] == false));
+    assert_eq!(recent["partial"], true);
+
+    // 5. find_duplicates: honors exclude.
+    let dups_all = invoke(&f, id, "find_duplicates", json!({"folder": dir})).unwrap();
+    assert_eq!(dups_all["items"].as_array().unwrap().len(), 2);
+    let dups_filtered = invoke(
+        &f,
+        id,
+        "find_duplicates",
+        json!({"folder": dir, "exclude": ["target", "skip"]}),
+    )
+    .unwrap();
+    assert!(dups_filtered["items"].as_array().unwrap().is_empty());
+
+    // 6. server_diagnostics: returns named JSON objects for tool counters.
+    invoke(&f, id, "count", json!({"folder": dir})).unwrap();
+    let diag = invoke(&f, id, "server_diagnostics", json!({})).unwrap();
+    assert!(diag["by_tool"].is_object());
+    assert!(diag["additional_calls"].is_object());
+    assert!(diag["management_calls"].is_object());
+    assert_eq!(diag["by_tool"]["count"], 1);
+    assert_eq!(diag["additional_calls"]["search_documents"], 3);
+    assert_eq!(diag["additional_calls"]["search_recent"], 1);
+    assert_eq!(diag["additional_calls"]["find_duplicates"], 2);
 }
