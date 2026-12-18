@@ -1290,7 +1290,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-actions"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "flowgo-core",
  "flowgo-platform",
@@ -1300,7 +1300,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-app"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "chrono",
  "cpui",
@@ -1328,7 +1328,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-core"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "regex",
  "serde",
@@ -1339,7 +1339,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-files"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "chrono",
  "flate2",
@@ -1361,7 +1361,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-mcp"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "chrono",
  "flowgo-core",
@@ -1379,7 +1379,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-platform"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "windows",
  "windows-sys 0.61.2",
@@ -1387,7 +1387,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-plugin"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -1405,7 +1405,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-plugin-rpc"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "chrono",
  "flowgo-plugin",
@@ -1416,7 +1416,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-plugin-wasm"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "flowgo-plugin",
  "serde_json",
@@ -1425,7 +1425,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-providers"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "flowgo-core",
  "flowgo-platform",
@@ -1437,7 +1437,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-search"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "flowgo-core",
  "flowgo-tools",
@@ -1446,7 +1446,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-storage"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "flowgo-core",
  "flowgo-platform",
@@ -1458,7 +1458,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-tools"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "base64",
  "chrono",
@@ -1470,7 +1470,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-ui"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "chrono",
  "cpui",
@@ -1490,7 +1490,7 @@ dependencies = [
 
 [[package]]
 name = "flowgo-wasmc"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "flowgo-plugin",
  "flowgo-plugin-wasm",
