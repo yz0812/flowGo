@@ -4,6 +4,7 @@ use flowgo_core::search::Group;
 #[test]
 fn filter_tabs_stay_in_place_across_result_changes() {
     let mut app = Screens::new("控制面板");
+    app.prefs.search.windows = true;
     app.launcher.replace(results(), false);
     let mut ctx = Context::new(palette(false));
     let mut surface = Offscreen::new(flowgo_ui::WIDTH as f32, 552., 2.).unwrap();
@@ -53,6 +54,48 @@ fn filter_tabs_stay_in_place_across_result_changes() {
             ctx.frame(&mut surface, &mut app);
         }
         assert_eq!(bounds(&mut ctx), initial);
+    }
+}
+
+#[test]
+fn window_filter_follows_search_preferences_and_preserves_the_query() {
+    use cpui::Key;
+
+    for width in [480., 640.] {
+        let mut app = Screens::new("ko");
+        let mut ctx = Context::new(palette(false));
+        let mut surface = Offscreen::new(width, 480., 1.).unwrap();
+        let window_tab = |ctx: &mut Context| {
+            ctx.accessibility().nodes.iter().any(|(_, node)| {
+                node.value() == Some(flowgo_ui::language::tr("窗口"))
+                    && node.bounds().is_some_and(|r| r.y0 >= 52. && r.y1 <= 86.)
+            })
+        };
+        for _ in 0..3 {
+            ctx.frame(&mut surface, &mut app);
+        }
+        assert!(!window_tab(&mut ctx));
+        for expected in ["app ko", "d ko", "f ko", "set ko"] {
+            ctx.input.push_key(Key::Tab);
+            ctx.frame(&mut surface, &mut app);
+            assert_eq!(app.launcher.effective_query(), expected);
+        }
+        ctx.input.shift = true;
+        ctx.input.push_key(Key::Tab);
+        ctx.frame(&mut surface, &mut app);
+        assert_eq!(app.launcher.effective_query(), "f ko");
+        ctx.input.shift = false;
+        app.prefs.search.windows = true;
+        ctx.input.push_key(Key::Tab);
+        ctx.frame(&mut surface, &mut app);
+        assert_eq!(app.launcher.effective_query(), "w ko");
+        if width == 640. {
+            assert!(window_tab(&mut ctx));
+        }
+        app.prefs.search.windows = false;
+        ctx.frame(&mut surface, &mut app);
+        assert_eq!(app.launcher.effective_query(), "ko");
+        assert!(!window_tab(&mut ctx));
     }
 }
 
@@ -115,6 +158,7 @@ fn results() -> Results {
 
 pub(super) fn render(dark: bool, scale: f32) -> Result<(), Box<dyn std::error::Error>> {
     let mut app = Screens::new("term");
+    app.prefs.search.windows = true;
     app.launcher.replace(results(), false);
     let mut prefs = PreferencesScreen {
         guide: Guide::new(&Preferences::default()),

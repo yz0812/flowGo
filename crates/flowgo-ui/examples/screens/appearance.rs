@@ -1324,6 +1324,30 @@ fn home_layout_rows_accept_clicks_across_their_width() {
 }
 
 #[test]
+fn home_width_buttons_adjust_and_reset_the_draft() {
+    let mut view = fixture_for(&Preferences::default());
+    view.settings.page = 2;
+    let mut ctx = Context::new(palette(false));
+    let mut surface = Offscreen::new(1000., 720., 1.).unwrap();
+    for (label, expected) in [("减小宽度", 540), ("恢复默认", 560), ("增大宽度", 580)] {
+        for _ in 0..4 {
+            ctx.frame(&mut surface, &mut view);
+        }
+        let rect = ctx.accessibility().nodes.iter()
+            .find(|(_, n)| n.label() == Some(flowgo_ui::language::tr(label)))
+            .and_then(|(_, n)| n.bounds()).unwrap();
+        click(
+            &mut ctx,
+            &mut surface,
+            &mut view,
+            ((rect.x0 + rect.x1) / 2.) as f32,
+            ((rect.y0 + rect.y1) / 2.) as f32,
+        );
+        assert_eq!(view.settings.draft.layout.width, expected);
+    }
+}
+
+#[test]
 fn search_match_mode_buttons_change_only_the_mode() {
     use flowgo_core::search::MatchMode;
     let mut prefs = Preferences::default();

@@ -65,7 +65,7 @@ const PAGES: [(&str, &str, &str); 12] = [
     (
         "首页布局",
         "选择打开启动器时的首页形态",
-        "home 收藏 收藏管理 命名收藏 分类 排序 编辑 修复 宫格 命令 列表 极简 favorite",
+        "home width 宽度 搜索框 窗口 收藏 收藏管理 命名收藏 分类 排序 编辑 修复 宫格 命令 列表 极简 favorite",
     ),
     (
         "搜索与启动",
@@ -343,6 +343,43 @@ fn settings_row(
             });
             body(ui);
         });
+}
+fn launcher_width(ui: &mut Ui<'_>, width: &mut i32) {
+    use flowgo_core::HomeLayout;
+    row(
+        ui,
+        tr("搜索框宽度"),
+        tr("首页和搜索结果共用此宽度，随系统缩放。"),
+        |ui| {
+            if ui
+                .button("−")
+                .outline()
+                .aria_label(tr("减小宽度"))
+                .disabled(*width <= HomeLayout::MIN_WIDTH)
+                .clicked()
+            {
+                *width = (*width - 20).max(HomeLayout::MIN_WIDTH);
+            }
+            ui.text(&format!("{width} px")).mono().text_size(13);
+            if ui
+                .button("+")
+                .outline()
+                .aria_label(tr("增大宽度"))
+                .disabled(*width >= HomeLayout::MAX_WIDTH)
+                .clicked()
+            {
+                *width = (*width + 20).min(HomeLayout::MAX_WIDTH);
+            }
+            if ui
+                .button(tr("恢复默认"))
+                .ghost()
+                .disabled(*width == HomeLayout::DEFAULT_WIDTH)
+                .clicked()
+            {
+                *width = HomeLayout::DEFAULT_WIDTH;
+            }
+        },
+    );
 }
 fn toggle(ui: &mut Ui<'_>, label: &str, desc: &str, on: &mut bool) {
     row(ui, label, desc, |ui| {
@@ -853,6 +890,9 @@ impl Settings {
                                     2 => {
                                         group(ui, tr("默认打开时的首页形态"), |ui| {
                                             options(ui, &mut self.draft.home, &HOMES)
+                                        });
+                                        group(ui, tr("窗口尺寸"), |ui| {
+                                            launcher_width(ui, &mut self.draft.layout.width);
                                         });
                                         group(ui, tr("固定收藏与分类"), |ui| {
                                             row(

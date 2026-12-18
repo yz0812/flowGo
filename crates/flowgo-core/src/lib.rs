@@ -195,6 +195,7 @@ impl LauncherStyle {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct HomeLayout {
+    pub width: i32,
     #[serde(skip_serializing_if = "LauncherStyle::is_default")]
     pub style: LauncherStyle,
     pub icons: String,
@@ -208,6 +209,7 @@ pub struct HomeLayout {
 impl Default for HomeLayout {
     fn default() -> Self {
         Self {
+            width: Self::DEFAULT_WIDTH,
             icons: String::new(),
             style: LauncherStyle::default(),
             backdrop: 0,
@@ -220,8 +222,13 @@ impl Default for HomeLayout {
     }
 }
 impl HomeLayout {
+    pub const DEFAULT_WIDTH: i32 = 560;
+    pub const MIN_WIDTH: i32 = 480;
+    pub const MAX_WIDTH: i32 = 960;
+
     pub fn valid(&self) -> bool {
-        (4..=7).contains(&self.columns)
+        (Self::MIN_WIDTH..=Self::MAX_WIDTH).contains(&self.width)
+            && (4..=7).contains(&self.columns)
             && self.recent <= 10
             && self.icons.len() <= 32
             && !self.icons.chars().any(char::is_control)
@@ -659,6 +666,23 @@ impl Ticket {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn home_width_defaults_for_existing_layouts_and_round_trips() {
+        let mut layout: HomeLayout = serde_json::from_str(r#"{"columns":5}"#).unwrap();
+        assert_eq!(layout.width, 560);
+        assert_eq!(layout.columns, 5);
+        for width in [480, 640, 960] {
+            layout.width = width;
+            assert!(layout.valid());
+            let saved = serde_json::to_string(&layout).unwrap();
+            assert_eq!(serde_json::from_str::<HomeLayout>(&saved).unwrap(), layout);
+        }
+        for width in [479, 961] {
+            layout.width = width;
+            assert!(!layout.valid());
+        }
+    }
+
     #[test]
     fn late_results_cannot_replace_new_queries() {
         let g = Generation::default();

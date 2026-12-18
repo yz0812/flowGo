@@ -66,7 +66,7 @@ impl Demo {
                 intents: vec![],
             },
             ctx: Context::new(palette(dark)),
-            surface: Offscreen::new(720., 252., scale)
+            surface: Offscreen::new(flowgo_ui::WIDTH as f32, 212., scale)
                 .map_err(|e| io::Error::other(e.to_string()))?,
             start: Instant::now(),
         };
@@ -96,7 +96,7 @@ impl Demo {
         self.frame(120);
         assert!(self.app.intents.is_empty());
         assert_eq!(self.app.launcher.query, "vm");
-        assert_eq!(self.app.launcher.height(&self.app.prefs), 252);
+        assert_eq!(self.app.launcher.height(&self.app.prefs), 212);
     }
 }
 
@@ -317,7 +317,7 @@ mod tests {
             .insert("v".into(), vec![d.app.item.id.clone()]);
         d.app.prefs.quick_aliases.insert("v".into(), shorter);
         d.type_at("v", 10);
-        assert_eq!(d.app.launcher.height(&d.app.prefs), 252);
+        assert_eq!(d.app.launcher.height(&d.app.prefs), 212);
         d.type_at("m", 110);
         let [Intent::Quick(r)] = &d.app.intents[..] else {
             panic!("missing unique immediate action")

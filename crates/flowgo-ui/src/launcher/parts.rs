@@ -1,24 +1,20 @@
 use super::*;
 
-pub(super) fn filter_bar(ui: &mut Ui<'_>, active: &mut usize) {
+pub(super) fn filter_bar(ui: &mut Ui<'_>, active: &mut usize, windows: bool) {
     let t = ui.theme();
+    let filters = FILTERS
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| filter_visible(*i, windows))
+        .map(|(i, (title, _))| (i, tr(title)));
     if ui.window_size().0 < crate::WIDTH as f32 {
-        ui.select(
-            active,
-            &[
-                (0, tr("全部")),
-                (1, tr("应用")),
-                (2, tr("文件夹")),
-                (3, tr("文件")),
-                (4, tr("窗口")),
-                (5, tr("设置")),
-            ],
-        )
-        .w(96)
-        .aria_label(tr("筛选结果"));
+        let options: Vec<_> = filters.collect();
+        ui.select(active, &options)
+            .w(96)
+            .aria_label(tr("筛选结果"));
     } else {
         ui.row().gap(3).items_center().children(|ui| {
-            for (i, (title, _)) in FILTERS.iter().enumerate() {
+            for (i, title) in filters {
                 let picked = *active == i;
                 let t = crate::contrast::selected(t, picked);
                 let (_, r) =
@@ -30,7 +26,7 @@ pub(super) fn filter_bar(ui: &mut Ui<'_>, active: &mut usize) {
                         .when(picked, |c| c.bg(t.secondary).border(1, t.border))
                         .when(!picked, |c| c.hover(|s| s.bg(t.muted)))
                         .children_with_response(|ui| {
-                            ui.text(tr(title)).font_semibold().text_size(12).text_color(
+                            ui.text(title).font_semibold().text_size(12).text_color(
                                 if picked {
                                     crate::accent_text(t)
                                 } else {

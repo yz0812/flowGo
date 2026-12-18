@@ -7,6 +7,7 @@ use flowgo_core::{Destination, Glyph, Home, Preferences, Target};
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
+const WINDOW_FILTER: usize = 4;
 const FILTERS: [(&str, &str); 6] = [
     ("全部", ""),
     ("应用", "app "),
@@ -15,6 +16,10 @@ const FILTERS: [(&str, &str); 6] = [
     ("窗口", "w "),
     ("设置", "set "),
 ];
+
+fn filter_visible(index: usize, windows: bool) -> bool {
+    index != WINDOW_FILTER || windows
+}
 
 pub use flowgo_actions::Action;
 type WindowIcons = std::collections::HashMap<String, Destination>;
@@ -149,13 +154,22 @@ impl Launcher {
             .get(self.selection.clone()?)
             .filter(|s| !s.is_empty())
     }
-    fn tab(&mut self, reverse: bool) -> bool {
+    fn tab(&mut self, reverse: bool, windows: bool) -> bool {
         if reverse || self.filter != 0 || !path_input(&self.query) {
             let step = if reverse { FILTERS.len() - 1 } else { 1 };
-            self.filter = (self.filter + step) % FILTERS.len();
+            loop {
+                self.filter = (self.filter + step) % FILTERS.len();
+                if filter_visible(self.filter, windows) {
+                    break;
+                }
+            }
             self.focus = true;
             return true;
         }
+        self.complete_path()
+    }
+
+    fn complete_path(&mut self) -> bool {
         if self.results.items.is_empty() {
             // A fast Tab may reach the editor before the worker replies.
             self.pending_path_tab = true;
@@ -203,7 +217,7 @@ impl Launcher {
     pub fn accept_path_results(&mut self, results: Results) -> bool {
         let complete = self.pending_path_tab && !self.composing && !results.items.is_empty();
         self.replace(results, false);
-        complete && self.tab(false)
+        complete && self.complete_path()
     }
     pub fn prefill(&mut self, q: String) {
         self.pending_path_tab = false;
@@ -398,7 +412,7 @@ impl Launcher {
         self.batch = Default::default();
         self.close_menu();
         self.pinned = false;
-        if self.filter == 4
+        if self.filter == WINDOW_FILTER
             || self
                 .query
                 .trim_start()
@@ -452,15 +466,16 @@ impl Launcher {
         self.focus = true;
         self.select_all = !self.query.is_empty();
     }
-    pub fn width(&self, available: f32) -> i32 {
-        if self.preview.open && available >= 1040. {
-            1040
+    pub fn width(&self, p: &Preferences, available: f32) -> i32 {
+        let expanded = p.layout.width + crate::PREVIEW_WIDTH;
+        if self.preview.open && available >= expanded as f32 {
+            expanded
         } else {
-            crate::WIDTH
+            p.layout.width
         }
     }
     pub fn height(&self, p: &Preferences) -> i32 {
-        self.height_for(p, crate::WIDTH)
+        self.height_for(p, p.layout.width)
     }
     fn split_header(&self, parameters: bool) -> bool {
         self.location.is_none()
@@ -579,7 +594,7 @@ impl Launcher {
             h = h.max(442);
         }
         if self.preview.open {
-            if width > crate::WIDTH {
+            if width >= p.layout.width + crate::PREVIEW_WIDTH {
                 h.max(442)
             } else {
                 (h + 220).max(440)
@@ -683,7 +698,12 @@ impl Launcher {
             self.batch.review(ui, gated, keys.escape);
             return None;
         }
-        if keys.enter && ui.input().command && ui.input().shift {
+        let mut changed = !filter_visible(self.filter, p.search.windows);
+        if changed {
+            self.filter = 0;
+            self.close_menu();
+        }
+        if keys.enter && ui.input().command && ui.input().shift && !changed {
             if self.batch.active() {
                 return None;
             }
@@ -716,7 +736,6 @@ impl Launcher {
         if self.batch.active() && !gated && ui.take_key(Key::SelectAll) {
             self.batch.rows = (0..self.results.items.len()).collect();
         }
-        let mut changed = false;
         let mut selected_text = false;
         // CPUI supplies pasted text alongside Ctrl+Shift+V and reserves it for
         // the text editor. In history only, handle that single chord before the
@@ -761,7 +780,7 @@ impl Launcher {
                 && self.parameter_input(p).is_none()
                 && ui.take_key(Key::Tab)
             {
-                changed = self.tab(ui.input().shift);
+                changed |= self.tab(ui.input().shift, p.search.windows);
             }
             if !menu_at_start
                 && let Some(header) = self.parameter_header(p)
@@ -828,7 +847,8 @@ impl Launcher {
         }
         let parameters = self.parameter_header(p);
         let split_header = self.split_header(parameters.is_some());
-        let side = self.preview.open && ui.window_size().0 >= 1039.;
+        let side = self.preview.open
+            && ui.window_size().0 >= (p.layout.width + crate::PREVIEW_WIDTH) as f32 - 1.;
         let inline = self.preview.open && !side;
         let compact_header = split_header
             || (self.menu.is_some()
@@ -953,7 +973,7 @@ impl Launcher {
                                     return;
                                 }
                                 let before = self.filter;
-                                filter_bar(ui, &mut self.filter);
+                                filter_bar(ui, &mut self.filter, p.search.windows);
                                 changed |= self.filter != before;
                                 if self.batch.active() && ui.window_size().0 >= 690. {
                                     ui.spacer();
@@ -1698,7 +1718,7 @@ mod path_tests {
         let mut launcher = Launcher::default();
         launcher.prefill(r"%USERPROFILE%\Do".into());
         launcher.results.items = vec![folder(r"C:\Users\me\Documents")];
-        assert!(launcher.tab(false));
+        assert!(launcher.tab(false, false));
         assert_eq!(launcher.query, r"C:\Users\me\Documents\");
         assert!(launcher.cursor_end && launcher.focus && !launcher.select_all);
         launcher
@@ -1712,11 +1732,11 @@ mod path_tests {
             Destination::Document(r"C:\Users\me\Documents\notes.txt".into()),
             "",
         ));
-        assert!(launcher.tab(false));
+        assert!(launcher.tab(false, false));
         assert_eq!(launcher.query, r"C:\Users\me\Documents\项目 甲\");
         launcher.query = r"C:\Users\me\Documents\".into();
         launcher.selected = 2;
-        assert!(launcher.tab(false));
+        assert!(launcher.tab(false, false));
         assert_eq!(launcher.query, r"C:\Users\me\Documents\notes.txt");
         assert_eq!(launcher.filter, 0);
     }
@@ -1729,12 +1749,12 @@ mod path_tests {
             ..Default::default()
         };
         launcher.prefill("C:/Win".into());
-        assert!(!launcher.tab(false));
+        assert!(!launcher.tab(false, false));
         assert!(launcher.accept_path_results(results()));
         assert_eq!(launcher.query, r"C:\Windows\");
         assert!(!launcher.accept_path_results(results()));
         launcher.replace(Results::default(), false);
-        assert!(!launcher.tab(false));
+        assert!(!launcher.tab(false, false));
         launcher.query = "C:/Wind".into();
         launcher.set_results(Results::default(), false);
         assert!(!launcher.accept_path_results(results()));
@@ -1745,19 +1765,19 @@ mod path_tests {
     fn tab_never_uses_unrelated_results_or_changes_scope_while_loading_a_path() {
         let mut launcher = Launcher::default();
         launcher.prefill("shell:startup".into());
-        assert!(!launcher.tab(false));
+        assert!(!launcher.tab(false, false));
         let mut unrelated = folder(r"C:\other");
         unrelated.id = "temporary:file:other".into();
         launcher.results.items.push(unrelated);
-        assert!(!launcher.tab(false));
+        assert!(!launcher.tab(false, false));
         assert_eq!(launcher.filter, 0);
         assert_eq!(launcher.query, "shell:startup");
         launcher.suspend(Instant::now(), true);
         assert!(launcher.query.is_empty());
         launcher.prefill("普通搜索".into());
-        assert!(launcher.tab(false));
+        assert!(launcher.tab(false, false));
         assert_eq!(launcher.effective_query(), "app 普通搜索");
-        assert!(launcher.tab(true));
+        assert!(launcher.tab(true, false));
         assert_eq!(launcher.effective_query(), "普通搜索");
     }
 }

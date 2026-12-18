@@ -261,8 +261,13 @@ mod tests {
         ctx.input.shortcuts.push(key);
         ctx.frame(&mut surface, &mut view);
         assert!(view.launcher.preview.open);
-        assert_eq!(view.launcher.width(1039.), flowgo_ui::WIDTH);
-        assert_eq!(view.launcher.width(1040.), 1040);
+        let mut prefs = view.prefs.clone();
+        for width in [480, flowgo_ui::WIDTH, 640, 960] {
+            prefs.layout.width = width;
+            let expanded = width + flowgo_ui::PREVIEW_WIDTH;
+            assert_eq!(view.launcher.width(&prefs, expanded as f32 - 1.), width);
+            assert_eq!(view.launcher.width(&prefs, expanded as f32), expanded);
+        }
         ctx.input.shortcuts.push(Shortcut::command('k'));
         ctx.frame(&mut surface, &mut view);
         assert!(view.launcher.menu_open());

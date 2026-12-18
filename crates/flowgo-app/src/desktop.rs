@@ -39,7 +39,6 @@ use flowgo_search::Catalog;
 use flowgo_storage::applications::AppCache;
 use flowgo_storage::{Store, atomic_write};
 use flowgo_ui::{
-    WIDTH,
     language::{self, tr},
     launcher::{Intent, Launcher, Results},
     settings::{Guide, HotkeyStatus, LaunchTab, PAGE_HOTKEYS, SettingEvent, Settings, Status},
@@ -485,12 +484,16 @@ impl Desktop {
         app
     }
     pub fn options(&self) -> Options {
-        self.window("flowGo", WIDTH, self.launcher.height(&self.prefs))
-            .decorations(false)
-            .resizable(false)
-            .skip_taskbar(true)
-            .visible(false)
-            .transparent(true)
+        self.window(
+            "flowGo",
+            self.prefs.layout.width,
+            self.launcher.height(&self.prefs),
+        )
+        .decorations(false)
+        .resizable(false)
+        .skip_taskbar(true)
+        .visible(false)
+        .transparent(true)
     }
     fn failure(
         &self,
@@ -2121,9 +2124,10 @@ impl Desktop {
             if position && let Ok(area) = WorkArea::at_cursor() {
                 let logical = self
                     .launcher
-                    .width(area.width as f32 * 96. / area.dpi as f32);
+                    .width(&self.prefs, area.width as f32 * 96. / area.dpi as f32);
                 if let Some(p) = flowgo_ui::fit_launcher(
                     area,
+                    self.prefs.layout.width,
                     logical,
                     self.launcher.height_for(&self.prefs, logical),
                 ) && windows::place_window(id, p.x, p.y, p.width, p.height).is_ok()
@@ -2144,9 +2148,10 @@ impl Desktop {
                 height: work.h.floor() as i32,
                 dpi: 96,
             };
-            let logical = self.launcher.width(work.w);
+            let logical = self.launcher.width(&self.prefs, work.w);
             let Some(p) = flowgo_ui::fit_launcher(
                 area,
+                self.prefs.layout.width,
                 logical,
                 self.launcher.height_for(&self.prefs, logical),
             ) else {
@@ -2179,7 +2184,10 @@ impl Desktop {
             }
             (w, h)
         } else {
-            (WIDTH as f32, self.launcher.height(&self.prefs) as f32)
+            (
+                self.prefs.layout.width as f32,
+                self.launcher.height(&self.prefs) as f32,
+            )
         };
 
         if (current_w - width).abs() >= 1. || (current_h - height).abs() >= 1. {

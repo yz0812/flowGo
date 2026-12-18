@@ -186,7 +186,8 @@ pub fn window_bar(ui: &mut cpui::Ui<'_>, title: &str, subtitle: Option<&str>, sh
 
 mod native_icons;
 
-pub const WIDTH: i32 = 640;
+pub const WIDTH: i32 = flowgo_core::HomeLayout::DEFAULT_WIDTH;
+pub const PREVIEW_WIDTH: i32 = 400;
 pub const HEADER: i32 = 64;
 pub const FOOTER: i32 = 40;
 pub const ROW: i32 = 48;
@@ -206,6 +207,7 @@ pub struct Placement {
 /// origin is already in desktop coordinates, only dimensions need DPI scaling.
 pub fn fit_launcher(
     area: flowgo_platform::windows::WorkArea,
+    base_width: i32,
     logical_width: i32,
     logical_height: i32,
 ) -> Option<Placement> {
@@ -216,7 +218,13 @@ pub fn fit_launcher(
         height,
         dpi,
     } = area;
-    if width <= 0 || height <= 0 || logical_width <= 0 || logical_height <= 0 || dpi == 0 {
+    if width <= 0
+        || height <= 0
+        || base_width <= 0
+        || logical_width <= 0
+        || logical_height <= 0
+        || dpi == 0
+    {
         return None;
     }
     let px = |v: i32| ((i64::from(v) * i64::from(dpi) + 48) / 96).clamp(1, i32::MAX as i64) as i32;
@@ -226,7 +234,7 @@ pub fn fit_launcher(
     let dy = anchor.min((height - minimum).max(0));
     // Keep the input in place as the preview grows to the right, moving it
     // left only as far as the edge of the work area requires.
-    let dx = ((width - px(WIDTH)) / 2).clamp(0, width - w);
+    let dx = ((width - px(base_width)) / 2).clamp(0, width - w);
     let out = Placement {
         x: left.checked_add(dx)?,
         y: top.checked_add(dy)?,
@@ -246,7 +254,7 @@ pub fn placement(left: i32, top: i32, width: i32, height: i32, dpi: u32) -> Opti
         height,
         dpi,
     };
-    let mut bounds = fit_launcher(area, WIDTH, HEIGHT)?;
+    let mut bounds = fit_launcher(area, WIDTH, WIDTH, HEIGHT)?;
     // The probe has fixed rows. The product uses a scrollable dynamic layout.
     let px = |v: i32| ((i64::from(v) * i64::from(dpi) + 48) / 96).clamp(1, i32::MAX as i64) as i32;
     let rows = ((bounds.height - px(HEADER + FOOTER)) / px(ROW)).clamp(1, ROWS);
@@ -308,13 +316,31 @@ mod tests {
         assert_eq!(
             p,
             Placement {
-                x: -2520,
+                x: -2440,
                 y: 265,
-                width: 1280,
+                width: 1120,
                 height: 976
             }
         );
     }
+    #[test]
+    fn custom_width_centers_the_input_and_keeps_it_fixed_for_preview() {
+        let area = flowgo_platform::windows::WorkArea {
+            left: -3000,
+            top: 0,
+            width: 3000,
+            height: 1600,
+            dpi: 144,
+        };
+        for width in [480, WIDTH, 640, 960] {
+            let base = fit_launcher(area, width, width, 66).unwrap();
+            let expanded = fit_launcher(area, width, width + PREVIEW_WIDTH, 500).unwrap();
+            assert_eq!(base.width, width * 3 / 2);
+            assert_eq!(2 * base.x + base.width, -3000);
+            assert_eq!(base.x, expanded.x);
+        }
+    }
+
     #[test]
     fn active_launcher_clamps_expansion_and_preserves_anchor_at_mixed_dpi() {
         use flowgo_platform::windows::WorkArea;
@@ -333,9 +359,9 @@ mod tests {
                     height,
                     dpi,
                 };
-                let base = fit_launcher(area, WIDTH, 66).unwrap();
-                let list = fit_launcher(area, WIDTH, 650).unwrap();
-                let preview = fit_launcher(area, 1040, 650).unwrap();
+                let base = fit_launcher(area, WIDTH, WIDTH, 66).unwrap();
+                let list = fit_launcher(area, WIDTH, WIDTH, 650).unwrap();
+                let preview = fit_launcher(area, WIDTH, WIDTH + PREVIEW_WIDTH, 650).unwrap();
                 for p in [&base, &list, &preview] {
                     assert!(p.width > 0 && p.height > 0);
                     assert!(p.x >= left && p.x + p.width <= left + width);
