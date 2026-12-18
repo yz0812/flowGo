@@ -65,6 +65,54 @@ fn query(term: &str) -> Result<Page, Error> {
     )
 }
 #[test]
+fn launcher_path_fragments_match_nested_paths_without_a_drive_or_file_extension() {
+    use flowgo_core::{
+        Preferences,
+        search::{Route, route},
+    };
+
+    let mut view = fixture();
+    let entries = Arc::make_mut(&mut view.coverage[0].entries);
+    for path in [
+        r"work\proxy\secrets\socks5-access.json",
+        r"work\proxy\other\socks5-access.json",
+        r"work\myproxy\secrets\socks5-access.log",
+    ] {
+        entries.insert(
+            path,
+            Entry {
+                number: None,
+                directory: false,
+                size: 1,
+                modified: None,
+                created: None,
+                attributes: 0,
+            },
+        );
+    }
+    let prefs = Preferences::default();
+    let ticket = Generation::default().begin();
+    for (input, expected) in [
+        (r"proxy\secrets\socks5-access", 2),
+        (r"\proxy\secrets\socks5-access", 1),
+        ("PROXY/secrets/socks5-access", 2),
+        (r"proxy\secrets\socks5-access ext:json", 1),
+        (r"f \proxy\secrets\socks5-access", 1),
+    ] {
+        let Route::File(request) = route(input, &prefs) else {
+            panic!("expected an indexed file search for {input}");
+        };
+        let page = view.search(&request, UNIX_EPOCH, &ticket).unwrap();
+        assert_eq!(page.total, expected, "{input}");
+        assert!(
+            page.items
+                .iter()
+                .any(|hit| hit.path.ends_with(r"work\proxy\secrets\socks5-access.json"))
+        );
+    }
+}
+
+#[test]
 fn boolean_exclusions_patterns_sizes_and_local_time() {
     let expected = [
         (r"@demo ext:rs;toml !\target\", 2),
@@ -319,6 +367,8 @@ fn parallel_scan_matches_the_serial_reference() {
         "main",
         "*.rs",
         "path:s3",
+        r"d1\s3\main",
+        r"\d1\s3\main",
         "ext:csv;zip",
         "z | 说明",
         "",
@@ -446,6 +496,8 @@ fn disk_trigrams_and_deltas_match_memory_across_queries_and_suggest() {
         "CustomWidget",
         "*.rs",
         "path:s3",
+        r"d1\s3\main",
+        r"\d1\s3\main",
         "ext:csv;zip",
         "ext:rs",
         "z | 说明",
@@ -499,5 +551,159 @@ fn disk_trigrams_and_deltas_match_memory_across_queries_and_suggest() {
     }
 
     drop(disk_view);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn disk_path_candidates_include_parents_roots_and_deltas() {
+    let dir = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("paths.seg");
+    let mut writer = crate::disk::SegmentWriter::create(path.clone(), 16 * 1024 * 1024).unwrap();
+    let entry = Entry {
+        number: None,
+        directory: false,
+        size: 1,
+        modified: None,
+        created: None,
+        attributes: 0,
+    };
+    let folder = Entry {
+        directory: true,
+        ..entry
+    };
+    for i in 0..BLOCK_SIZE {
+        writer
+            .push_path(Path::new(&format!(r"alpha\file-{i:04}")), &entry)
+            .unwrap();
+    }
+    writer.push_path(Path::new("proxy"), &folder).unwrap();
+    writer
+        .push_path(Path::new(r"proxy\secrets"), &folder)
+        .unwrap();
+    // The second block of children shares its entire parent with the first.
+    for i in 0..BLOCK_SIZE + 1 {
+        writer
+            .push_path(Path::new(&format!(r"proxy\secrets\file-{i:04}")), &entry)
+            .unwrap();
+    }
+    writer
+        .push_path(Path::new(r"proxy\secrets\socks5-access.json"), &entry)
+        .unwrap();
+    writer
+        .push_path(Path::new(r"proxy\secrets\socks5-accessories\key"), &entry)
+        .unwrap();
+    writer
+        .push_path(Path::new(r"ſrc\中文\demo.txt"), &entry)
+        .unwrap();
+    drop(writer.finish(None).unwrap());
+    let segment = DiskSegment::open_file(std::fs::File::open(&path).unwrap(), path).unwrap();
+    let mut view = fixture();
+    view.coverage.truncate(1);
+    view.coverage[0].root.path = r"D:\workspace".into();
+    let root = &view.coverage[0].root.path;
+    let ticket = Generation::default().begin();
+    let (_, expr) = syntax::parse(r"proxy\secrets", UNIX_EPOCH).unwrap();
+    assert_eq!(
+        expr.plan_blocks(&segment, root).unwrap(),
+        syntax::BlockFilter::Blocks(vec![1, 2])
+    );
+    let mut snapshot = crate::Snapshot::from_disk(segment);
+    snapshot.insert(r"delta_only\new_file.txt", entry);
+    view.coverage[0].entries = Arc::new(snapshot);
+    for (input, expected) in [
+        (r"proxy\secrets\socks5-access", 2),
+        (r"\PROXY\secrets\socks5-access", 2),
+        (r"workspace\proxy\secrets", BLOCK_SIZE + 4),
+        (r"proxy\secrets\", BLOCK_SIZE + 3),
+        (r"proxy\sec*\key", 1),
+        (r"src\中文\demo", 1),
+        (r"delta_only\new", 1),
+        (r"alpha\file | proxy\secrets\socks5", BLOCK_SIZE + 2),
+        (r"proxy\secrets\socks5 !path:accessories", 1),
+        (r"path:workspace", 2 * BLOCK_SIZE + 7),
+    ] {
+        let request = Request {
+            input: input.into(),
+            ..Default::default()
+        };
+        let page = view.search(&request, UNIX_EPOCH, &ticket).unwrap();
+        assert_eq!(page.total, expected, "{input}");
+        let filtered = view
+            .search_filtered(&request, UNIX_EPOCH, &ticket, |_, _, _| Ok(true))
+            .unwrap();
+        assert_eq!(filtered.total, expected, "filtered {input}");
+        assert_eq!(filtered.items, page.items, "{input}");
+    }
+    drop(view);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "release-mode disk path query timings"]
+fn bench_path_fragments() {
+    let dir = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+    std::fs::create_dir(&dir).unwrap();
+    let mut view = fixture();
+    view.coverage.truncate(1);
+    let path = dir.join("bench.seg");
+    let start = Instant::now();
+    let mut writer = crate::disk::SegmentWriter::create(path.clone(), 128 * 1024 * 1024).unwrap();
+    let entry = Entry {
+        number: None,
+        directory: false,
+        size: 1,
+        modified: None,
+        created: None,
+        attributes: 0,
+    };
+    for i in 0..262144 {
+        let suffix = if i == 123456 {
+            r"proxy\secrets\socks5-access.json"
+        } else {
+            r"assets\images\thumbnail.png"
+        };
+        writer
+            .push_path(
+                Path::new(&format!(
+                    r"projects\repo-{:05}\item-{i:06}\{suffix}",
+                    i / 128
+                )),
+                &entry,
+            )
+            .unwrap();
+    }
+    let segment = writer.finish(None).unwrap();
+    eprintln!(
+        "build={:?} bytes={}",
+        start.elapsed(),
+        std::fs::metadata(path).unwrap().len()
+    );
+    view.coverage[0].entries = Arc::new(crate::Snapshot::from_disk(segment));
+    let ticket = Generation::default().begin();
+    for (input, count) in [
+        (r"proxy\secrets\socks5-access", 1),
+        (r"\proxy\secrets\socks5-access", 1),
+        (r"proxy\secrets\", 1),
+        (r"\missing\name", 0),
+        ("socks5-access", 1),
+    ] {
+        let request = Request {
+            input: input.into(),
+            limit: 8,
+            ..Default::default()
+        };
+        let mut times = Vec::new();
+        for _ in 0..11 {
+            let start = Instant::now();
+            let page = view.search(&request, UNIX_EPOCH, &ticket).unwrap();
+            times.push(start.elapsed());
+            assert_eq!(page.total, count);
+        }
+        let first = times[0];
+        times.sort();
+        eprintln!("{input} first={first:?} median={:?}", times[5]);
+    }
+    drop(view);
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -10,6 +10,11 @@ use std::{
 
 pub(crate) const MAGIC: &[u8; 8] = b"FGIX0002";
 pub(crate) const VERSION: u32 = 2;
+// UTF-8 byte trigrams occupy only 24 bits. Keep directory postings separate
+// so common directory names do not inflate file-name candidate lists.
+// A single posting for block zero distinguishes new segments from legacy v2.
+pub(crate) const PARENT_TAG: u32 = 1 << 24;
+pub(crate) const HAS_PARENTS: u32 = u32::MAX;
 pub(crate) const BLOCK_SIZE: usize = 1024;
 pub(crate) const HEADER_SIZE: usize = 128;
 pub(crate) const META_RECORD_SIZE: usize = 37;
@@ -226,6 +231,15 @@ pub(crate) fn read_varint(data: &[u8], pos: &mut usize) -> io::Result<u32> {
         if shift >= 35 {
             return Err(io::ErrorKind::InvalidData.into());
         }
+    }
+}
+
+/// Regex simple case folding also matches long s against ASCII s.
+/// Preserve the original keys for case-sensitive and filename searches.
+pub(crate) fn collect_index_trigrams(text: &str, out: &mut Vec<u32>) {
+    collect_trigrams(text, out);
+    if !text.is_ascii() && text.contains('ſ') {
+        collect_trigrams(&text.replace('ſ', "s"), out);
     }
 }
 

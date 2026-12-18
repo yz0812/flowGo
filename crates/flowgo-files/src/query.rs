@@ -405,7 +405,7 @@ impl FileView {
             for range in &usable {
                 if let Some(disk) = range.entries.disk_snapshot() {
                     let filter = expr
-                        .plan_blocks(&disk.segment)
+                        .plan_blocks(&disk.segment, &range.root.path)
                         .unwrap_or(syntax::BlockFilter::All);
                     let mut emit_item = |path: &Path,
                                          name: &OsStr,
@@ -570,7 +570,7 @@ impl FileView {
                         });
                     }
                     let filter = expr
-                        .plan_blocks(&disk.segment)
+                        .plan_blocks(&disk.segment, &range.root.path)
                         .unwrap_or(syntax::BlockFilter::All);
                     match filter {
                         syntax::BlockFilter::Empty => {}

@@ -555,6 +555,8 @@ fn save_cache_selective(
             } else if let Some((seg, has_delta)) = row.entries.disk_parts()
                 && seg.path().parent() == Some(seg_dir.as_path())
                 && seg.path().is_file()
+                // Upgrade older name-only segments on the next cache save.
+                && seg.has_parent_index()?
                 && let Some(name) = seg.file_name()
                 && (!has_delta
                     || (row.entries.delta_len() < min_compact_delta

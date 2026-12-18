@@ -2,9 +2,10 @@
 use super::{
     DiskSegment,
     format::{
-        BLOCK_SIZE, DIR_NUM_RECORD_SIZE, FENCE_STRIDE, HEADER_SIZE, META_RECORD_SIZE,
-        ROW_FLAG_DIRECTORY, ROW_FLAG_NUMBERED, TRIGRAM_DIR_RECORD_SIZE, VERSION, cmp_components,
-        collect_trigrams, encode_component, encode_key, split_normal_components, write_varint,
+        BLOCK_SIZE, DIR_NUM_RECORD_SIZE, FENCE_STRIDE, HAS_PARENTS, HEADER_SIZE, META_RECORD_SIZE,
+        PARENT_TAG, ROW_FLAG_DIRECTORY, ROW_FLAG_NUMBERED, TRIGRAM_DIR_RECORD_SIZE, VERSION,
+        cmp_components, collect_index_trigrams, encode_component, encode_key, split_normal_components,
+        write_varint,
     },
     reader::{BlockEntry, SegmentHeader},
 };
@@ -247,8 +248,19 @@ impl SegmentWriter {
             self.dir_nums.push((num.get(), row_id));
         }
 
+        // Index each shared parent once per block, including parents whose
+        // own directory entry is absent or stored in an earlier block.
+        let parents = &comps[..comps.len() - 1];
+        let shared_parents = shared_depth.min(self.block_prev_comps.len().saturating_sub(1));
+        let start = self.block_trigrams.len();
+        for parent in &parents[shared_parents..] {
+            collect_index_trigrams(&parent.to_string_lossy(), &mut self.block_trigrams);
+        }
+        for key in &mut self.block_trigrams[start..] {
+            *key |= PARENT_TAG;
+        }
         if let Some(name) = comps.last().and_then(|c| c.to_str()) {
-            collect_trigrams(name, &mut self.block_trigrams);
+            collect_index_trigrams(name, &mut self.block_trigrams);
         }
 
         self.prev_comps.truncate(shared_depth);
@@ -286,6 +298,9 @@ impl SegmentWriter {
         entry.offset = block_offset;
         entry.len = block_len;
 
+        if block_id == 0 {
+            self.block_trigrams.push(HAS_PARENTS);
+        }
         self.block_trigrams.sort_unstable();
         self.block_trigrams.dedup();
         for &tg in &self.block_trigrams {

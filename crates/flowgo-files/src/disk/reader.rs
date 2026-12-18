@@ -281,6 +281,11 @@ impl DiskSegment {
         self.header.row_count as usize
     }
 
+    pub(crate) fn has_parent_index(&self) -> io::Result<bool> {
+        let marker = self.query_trigram_blocks_cached(super::format::HAS_PARENTS)?;
+        Ok(!marker.is_empty())
+    }
+
     pub fn block_count(&self) -> usize {
         self.header.block_count as usize
     }

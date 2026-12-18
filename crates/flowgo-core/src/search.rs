@@ -80,12 +80,14 @@ pub enum Route<'a> {
 }
 
 /// Recognize intent only. Expansion and disk access belong to the desktop worker.
-/// Keep invalid paths in this scope too, including UNC and device namespaces.
+/// Reserve UNC and device namespaces for direct-path validation. A single
+/// leading separator before a name anchors a component in an indexed path.
 pub fn path_input(text: &str) -> bool {
     let text = text.trim_start().trim_matches('"');
     matches!(text.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
-        || text.starts_with('\\')
-        || text.starts_with("//")
+        || text == r"\"
+        || matches!(text.as_bytes(), [b'\\' | b'/', b'\\' | b'/', ..])
+        || text.starts_with(r"\??\")
         || text.starts_with('%')
         || text == "~"
         || text.starts_with("~/")
@@ -146,8 +148,12 @@ pub fn route<'a>(input: &'a str, prefs: &Preferences) -> Route<'a> {
     if arithmetic(term) {
         return Route::Catalog;
     }
+    // Preserve the leading separator: "foo\bar" also matches "myfoo\bar",
+    // whereas "\foo\bar" must start at a directory boundary.
+    let fragment = term.contains(['\\', '/']) && term != "/" && !term.contains(':');
     if !alias
-        && (term.contains(['*', '?'])
+        && (fragment
+            || term.contains(['*', '?'])
             || term.split_whitespace().any(|word| {
                 word.split_once(':').is_some_and(|(name, _)| {
                     matches!(
@@ -234,6 +240,8 @@ mod tests {
             ":demo",
             "s 系统",
             "25*25",
+            "12/3",
+            "https://example.invalid/a/b",
             "(1+2)*3",
             "2 * 3.5",
             "1,000*3",
@@ -286,6 +294,9 @@ mod tests {
             r"C:\*.log",
             "C:relative",
             "//host/share",
+            r"\??\C:\work",
+            r"\/host/share",
+            r"\",
         ] {
             assert_eq!(route(input, &p), Route::Path(input), "{input}");
         }

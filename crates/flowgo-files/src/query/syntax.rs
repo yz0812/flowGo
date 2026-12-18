@@ -1,5 +1,8 @@
 use super::{Category, Error, Properties};
-use crate::disk::{DiskSegment, collect_trigrams};
+use crate::disk::{
+    DiskSegment, collect_trigrams,
+    format::{PARENT_TAG, collect_index_trigrams},
+};
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate};
 use pinyin::ToPinyin;
 use regex::{Regex, RegexBuilder};
@@ -11,9 +14,7 @@ pub(super) enum Expr {
     Any(Vec<Expr>),
     Not(Box<Expr>),
     Name(Regex, Vec<String>),
-    // A literal with no separator can be matched against the parent and
-    // file name independently. A wildcard may span their boundary.
-    Path(Regex),
+    Path(Regex, PathKeys),
     FolderPath(String),
     Kind(Category),
     Extension(Vec<String>),
@@ -71,6 +72,86 @@ fn union_sorted(a: &[u32], b: &[u32]) -> Vec<u32> {
     out
 }
 
+/// A fragment can end in a directory as well as a file. Only components
+/// followed by a separator are guaranteed to occur in a parent.
+#[derive(Clone)]
+pub(super) struct PathKeys {
+    parents: Vec<u32>,
+    last: Vec<u32>,
+}
+
+impl PathKeys {
+    fn new(text: &str) -> Self {
+        let mut keys = Self {
+            parents: Vec::new(),
+            last: Vec::new(),
+        };
+        let mut parts = text.rsplit('\\');
+        let last = parts.next().unwrap_or_default();
+        // Lowercasing and Unicode regex simple folding differ for some
+        // scripts. Use only literal runs with predictable folding as hints.
+        let collect = |part: &str, out: &mut Vec<u32>| {
+            for run in part.split(|c: char| {
+                matches!(c, '*' | '?') || !(c.is_ascii() || ('\u{4e00}'..='\u{9fff}').contains(&c))
+            }) {
+                collect_trigrams(run, out);
+            }
+        };
+        collect(last, &mut keys.last);
+        for part in parts {
+            collect(part, &mut keys.parents);
+        }
+        for list in [&mut keys.parents, &mut keys.last] {
+            list.sort_unstable();
+            list.dedup();
+            // Bound random reads even for long, pasted paths.
+            list.truncate(32);
+        }
+        keys
+    }
+
+    fn plan(&self, segment: &DiskSegment, root: &Path) -> io::Result<BlockFilter> {
+        if (self.parents.is_empty() && self.last.is_empty()) || !segment.has_parent_index()? {
+            return Ok(BlockFilter::All);
+        }
+        // Segments contain paths relative to the root. A required literal
+        // that already occurs in the root need not occur in the segment.
+        let mut root_keys = Vec::new();
+        collect_index_trigrams(&root.to_string_lossy(), &mut root_keys);
+        let mut candidates: Option<Vec<u32>> = None;
+        for (&tg, parent_only) in self
+            .parents
+            .iter()
+            .map(|tg| (tg, true))
+            .chain(self.last.iter().map(|tg| (tg, false)))
+        {
+            if root_keys.contains(&tg) {
+                continue;
+            }
+            let dirs = segment.query_trigram_blocks_cached(tg | PARENT_TAG)?;
+            let hits = if parent_only {
+                dirs.to_vec()
+            } else {
+                union_sorted(&dirs, &segment.query_trigram_blocks_cached(tg)?)
+            };
+            let next = match candidates {
+                None => hits,
+                Some(prev) => intersect_sorted(&prev, &hits),
+            };
+            if next.is_empty() {
+                return Ok(BlockFilter::Empty);
+            }
+            // Once only one block remains, decoding it is cheaper than
+            // additional random posting reads. The regex verifies every hit.
+            if next.len() == 1 {
+                return Ok(BlockFilter::Blocks(next));
+            }
+            candidates = Some(next);
+        }
+        Ok(candidates.map_or(BlockFilter::All, BlockFilter::Blocks))
+    }
+}
+
 fn blocks_for_trigrams(segment: &DiskSegment, trigrams: &[u32]) -> io::Result<BlockFilter> {
     if trigrams.is_empty() {
         return Ok(BlockFilter::All);
@@ -112,8 +193,13 @@ impl Expr {
             _ => false,
         }
     }
-    pub(super) fn plan_blocks(&self, segment: &DiskSegment) -> io::Result<BlockFilter> {
+    pub(super) fn plan_blocks(
+        &self,
+        segment: &DiskSegment,
+        root: &Path,
+    ) -> io::Result<BlockFilter> {
         match self {
+            Self::Path(_, keys) => keys.plan(segment, root),
             Self::Name(_, literals) => {
                 let mut tgs = Vec::new();
                 for lit in literals {
@@ -156,7 +242,7 @@ impl Expr {
             Self::All(parts) => {
                 let mut acc = BlockFilter::All;
                 for part in parts {
-                    match (acc, part.plan_blocks(segment)?) {
+                    match (acc, part.plan_blocks(segment, root)?) {
                         (BlockFilter::Empty, _) | (_, BlockFilter::Empty) => {
                             return Ok(BlockFilter::Empty);
                         }
@@ -175,7 +261,7 @@ impl Expr {
             Self::Any(parts) => {
                 let mut acc: Option<Vec<u32>> = None;
                 for part in parts {
-                    match part.plan_blocks(segment)? {
+                    match part.plan_blocks(segment, root)? {
                         BlockFilter::All => return Ok(BlockFilter::All),
                         BlockFilter::Empty => {
                             acc.get_or_insert_with(Vec::new);
@@ -203,7 +289,7 @@ impl Expr {
             Self::Any(parts) => parts.iter().any(|e| e.test(name, path, entry)),
             Self::Not(expr) => !expr.test(name, path, entry),
             Self::Name(re, _) => re.is_match(name),
-            Self::Path(re) => re.is_match(&path.to_string_lossy()),
+            Self::Path(re, _) => re.is_match(&path.to_string_lossy()),
             Self::FolderPath(dir) => path
                 .to_string_lossy()
                 .replace('/', r"\")
@@ -539,7 +625,7 @@ fn pattern(term: &str, mode: &str) -> Result<Expr, &'static str> {
     };
     let wild = !regex && text.contains(['*', '?']);
     let mut expr = if regex {
-        text
+        text.clone()
     } else {
         regex::escape(&text)
             .replace(r"\*", ".*")
@@ -559,7 +645,7 @@ fn pattern(term: &str, mode: &str) -> Result<Expr, &'static str> {
         .build()
         .map_err(|_| "模式错误或正则表达式过于复杂")?;
     Ok(if path {
-        Expr::Path(re)
+        Expr::Path(re, PathKeys::new(&text))
     } else {
         Expr::Name(re, literals)
     })
