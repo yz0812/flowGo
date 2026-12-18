@@ -229,17 +229,20 @@ fn concurrent_reviews_stop_on_revoke_or_root_removal() {
             r.call(other, "2", "count", &args(&b.path)).unwrap_err(),
             "PATH_DENIED"
         );
-        // Both transports reuse the same request ID. Wait for both review
+        // Two HTTP agents and a pipe reuse one request ID. Wait for all review
         // callbacks so a fast revocation cannot bypass the in-flight case.
         let search = json!({"id":3,"jsonrpc":"2.0","method":"tools/call",
             "params":{"name":"search_everywhere","arguments":{"pattern":"main.rs"}}});
         relay.send(search.to_string().as_bytes(), || true).unwrap();
         thread::scope(|scope| {
-            let http = scope.spawn(|| post(port, &auth, &search));
-            for _ in 0..2 {
+            let http =
+                scope.spawn(|| post(port, &format!("{auth}X-FlowGo-Agent: Pi\r\n"), &search));
+            let second_http =
+                scope.spawn(|| post(port, &format!("{auth}X-FlowGo-Agent: Codex\r\n"), &search));
+            for _ in 0..3 {
                 reviews.recv_timeout(Duration::from_secs(2)).unwrap();
             }
-            assert_eq!(r.running(), 2);
+            assert_eq!(r.running(), 3);
             let pending = r.pending().unwrap();
             assert_eq!(pending.roots, [a.path.clone(), b.path.clone()]);
             if remove_root {
@@ -253,6 +256,7 @@ fn concurrent_reviews_stop_on_revoke_or_root_removal() {
             r.answer(pending.id, true);
             assert!(r.pending().is_none());
             assert_eq!(http.join().unwrap(), (401, Value::Null));
+            assert_eq!(second_http.join().unwrap(), (401, Value::Null));
         });
         let err = relay.wait(MAX_REPLY, || true).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);

@@ -95,7 +95,7 @@ function Test-FlowTemplatePreview([IntPtr]$settings,[string]$endpoint,[string]$f
     # Inspect the preview through the isolated window. Never touch the clipboard.
     foreach($transport in 'HTTP 回环模板','stdio 管道模板'){
         if($transport -eq 'stdio 管道模板'){Set-FlowControl $settings $transport}
-        foreach($client in '通用','Codex','Claude Code','Cursor'){
+        foreach($client in '通用','Codex','Claude Code','Cursor','Antigravity','Pi','OpenCode'){
             Set-FlowControl $settings $client
             $names=@(Get-FlowControls $settings | ForEach-Object {$_.Current.Name})
             $body=$names -join "`n"
@@ -107,6 +107,9 @@ function Test-FlowTemplatePreview([IntPtr]$settings,[string]$endpoint,[string]$f
                 '通用' {'<PLACEHOLDER_TOKEN>'}
                 'Codex' {'[mcp_servers.flowgo]'}
                 'Claude Code' {'${FLOWGO_MCP_TOKEN}'}
+                'Antigravity' {'<PLACEHOLDER_TOKEN>'}
+                'Pi' {'${FLOWGO_MCP_TOKEN}'}
+                'OpenCode' {'{env:FLOWGO_MCP_TOKEN}'}
                 'Cursor' {'${env:FLOWGO_MCP_TOKEN}'}
             }
             $pipe=$transport -eq 'stdio 管道模板'
@@ -116,7 +119,7 @@ function Test-FlowTemplatePreview([IntPtr]$settings,[string]$endpoint,[string]$f
             }
         }
     }
-    Write-Output 'Verified 8 template previews with no fixture credential exposed'
+    Write-Output 'Verified 14 template previews with no fixture credential exposed'
 }
 function Measure-FlowTransport([string]$name,[scriptblock]$request){
     # Time the complete client round trip including PowerShell response decoding.
@@ -175,7 +178,7 @@ function Test-FlowMcp([IntPtr]$settings){
         Invoke-FlowButton $settings '保存授权'
         $labels = Get-FlowControls $settings | ForEach-Object { $_.Current.Name }
         if($i -eq 0){Save-FlowWindow $settings 'mcp-install'}
-        foreach($client in 'Codex','Claude Code','Cursor'){
+        foreach($client in 'Codex','Claude Code','Cursor','Antigravity','Pi','OpenCode'){
             if($labels -notcontains $client){throw "Missing install target $client"}
         }
         $path=[IO.Path]::GetFullPath((Join-Path $root $configs[$i]))

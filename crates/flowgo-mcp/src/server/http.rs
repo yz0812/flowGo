@@ -13,7 +13,7 @@ fn inspect(
     req: &httparse::Request<'_, '_>,
     host: &Host,
     port: u16,
-) -> Result<(Client, usize, bool), Failure> {
+) -> Result<(Client, usize, bool, String), Failure> {
     let header = |name: &str| -> Result<Option<&str>, Failure> {
         let mut fields = req
             .headers
@@ -69,10 +69,24 @@ fn inspect(
     if size > MAX_REQUEST {
         return Err(413);
     }
-    Ok((client, size, version.is_some()))
+    // Shared grants may receive identical JSON-RPC IDs from different agents.
+    let prefix = match header("X-FlowGo-Agent")? {
+        Some(name)
+            if (1..=64).contains(&name.len())
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') =>
+        {
+            format!("http:{name}:")
+        }
+        Some(_) => return Err(400),
+        None => "http:".to_owned(),
+    };
+    Ok((client, size, version.is_some(), prefix))
 }
 
-fn receive(host: &Host, stream: &mut TcpStream) -> Result<(Client, Vec<u8>, bool), Failure> {
+fn receive(
+    host: &Host,
+    stream: &mut TcpStream,
+) -> Result<(Client, Vec<u8>, bool, String), Failure> {
     let port = stream.local_addr().map_err(|_| 400u16)?.port();
     let start = Instant::now();
     let mut data = Vec::new();
@@ -102,18 +116,18 @@ fn receive(host: &Host, stream: &mut TcpStream) -> Result<(Client, Vec<u8>, bool
             match req.parse(&data).map_err(|_| 400u16)? {
                 httparse::Status::Partial if data.len() < MAX_HEADER => continue,
                 httparse::Status::Complete(n) if n <= MAX_HEADER => {
-                    let (client, len, version) = inspect(&req, host, port)?;
-                    checked = Some((client, n, len, version));
+                    let (client, len, version, prefix) = inspect(&req, host, port)?;
+                    checked = Some((client, n, len, version, prefix));
                 }
                 _ => return Err(413),
             }
         }
-        if let Some((client, offset, len, version)) = checked {
+        if let Some((client, offset, len, version, ref prefix)) = checked {
             if data.len() > offset + len {
                 return Err(400);
             }
             if data.len() == offset + len {
-                return Ok((client, data.split_off(offset), version));
+                return Ok((client, data.split_off(offset), version, prefix.clone()));
             }
         }
     }
@@ -149,7 +163,7 @@ pub(super) fn serve(host: &Host, mut stream: TcpStream) -> io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_millis(100)))?;
     stream.set_write_timeout(Some(Duration::from_millis(400)))?;
-    let (client, data, version) = match receive(host, &mut stream) {
+    let (client, data, version, prefix) = match receive(host, &mut stream) {
         Ok(v) => v,
         Err(code) => return respond(&mut stream, code, None),
     };
@@ -160,7 +174,7 @@ pub(super) fn serve(host: &Host, mut stream: TcpStream) -> io::Result<()> {
     if !version && value["method"] != "initialize" {
         return respond(&mut stream, 400, None);
     }
-    let reply = host.registry.dispatch(client, "http:", &value);
+    let reply = host.registry.dispatch(client, &prefix, &value);
     if !host.active() || host.registry.grant(client).is_none() {
         return respond(&mut stream, 401, None);
     }

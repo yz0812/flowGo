@@ -305,7 +305,10 @@ fn software_grant_reaches_every_permission_without_a_folder() {
         let mut surface = Offscreen::new(width, height, scale).unwrap();
         let mut ctx = Context::new(palette(false));
         ctx.set_locale(flowgo_ui::language::locale());
-        for _ in 0..4 {
+        // Finish the slide-in animation before checking focused control bounds.
+        let start = std::time::Instant::now() - std::time::Duration::from_millis(300);
+        for frame in 0..4 {
+            ctx.input.time = Some(start + std::time::Duration::from_millis(frame * 100));
             ctx.frame(&mut surface, &mut view);
         }
         let mut press = |key: Option<Key>, text: &str| {

@@ -15,7 +15,19 @@ pub(super) enum Agent {
     Codex = 1,
     Claude,
     Cursor,
+    Antigravity,
+    Pi,
+    OpenCode,
 }
+
+pub(super) const AGENTS: [(Agent, &str); 6] = [
+    (Agent::Codex, "Codex"),
+    (Agent::Claude, "Claude Code"),
+    (Agent::Cursor, "Cursor"),
+    (Agent::Antigravity, "Antigravity"),
+    (Agent::Pi, "Pi"),
+    (Agent::OpenCode, "OpenCode"),
+];
 
 impl Agent {
     fn path(self, home: &Path) -> PathBuf {
@@ -28,6 +40,32 @@ impl Agent {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home.to_owned())
                 .join(".claude.json"),
+            Self::Antigravity => {
+                let current = home.join(".gemini/config/mcp_config.json");
+                let legacy = home.join(".gemini/antigravity/mcp_config.json");
+                if !current.exists() && legacy.exists() {
+                    legacy
+                } else {
+                    current
+                }
+            }
+            Self::Pi => env::var_os("PI_CODING_AGENT_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".pi/agent"))
+                .join("mcp.json"),
+            Self::OpenCode => {
+                let dir = env::var_os("XDG_CONFIG_HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| home.join(".config"))
+                    .join("opencode");
+                let path = dir.join("opencode.json");
+                let jsonc = dir.join("opencode.jsonc");
+                if !path.exists() && jsonc.exists() {
+                    jsonc
+                } else {
+                    path
+                }
+            }
             Self::Cursor => home.join(".cursor").join("mcp.json"),
         }
     }
@@ -56,14 +94,22 @@ impl Agent {
         } else {
             let mut doc: Value = serde_json::from_str(old).map_err(|_| invalid)?;
             let mut config: Value = serde_json::from_str(spec).map_err(|_| invalid)?;
-            let servers = doc
-                .as_object_mut()
-                .ok_or(invalid)?
-                .entry("mcpServers")
-                .or_insert(json!({}))
-                .as_object_mut()
-                .ok_or(invalid)?;
-            let entry = config["mcpServers"]["flowgo"].take();
+            let mut servers = &mut doc;
+            let keys: &[&str] = if self == Self::OpenCode {
+                &["mcp", "servers"]
+            } else {
+                &["mcpServers"]
+            };
+            for &key in keys {
+                servers = servers
+                    .as_object_mut()
+                    .ok_or(invalid)?
+                    .entry(key)
+                    .or_insert(json!({}));
+                config = config.get_mut(key).ok_or(invalid)?.take();
+            }
+            let servers = servers.as_object_mut().ok_or(invalid)?;
+            let entry = config.get_mut("flowgo").ok_or(invalid)?.take();
             if let Some(existing) = servers.get("flowgo") {
                 if existing == &entry {
                     return Ok(None);
@@ -124,12 +170,11 @@ impl Editor {
         let Some(id) = self.selected else {
             return;
         };
-        let result = match registry.rotate_with(id, |key| {
+        let result = match registry.with_credential(id, |key| {
             let spec = agent_config(agent as usize, self.stdio, url, Some(key));
             agent.install(path, &spec, replace)
         }) {
             Ok(_) => {
-                self.selected = None;
                 self.key = None;
                 tr("已安装，请重新加载客户端。")
             }
@@ -151,11 +196,7 @@ impl Editor {
             tr("选择客户端"),
             |_| {},
             |ui| {
-                for (agent, name) in [
-                    (Agent::Codex, "Codex"),
-                    (Agent::Claude, "Claude Code"),
-                    (Agent::Cursor, "Cursor"),
-                ] {
+                for (agent, name) in AGENTS {
                     if agent != Agent::Codex {
                         divider(ui);
                     }
@@ -187,7 +228,6 @@ impl Editor {
     }
 
     fn grant_picker(&mut self, ui: &mut Ui<'_>, s: &Status<'_>, ready: bool) -> bool {
-        let t = ui.theme();
         let clients = s.mcp.clients();
         if !clients.iter().any(|(id, _)| Some(*id) == self.selected) {
             self.selected = None;
@@ -209,9 +249,18 @@ impl Editor {
             },
             |ui| {
                 ui.column().w_fill().p(16).gap(6).children(|ui| {
-                            ui.text(tr("请为每个客户端选择独立授权。安装会将新凭据明文写入客户端配置，原凭据立即失效。")).w_fill().text_color(t.danger).text_size(13);
-                            ui.text(tr("停服或退出后，请重新授权并安装。")).muted().text_size(12).w_fill();
-                        });
+                    ui.text(tr(
+                        "多个客户端可共用同一授权和 Token。安装会将 Token 明文写入客户端配置。",
+                    ))
+                    .w_fill()
+                    .text_size(13);
+                    ui.text(tr(
+                        "轮换或撤权会影响所有共用该授权的客户端。停服或退出后，请重新授权并安装。",
+                    ))
+                    .muted()
+                    .text_size(12)
+                    .w_fill();
+                });
                 for (id, g) in &clients {
                     divider(ui);
                     let selected = self.selected == Some(*id);
@@ -342,11 +391,36 @@ mod tests {
     const URL: &str = "http://127.0.0.1:8286/mcp";
 
     #[test]
+    fn one_grant_installs_all_agents_until_explicit_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::new(dir.path().join("private"));
+        let (id, key) = registry.create(Grant::software("shared".into())).unwrap();
+        let mut editor = Editor {
+            selected: Some(id),
+            ..Default::default()
+        };
+        for (agent, name) in AGENTS {
+            let path = dir.path().join(name);
+            editor.save_agent(&registry, agent, name, &path, false, URL);
+            let config = fs::read_to_string(&path).unwrap();
+            assert!(config.contains(&key));
+            assert!(config.contains("X-FlowGo-Agent") && config.contains(&name.replace(' ', "-")));
+            assert_eq!(registry.authenticate(&key), Ok(id));
+        }
+        let new_key = registry.rotate(id).unwrap();
+        assert!(registry.authenticate(&key).is_err());
+        let new_id = registry.authenticate(&new_key).unwrap();
+        assert!(registry.with_credential(id, |_| Ok(())).is_err());
+        registry.revoke(new_id);
+        assert!(registry.authenticate(&new_key).is_err());
+    }
+
+    #[test]
     fn installation_binds_only_the_selected_grant() {
         let dir = tempfile::tempdir().unwrap();
         let r = Registry::new(dir.path().join("private"));
         let (_, other) = r.create(Grant::software("other".into())).unwrap();
-        for agent in [Agent::Codex, Agent::Claude, Agent::Cursor] {
+        for (agent, _) in AGENTS {
             for stdio in [false, true] {
                 let path = dir.path().join("config");
                 let (id, old) = r
@@ -364,7 +438,7 @@ mod tests {
                 assert!(editor.replace_agent == Some(agent));
                 assert_eq!(r.authenticate(&old), Ok(id));
                 editor.save_agent(&r, agent, "test", &path, true, URL);
-                assert!(editor.selected.is_none());
+                assert_eq!(editor.selected, Some(id));
                 let data = fs::read_to_string(&path).unwrap();
                 let raw = if agent == Agent::Codex {
                     let doc = data.parse::<DocumentMut>().unwrap();
@@ -379,8 +453,14 @@ mod tests {
                     .to_owned()
                 } else {
                     let doc: Value = serde_json::from_str(&data).unwrap();
-                    let entry = &doc["mcpServers"]["flowgo"];
-                    if stdio {
+                    let entry = if agent == Agent::OpenCode {
+                        &doc["mcp"]["servers"]["flowgo"]
+                    } else {
+                        &doc["mcpServers"]["flowgo"]
+                    };
+                    if stdio && agent == Agent::OpenCode {
+                        &entry["environment"]["FLOWGO_MCP_TOKEN"]
+                    } else if stdio {
                         &entry["env"]["FLOWGO_MCP_TOKEN"]
                     } else {
                         &entry["headers"]["Authorization"]
@@ -395,7 +475,8 @@ mod tests {
                     raw.strip_prefix("Bearer ").unwrap()
                 };
                 let active = r.authenticate(key).unwrap();
-                assert!(r.authenticate(&old).is_err());
+                assert_eq!(active, id);
+                assert!(key == old);
                 assert_ne!(r.authenticate(&other).unwrap(), active);
                 assert!(!editor.notice.contains(key));
                 r.revoke(active);
@@ -407,7 +488,7 @@ mod tests {
     #[test]
     fn install_preserves_other_servers_and_requires_explicit_replacement() {
         let dir = tempfile::tempdir().unwrap();
-        for agent in [Agent::Codex, Agent::Claude, Agent::Cursor] {
+        for (agent, _) in AGENTS {
             let path = dir.path().join(format!("agent-{}/config", agent as usize));
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             let old = if agent == Agent::Codex {
@@ -444,7 +525,7 @@ mod tests {
     #[test]
     fn creates_missing_configs_and_leaves_invalid_files_untouched() {
         let dir = tempfile::tempdir().unwrap();
-        for agent in [Agent::Codex, Agent::Claude, Agent::Cursor] {
+        for (agent, _) in AGENTS {
             let path = dir.path().join(format!("agent-{}/config", agent as usize));
             let spec = configuration(agent as usize, false, URL);
             assert!(agent.install(&path, &spec, false).unwrap());

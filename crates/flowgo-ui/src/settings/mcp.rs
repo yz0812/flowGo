@@ -155,7 +155,7 @@ fn tools(ui: &mut Ui<'_>, stats: Option<&Stats>) {
             ui.text(if stats.is_some() {
                 tr("本次会话调用次数")
             } else {
-                tr("按客户端单独授权")
+                tr("按授权设置权限")
             })
             .muted()
             .text_size(12);
@@ -191,7 +191,7 @@ fn tools(ui: &mut Ui<'_>, stats: Option<&Stats>) {
                                                     | "set_app_alias" | "set_favorite" => {
                                                         tr("修改设置")
                                                     }
-                                                    _ => tr("按客户端单独授权"),
+                                                    _ => tr("按授权设置权限"),
                                                 })
                                                 .to_owned()
                                         },

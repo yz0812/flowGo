@@ -3,6 +3,7 @@
 use super::*;
 use crate::Output;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 pub(super) type Handler = Arc<dyn Fn(DesktopRequest) + Send + Sync>;
 

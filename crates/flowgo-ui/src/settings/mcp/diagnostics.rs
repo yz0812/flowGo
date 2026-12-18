@@ -1,3 +1,4 @@
+use super::install::{AGENTS, Agent};
 use super::*;
 use serde_json::json;
 
@@ -20,7 +21,7 @@ pub(super) fn agent_config(client: usize, stdio: bool, url: &str, key: Option<&s
                 )
             } else {
                 format!(
-                    "url = {}\nhttp_headers = {{ Authorization = {} }}",
+                    "url = {}\nhttp_headers = {{ Authorization = {}, X-FlowGo-Agent = \"Codex\" }}",
                     json!(url),
                     json!(format!("Bearer {key}"))
                 )
@@ -31,12 +32,13 @@ pub(super) fn agent_config(client: usize, stdio: bool, url: &str, key: Option<&s
                 json!(exe)
             )
         } else {
-            format!("url = \"{url}\"\nbearer_token_env_var = \"FLOWGO_MCP_TOKEN\"")
+            format!("url = \"{url}\"\nbearer_token_env_var = \"FLOWGO_MCP_TOKEN\"\nhttp_headers = {{ X-FlowGo-Agent = \"Codex\" }}")
         };
         return format!("[mcp_servers.flowgo]\n{body}");
     }
     let placeholder = key.unwrap_or(match client {
-        2 => "${FLOWGO_MCP_TOKEN}",
+        2 | 5 => "${FLOWGO_MCP_TOKEN}",
+        6 => "{env:FLOWGO_MCP_TOKEN}",
         3 => "${env:FLOWGO_MCP_TOKEN}",
         _ => "<PLACEHOLDER_TOKEN>",
     });
@@ -45,6 +47,23 @@ pub(super) fn agent_config(client: usize, stdio: bool, url: &str, key: Option<&s
     } else {
         json!({"url":url,"headers":{"Authorization":format!("Bearer {placeholder}")}})
     };
+    if !stdio && let Some((_, name)) = AGENTS.iter().find(|(agent, _)| *agent as usize == client) {
+        spec["headers"]["X-FlowGo-Agent"] = json!(name.replace(' ', "-"));
+    }
+    if client == Agent::OpenCode as usize {
+        if stdio {
+            spec = json!({"type":"local","command":[exe,"--mcp-stdio"],"environment":spec["env"]});
+        } else {
+            spec["type"] = json!("remote");
+            spec["oauth"] = json!(false);
+        }
+        return serde_json::to_string_pretty(&json!({"mcp":{"servers":{"flowgo":spec}}}))
+            .unwrap_or_default();
+    }
+    if client == Agent::Antigravity as usize && !stdio {
+        spec.as_object_mut().unwrap().remove("url");
+        spec["serverUrl"] = json!(url);
+    }
     if client == 2 {
         spec["type"] = json!(if stdio { "stdio" } else { "http" });
     }
@@ -136,11 +155,9 @@ impl Editor {
                             .aria_label(tr("客户端模板"))
                             .small()
                             .children(|group| {
-                                for (i, name) in [tr("通用"), "Codex", "Claude Code", "Cursor"]
-                                    .iter()
-                                    .enumerate()
-                                {
-                                    group.item(i, *name);
+                                group.item(0, tr("通用"));
+                                for (agent, name) in AGENTS {
+                                    group.item(agent as usize, name);
                                 }
                             });
                     });
@@ -165,6 +182,21 @@ impl Editor {
                             ),
                             3 => (
                                 Some("~/.cursor/mcp.json"),
+                                "FLOWGO_MCP_TOKEN",
+                                tr("从客户端环境读取"),
+                            ),
+                            4 => (
+                                Some("~/.gemini/config/mcp_config.json"),
+                                "<PLACEHOLDER_TOKEN>",
+                                tr("替换为授权凭据"),
+                            ),
+                            5 => (
+                                Some("~/.pi/agent/mcp.json"),
+                                "FLOWGO_MCP_TOKEN",
+                                tr("从客户端环境读取"),
+                            ),
+                            6 => (
+                                Some("~/.config/opencode/opencode.json"),
                                 "FLOWGO_MCP_TOKEN",
                                 tr("从客户端环境读取"),
                             ),
@@ -280,7 +312,7 @@ impl Editor {
 
 #[test]
 fn templates_are_parseable_and_do_not_embed_credentials() {
-    for client in 0..4 {
+    for client in 0..=AGENTS.len() {
         for pipe in [true, false] {
             let text = configuration(client, pipe, "http://127.0.0.1:8286/mcp");
             assert!(!text.contains("fg_"));

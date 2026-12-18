@@ -9,7 +9,6 @@ use flowgo_core::{
 };
 use flowgo_files::{FileView, text::sensitive};
 use flowgo_platform::windows::directory_identity;
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
@@ -130,14 +129,12 @@ impl Client {
     }
 }
 struct Account {
-    digest: [u8; 32],
+    key: String,
     grant: Grant,
     stats: Stats,
 }
-fn issue() -> (String, [u8; 32]) {
-    let key = format!("fg_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    let digest = Sha256::digest(key.as_bytes()).into();
-    (key, digest)
+fn issue() -> String {
+    format!("fg_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
 #[derive(Clone, Default)]
@@ -426,39 +423,39 @@ impl Registry {
         let mut s = self.lock();
         s.validate_grant(&mut grant, None)?;
         let id = Client(Uuid::new_v4());
-        let (key, digest) = issue();
+        let key = issue();
         s.accounts.insert(
             id,
             Account {
-                digest,
+                key: key.clone(),
                 grant,
                 stats: Stats::default(),
             },
         );
         Ok((id, key))
     }
-    pub fn rotate(&self, id: Client) -> Result<String> {
-        self.rotate_with(id, |key| Ok(key.to_owned()))
-            .map_err(|_| "UNAUTHORIZED")
-    }
-
-    /// Commit only after the local writer succeeds. It must not reenter the registry.
-    pub fn rotate_with<T>(
+    /// Borrow the current session credential without rotating it. Do not reenter the registry.
+    pub fn with_credential<T>(
         &self,
         id: Client,
         write: impl FnOnce(&str) -> std::io::Result<T>,
     ) -> std::io::Result<T> {
+        let s = self.lock();
+        let account = s
+            .accounts
+            .get(&id)
+            .ok_or(std::io::ErrorKind::PermissionDenied)?;
+        write(&account.key)
+    }
+
+    pub fn rotate(&self, id: Client) -> Result<String> {
         let mut s = self.lock();
-        if !s.accounts.contains_key(&id) {
-            return Err(std::io::ErrorKind::PermissionDenied.into());
-        }
-        let (key, digest) = issue();
-        let value = write(&key)?;
-        let mut account = s.accounts.remove(&id).expect("checked under lock");
+        let mut account = s.accounts.remove(&id).ok_or("UNAUTHORIZED")?;
         s.cancel(Some(id));
-        account.digest = digest;
+        let key = issue();
+        account.key = key.clone();
         s.accounts.insert(Client(Uuid::new_v4()), account);
-        Ok(value)
+        Ok(key)
     }
     pub fn revoke(&self, id: Client) {
         let mut s = self.lock();
@@ -474,10 +471,9 @@ impl Registry {
         if key.len() != 67 || !key.starts_with("fg_") {
             return Err("UNAUTHORIZED");
         }
-        let digest: [u8; 32] = Sha256::digest(key.as_bytes()).into();
         let mut found = None;
         for (id, a) in &self.lock().accounts {
-            if bool::from(a.digest.ct_eq(&digest)) {
+            if bool::from(a.key.as_bytes().ct_eq(key.as_bytes())) {
                 found = Some(*id);
             }
         }

@@ -213,9 +213,11 @@ impl Editor {
                         },
                         |ui| {
                             ui.column().w_fill().p(16).gap(12).children(|ui| {
-                                ui.text(tr("仅展示一次。将凭据交给指定客户端，停服或退出后失效。"))
-                                    .text_size(13)
-                                    .w_fill();
+                                ui.text(tr(
+                                    "仅展示一次。可供多个可信客户端共用，停服或退出后失效。",
+                                ))
+                                .text_size(13)
+                                .w_fill();
                                 ui.text(key).mono().text_size(13).w_fill();
                                 ui.row().w_fill().items_center().gap(10).children(|ui| {
                                     ui.text(tr("复制后请留意系统剪贴板历史。"))
