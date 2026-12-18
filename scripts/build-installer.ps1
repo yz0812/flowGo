@@ -12,7 +12,7 @@ if($NoticeKey -and ($Fixture -or !$Changes -or !$Permissions -or !$env:FLOWGO_RE
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path "$PSScriptRoot/..").Path
 if((Get-Location).Path -ne $root){throw 'run at workspace root'}
-$compiler=(Get-Command makensis.exe -CommandType Application).Source
+$compiler=if($env:FLOWGO_MAKENSIS){(Get-Item -LiteralPath $env:FLOWGO_MAKENSIS).FullName}else{(Get-Command makensis.exe -CommandType Application).Source}
 $version=(cargo metadata --no-deps --locked --offline --format-version 1 | ConvertFrom-Json).packages |
     Where-Object name -eq 'flowgo-app' | Select-Object -ExpandProperty version
 if($LASTEXITCODE -or $version -notmatch '^\d+\.\d+\.\d+$'){throw 'expected a three-part version'}

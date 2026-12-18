@@ -79,17 +79,21 @@ jobs:
               "SIGNED=0" | Out-File -Append $env:GITHUB_ENV
           }
 
-      - name: Install NSIS
+      # Standard NSIS packages can omit the amd64-unicode installer stub.
+      - name: Install x64 NSIS
         shell: pwsh
         run: |
-          if (-not (Get-Command makensis.exe -ErrorAction SilentlyContinue)) {
-              $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS'
-              if (-not (Test-Path (Join-Path $nsis 'makensis.exe'))) {
-                  choco install nsis -y --no-progress
-                  if ($LASTEXITCODE) { throw 'NSIS installation failed' }
-              }
-              $nsis | Out-File -Append $env:GITHUB_PATH
+          $archive = Join-Path $env:RUNNER_TEMP 'w64devkit-x64-2.12.0.7z.exe'
+          $tools = Join-Path $env:RUNNER_TEMP 'installer-tools'
+          curl.exe -q -fsSL --retry 3 -o $archive 'https://github.com/skeeto/w64devkit/releases/download/v2.12.0/w64devkit-x64-2.12.0.7z.exe'
+          if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne '1d4842404cc394b15e49978707e8995c8ba29da366bcd2c34561381ddd556d5e') {
+              throw 'w64devkit download or verification failed'
           }
+          7z.exe x $archive "-o$tools" -y
+          if ($LASTEXITCODE) { throw 'w64devkit extraction failed' }
+          $compiler = Get-Item -LiteralPath "$tools/w64devkit/bin/makensis.exe" -ErrorAction Stop
+          Get-Item -LiteralPath "$tools/w64devkit/share/nsis/Stubs/zlib-amd64-unicode" -ErrorAction Stop
+          "FLOWGO_MAKENSIS=$($compiler.FullName)" | Out-File -Append $env:GITHUB_ENV
 
       - name: Build portable package
         shell: pwsh
