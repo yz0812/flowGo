@@ -769,7 +769,7 @@ fn app_page(p: &Preferences, page: &str) -> PreferencesScreen {
         }
         "review" => {
             settings.draft.discovery = flowgo_core::Discovery::Review;
-            settings.start_batch_review();
+            settings.show_pending_apps();
         }
         "repair" => {
             let mut moved = view.applications[4].clone();

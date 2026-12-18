@@ -111,7 +111,8 @@ fn parse(bytes: &[u8]) -> io::Result<Document> {
     Ok(doc)
 }
 
-fn read(path: &Path) -> io::Result<Vec<u8>> {
+use read_local_file as read;
+pub fn read_local_file(path: &Path) -> io::Result<Vec<u8>> {
     recovery::read_local(path).map(|(bytes, _)| bytes)
 }
 

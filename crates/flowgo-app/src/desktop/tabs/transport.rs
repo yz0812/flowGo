@@ -49,7 +49,7 @@ fn disconnected() -> io::Error {
     io::ErrorKind::BrokenPipe.into()
 }
 fn tag(code: &str) -> io::Result<String> {
-    if code.len() != 16 || !code.bytes().all(|c| c.is_ascii_hexdigit()) {
+    if !matches!(code.len(), 16 | 64) || !code.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(invalid());
     }
     Ok(format!("{:x}", Sha256::digest(format!("flowGo/tabs/v1/{code}")))[..32].to_owned())
@@ -139,7 +139,7 @@ struct Hello {
 impl Hello {
     fn decode(frame: &[u8]) -> io::Result<Self> {
         let hello: Self = serde_json::from_slice(frame)?;
-        if hello.protocol != 2 {
+        if !matches!(hello.protocol, 2 | 3) || (hello.protocol == 2 && hello.code.len() != 16) {
             return Err(invalid());
         }
         Ok(hello)
@@ -212,6 +212,7 @@ enum Incoming {
     Snapshot { tabs: Vec<Tab>, partial: bool },
     Activated { token: String, ok: bool },
     Alive,
+    Revoke,
 }
 
 struct PendingSwitch {
@@ -265,8 +266,10 @@ fn run(
     commands: mpsc::Receiver<Command>,
     notify: impl Fn(Event) -> io::Result<()>,
 ) -> io::Result<()> {
+    // Only the interactive code expires. A trusted listener still limits each hello.
+    let expired = || code.len() == 16 && Instant::now() >= deadline;
     let mut pipe = loop {
-        if !ticket.current() || Instant::now() >= deadline {
+        if !ticket.current() || expired() {
             return Err(disconnected());
         }
         if let Some(file) = listener.accept()? {
@@ -276,27 +279,33 @@ fn run(
     };
     drop(listener);
     let connected = Instant::now();
-    loop {
-        if !ticket.current()
-            || Instant::now() >= deadline
-            || connected.elapsed() >= Duration::from_secs(4)
-        {
+    let protocol = loop {
+        if !ticket.current() || expired() || connected.elapsed() >= Duration::from_secs(4) {
             return Err(disconnected());
         }
         if let Some(frame) = pipe.receive(256)? {
             let hello = Hello::decode(&frame)?;
-            if hello.code != code || hello.browser != browser || Instant::now() >= deadline {
+            if hello.code != code || hello.browser != browser || expired() {
                 return Err(invalid());
             }
-            break;
+            break hello.protocol;
         }
         thread::sleep(TICK);
+    };
+    let mut ready = serde_json::json!({"op":"ready"});
+    if protocol == 3 && code.len() == 16 {
+        let (tx, rx) = mpsc::sync_channel(1);
+        notify(Event::Trust(tx))?;
+        let key = rx
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| disconnected())?;
+        ready["key"] = key.into();
     }
     notify(Event::Ready)?;
     if !ticket.current() {
         return Err(disconnected());
     }
-    pipe.send(br#"{"op":"ready"}"#)?;
+    pipe.send(&serde_json::to_vec(&ready)?)?;
     let mut heard = Instant::now();
     let mut ping = heard;
     let mut snapshot_due = Some(heard);
@@ -304,7 +313,7 @@ fn run(
     // before it handled the snapshot already received on this pipe.
     let mut latest: std::sync::Arc<[Tab]> = Default::default();
     let mut switching: Option<PendingSwitch> = None;
-    while ticket.current() {
+    loop {
         if heard.elapsed() > Duration::from_secs(55)
             || snapshot_due.is_some_and(|d| d.elapsed() > Duration::from_secs(12))
             || switching
@@ -341,11 +350,23 @@ fn run(
                     notify(Event::Activated(ok && !pending.invalidated))?;
                 }
                 Incoming::Alive => (),
+                Incoming::Revoke if protocol == 3 => {
+                    notify(Event::Revoke)?;
+                    return Ok(());
+                }
+                Incoming::Revoke => return Err(invalid()),
             }
         }
         match commands.recv_timeout(TICK) {
-            Ok(cmd) if ticket.current() => {
+            Ok(cmd) => {
                 let message = match cmd {
+                    Command::Revoke => {
+                        if protocol == 3 {
+                            pipe.send(br#"{"op":"revoke"}"#)?;
+                        }
+                        break;
+                    }
+                    _ if !ticket.current() => break,
                     Command::Refresh => {
                         snapshot_due = Some(Instant::now());
                         serde_json::json!({"op":"refresh"})
@@ -369,7 +390,7 @@ fn run(
                 };
                 pipe.send(&serde_json::to_vec(&message)?)?;
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => (),
+            Err(mpsc::RecvTimeoutError::Timeout) if ticket.current() => (),
             _ => break,
         }
     }

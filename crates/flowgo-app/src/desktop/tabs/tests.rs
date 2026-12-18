@@ -8,6 +8,7 @@ fn profile(hub: &mut Hub, id: &str, label: &str) -> (mpsc::Receiver<Command>, Ti
     hub.sessions.insert(
         id.into(),
         Session {
+            connected: true,
             browser: Browser::Chrome,
             label: label.into(),
             generation,
@@ -77,4 +78,44 @@ fn development_folders_match_extension_versions() {
         let folder = install::folder(std::path::Path::new("root"), browser);
         assert!(folder.to_str().unwrap().ends_with(&format!("-{version}")));
     }
+}
+
+#[test]
+fn encrypted_trust_survives_restart_pause_and_profile_revocation() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    assert!(read_grants(root).unwrap().is_empty());
+    let mut hub = Hub::default();
+    let mut grants = BTreeMap::new();
+    for label in ["first", "second"] {
+        grants.insert(
+            label.into(),
+            Grant {
+                label: label.into(),
+                browser: Browser::Firefox,
+                paused: label == "first",
+                key: format!("{}{}", Operation::begin().id(), Operation::begin().id()),
+            },
+        );
+    }
+    hub.save(root, grants).unwrap();
+    let file = root.join(TRUST_FILE);
+    let bytes = std::fs::read(&file).unwrap();
+    assert!(
+        !bytes
+            .windows(64)
+            .any(|w| w == hub.grants["first"].key.as_bytes())
+    );
+    let stored = read_grants(root).unwrap();
+    assert_eq!(stored.len(), 2);
+    assert!(stored[0].paused);
+    assert_eq!(stored[0].key, hub.grants["first"].key);
+    hub.forget(root, "first").unwrap();
+    let remaining = read_grants(root).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].label, "second");
+    assert!(!remaining[0].paused);
+    std::fs::write(&file, b"broken").unwrap();
+    assert!(read_grants(root).is_err());
+    assert_eq!(std::fs::read(file).unwrap(), b"broken");
 }

@@ -1,4 +1,4 @@
-# Loaded by test-desktop.ps1 -Mcp. The only credential is a disposable fixture grant.
+# Loaded by test-desktop.ps1 -Mcp. All credentials belong to the isolated fixture.
 function Get-FlowControls([IntPtr]$window){
     $node=[System.Windows.Automation.AutomationElement]::FromHandle($window)
     $node.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
@@ -139,6 +139,23 @@ function Measure-FlowTransport([string]$name,[scriptblock]$request){
         Write-Output ("{0} round {1}, n=200, P50={2:F2} ms, P95={3:F2} ms, P99={4:F2} ms" -f $name,$round,$samples[99],$samples[189],$samples[197])
     }
 }
+function Assert-FlowMcpNoPlaintext([string]$token){
+    # Agent configs outside flowGo intentionally contain plaintext. This is not a DPAPI test.
+    foreach($file in (Get-ChildItem -LiteralPath "$root/flowGo" -File -Recurse -Force)){
+        if([System.IO.File]::ReadAllText($file.FullName).Contains($token)){throw 'plaintext MCP credential in flowGo data'}
+    }
+}
+function Restart-FlowMcpFixture([IntPtr]$window,[string]$phase,[string]$token){
+    Invoke-FlowButton $window '常规'
+    Invoke-FlowButton $window '彻底退出 flowGo'
+    if(!$app.WaitForExit(5000) -or $app.ExitCode -ne 0){throw "shutdown failed before $phase"}
+    Assert-FlowMcpNoPlaintext $token
+    # Keep the outer test-desktop.ps1 cleanup and Find-FlowWindow on the current process.
+    $script:app=Start-Process -FilePath $exe -ArgumentList '--settings' -PassThru -WindowStyle Hidden -Environment $envTest -RedirectStandardError "$root/mcp-$phase.err"
+    $window=Find-FlowWindow 'flowGo 设置'
+    Invoke-FlowButton $window 'MCP'
+    return $window
+}
 function Test-FlowMcp([IntPtr]$settings){
     $probe=[System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,0)
     $probe.Start()
@@ -153,6 +170,7 @@ function Test-FlowMcp([IntPtr]$settings){
         }
     }
     Invoke-FlowButton $settings 'MCP'
+    if(!(Get-FlowControls $settings | Where-Object { $_.Current.Name -eq '启动服务' })){throw 'MCP enabled on fresh profile'}
     Set-FlowControl $settings '本机端口' "$port"
     Set-FlowControl $settings '两者'
     Invoke-FlowButton $settings '启动服务'
@@ -211,8 +229,26 @@ function Test-FlowMcp([IntPtr]$settings){
     $endpoint="http://127.0.0.1:$port/mcp"
     $message=@{jsonrpc='2.0';id=2;method='tools/call';params=@{name='count';arguments=@{folder=(Join-Path $root 'Project');pattern='ext:rs'}}}
     $data=$message|ConvertTo-Json -Compress -Depth 8
-    $call=Invoke-RestMethod -Method Post -Uri $endpoint -ContentType 'application/json' -Headers $headers -Body $data -NoProxy -TimeoutSec 5
-    if($call.result.structuredContent.count -ne 1){throw 'http count mismatch'}
+    Invoke-FlowButton $settings '停止服务'
+    Invoke-FlowButton $settings '确认'
+    foreach($phase in 'stopped','restart-off'){
+        if($phase -eq 'restart-off'){$settings=Restart-FlowMcpFixture $settings $phase $key}
+        if(!(Get-FlowControls $settings | Where-Object { $_.Current.Name -eq '启动服务' })){throw "MCP still enabled at $phase"}
+        $probe=[System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,$port)
+        try{$probe.Start()}finally{$probe.Stop()}
+    }
+    # Do not reselect either transport, re-enter the port or issue a new grant.
+    Invoke-FlowButton $settings '启动服务'
+    $list='{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+    $reply=Invoke-RestMethod -Method Post -Uri $endpoint -ContentType 'application/json' -Headers $headers -Body $list -NoProxy -TimeoutSec 5
+    if($reply.result.tools.name -notcontains 'count'){throw 'grant unavailable after manual start'}
+    $settings=Restart-FlowMcpFixture $settings 'restart-on' $key
+    Wait-FlowResult { Get-FlowControls $settings | Where-Object { $_.Current.Name -eq '停止服务' } }
+    # The restored listener can accept requests before the index is ready.
+    Wait-FlowResult {
+        $call=Invoke-RestMethod -Method Post -Uri $endpoint -ContentType 'application/json' -Headers $headers -Body $data -NoProxy -TimeoutSec 5
+        $call.result.structuredContent.count -eq 1
+    }
     $info=[System.Diagnostics.ProcessStartInfo]::new($exe)
     $info.ArgumentList.Add('--mcp-stdio')
     $info.WindowStyle=[System.Diagnostics.ProcessWindowStyle]::Hidden
@@ -303,9 +339,7 @@ function Test-FlowMcp([IntPtr]$settings){
         $probe=[System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,$port)
         $probe.Start()
         $probe.Stop()
-        foreach($file in (Get-ChildItem -LiteralPath "$root/flowGo" -File -Recurse)){
-            if([System.IO.File]::ReadAllText($file.FullName).Contains($key)){throw 'credential persisted'}
-        }
+        Assert-FlowMcpNoPlaintext $key
         $events=Get-ChildItem -LiteralPath "$root/flowGo/logs" -Filter '*.jsonl' -File |
             ForEach-Object {Get-Content -LiteralPath $_.FullName} | ForEach-Object {
                 if($_.Contains('main.rs') -or $_.Contains('ext:rs') -or $_.Contains('smoke-')){throw 'raw request in diagnostic log'}
@@ -313,7 +347,7 @@ function Test-FlowMcp([IntPtr]$settings){
             }
         $match=@($events | Where-Object { $_.operation -eq $operation -and $_.event -eq 'AccessDenied' -and $_.stage -eq 'Authorize' })
         if($match.Count -ne 1){throw 'diagnostic reference mismatch'}
-        Write-Output 'MCP desktop HTTP, stdio, tool scope, revoke, no stored credential and shutdown passed'
+        Write-Output 'MCP stop, restart, HTTP, stdio, tool scope, revoke, plaintext scan and shutdown passed'
     }finally{
         if(!$relay.HasExited){$relay.Kill()}
         $relay.Dispose()

@@ -457,29 +457,6 @@ fn classify(app: &mut Application, scope: &Scope) {
         .unwrap_or_default()
         .to_string_lossy()
         .to_lowercase();
-    let weak = [
-        "helper",
-        "updater",
-        "unins",
-        "crash",
-        "reporter",
-        "installer",
-        "setup",
-        "uninstall",
-    ]
-    .iter()
-    .any(|token| stem.contains(token))
-        || app
-            .program
-            .strip_prefix(&scope.root)
-            .unwrap_or(&app.program)
-            .components()
-            .any(|c| {
-                matches!(
-                    c.as_os_str().to_string_lossy().to_lowercase().as_str(),
-                    "build" | "cache" | "obj" | "temp" | "debug" | "release"
-                )
-            });
     let name = normalized(&stem);
     let folder = app
         .program
@@ -491,7 +468,7 @@ fn classify(app: &mut Application, scope: &Scope) {
         (true, "已手动指定并核对文件身份")
     } else if let Some(reason) = src.artifact_reason().filter(|_| scope.rule.smart) {
         (false, reason)
-    } else if weak && scope.rule.smart {
+    } else if scope.rule.smart && src.likely_helper(&app.program) {
         (false, "可能是辅助程序、更新工具或构建产物")
     } else if scope.kind == K::Running {
         (true, "来自当前桌面上有可见窗口的程序")
@@ -1102,7 +1079,6 @@ mod tests {
         let app = indexed_program(&root, &exe).unwrap();
         let id = &app.target.id;
         assert_eq!(app.state(&p), AppState::FileOnly);
-        assert!(!app.batch_eligible(&p));
         assert_eq!(inspect_program(&exe)?.state(&p), AppState::Included);
         let mut other = app.clone();
         other.sources.push(Source {
@@ -1110,7 +1086,7 @@ mod tests {
             root: output.clone(),
             path: exe.clone(),
         });
-        assert_eq!(other.state(&p), AppState::Review);
+        assert_eq!(other.state(&p), AppState::Included);
         p.discovery = Discovery::Review;
         assert_eq!(app.state(&p), AppState::Review);
         p.discovery = Discovery::Smart;
@@ -1180,7 +1156,11 @@ mod tests {
         assert_eq!(result.apps.len(), 2);
         assert_eq!(result.apps[0].sources.len(), 2);
         assert_eq!(result.apps[0].state(&prefs), AppState::Included);
-        assert_eq!(result.apps[1].state(&prefs), AppState::Review);
+        assert_eq!(result.apps[1].program, bin.join("SynthTermHelper.exe"));
+        assert_eq!(result.apps[1].state(&prefs), AppState::FileOnly);
+        let ordinary = indexed_program(&base, &bin.join("other.exe")).unwrap();
+        assert!(!ordinary.recommended);
+        assert_eq!(ordinary.state(&prefs), AppState::Included);
         assert!(result.unavailable.contains(&absent));
         assert_eq!(result.reports.len(), 3);
         assert_eq!(result.reports[0].entries, 2);

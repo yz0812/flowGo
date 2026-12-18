@@ -50,6 +50,34 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn reinstall_and_upgrade_preserve_user_settings() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let mut deploy = f.open()?;
+    f.update(&mut deploy, 1)?;
+    let prefs = Preferences {
+        hotkeys_paused: true,
+        index_paused: true,
+        ..Default::default()
+    };
+    deploy.store.save(&prefs)?;
+    let root = f.0.join("flowGo");
+    let files = ["mcp-v1.dat", "browser-trust-v1.bin", "file-view-v1.json"];
+    for file in files {
+        fs::write(root.join(file), file.as_bytes())?;
+    }
+    for version in [1, 2] {
+        f.update(&mut deploy, version)?;
+        drop(deploy);
+        deploy = f.open()?;
+        assert_eq!(deploy.store.load()?, prefs);
+        for file in files {
+            assert_eq!(fs::read(root.join(file))?, file.as_bytes());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn only_the_complete_installed_desktop_can_hand_off_an_update() -> io::Result<()> {
     let f = Fixture::new()?;
     let mut deploy = f.open()?;
@@ -173,6 +201,9 @@ fn uninstall_options_are_explicit_and_never_follow_indexed_paths() -> io::Result
             "config/settings.previous",
             "applications-v1.cache",
             "settings-position-v1.cache",
+            "mcp-v1.dat",
+            "browser-trust-v1.bin",
+            "file-view-v1.json",
             "logs/flowgo-13000-0.jsonl",
             "clipboard-v1/0123456789abcdef0123456789abcdef.clip",
             "file-index-v2/vol-0123456789abcdef-1-1.seg",

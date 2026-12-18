@@ -11,10 +11,10 @@ async function update() {
   try {
     const state = await api.runtime.sendMessage({op:"status"});
     if (requested !== revision) return;
-    const canStop = state.connected || pending || state.prompting || state.releasing || await api.permissions.contains(tabs);
+    const canStop = state.connected || state.waiting || pending || state.prompting || state.releasing || await api.permissions.contains(tabs);
     if (requested !== revision) return;
     attempt = state.attempt;
-    pair.hidden = state.connected || state.releasing;
+    pair.hidden = state.connected || state.waiting || state.releasing;
     allow.disabled = pending || !!state.prompting || !attempt;
     stop.hidden = !canStop;
     stop.disabled = state.releasing;
@@ -37,7 +37,7 @@ async function revokeLocally() {
   input.value = "";
   let removed = false;
   try {
-    await api.permissions.remove(tabs);
+    await Promise.all([api.storage.local.remove("flowgoKey"), api.permissions.remove(tabs)]);
     removed = !await api.permissions.contains(tabs);
   } catch { /* let the user retry below */ }
   stop.hidden = removed;

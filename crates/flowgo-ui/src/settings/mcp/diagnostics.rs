@@ -98,7 +98,7 @@ impl Editor {
         let t = ui.theme();
         let state = if let Some(server) = s.server {
             match (server.port(), server.stdio()) {
-                (Some(_), true) => tr("HTTP 和 stdio 已启动。连接需要本次会话的客户端凭据。"),
+                (Some(_), true) => tr("HTTP 和 stdio 已启动。连接需要有效的客户端凭据。"),
                 (Some(_), _) => tr("仅 HTTP 回环已启动。请使用当前端口和授权凭据。"),
                 _ => tr("仅 stdio 已启动。转发进程必须与桌面程序使用同一账户和程序文件。"),
             }

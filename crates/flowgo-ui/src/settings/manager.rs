@@ -33,8 +33,6 @@ pub(super) struct Manager {
     pub(super) grouping: Option<grouping::Grouping>,
     pub(super) repair: Option<String>,
     tab: usize,
-    reviewing: bool,
-    checked: std::collections::BTreeMap<String, Destination>,
     filter: String,
     root: String,
     selected: String,
@@ -234,9 +232,6 @@ impl Manager {
                         }))
             })
             .collect();
-        if let Some(decision) = self.review_bar(ui, &rows, p) {
-            event = Some(decision);
-        }
         if rows.is_empty() {
             ui.column().fill().center().gap(10).children(|ui| {
                 ui.icon(Icon::Search)
@@ -279,24 +274,20 @@ impl Manager {
             ui.column().w(list_width).h_fill().p(10).children(|ui| {
                 ui.list(rows.len())
                     .fill()
-                    .row_height(if self.reviewing { 88 } else { 60 })
+                    .row_height(60)
                     .row_key(|i| &rows[i].target.id)
                     .show(|ui, i| {
                         let app = rows[i];
                         for j in [i.wrapping_sub(1), i + 1] {
                             if let Some(next) = rows.get(j) {
-                                crate::native_icons::prefetch(
-                                    ui,
-                                    &next.target.destination,
-                                    if self.reviewing { 30 } else { 34 },
-                                );
+                                crate::native_icons::prefetch(ui, &next.target.destination, 34);
                             }
                         }
                         let active = self.selected == app.target.id;
                         let (_, r) = ui
                             .row()
                             .w_fill()
-                            .h(if self.reviewing { 82 } else { 55 })
+                            .h(55)
                             .rounded(10)
                             .items_center()
                             .gap(10)
@@ -304,10 +295,6 @@ impl Manager {
                             .when(active, |c| c.bg(t.secondary).border(1, t.border))
                             .when(!active, |c| c.hover(|s| s.bg(t.muted)))
                             .children_with_response(|ui| {
-                                if self.reviewing {
-                                    self.review_row(ui, app, p);
-                                    return;
-                                }
                                 let display_name = app.display(p);
                                 badge(ui, app, 34);
                                 ui.column().w_fill().gap(2).children(|ui| {
@@ -390,16 +377,6 @@ impl Manager {
             });
             if app.can_configure(p) && ui.button(tr("启动配置")).outline().clicked() {
                 self.profiles = Some(profiles::Profiles::new(app, p, None));
-            }
-            if self.reviewing
-                && state == AppState::Review
-                && ui
-                    .button(tr("单项收录"))
-                    .primary()
-                    .disabled(s.read_only)
-                    .clicked()
-            {
-                event = Some(SettingEvent::Approve(id.clone()));
             }
             if state == AppState::Hidden
                 && let Some(i) = matched
@@ -509,7 +486,7 @@ impl Manager {
                 }
             });
         }
-        if !self.reviewing && state == AppState::Review {
+        if state == AppState::Review {
             card(ui, tr("确认应用来源"), |ui| {
                 ui.text(if app.elevated {
                     tr("快捷方式请求管理员权限，请核对目标与参数。")
@@ -555,7 +532,7 @@ impl Manager {
                     self.evidence = Some(id.clone());
                 }
             });
-            if self.reviewing {
+            if state == AppState::Review {
                 field(ui, tr("识别理由"), evidence::explanation(app));
             }
             for src in &app.sources {

@@ -10,20 +10,22 @@ mod favorites;
 mod files;
 mod hotkey;
 mod management;
+mod migrate;
+mod plugins;
 mod portable;
 mod quick;
 mod recovery;
 mod settings_position;
-mod migrate;
-mod plugins;
-mod ui_helpers;
-mod workspaces;
 pub(crate) mod tabs;
 mod task_windows;
+mod ui_helpers;
 mod update;
 mod upgrades;
+mod workspaces;
 use files::{FileOps, file_window};
-use flowgo_actions::{Action, Outcome, PendingLaunch, Prepared, PreparedProfile, arguments, perform};
+use flowgo_actions::{
+    Action, Outcome, PendingLaunch, Prepared, PreparedProfile, arguments, perform,
+};
 use flowgo_app::logging::Log;
 use flowgo_core::applications::{AppState, Application, Source, SourceKey, SourceReport};
 use flowgo_core::hotkeys::HotkeySlot;
@@ -841,51 +843,7 @@ impl Desktop {
                 ))
             }
         }
-        let mut conflict_msg: Option<(HotkeySlot, String)> = None;
-        match hotkey::Binding::register_with_policy(
-            self.prefs.launcher_hotkey(),
-            self.prefs.hotkeys.launcher_override,
-            HotkeySlot::Launcher,
-            port.clone(),
-        ) {
-            Ok(h) => self.hotkey.install_slot(HotkeySlot::Launcher, h),
-            Err(e) => {
-                self.log_failure(Module::Desktop, Stage::Register, Code::HotkeyConflict, &e);
-                let msg =
-                    language::hotkey_conflict_startup_msg(&self.prefs.launcher_hotkey_label());
-                self.launcher.notice = Some(msg.clone());
-                conflict_msg = Some((HotkeySlot::Launcher, msg));
-            }
-        }
-        for slot in [HotkeySlot::Files, HotkeySlot::Clipboard] {
-            if let Some(chord) = self.prefs.hotkey_chord(slot) {
-                match hotkey::Binding::register_with_policy(
-                    chord,
-                    self.prefs.hotkeys.override_enabled(slot),
-                    slot,
-                    port.clone(),
-                ) {
-                    Ok(h) => self.hotkey.install_slot(slot, h),
-                    Err(e) => {
-                        self.log_failure(
-                            Module::Desktop,
-                            Stage::Register,
-                            Code::HotkeyConflict,
-                            &e,
-                        );
-                        self.hotkey.mark_unavailable(slot);
-                        if conflict_msg.is_none() {
-                            conflict_msg =
-                                Some((slot, language::hotkey_conflict_startup_msg(&chord.label())));
-                        }
-                    }
-                }
-            }
-        }
-        if let Some((slot, msg)) = conflict_msg {
-            self.settings.error = Some(msg);
-            self.settings.set_hotkey_conflict(Some(slot));
-        }
+        self.start_hotkeys(&port);
         if !self.settings.portable
             && !self.read_only
             && self.prefs.autostart
@@ -899,11 +857,11 @@ impl Desktop {
         }
         self.sync_bookmarks(None);
         self.sync_clips();
-        if !self.read_only
-            && (self.prefs.files.enabled || flowgo_files::has_cache(&self.root))
-        {
-            self.configure_index(false);
+        if !self.read_only && (self.prefs.files.enabled || flowgo_files::has_cache(&self.root)) {
+            self.configure_index(self.prefs.index_paused);
         }
+        self.restore_mcp();
+        self.restore_tab_pairings();
         // Logon still registers the tray and hotkeys. Wait for user input to open any UI.
         if self.background {
             return;
@@ -912,7 +870,7 @@ impl Desktop {
             self.open_guide(app);
         } else if let Some(event) = self.initial.take() {
             self.event(app, event);
-        } else if !self.hotkey.active() || !self.has_tray() {
+        } else if (!self.hotkey.active() && !self.hotkey.paused()) || !self.has_tray() {
             if !self.hotkey.active() {
                 self.settings.page = PAGE_HOTKEYS;
             }
@@ -1058,10 +1016,107 @@ impl Desktop {
             DesktopEvent::Files(q) => self.show_file_query(app, q),
         }
     }
+    fn restore_mcp(&mut self) {
+        if self.read_only {
+            return;
+        }
+        self.publish_mcp();
+        match self.mcp.restore(&self.root) {
+            Ok(config) => {
+                self.settings.restore_mcp(config);
+                if config.enabled {
+                    self.start_mcp(config.http.then_some(config.port), config.stdio);
+                }
+            }
+            Err(e) => {
+                self.settings.error = Some(self.failure(
+                    Module::Mcp,
+                    Stage::Start,
+                    Code::LoadFailed,
+                    &e,
+                    tr("无法读取 MCP 配置，已保留原文件并暂停服务。"),
+                ));
+            }
+        }
+    }
+
+    fn start_mcp(&mut self, port: Option<u16>, stdio: bool) {
+        if self.read_only || self.server.is_some() {
+            return;
+        }
+        self.publish_mcp();
+        match flowgo_mcp::Server::start(&self.mcp, port, stdio.then_some(self.root.as_path())) {
+            Ok(service) => {
+                let config = flowgo_mcp::ServiceSettings {
+                    enabled: true,
+                    port: service.port().unwrap_or(self.mcp.service_settings().port),
+                    http: port.is_some(),
+                    stdio,
+                };
+                if self.mcp.save_service(config).is_err() {
+                    self.settings
+                        .mcp_notice(tr("无法保存 MCP 配置，请检查本机数据目录。").into());
+                    return;
+                }
+                self.server = Some(service);
+                self.settings
+                    .mcp_notice(tr("服务已启动，下次启动 flowGo 时将自动恢复。").into());
+            }
+            Err(e) => {
+                let message = match e.kind() {
+                    io::ErrorKind::AddrInUse => tr("端口已被占用，请更换端口"),
+                    io::ErrorKind::PermissionDenied if e.raw_os_error() == Some(10013) => {
+                        tr("系统拒绝绑定端口，请更换本机端口。")
+                    }
+                    io::ErrorKind::PermissionDenied if stdio => {
+                        tr("管道被占用或拒绝访问，请关闭其他实例或改用 HTTP。")
+                    }
+                    _ => tr("无法启动本机服务，请检查端口与传输方式"),
+                };
+                let error = self.failure(
+                    Module::Mcp,
+                    Stage::Start,
+                    Code::SourceUnavailable,
+                    &e,
+                    message,
+                );
+                self.settings.mcp_notice(error);
+            }
+        }
+    }
     fn publish_mcp(&self) {
         let mut scope = self.prefs.files.clone();
         scope.history &= !self.prefs.private;
         self.mcp.publish(&scope, &self.files);
+    }
+    fn save_pause_state(&mut self, hotkeys: bool, index: bool) -> bool {
+        if self.read_only {
+            self.settings.error = Some(tr("当前处于只读安全模式，未更改配置。").into());
+            self.settings.saved = false;
+            return false;
+        }
+        let mut next = self.prefs.clone();
+        next.hotkeys_paused = hotkeys;
+        next.index_paused = index;
+        if next != self.prefs {
+            self.history_saver.cancel_and_wait();
+            if let Err(e) = self.store.save(&next) {
+                self.settings.error = Some(self.failure(
+                    Module::Settings,
+                    Stage::Commit,
+                    Code::SaveFailed,
+                    &e,
+                    tr("保存失败，已保留原配置"),
+                ));
+                self.settings.saved = false;
+                return false;
+            }
+            self.prefs = next;
+            self.mcp_version = self.mcp_version.wrapping_add(1);
+        }
+        self.settings.draft.hotkeys_paused = hotkeys;
+        self.settings.draft.index_paused = index;
+        true
     }
     fn configure_index(&mut self, paused: bool) {
         self.index_error = None;
@@ -1110,6 +1165,9 @@ impl Desktop {
         self.commit_settings(next, false)
     }
     fn commit_settings(&mut self, mut next: Preferences, binding: bool) -> Result<(), String> {
+        // A settings or onboarding draft can predate a tray action.
+        next.hotkeys_paused = self.prefs.hotkeys_paused;
+        next.index_paused = self.prefs.index_paused && next.files.enabled;
         if next.files.enabled && !self.prefs.files.enabled && !self.read_only {
             crate::refresh_index_drives(&self.root, &mut next);
         }
@@ -1402,6 +1460,9 @@ impl Desktop {
             self.mcp_version = self.mcp_version.wrapping_add(1);
         }
         self.prefs = next;
+        if mode_changed {
+            self.restore_tab_pairings();
+        }
         self.plugins.configure(&self.prefs);
         if mode_changed || index_changed {
             self.file_ops.browser.tabs.clear();
@@ -1427,7 +1488,7 @@ impl Desktop {
             self.file_ops.browser.batch = Default::default();
             self.files = FileView::default();
             self.publish_mcp();
-            self.configure_index(self.index_paused);
+            self.configure_index(self.prefs.index_paused);
             self.reload_files(true);
         }
         if indexed_changed || index_changed {
@@ -1579,11 +1640,12 @@ impl Desktop {
             )
         };
         if action == Action::Open {
-            let prepared = flowgo_actions::prepare_profile(owner, &self.prefs, profile)
-                .map_err(map_err)?;
+            let prepared =
+                flowgo_actions::prepare_profile(owner, &self.prefs, profile).map_err(map_err)?;
             return Ok(Ok((prepared, profile.application.clone(), false)));
         }
-        let verified = flowgo_actions::verify_profile(owner, &self.prefs, profile).map_err(map_err)?;
+        let verified =
+            flowgo_actions::verify_profile(owner, &self.prefs, profile).map_err(map_err)?;
         let mut program = owner.target.clone();
         program.id.clone_from(&verified.program_id);
         program.destination = Destination::Program(owner.program.clone());
@@ -2326,40 +2388,6 @@ impl Desktop {
         }
         Ok(())
     }
-    fn review_batch(
-        &mut self,
-        entries: &std::collections::BTreeMap<String, flowgo_core::Destination>,
-        approve: bool,
-    ) -> Result<(), String> {
-        if entries.is_empty() || self.read_only {
-            return Err(tr("未选择可审核的候选。").into());
-        }
-        let eligible: std::collections::HashMap<_, _> = self
-            .applications
-            .iter()
-            .filter(|app| app.batch_eligible(&self.prefs))
-            .map(|a| (&a.target.id, a))
-            .collect();
-        let mut next = self.prefs.clone();
-        for (id, destination) in entries {
-            let Some(app) = eligible.get(id) else {
-                return Err(tr("候选状态已变化，请重新选择。").into());
-            };
-            if &app.target.destination != destination
-                || self.check_app_source(&app.target).is_err()
-                || flowgo_providers::verify(&app.target).is_err()
-            {
-                return Err(tr("候选入口已变化，未保存本次审核。请刷新后重新核对。").into());
-            }
-            if approve {
-                next.approved_apps.insert(id.clone());
-            } else {
-                next.hidden_apps.insert(id.clone());
-            }
-        }
-        self.commit(next)
-    }
-
     fn settings(&mut self, ui: &mut Ui<'_>) {
         self.sample_status(ui);
         let (failed, dropped) = self.log.status();
@@ -2452,55 +2480,27 @@ impl Desktop {
                     self.settings.clear_bookmark_form();
                 }
             }
-            Some(SettingEvent::McpStart { port, stdio })
-                if !self.read_only && self.server.is_none() =>
-            {
-                self.publish_mcp();
-                match flowgo_mcp::Server::start(
-                    &self.mcp,
-                    port,
-                    stdio.then_some(self.root.as_path()),
-                ) {
-                    Ok(service) => {
-                        self.server = Some(service);
-                        self.settings.mcp_notice(
-                            tr("服务已启动。停服或退出时将撤销本次会话的所有授权。").into(),
-                        );
-                    }
-                    Err(e) => {
-                        let message = match e.kind() {
-                            io::ErrorKind::AddrInUse => tr("端口已被占用，请更换端口"),
-                            io::ErrorKind::PermissionDenied if e.raw_os_error() == Some(10013) => {
-                                tr("系统拒绝绑定端口，请更换本机端口。")
-                            }
-                            io::ErrorKind::PermissionDenied if stdio => {
-                                tr("管道被占用或拒绝访问，请关闭其他实例或改用 HTTP。")
-                            }
-                            _ => tr("无法启动本机服务，请检查端口与传输方式"),
-                        };
-                        let error = self.failure(
-                            Module::Mcp,
-                            Stage::Start,
-                            Code::SourceUnavailable,
-                            &e,
-                            message,
-                        );
-                        self.settings.mcp_notice(error);
-                    }
-                }
-            }
-            Some(SettingEvent::McpStart { .. }) => (),
+            Some(SettingEvent::McpStart { port, stdio }) => self.start_mcp(port, stdio),
             Some(SettingEvent::McpStop) => {
                 self.server = None;
-                self.settings
-                    .mcp_notice(tr("服务已停止，全部会话授权已撤销。").into());
+                let mut config = self.mcp.service_settings();
+                config.enabled = false;
+                let notice = if self.mcp.save_service(config).is_ok() {
+                    tr("服务已停止，授权已保留。")
+                } else {
+                    tr("服务已停止，但未保存开关状态。下次启动可能恢复服务。")
+                };
+                self.settings.mcp_notice(notice.into());
             }
             Some(SettingEvent::IndexExclude(paths)) => {
                 self.settings.error = self.exclude_directories(paths).err();
                 self.settings.saved = self.settings.error.is_none();
             }
             Some(SettingEvent::IndexRun(paused)) => {
-                if !self.read_only {
+                if self.save_pause_state(
+                    self.prefs.hotkeys_paused,
+                    paused && self.prefs.files.enabled,
+                ) {
                     self.configure_index(paused);
                     self.refresh_indexed_apps(true);
                 }
@@ -2556,10 +2556,6 @@ impl Desktop {
                 self.settings.error = None;
                 self.rescan();
                 self.refresh_indexed_apps(false);
-            }
-            Some(SettingEvent::ReviewBatch { entries, approve }) => {
-                let result = self.review_batch(&entries, approve);
-                self.settings.finish_batch_review(result);
             }
             Some(SettingEvent::PrimarySource { id, source }) => {
                 self.settings.error = self.choose_primary(&id, source.as_ref()).err();
@@ -2745,8 +2741,11 @@ impl Desktop {
                     self.leave_update();
                     self.leave_display();
                     self.server = None;
-                    self.mcp.clear();
+                    self.mcp.suspend();
                     self.settings.clear_mcp();
+                } else {
+                    self.restore_mcp();
+                    self.restore_tab_pairings();
                 }
                 self.settings.draft = self.prefs.clone();
                 self.settings.feedback = None;
@@ -2812,24 +2811,21 @@ impl Desktop {
                     self.settings.error = Some(tr("无法打开日志目录").into());
                 }
             }
-            Some(SettingEvent::RestartElevated) => {
-                match windows::relaunch_elevated("--relaunch") {
-                    Ok(()) => ui.quit(),
-                    Err(e) if e.raw_os_error() == Some(1223) => {
-                        self.settings.error =
-                            Some(tr("已取消管理员授权，继续以普通权限运行。").into());
-                    }
-                    Err(e) => {
-                        self.settings.error = Some(self.failure(
-                            Module::Settings,
-                            Stage::Execute,
-                            Code::LaunchFailed,
-                            &e,
-                            tr("无法以管理员身份重启"),
-                        ));
-                    }
+            Some(SettingEvent::RestartElevated) => match windows::relaunch_elevated("--relaunch") {
+                Ok(()) => ui.quit(),
+                Err(e) if e.raw_os_error() == Some(1223) => {
+                    self.settings.error = Some(tr("已取消管理员授权，继续以普通权限运行。").into());
                 }
-            }
+                Err(e) => {
+                    self.settings.error = Some(self.failure(
+                        Module::Settings,
+                        Stage::Execute,
+                        Code::LaunchFailed,
+                        &e,
+                        tr("无法以管理员身份重启"),
+                    ));
+                }
+            },
             Some(SettingEvent::Quit) => ui.quit(),
             None => (),
         }
@@ -2966,20 +2962,17 @@ impl App for Desktop {
                     self.tick_workspace();
                 }
                 Message::BrowserTabs(id, event) => self.tab_event(app, id, event),
-                Message::Hotkey(slot, id) if self.hotkey.accepts(slot, &id) =>
-                {
-                    match slot {
-                        HotkeySlot::Launcher => self.event(app, DesktopEvent::Toggle),
-                        HotkeySlot::Files => self.event(app, DesktopEvent::Files(String::new())),
-                        HotkeySlot::Clipboard => {
-                            if !self.prefs.onboarded {
-                                self.open_guide(app);
-                            } else {
-                                self.show(app, "clip ".into(), true);
-                            }
+                Message::Hotkey(slot, id) if self.hotkey.accepts(slot, &id) => match slot {
+                    HotkeySlot::Launcher => self.event(app, DesktopEvent::Toggle),
+                    HotkeySlot::Files => self.event(app, DesktopEvent::Files(String::new())),
+                    HotkeySlot::Clipboard => {
+                        if !self.prefs.onboarded {
+                            self.open_guide(app);
+                        } else {
+                            self.show(app, "clip ".into(), true);
                         }
                     }
-                }
+                },
                 Message::Hide => {
                     self.hide(false);
                     app.hide_window(Window::MAIN);
@@ -3117,7 +3110,7 @@ impl Drop for Desktop {
         self.history_saver.flush_and_join();
         self.save_settings_position();
         self.server = None;
-        self.mcp.clear();
+        self.mcp.suspend();
         self.scan.cancel();
         self.upgrades.cancel();
         self.indexed.generation.cancel();
@@ -3149,7 +3142,12 @@ mod tests {
                 &Default::default(),
             )
         };
-        for (q, answer) in [("25*25", "625"), ("1+2*3", "7"), ("(1+2)*3", "9"), ("=2^10", "1024")] {
+        for (q, answer) in [
+            ("25*25", "625"),
+            ("1+2*3", "7"),
+            ("(1+2)*3", "9"),
+            ("=2^10", "1024"),
+        ] {
             let r = run(q);
             assert_eq!(
                 r.items.first().map(|t| &t.destination),
@@ -3458,59 +3456,6 @@ mod tests {
     }
 
     #[test]
-    fn batch_review_rechecks_every_entry_before_committing() -> io::Result<()> {
-        let root = std::env::temp_dir().join(Operation::begin().id());
-        fs::create_dir(&root)?;
-        let prefs = Preferences {
-            discovery: flowgo_core::Discovery::Review,
-            ..Default::default()
-        };
-        let mut desktop = Desktop::new(
-            root.clone(),
-            Log::open(root.join("logs")),
-            Store::new(&root),
-            prefs,
-            None,
-            None,
-        );
-        let mut entries = std::collections::BTreeMap::new();
-        for name in ["one.exe", "two.exe"] {
-            let path = root.join(name);
-            fs::write(&path, b"fixture")?;
-            let app = flowgo_providers::inspect_program(&path)?;
-            entries.insert(app.target.id.clone(), app.target.destination.clone());
-            desktop.applications.push(app);
-        }
-        desktop.applications[1].changed = true;
-        assert!(desktop.review_batch(&entries, true).is_err());
-        desktop.applications[1].changed = false;
-        desktop.applications[1].elevated = true;
-        assert!(desktop.review_batch(&entries, false).is_err());
-        desktop.applications[1].elevated = false;
-        fs::rename(root.join("two.exe"), root.join("moved.tmp"))?;
-        fs::write(root.join("two.exe"), b"changed")?;
-        assert!(desktop.review_batch(&entries, true).is_err());
-        assert!(desktop.prefs.approved_apps.is_empty() && desktop.prefs.hidden_apps.is_empty());
-        assert!(!root.join("config/settings.json").exists());
-        fs::remove_file(root.join("two.exe"))?;
-        fs::rename(root.join("moved.tmp"), root.join("two.exe"))?;
-        desktop.review_batch(&entries, true).unwrap();
-        let saved = Store::new(&root).load()?;
-        assert_eq!(saved.approved_apps.len(), 2);
-        assert!(saved.history.is_empty());
-        drop(desktop);
-        for file in ["one.exe", "two.exe", "config/settings.json"] {
-            fs::remove_file(root.join(file))?;
-        }
-        for folder in [root.join("config"), root.join("logs"), root] {
-            if folder.exists() {
-                fs::remove_dir(folder)?;
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
     fn primary_choice_rechecks_membership_and_live_identity_before_writing() -> io::Result<()> {
         use flowgo_core::applications::SourceKind;
         let root = std::env::temp_dir().join(Operation::begin().id());
@@ -3649,7 +3594,11 @@ mod tests {
         saver.flush_and_join();
         let loaded = store.load()?;
         assert_eq!(
-            loaded.history.iter().find(|h| h.id == "explorer").map(|h| h.last),
+            loaded
+                .history
+                .iter()
+                .find(|h| h.id == "explorer")
+                .map(|h| h.last),
             Some(30)
         );
 

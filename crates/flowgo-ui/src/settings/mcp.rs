@@ -91,6 +91,15 @@ impl Settings {
     pub fn mcp_notice(&mut self, message: String) {
         self.mcp.notice = message;
     }
+    pub fn restore_mcp(&mut self, config: flowgo_mcp::ServiceSettings) {
+        self.mcp.port = config.port.to_string();
+        self.mcp.mode = match (config.http, config.stdio) {
+            (true, true) => Transport::Both,
+            (false, true) => Transport::Stdio,
+            _ => Transport::Http,
+        };
+        self.mcp.stdio = !config.http;
+    }
     pub fn clear_mcp(&mut self) {
         self.mcp.reset();
     }
@@ -153,7 +162,7 @@ fn tools(ui: &mut Ui<'_>, stats: Option<&Stats>) {
         tr("工具与权限"),
         |ui| {
             ui.text(if stats.is_some() {
-                tr("本次会话调用次数")
+                tr("累计调用次数")
             } else {
                 tr("按授权设置权限")
             })
@@ -276,7 +285,7 @@ impl Editor {
                         ui.text(if diagnostic {
                             tr("复制配置模板，查看工具状态与脱敏统计")
                         } else {
-                            tr("仅限本机客户端。停服或退出时撤销全部授权。")
+                            tr("仅限本机客户端。重启或升级后保留授权和服务开关。")
                         })
                         .text_size(12)
                         .muted()
@@ -334,6 +343,11 @@ impl Editor {
                             ui.text(tr("只读模式下不能启动服务或新增授权。"))
                                 .text_color(t.danger);
                         }
+                        if s.mcp.storage_failed() {
+                            ui.text(tr("无法保存 MCP 配置，请检查本机数据目录。"))
+                                .text_color(t.danger)
+                                .w_fill();
+                        }
                         if !self.auth_open && !self.notice.is_empty() {
                             ui.text(&self.notice).w_fill().text_size(12).line_clamp(3);
                         }
@@ -354,7 +368,7 @@ impl Editor {
         metrics(
             ui,
             &[
-                (tr("本次调用"), stats.calls.to_string()),
+                (tr("累计调用"), stats.calls.to_string()),
                 (tr("策略拒绝次数"), stats.denied.to_string()),
                 (tr("已授权客户端"), clients.len().to_string()),
             ],
@@ -366,6 +380,7 @@ impl Editor {
                 .muted();
         }
         let mut diagnostics = false;
+        let previous = (self.mode, self.port.clone());
         section(
             ui,
             tr("传输方式、回环端口与配置诊断"),
@@ -450,6 +465,22 @@ impl Editor {
                     });
             },
         );
+        if !running && !s.read_only && (self.mode != previous.0 || self.port != previous.1) {
+            let config = flowgo_mcp::ServiceSettings {
+                enabled: false,
+                port: self
+                    .port
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|p| *p != 0)
+                    .unwrap_or(s.mcp.service_settings().port),
+                http: self.mode != Transport::Stdio,
+                stdio: self.mode != Transport::Http,
+            };
+            if s.mcp.save_service(config).is_err() {
+                self.notice = tr("无法保存 MCP 配置，请检查本机数据目录。").into();
+            }
+        }
         if diagnostics {
             self.page = McpPage::Diagnostics;
             self.stdio = self.mode == Transport::Stdio;
@@ -472,7 +503,7 @@ impl Editor {
             |ui| {
                 if clients.is_empty() {
                     ui.column().p(16).children(|ui| {
-                        ui.text(tr("创建授权后，客户端可在本次会话内使用选定的工具。"))
+                        ui.text(tr("创建授权后，客户端可在服务运行时使用选定的工具。"))
                             .text_size(12)
                             .muted()
                             .w_fill();
@@ -511,7 +542,7 @@ impl Editor {
         let t = ui.theme();
         let label = match action {
             Confirm::Clear => tr("撤销所有客户端凭据并取消正在执行的请求？"),
-            Confirm::Stop => tr("停止服务并撤销全部授权？"),
+            Confirm::Stop => tr("停止服务并保留授权？下次启动也将保持关闭。"),
             Confirm::Revoke(_) => tr("撤销该客户端并取消其正在执行的请求？"),
             Confirm::Rotate(_) => tr("生成新凭据？旧凭据和进行中的请求将立即失效。"),
         };

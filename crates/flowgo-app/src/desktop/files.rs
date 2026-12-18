@@ -3,6 +3,7 @@ mod browse;
 mod direct;
 mod mixed;
 mod preview;
+mod view;
 use flowgo_core::index::{DirectoryQuery, Root};
 use flowgo_files::query::{Error, Hit, Page, Request};
 use flowgo_files::text::{Content, Report, explicit};
@@ -28,6 +29,7 @@ pub(super) struct FileOps {
     quick_reader: preview::Reader,
     pub previous: Option<PathBuf>,
     shown: bool,
+    saved_view: flowgo_ui::files::ViewPreferences,
     pub(super) completed: Option<(Request, SystemTime)>,
 }
 enum Job {
@@ -379,7 +381,12 @@ impl Desktop {
                 page.items.iter().find(|hit| hit.as_target() == *selected)
             })
             .map(|h| h.path.clone());
-        self.file_ops.shown = true;
+        self.file_ops.open_view(&self.root);
+        let request = if self.launcher.location.is_none() && text.trim().is_empty() {
+            self.file_ops.browser.view.request()
+        } else {
+            request
+        };
         self.file_ops.browser.begin(request, wanted);
         if let Some(loc) = &self.launcher.location {
             self.file_ops.browser.parents.clone_from(&loc.parents);
@@ -402,16 +409,19 @@ impl Desktop {
         }
     }
     pub(super) fn show_file_query(&mut self, app: &mut AppControl<'_>, input: String) {
-        self.show_file_request(
-            app,
+        self.file_ops.open_view(&self.root);
+        let request = if input.trim().is_empty() {
+            self.file_ops.browser.view.request()
+        } else {
             Request {
                 input,
                 ..Default::default()
-            },
-        );
+            }
+        };
+        self.show_file_request(app, request);
     }
     pub(super) fn show_file_request(&mut self, app: &mut AppControl<'_>, request: Request) {
-        self.file_ops.shown = true;
+        self.file_ops.open_view(&self.root);
         self.file_ops.browser.begin(request, None);
         self.query_files(false);
         self.present(
@@ -443,6 +453,11 @@ impl Desktop {
             let result = self.file_intent(ui, event);
             self.file_ops.browser.notice = result.err();
         }
+        self.file_ops.save_view(
+            &self.root,
+            self.read_only || self.prefs.private,
+            ui.input().down,
+        );
         self.advance_batch(ui, false);
         self.sync_preview(ui, false);
     }

@@ -1,8 +1,7 @@
 use super::{
-    AppState, Application, Destination, Manager, Preferences, SettingEvent, Status, TABS, Ui,
-    divider, evidence,
+    AppState, Application, Manager, Preferences, SettingEvent, Status, TABS, Ui, divider, evidence,
 };
-use crate::language::{self, tr};
+use crate::language::tr;
 use crate::settings::Settings;
 use std::collections::BTreeMap;
 
@@ -33,20 +32,9 @@ fn matches_state(tab: usize, app: &Application, state: AppState, stamp: u64) -> 
 }
 
 impl Settings {
-    pub fn start_batch_review(&mut self) {
+    pub fn show_pending_apps(&mut self) {
         self.page = 5;
         self.manager.tab = 1;
-        self.manager.reviewing = true;
-        self.manager.checked.clear();
-    }
-
-    pub fn finish_batch_review(&mut self, result: Result<(), String>) {
-        self.error = result.err();
-        self.saved = self.error.is_none();
-        if self.saved {
-            self.manager.checked.clear();
-            self.manager.reviewing = false;
-        }
     }
 }
 
@@ -94,13 +82,7 @@ impl Manager {
             .gap(9)
             .children(|ui| {
                 ui.row().w_fill().items_center().gap(8).children(|ui| {
-                    ui.text(if self.reviewing {
-                        tr("应用管理筛选与批量审核")
-                    } else {
-                        tr("应用管理")
-                    })
-                    .text_size(20)
-                    .font_semibold();
+                    ui.text(tr("应用管理")).text_size(20).font_semibold();
                     ui.spacer();
                     if s.read_only {
                         ui.text(tr("只读安全模式"))
@@ -111,25 +93,8 @@ impl Manager {
                             .text_color(crate::accent_text(t))
                             .text_size(12);
                     }
-                    if !self.reviewing && ui.button(tr("展示规则")).outline().clicked() {
+                    if ui.button(tr("展示规则")).outline().clicked() {
                         self.filters = Some(super::filters::RulesPage::new(p, Some(0)));
-                    }
-                    let button = ui
-                        .button(if self.reviewing {
-                            tr("退出批量审核")
-                        } else {
-                            tr("批量审核")
-                        })
-                        .disabled(s.read_only || (counts[1] == 0 && !self.reviewing));
-                    let clicked = if self.reviewing {
-                        button.primary().clicked()
-                    } else {
-                        button.outline().clicked()
-                    };
-                    if clicked {
-                        self.reviewing = !self.reviewing;
-                        self.checked.clear();
-                        self.tab = 1;
                     }
                     if ui
                         .button(if s.scanning {
@@ -144,7 +109,6 @@ impl Manager {
                         event = Some(SettingEvent::Rescan);
                     }
                 });
-                let previous = self.tab;
                 ui.row().w_fill().gap(5).items_center().children(|ui| {
                     if ui.window_size().0 < 950. || counts[4] >= 1000 || crate::language::english()
                     {
@@ -180,10 +144,6 @@ impl Manager {
                         }
                     }
                 });
-                if previous != self.tab || s.read_only {
-                    self.reviewing = false;
-                    self.checked.clear();
-                }
                 ui.row().w_fill().items_center().gap(9).children(|ui| {
                     ui.text_input(&mut self.filter)
                         .aria_label(tr("应用筛选"))
@@ -198,112 +158,5 @@ impl Manager {
             });
         divider(ui);
         event
-    }
-
-    pub(super) fn review_bar(
-        &mut self,
-        ui: &mut Ui<'_>,
-        rows: &[&Application],
-        p: &Preferences,
-    ) -> Option<SettingEvent> {
-        if !self.reviewing {
-            return None;
-        }
-        let selectable: BTreeMap<_, _> = rows
-            .iter()
-            .filter(|a| a.batch_eligible(p))
-            .map(|a| (&a.target.id, &a.target.destination))
-            .collect();
-        self.checked
-            .retain(|id, target| selectable.get(id).is_some_and(|d| *d == target));
-        let mut event = None;
-        let t = ui.theme();
-        ui.row()
-            .w_fill()
-            .min_h(46)
-            .px(16)
-            .py(6)
-            .items_center()
-            .gap(8)
-            .bg(t.secondary)
-            .children(|ui| {
-                ui.text(language::batch_review_hint(self.checked.len()))
-                    .text_size(12)
-                    .text_color(crate::accent_text(t))
-                    .w_fill()
-                    .line_clamp(2);
-                let empty = self.checked.is_empty();
-                let approve = ui
-                    .button(tr("批量收录"))
-                    .primary()
-                    .disabled(empty)
-                    .clicked();
-                let hide = ui
-                    .button(tr("批量隐藏"))
-                    .outline()
-                    .disabled(empty)
-                    .clicked();
-                if approve || hide {
-                    event = Some(SettingEvent::ReviewBatch {
-                        entries: self.checked.clone(),
-                        approve,
-                    });
-                }
-                if ui.button(tr("取消")).outline().clicked() {
-                    self.checked.clear();
-                    self.reviewing = false;
-                }
-            });
-        divider(ui);
-        event
-    }
-
-    pub(super) fn review_row(&mut self, ui: &mut Ui<'_>, app: &Application, p: &Preferences) {
-        let t = ui.theme();
-        let id = &app.target.id;
-        let display_name = app.display(p);
-        let allowed = app.batch_eligible(p);
-        let mut selected = self.checked.contains_key(id);
-        if ui
-            .checkbox(&mut selected, "")
-            .aria_label(display_name.as_ref())
-            .disabled(!allowed)
-            .changed()
-        {
-            if selected {
-                self.checked
-                    .insert(id.clone(), app.target.destination.clone());
-            } else {
-                self.checked.remove(id);
-            }
-        }
-        super::badge(ui, app, 30);
-        ui.column().w_fill().gap(3).children(|ui| {
-            ui.row().w_fill().items_center().gap(4).children(|ui| {
-                ui.text(display_name.as_ref())
-                    .w_fill()
-                    .truncate()
-                    .font_semibold()
-                    .text_size(13);
-                ui.text(if allowed {
-                    tr("可批量")
-                } else {
-                    tr("需单独核对")
-                })
-                .text_size(12)
-                .text_color(if allowed {
-                    crate::accent_text(t)
-                } else {
-                    t.danger
-                });
-            });
-            let reason = evidence::explanation(app);
-            ui.text(reason).w_fill().text_size(12).muted().line_clamp(2);
-            let path = match &app.target.destination {
-                Destination::Packaged(value) => value.as_str(),
-                _ => app.program.to_str().unwrap_or(tr("未提供")),
-            };
-            ui.text(path).w_fill().text_size(11).mono().truncate();
-        });
     }
 }

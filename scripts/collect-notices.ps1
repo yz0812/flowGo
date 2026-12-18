@@ -165,6 +165,7 @@ foreach($hash in ($hashes.Keys | Sort-Object)){
     $sections["Cargo $hash"]=Get-Item -LiteralPath "$files/$hash.txt"
 }
 $sections['NSIS 3.13 COPYING (https://github.com/NSIS-Dev/nsis/tree/v313)']=$nsis
+$sections['Lobe Icons 2.13.0 (https://github.com/lobehub/lobe-icons)']=Get-Item -LiteralPath "$root/crates/flowgo-ui/assets/agents/LICENSE"
 foreach($file in $rustFiles){
     $sections["Rust $($file.Name)"]=$file
 }

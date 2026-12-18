@@ -13,7 +13,7 @@ mod tests;
 mod transport;
 pub(crate) use transport::native_host;
 
-#[derive(Default, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Deserialize, serde::Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 enum Browser {
     #[default]
     Edge,
@@ -53,16 +53,61 @@ impl Tab {
     }
 }
 pub(super) enum Event {
+    Trust(SyncSender<String>),
+    Revoke,
     Ready,
     Snapshot(std::sync::Arc<[Tab]>, bool),
     Activated(bool),
     Closed,
 }
 enum Command {
+    Revoke,
     Refresh,
     Select(Tab),
 }
+#[derive(Clone, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Grant {
+    browser: Browser,
+    label: String,
+    key: String,
+    #[serde(default)]
+    paused: bool,
+}
+const CONTEXT: &[u8] = b"flowGo/browser-trust/v1";
+const TRUST_FILE: &str = "browser-trust-v1.bin";
+
+fn read_grants(root: &Path) -> io::Result<Vec<Grant>> {
+    use std::io::Read;
+    let file = match std::fs::File::open(root.join(TRUST_FILE)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = vec![];
+    file.take(16384).read_to_end(&mut bytes)?;
+    let grants: Vec<Grant> = serde_json::from_slice(&windows::unprotect_local(&bytes, CONTEXT)?)?;
+    if grants.len() > 8
+        || grants.iter().enumerate().any(|(i, g)| {
+            g.label.trim().is_empty()
+                || g.label.chars().count() > 32
+                || !printable(&g.label)
+                || g.key.len() != 64
+                || !g.key.bytes().all(|b| b.is_ascii_hexdigit())
+                || grants[..i].iter().any(|other| {
+                    other.key == g.key
+                        || (other.browser == g.browser
+                            && other.label.eq_ignore_ascii_case(&g.label))
+                })
+        })
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(grants)
+}
+
 struct Session {
+    connected: bool,
     browser: Browser,
     label: String,
     generation: Generation,
@@ -80,6 +125,8 @@ impl Drop for Session {
 }
 #[derive(Default)]
 pub(super) struct Hub {
+    grants: BTreeMap<String, Grant>,
+    loaded: bool,
     sessions: BTreeMap<String, Session>,
     browser: Browser,
     label: String,
@@ -87,12 +134,99 @@ pub(super) struct Hub {
     note: String,
 }
 impl Hub {
+    fn save(&mut self, root: &Path, grants: BTreeMap<String, Grant>) -> Result<(), String> {
+        let write = || -> io::Result<()> {
+            let data = serde_json::to_vec(&grants.values().collect::<Vec<_>>())?;
+            atomic_write(
+                &root.join(TRUST_FILE),
+                &windows::protect_local(&data, CONTEXT)?,
+            )
+        };
+        write().map_err(|_| {
+            l(
+                "无法保存浏览器授权，更改未生效。",
+                "Cannot save browser trust. Changes were not applied.",
+            )
+            .to_owned()
+        })?;
+        self.grants = grants;
+        Ok(())
+    }
+
+    fn forget(&mut self, root: &Path, id: &str) -> Result<(), String> {
+        let mut grants = self.grants.clone();
+        if grants.remove(id).is_some() {
+            self.save(root, grants)?;
+        }
+        if let Some(session) = self.sessions.remove(id) {
+            let _ = session.commands.try_send(Command::Revoke);
+        }
+        Ok(())
+    }
+
+    fn resume(&mut self, id: &str, port: Port) {
+        let Some(grant) = self.grants.get(id) else {
+            return;
+        };
+        if grant.paused || self.sessions.contains_key(id) {
+            return;
+        }
+        let generation = Generation::default();
+        let since = Instant::now();
+        // A fresh event ID isolates queued messages from the previous pipe.
+        let next = Operation::begin().id();
+        let Ok(commands) = transport::listen(
+            grant.key.clone(),
+            since,
+            grant.browser,
+            next.clone(),
+            port,
+            generation.begin(),
+        ) else {
+            self.note = l(
+                "无法监听可信连接，请重试。",
+                "Cannot listen for trusted profile. Retry.",
+            )
+            .into();
+            return;
+        };
+        self.sessions.insert(
+            next.clone(),
+            Session {
+                browser: grant.browser,
+                label: grant.label.clone(),
+                connected: false,
+                generation,
+                since,
+                commands,
+                code: None,
+                tabs: Default::default(),
+                partial: false,
+                switching: None,
+            },
+        );
+        let grant = self.grants.remove(id).unwrap();
+        self.grants.insert(next, grant);
+    }
     fn listen(&mut self, port: Port) -> Result<(), String> {
         let label = self.label.trim();
+        if !self.loaded {
+            return Err(self.note.clone());
+        }
         if label.is_empty()
             || label.chars().count() > 32
             || !printable(label)
-            || self.sessions.len() >= 8
+            || self.grants.len()
+                + self
+                    .sessions
+                    .keys()
+                    .filter(|id| !self.grants.contains_key(*id))
+                    .count()
+                >= 8
+            || self
+                .grants
+                .values()
+                .any(|g| g.browser == self.browser && g.label.eq_ignore_ascii_case(label))
             || self
                 .sessions
                 .values()
@@ -131,6 +265,7 @@ impl Hub {
                 label: label.into(),
                 generation,
                 code: Some(code),
+                connected: false,
                 since,
                 commands,
                 tabs: Default::default(),
@@ -166,7 +301,7 @@ impl Hub {
         let mut connected = 0;
         let mut partial = false;
         for (id, s) in &self.sessions {
-            if s.code.is_some() {
+            if !s.connected || s.code.is_some() {
                 continue;
             }
             connected += 1;
@@ -232,7 +367,7 @@ impl Hub {
             .and_then(|s| s.split_once(':'))
             .ok_or(stale)?;
         let session = self.sessions.get_mut(id).ok_or(stale)?;
-        if session.code.is_some() || session.switching.is_some() {
+        if !session.connected || session.code.is_some() || session.switching.is_some() {
             return Err(stale.into());
         }
         let selected = session
@@ -249,6 +384,29 @@ impl Hub {
     }
 }
 impl Desktop {
+    pub(super) fn restore_tab_pairings(&mut self) {
+        if self.prefs.private || !self.prefs.onboarded || self.read_only || self.tabs.loaded {
+            return;
+        }
+        let Some(port) = self.port.clone() else {
+            return;
+        };
+        let Ok(grants) = read_grants(&self.root) else {
+            self.tabs.note = l(
+                "无法读取浏览器授权，已保留原文件。",
+                "Cannot read browser trust. Original file preserved.",
+            )
+            .into();
+            return;
+        };
+        self.tabs.loaded = true;
+        for grant in grants {
+            let id = Operation::begin().id();
+            self.tabs.grants.insert(id.clone(), grant);
+            self.tabs.resume(&id, port.clone());
+        }
+    }
+
     pub(super) fn refresh_tabs(&mut self) {
         let q = self.launcher.effective_query();
         if let Route::Tabs(term) = route(&q, &self.prefs) {
@@ -264,7 +422,38 @@ impl Desktop {
         };
         let mut hide = false;
         match event {
+            Event::Trust(reply) => {
+                if s.code.is_none() {
+                    return;
+                }
+                let key = format!("{}{}", Operation::begin().id(), Operation::begin().id());
+                let mut grants = self.tabs.grants.clone();
+                grants.insert(
+                    id.clone(),
+                    Grant {
+                        browser: s.browser,
+                        label: s.label.clone(),
+                        key: key.clone(),
+                        paused: false,
+                    },
+                );
+                if let Err(error) = self.tabs.save(&self.root, grants) {
+                    self.tabs.sessions.remove(&id);
+                    self.tabs.note = error;
+                } else if reply.send(key).is_err()
+                    && let Err(error) = self.tabs.forget(&self.root, &id)
+                {
+                    self.tabs.note = error;
+                }
+            }
+            Event::Revoke => {
+                if let Err(error) = self.tabs.forget(&self.root, &id) {
+                    self.tabs.note = error;
+                }
+            }
             Event::Ready => {
+                self.tabs.note.clear();
+                s.connected = true;
                 s.code = None;
             }
             Event::Snapshot(rows, partial) => {
@@ -313,6 +502,9 @@ impl Desktop {
                     self.launcher.notice = Some(self.tabs.note.clone());
                 }
                 self.tabs.sessions.remove(&id);
+                if let Some(port) = self.port.clone() {
+                    self.tabs.resume(&id, port);
+                }
             }
         }
         if hide {
@@ -324,13 +516,14 @@ impl Desktop {
     }
 
     pub(super) fn tab_sources(&mut self, ui: &mut Ui<'_>) -> Result<(), String> {
+        self.restore_tab_pairings();
         let hub = &mut self.tabs;
         ui.text(l("浏览器标签页", "Browser tabs")).font_semibold();
         hint(
             ui,
             l(
-                "单独安装扩展，在目标浏览器配置中输入本次配对码。仅共享普通网页的标题、域名、窗口编号、标签位置和切换标识。关闭此窗口后连接保留至撤权、断开或退出。主搜索输入 tab 加空格。",
-                "Load the extension in the desired profile, then pair. Shares regular web tab titles, domains and switch identifiers. Remains connected until revoked, disconnected or exit. Search with tab and a space.",
+                "单独安装扩展，在目标浏览器配置中输入本次配对码。仅共享普通网页的标题、域名、窗口编号、标签位置和切换标识。新版扩展会记住授权并自动重连。断开可暂停，撤销会删除授权。主搜索输入 tab 加空格。",
+                "Load the extension in the desired profile, then pair. Shares regular web tab titles, domains and switch identifiers. Updated extensions reconnect automatically. Disconnect to pause or revoke to forget. Search with tab and a space.",
             ),
         );
         if ui
@@ -403,8 +596,20 @@ impl Desktop {
             ui.copy_text(dir.display().to_string())
         }
         if button(ui, "注销该浏览器的本机连接", "Unregister this browser host") {
+            if !hub.loaded {
+                return Err(hub.note.clone());
+            }
+            let mut grants = hub.grants.clone();
+            grants.retain(|_, g| g.browser != browser);
+            hub.save(&self.root, grants)?;
+            hub.sessions.retain(|_, s| {
+                if s.browser != browser {
+                    return true;
+                }
+                let _ = s.commands.try_send(Command::Revoke);
+                false
+            });
             install::register(&self.root, browser, false)?;
-            hub.sessions.retain(|_, s| s.browser != browser);
             hub.note = l(
                 "已注销。请在浏览器中移除已载入的扩展。",
                 "Unregistered. Remove the extension in your browser.",
@@ -414,7 +619,11 @@ impl Desktop {
             return Ok(());
         }
         field(ui, l("配置名 · 本机自定", "Profile label"), &mut hub.label);
-        if button(ui, "授权本次配对 · 两分钟", "Pair for this session · 2 min") {
+        if button(
+            ui,
+            "生成配对码 · 两分钟有效",
+            "Pairing code · valid for 2 min",
+        ) {
             hub.listen(
                 self.port
                     .clone()
@@ -422,6 +631,24 @@ impl Desktop {
             )?;
         }
         let mut remove = None;
+        let mut toggle = None;
+        for (id, g) in &hub.grants {
+            if hub.sessions.contains_key(id) {
+                continue;
+            }
+            ui.text(format!(
+                "{:?} · {} · {}",
+                g.browser,
+                g.label,
+                l("已断开", "Disconnected")
+            ));
+            if button(ui, "重新连接", "Reconnect") {
+                toggle = Some((id.clone(), false));
+            }
+            if button(ui, "撤销并清除该配置", "Revoke and clear profile") {
+                remove = Some(id.clone());
+            }
+        }
         for (id, s) in &hub.sessions {
             ui.text(format!(
                 "{:?} · {} · {} {}",
@@ -443,25 +670,57 @@ impl Desktop {
                     ),
                 );
                 ui.request_repaint_after(Duration::from_secs(1));
+            } else if !s.connected {
+                hint(
+                    ui,
+                    l("已信任，等待扩展重连", "Trusted · waiting for extension"),
+                );
             } else if button(ui, "刷新标签页", "Refresh tabs") {
                 s.commands
                     .try_send(Command::Refresh)
                     .map_err(|_| l("连接忙或已断开。", "Connection busy or closed."))?;
+            }
+            if s.connected && !hub.grants.contains_key(id) {
+                hint(
+                    ui,
+                    l(
+                        "旧版扩展仅支持本次会话，请升级扩展后配对一次。",
+                        "Session only. Update the extension and pair once to enable reconnect.",
+                    ),
+                );
+            }
+            if hub.grants.contains_key(id)
+                && button(ui, "断开并暂停自动重连", "Disconnect and pause reconnect")
+            {
+                toggle = Some((id.clone(), true));
             }
             if button(ui, "撤销并清除该配置", "Revoke and clear profile") {
                 remove = Some(id.clone());
             }
         }
         if let Some(id) = remove {
-            hub.sessions.remove(&id);
+            hub.forget(&self.root, &id)?;
             hub.note.clear();
+            self.refresh_tabs();
+            return Ok(());
+        }
+        if let Some((id, paused)) = toggle {
+            let mut grants = hub.grants.clone();
+            if let Some(g) = grants.get_mut(&id) {
+                g.paused = paused;
+            }
+            hub.save(&self.root, grants)?;
+            hub.sessions.remove(&id);
+            if let Some(port) = self.port.clone() {
+                hub.resume(&id, port);
+            }
             self.refresh_tabs();
             return Ok(());
         }
         if !hub.note.is_empty() {
             hint(ui, &hub.note)
         }
-        if hub.sessions.values().any(|s| s.code.is_none()) {
+        if hub.sessions.values().any(|s| s.connected) {
             field(
                 ui,
                 l("查标题、域名或配置", "Find tab or profile"),

@@ -172,7 +172,7 @@ impl Editor {
                         },
                         30,
                     );
-                    ui.text(tr("本机连接 · 仅本次会话有效"))
+                    ui.text(tr("本机连接 · 授权加密保存"))
                         .w_fill()
                         .muted()
                         .text_size(12);
@@ -205,7 +205,7 @@ impl Editor {
                 ui.column().w_fill().p(24).gap(12).children(|ui| {
                     section(
                         ui,
-                        tr("已生成本次会话凭据"),
+                        tr("已生成并保存凭据"),
                         |ui| {
                             ui.text(language::client_hide(left.as_secs() + 1))
                                 .muted()
@@ -214,7 +214,7 @@ impl Editor {
                         |ui| {
                             ui.column().w_fill().p(16).gap(12).children(|ui| {
                                 ui.text(tr(
-                                    "仅展示一次。可供多个可信客户端共用，停服或退出后失效。",
+                                    "仅展示一次。多个可信客户端可共用此凭证，重启或升级后继续有效。",
                                 ))
                                 .text_size(13)
                                 .w_fill();
@@ -267,7 +267,7 @@ impl Editor {
                     } else if self.editing.is_some() {
                         tr("保存后立即生效，当前凭据不变，正在执行的请求将取消。")
                     } else {
-                        tr("本次会话有效。凭据仅显示一次，复制后立即隐藏。")
+                        tr("凭据会加密保存，仅显示一次，复制后立即隐藏。")
                     };
                     ui.text(hint).w_fill().text_size(12).muted().line_clamp(2);
                     let create = ui
@@ -297,6 +297,9 @@ impl Editor {
                             Ok(None) => {
                                 self.close_grant();
                                 self.notice = tr("授权已更新，原凭据继续有效。").into();
+                            }
+                            Err("SAVE_FAILED") => {
+                                self.notice = tr("无法保存 MCP 配置，请检查本机数据目录。").into();
                             }
                             Err("UNAUTHORIZED") => {
                                 self.notice = tr("该授权已失效，请关闭弹框并重新创建。").into();

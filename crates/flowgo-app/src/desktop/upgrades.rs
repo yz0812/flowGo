@@ -74,13 +74,29 @@ fn predecessor<'a>(
     if candidate.state(prefs) != AppState::Included {
         return None;
     }
-    let mut matching = apps.iter().filter(|old| {
+    // Prefer a verified baseline. In smart mode a signed replacement can
+    // also be discovered as a fresh app, without inheriting any bindings.
+    let same_entry = |old: &&Application| {
         old.program == app.program
             && old.program_id != app.program_id
-            && signatures
-                .get(old.target.id.as_str())
-                .is_some_and(Option::is_some)
             && old.sources.iter().any(|s| app.sources.contains(s))
+    };
+    let signed = |old: &Application| {
+        signatures
+            .get(old.target.id.as_str())
+            .is_some_and(Option::is_some)
+    };
+    let candidates = apps.iter().filter(same_entry);
+    let has_baseline = candidates.clone().any(signed);
+    if !has_baseline && (prefs.discovery != Discovery::Smart || !app.recommended) {
+        return None;
+    }
+    let mut matching = candidates.filter(|old| {
+        if has_baseline {
+            signed(old)
+        } else {
+            !old.changed
+        }
     });
     let old = matching.next()?;
     let id = &old.target.id;
@@ -197,13 +213,17 @@ impl Desktop {
                     continue;
                 };
                 let prior = &old.target.id;
-                if signatures[prior.as_str()] != Some(signature.as_str())
+                let baseline = signatures.get(prior.as_str()).copied().flatten();
+                if baseline.is_some_and(|value| value != signature)
                     || flowgo_providers::verify(&app.target).is_err()
                     || self.check_app_source(&app.target).is_err()
                 {
                     continue;
                 }
-                if self.prefs.favorite(prior) || self.prefs.aliases_for(prior).next().is_some() {
+                if baseline.is_some()
+                    && (self.prefs.favorite(prior)
+                        || self.prefs.aliases_for(prior).next().is_some())
+                {
                     if self.settings.editing_preferences(&self.prefs) {
                         continue;
                     }
@@ -370,6 +390,7 @@ mod tests {
         assert!(desk.catalog.get(&id).is_none());
         assert!(desk.prefs.favorite(&old));
         let checks = results(&id);
+        let original_cache = AppCache::load(&root)?;
         let mut legacy = serde_json::to_value(&desk.app_cache)?;
         for item in legacy["items"].as_array_mut().unwrap() {
             item.as_object_mut().unwrap().remove("signature");
@@ -377,7 +398,14 @@ mod tests {
         desk.app_cache = serde_json::from_value(legacy)?;
         desk.apply_signatures(checks.clone());
         assert!(desk.applications[0].changed);
-        desk.app_cache = AppCache::load(&root)?;
+        desk.prefs.discovery = Discovery::Smart;
+        desk.apply_signatures(checks.clone());
+        assert!(desk.catalog.get(&id).is_some());
+        assert!(desk.prefs.favorite(&old) && !desk.prefs.favorite(&id));
+        assert_eq!(desk.prefs.aliases["chat"], [old.clone()]);
+        desk.prefs.discovery = Discovery::Basic;
+        desk.applications[0].changed = true;
+        desk.app_cache = original_cache;
         desk.prefs.hidden_apps.insert(old.clone());
         desk.apply_signatures(checks.clone());
         assert!(desk.applications[0].changed);

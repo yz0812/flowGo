@@ -351,7 +351,7 @@ impl Guide {
                 (
                     Discovery::Smart,
                     tr("智能发现（推荐）"),
-                    tr("高分自动加入，中分待审"),
+                    tr("自动收录应用，过滤构建产物"),
                 ),
                 (
                     Discovery::Review,

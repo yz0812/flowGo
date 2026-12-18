@@ -474,7 +474,7 @@ impl Settings {
             |ui| {
                 let desc = match self.draft.discovery {
                     Discovery::Basic => tr("使用已启用的来源和手动目录"),
-                    Discovery::Smart => tr("高分收录，中分待审，低分仅作为普通文件"),
+                    Discovery::Smart => tr("自动收录普通程序，构建产物仅作为文件"),
                     Discovery::Review => tr("所有新候选都需手动确认"),
                     Discovery::Custom => tr("按目录控制智能识别和文件过滤"),
                 };
@@ -773,7 +773,7 @@ impl Settings {
                             }
                         });
                         section(ui, tr("识别与监听选项"), tr("仅在本机执行"), |ui| {
-                            row(ui, tr("智能识别"), tr("高分收录，中分待审，低分仅作为文件"), |ui| {
+                            row(ui, tr("智能识别"), tr("自动收录程序，过滤构建产物"), |ui| {
                                 crate::toggle::switch(ui, &mut draft.smart).aria_label(tr("智能识别"));
                             });
                             divider(ui);

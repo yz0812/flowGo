@@ -18,7 +18,7 @@ thread_local! { static CACHE: Cache = Cache::default(); }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 enum Source {
-    Program(PathBuf),
+    Resource(PathBuf),
     Package(String),
     File(String),
     Folder,
@@ -28,7 +28,7 @@ impl Source {
     fn from_destination(destination: &Destination) -> Option<Self> {
         match destination {
             Destination::Program(path) | Destination::Link(path) => {
-                Some(Self::Program(path.clone()))
+                Some(Self::Resource(path.clone()))
             }
             Destination::Packaged(id) => Some(Self::Package(id.clone())),
             Destination::Folder(_) => Some(Self::Folder),
@@ -37,7 +37,19 @@ impl Source {
         }
     }
 
+    fn resource_type(path: &Path) -> Option<&'static str> {
+        let ext = path.extension()?;
+        ["exe", "lnk", "ico"]
+            .into_iter()
+            .find(|kind| ext.eq_ignore_ascii_case(kind))
+    }
+
     fn file(path: &Path) -> Self {
+        // Only these formats carry per-file artwork. Keep drive checks and
+        // all filesystem access on the worker, never in list layout.
+        if Self::resource_type(path).is_some() && path.is_absolute() {
+            return Self::Resource(path.to_owned());
+        }
         Self::File(
             path.extension()
                 .and_then(|v| v.to_str())
@@ -45,6 +57,14 @@ impl Source {
                 .unwrap_or_default()
                 .to_ascii_lowercase(),
         )
+    }
+
+    fn fallback_type(&self) -> Option<&'static str> {
+        match self {
+            Self::Resource(path) => Self::resource_type(path),
+            Self::Package(_) => Some("exe"),
+            _ => None,
+        }
     }
 }
 
@@ -59,7 +79,7 @@ struct Worker {
 
 fn load(key: &Source, side: u32) -> Option<Bitmap> {
     let icon = match key {
-        Source::Program(path) => windows::launcher_icon(path),
+        Source::Resource(path) => windows::launcher_icon(path),
         Source::Package(id) => windows::package_icon(id),
         Source::File(ext) => windows::file_type_icon(ext, false),
         Source::Folder => windows::file_type_icon("", true),
@@ -124,6 +144,12 @@ impl Worker {
 }
 
 impl Cache {
+    fn image(&self, ui: &mut Ui<'_>, source: Source, side: i32) -> Option<Bitmap> {
+        let fallback = source.fallback_type();
+        self.get(ui, source, side)
+            .or_else(|| self.get(ui, Source::File(fallback?.into()), side))
+    }
+
     fn get(&self, ui: &mut Ui<'_>, source: Source, side: i32) -> Option<Bitmap> {
         let request = (source, physical_size(side, ui.scale_factor()));
         let mut state = self.0.borrow_mut();
@@ -147,7 +173,7 @@ impl Cache {
         }
         let previous = worker.ready.get(&request);
         if let Some((loaded, icon)) = previous
-            && loaded.elapsed() < Duration::from_secs(30 * 60)
+            && loaded.elapsed() < Duration::from_secs(if icon.is_some() { 30 * 60 } else { 30 })
         {
             return icon.clone();
         }
@@ -204,7 +230,7 @@ pub(crate) fn tile_image(ui: &mut Ui<'_>, dest: &Destination, side: i32) -> Opti
     if crate::contrast::active(ui.theme()) {
         return None;
     }
-    CACHE.with(|cache| cache.get(ui, Source::from_destination(dest)?, side))
+    CACHE.with(|cache| cache.image(ui, Source::from_destination(dest)?, side))
 }
 
 fn draw(ui: &mut Ui<'_>, source: Source, side: i32) {
@@ -215,18 +241,7 @@ fn draw(ui: &mut Ui<'_>, source: Source, side: i32) {
     };
     let t = ui.theme();
     let native = !crate::contrast::active(t);
-    if native
-        && let Some(image) = CACHE.with(|cache| {
-            let program = matches!(source, Source::Program(_) | Source::Package(_));
-            cache.get(ui, source, side).or_else(|| {
-                if program {
-                    cache.get(ui, Source::File("exe".into()), side)
-                } else {
-                    None
-                }
-            })
-        })
-    {
+    if native && let Some(image) = CACHE.with(|cache| cache.image(ui, source, side)) {
         ui.image(&image).size(side, side);
     } else {
         ui.column().size(side, side).center().children(|ui| {
@@ -274,7 +289,7 @@ fn cold_prefetch_loads_once_at_monitor_scale_before_first_frame() {
         let worker = cache.0.take().unwrap();
         drop(worker.requests);
         let (key, image) = worker.results.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(key, (Source::Program(path), 56));
+        assert_eq!(key, (Source::Resource(path), 56));
         assert!(image.is_some());
         assert!(matches!(
             worker.results.recv_timeout(Duration::from_secs(5)),
@@ -284,7 +299,7 @@ fn cold_prefetch_loads_once_at_monitor_scale_before_first_frame() {
 }
 
 #[test]
-fn shell_types_share_cache_and_never_receive_document_paths() {
+fn ordinary_files_share_type_icons_without_passing_paths_to_shell() {
     assert_eq!(
         Source::file(Path::new(r"C:\test\one.PDF")),
         Source::File("pdf".into())
@@ -299,6 +314,37 @@ fn shell_types_share_cache_and_never_receive_document_paths() {
 }
 
 #[test]
+fn file_results_share_artwork_with_apps_but_not_other_files_of_the_same_type() {
+    for ext in ["EXE", "LnK", "ico"] {
+        let path = PathBuf::from(format!(r"C:\Apps\one.{ext}"));
+        let source = Source::file(&path);
+        assert_eq!(source, Source::Resource(path.clone()));
+        assert_eq!(source.fallback_type().unwrap(), ext.to_ascii_lowercase());
+        assert_ne!(
+            source,
+            Source::file(&path.with_file_name(format!("two.{ext}")))
+        );
+        assert_eq!(
+            Source::from_destination(&Destination::Document(path)),
+            Some(source)
+        );
+    }
+    let exe = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("explorer.exe");
+    let link = exe.with_extension("lnk");
+    for dest in [Destination::Program(exe), Destination::Link(link)] {
+        assert_eq!(
+            Source::from_destination(&dest),
+            Some(Source::file(dest.path().unwrap()))
+        );
+    }
+    let ico = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("flowgo-app/assets/flowgo.ico");
+    assert!(load(&Source::file(&ico), 32).is_some());
+}
+
+#[test]
 fn worker_handles_system_executables_and_rejects_non_programs() {
     let worker = Worker::start().unwrap();
     let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("system32");
@@ -310,10 +356,10 @@ fn worker_handles_system_executables_and_rejects_non_programs() {
     ] {
         worker
             .requests
-            .send((Source::Program(path.clone()), 40))
+            .send((Source::Resource(path.clone()), 40))
             .unwrap();
         let (key, image) = worker.results.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(key, (Source::Program(path), 40));
+        assert_eq!(key, (Source::Resource(path), 40));
         assert_eq!(image.is_some(), expected);
     }
 }

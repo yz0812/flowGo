@@ -154,10 +154,6 @@ pub enum SettingEvent {
         source: Option<flowgo_core::applications::Source>,
     },
     Approve(String),
-    ReviewBatch {
-        entries: std::collections::BTreeMap<String, flowgo_core::Destination>,
-        approve: bool,
-    },
     Save,
     RetryHotkey(flowgo_core::hotkeys::HotkeySlot),
     OverrideHotkey(flowgo_core::hotkeys::HotkeySlot),
@@ -323,6 +319,17 @@ fn settings_row(
     height: i32,
     body: impl FnOnce(&mut Ui<'_>),
 ) {
+    settings_row_with_icon(ui, label, desc, height, None, body);
+}
+
+fn settings_row_with_icon(
+    ui: &mut Ui<'_>,
+    label: &str,
+    desc: &str,
+    height: i32,
+    icon: Option<&cpui::Bitmap>,
+    body: impl FnOnce(&mut Ui<'_>),
+) {
     ui.row()
         .w_fill()
         .min_h(height)
@@ -331,6 +338,9 @@ fn settings_row(
         .py(if height < 60 { 6 } else { 12 })
         .gap(12)
         .children(|ui| {
+            if let Some(icon) = icon {
+                ui.image(icon).size(30, 30);
+            }
             ui.column().w_fill().gap(4).children(|ui| {
                 ui.text(label)
                     .font_medium()

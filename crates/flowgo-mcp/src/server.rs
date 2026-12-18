@@ -101,9 +101,11 @@ impl Server {
             stop: Arc::default(),
         };
         let worker = host.clone();
+        registry.online()?;
         let thread = thread::Builder::new()
             .name("mcp-local".into())
-            .spawn(move || worker.listen(listener, local))?;
+            .spawn(move || worker.listen(listener, local))
+            .inspect_err(|_| registry.offline())?;
         Ok(Self {
             host,
             thread: Some(thread),
@@ -121,7 +123,7 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.host.stop.store(true, Ordering::Release);
-        self.host.registry.clear();
+        self.host.registry.offline();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }

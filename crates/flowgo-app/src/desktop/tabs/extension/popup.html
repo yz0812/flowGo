@@ -15,11 +15,11 @@
   [role=status] { margin: 12px 0 0; font-size: 13px; }
 </style>
 <h1>flowGo · 标签页</h1>
-<p>只在配对期间向本机 flowGo 共享此配置下普通网页的标题、域名、窗口编号、标签位置和切换标识。请先确认当前浏览器配置。隐私窗口、完整网址和网页内容不共享。</p>
+<p>只在配对期间向本机 flowGo 共享此配置下普通网页的标题、域名、窗口编号、标签位置和切换标识。配对信息保存在本机，重启后自动重连。断开会清除扩展授权。隐私窗口、完整网址和网页内容不共享。</p>
 <form id="pair">
-  <label for="code">效率中心中的 16 位配对码</label>
+  <label for="code">flowGo 中的 16 位配对码</label>
   <input id="code" autocomplete="off" spellcheck="false" maxlength="16" pattern="[a-fA-F0-9]{16}" required>
-  <button id="allow" disabled>允许本次连接</button>
+  <button id="allow" disabled>信任并自动重连</button>
 </form>
 <button id="stop" hidden>断开并撤销标签权限</button>
 <p id="status" role="status"></p>

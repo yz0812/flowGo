@@ -51,9 +51,36 @@ fn pixels(screen: HDC, w: i32, h: i32, draw: impl FnOnce(HDC) -> bool) -> io::Re
     }
 }
 
+fn offline(attributes: u32) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
+    };
+    attributes
+        & (FILE_ATTRIBUTE_OFFLINE
+            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+            | FILE_ATTRIBUTE_RECALL_ON_OPEN)
+        != 0
+}
+
 /// Read-only launcher artwork. Windows system binaries often have multiple
 /// hard links. Keep the stricter single-link rule for user imports above.
 pub fn launcher_icon(path: &std::path::Path) -> io::Result<Region> {
+    use std::os::windows::fs::MetadataExt;
+    // Windows accepts both separators, but the final path returned for
+    // the pinned file always uses backslashes. Do not resolve links here.
+    let normalized;
+    let path = if let Some(name) = path.to_str().filter(|s| s.contains('/')) {
+        normalized = name.replace('/', "\\");
+        std::path::Path::new(&normalized)
+    } else {
+        path
+    };
+    if path
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("ico"))
+    {
+        return local_resource(path, 0);
+    }
     if path
         .extension()
         .is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
@@ -63,7 +90,10 @@ pub fn launcher_icon(path: &std::path::Path) -> io::Result<Region> {
         }
         let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
         let id = super::directory_identity(parent)?;
-        let _pin = super::ScopedFile::open(parent, &id, path)?;
+        let pin = super::ScopedFile::open(parent, &id, path)?;
+        if offline(pin.metadata()?.file_attributes()) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         if let Ok((file, index)) = super::shortcut::icon_location(path)
             && let Ok(icon) = local_resource(&file, index)
         {
@@ -113,7 +143,8 @@ fn local_resource(path: &std::path::Path, index: i32) -> io::Result<Region> {
         .share_mode(FILE_SHARE_READ)
         .open(path)?;
     let attributes = super::shell::file_info(&file)?.dwFileAttributes;
-    if attributes & FILE_ATTRIBUTE_DIRECTORY != 0
+    if offline(attributes)
+        || attributes & FILE_ATTRIBUTE_DIRECTORY != 0
         || !super::shell::final_name(&file)?
             .as_os_str()
             .eq_ignore_ascii_case(path.as_os_str())

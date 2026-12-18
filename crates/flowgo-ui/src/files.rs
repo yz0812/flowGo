@@ -12,6 +12,8 @@ use flowgo_files::{
 use std::{path::PathBuf, time::SystemTime};
 mod content;
 mod panel;
+mod view;
+pub use view::ViewPreferences;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Intent {
@@ -35,7 +37,7 @@ pub struct TabState {
     request: Request,
     origin: Option<(Request, Option<PathBuf>)>,
     parents: Vec<Request>,
-    widths: Vec<f32>,
+    widths: [Vec<f32>; 2],
     selected: Option<PathBuf>,
     picked: Vec<Hit>,
 }
@@ -54,7 +56,8 @@ pub struct Browser {
     pub notice: Option<String>,
     pub preview: crate::preview::Pane,
     pub batch: crate::batch::Selection,
-    widths: Vec<f32>,
+    widths: [Vec<f32>; 2],
+    pub view: ViewPreferences,
     wanted: Option<PathBuf>,
     focus: bool,
     composing: bool,
@@ -76,7 +79,8 @@ impl Default for Browser {
             notice: None,
             preview: Default::default(),
             batch: Default::default(),
-            widths: vec![],
+            widths: Default::default(),
+            view: Default::default(),
             wanted: None,
             focus: true,
             composing: false,
@@ -176,7 +180,7 @@ impl Browser {
         self.wanted = wanted;
         self.focus = true;
         self.batch = Default::default();
-        self.preview.open = false;
+        self.preview.open = self.view.preview;
         self.invalidate();
     }
     pub fn change_tab(&mut self, index: Option<usize>) {
@@ -210,6 +214,7 @@ impl Browser {
             if i == self.tabs.len() && i < 8 {
                 self.tabs.push(TabState {
                     key: self.next_key,
+                    request: self.view.request(),
                     ..Default::default()
                 });
                 self.next_key = self.next_key.wrapping_add(1);
@@ -300,6 +305,7 @@ impl Browser {
         if !gated && ui.take_key(Key::Escape) {
             if self.preview.open {
                 self.preview.toggle();
+                self.view.preview = self.preview.open;
             } else if self.batch.active() {
                 self.batch.escape();
             } else if self.request.folder.is_some() {
@@ -319,6 +325,7 @@ impl Browser {
             && crate::preview::pressed(ui, p)
         {
             self.preview.toggle();
+            self.view.preview = self.preview.open;
         }
         let enabled = p.files.enabled && !p.files.roots.is_empty();
         let page = self.result.as_ref().and_then(|r| r.as_ref().ok());
@@ -493,6 +500,7 @@ impl Browser {
                             .clicked()
                         {
                             self.preview.toggle();
+                            self.view.preview = self.preview.open;
                             ui.request_repaint();
                         }
                     });
@@ -506,9 +514,11 @@ impl Browser {
                                 if ui.button(title).outline().small().clicked() {
                                     self.request.input = value.into();
                                     self.request.category = Category::All;
+                                    self.view.category = Category::All;
                                 }
                             }
                         }
+                        let filters = (self.request.min_bytes, self.request.modified_days);
                         ui.select(
                             &mut self.request.min_bytes,
                             &[
@@ -531,6 +541,12 @@ impl Browser {
                         )
                         .w(168)
                         .aria_label(tr("修改时间"));
+                        if filters.0 != self.request.min_bytes {
+                            self.view.min_bytes = self.request.min_bytes;
+                        }
+                        if filters.1 != self.request.modified_days {
+                            self.view.modified_days = self.request.modified_days;
+                        }
                         ui.spacer();
                         let bookmark =
                             browse::toggle_key(&self.request, &p.files, &p.saved_searches);
@@ -593,6 +609,7 @@ impl Browser {
                                 ] {
                                     if side(ui, name, self.request.category == kind) {
                                         self.request.category = kind;
+                                        self.view.category = kind;
                                     }
                                 }
                                 heading(ui, tr("目录"));
@@ -677,9 +694,18 @@ impl Browser {
                                         .resizable(),
                                 );
                             }
-                            if self.widths.len() != columns.len() {
-                                self.widths.clear();
+                            let widths = &mut self.widths[usize::from(compact)];
+                            let defaults: &mut [f32] = if compact {
+                                &mut self.view.compact
+                            } else {
+                                &mut self.view.full
+                            };
+                            if widths.is_empty() {
+                                widths.extend_from_slice(defaults);
                             }
+                            // Switching tabs must not replace the last manually resized layout.
+                            let mut previous_widths = [-1.; 6];
+                            previous_widths[..widths.len()].copy_from_slice(widths);
                             let mut picked = self.batch.rows.clone();
                             if picked.is_empty() && !ui.input().command && !ui.input().shift {
                                 picked.extend(self.selected);
@@ -692,7 +718,7 @@ impl Browser {
                                 ui.table(&columns, page.items.len())
                                     .row_height(34)
                                     .h_fill()
-                                    .column_widths(&mut self.widths)
+                                    .column_widths(widths)
                                     .selected(&mut self.selected)
                                     .selection(&mut picked)
                                     .sort(&mut sort)
@@ -796,6 +822,9 @@ impl Browser {
                                         row.tooltip(hit.path.display());
                                     })
                             });
+                            if widths[..] != previous_widths[..widths.len()] {
+                                defaults.copy_from_slice(widths);
+                            }
                             if let Some(i) = checkbox {
                                 self.selected = Some(i);
                                 self.batch.toggle(i);
@@ -826,6 +855,8 @@ impl Browser {
                                 let order = sort.unwrap_or(cpui::Sort::ascending(0));
                                 self.request.sort = SORTS[order.column.saturating_sub(1)];
                                 self.request.reverse = order.direction == SortDirection::Descending;
+                                self.view.sort = self.request.sort;
+                                self.view.reverse = self.request.reverse;
                             }
                             if !gated
                                 && !ui.input().command

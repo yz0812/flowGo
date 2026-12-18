@@ -24,7 +24,7 @@ fn local_handshake_checks_protocol_browser_code_and_expiry() {
             "legacy" => {
                 hello.as_object_mut().unwrap().remove("protocol");
             }
-            "unknown" => hello["protocol"] = 3.into(),
+            "unknown" => hello["protocol"] = 4.into(),
             "wrong-browser" => hello["browser"] = "Chrome".into(),
             "wrong-code" => hello["code"] = "bad".into(),
             "expired" => deadline = Instant::now(),
@@ -352,5 +352,59 @@ fn concurrent_profiles_reject_late_success_after_removal_and_keep_other_pipe_liv
         b.expect(serde_json::json!({"op":"refresh"}));
         b.snapshot(Some(&token));
         b.revoke();
+    }
+}
+
+#[test]
+fn trusted_handshake_issues_once_and_resumes_after_pair_window() {
+    if windows::require_unelevated().is_err() {
+        return;
+    }
+    let key = "d".repeat(64);
+    let short = &Operation::begin().id()[..16];
+    for (code, protocol, accepted) in [
+        (short, 3, true),
+        (key.as_str(), 3, true),
+        (key.as_str(), 2, false),
+    ] {
+        let name = tag(code).unwrap();
+        let listener = LocalListener::bind(&name).unwrap();
+        let mut client = Pipe::new(windows::connect_local(&name).unwrap());
+        let hello = serde_json::json!({"browser":"Edge","code":code,"protocol":protocol});
+        client.send(&serde_json::to_vec(&hello).unwrap()).unwrap();
+        let generation = Generation::default();
+        let (tx, rx) = mpsc::sync_channel(1);
+        drop(tx);
+        let deadline = if code == short {
+            Instant::now() + PAIR_WINDOW
+        } else {
+            Instant::now()
+        };
+        let result = run(
+            listener,
+            code,
+            deadline,
+            Browser::Edge,
+            &generation.begin(),
+            rx,
+            |event| {
+                match event {
+                    Event::Trust(reply) if code == short => reply.send(key.clone()).unwrap(),
+                    Event::Ready => (),
+                    _ => panic!("unexpected event"),
+                }
+                Ok(())
+            },
+        );
+        assert_eq!(result.is_ok(), accepted);
+        if accepted {
+            let ready: serde_json::Value =
+                serde_json::from_slice(&client.receive(512).unwrap().unwrap()).unwrap();
+            assert_eq!(ready["op"], "ready");
+            assert_eq!(
+                ready["key"].as_str(),
+                (code == short).then_some(key.as_str())
+            );
+        }
     }
 }

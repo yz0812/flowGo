@@ -1,0 +1,1 @@
+Client marks from [Lobe Icons](https://github.com/lobehub/lobe-icons), @lobehub/icons-static-png 2.13.0 (MIT). Light variants, cropped and resized on a rounded tile. Codex, Claude and Antigravity use the color versions.

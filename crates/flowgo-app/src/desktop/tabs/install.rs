@@ -18,7 +18,7 @@ fn slug(b: Browser) -> &'static str {
 pub(super) fn folder(root: &Path, b: Browser) -> PathBuf {
     // Keep the host path stable. Never overwrite a previously loaded bundle.
     root.join("browser-tabs-v1")
-        .join(format!("{}-1.0.3", slug(b)))
+        .join(format!("{}-1.1.0", slug(b)))
 }
 fn pin(dir: &Path) -> io::Result<windows::PinnedDirectory> {
     windows::PinnedDirectory::open(dir, &windows::directory_identity(dir)?)

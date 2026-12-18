@@ -35,7 +35,7 @@ def checked_manifest(firefox, sources):
     expected |= {"browser_specific_settings"} if firefox else {"key", "minimum_chrome_version"}
     if set(manifest) != expected or manifest["manifest_version"] != 3:
         raise ValueError(f"Review manifest fields before packaging {name}")
-    if (manifest["permissions"] != ["nativeMessaging"] or manifest["optional_permissions"] != ["tabs"]
+    if (manifest["permissions"] != ["nativeMessaging", "storage", "alarms"] or manifest["optional_permissions"] != ["tabs"]
             or manifest["incognito"] != "not_allowed"):
         raise ValueError("Review permission changes before packaging")
     background = {"scripts": ["bridge.js"]} if firefox else {"service_worker": "bridge.js"}

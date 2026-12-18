@@ -250,6 +250,10 @@ pub struct Preferences {
     pub shortcut: Shortcut,
     #[serde(skip_serializing_if = "hotkeys::HotkeySettings::is_default")]
     pub hotkeys: hotkeys::HotkeySettings,
+    #[serde(skip_serializing_if = "is_false")]
+    pub hotkeys_paused: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub index_paused: bool,
     pub appearance: Appearance,
     pub language: Language,
     pub accent: Accent,
@@ -320,6 +324,8 @@ impl Default for Preferences {
             onboarded: false,
             shortcut: Shortcut::default(),
             hotkeys: Default::default(),
+            hotkeys_paused: false,
+            index_paused: false,
             appearance: Appearance::System,
             language: Language::System,
             accent: Accent::default(),
@@ -666,6 +672,18 @@ impl Ticket {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pause_settings_default_to_running_and_round_trip_independently() {
+        let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
+        assert!(!prefs.hotkeys_paused && !prefs.index_paused);
+        for (hotkeys, index) in [(true, false), (false, true), (true, true), (false, false)] {
+            prefs.hotkeys_paused = hotkeys;
+            prefs.index_paused = index;
+            let saved = serde_json::to_string(&prefs).unwrap();
+            assert_eq!(serde_json::from_str::<Preferences>(&saved).unwrap(), prefs);
+        }
+    }
+
     #[test]
     fn home_width_defaults_for_existing_layouts_and_round_trips() {
         let mut layout: HomeLayout = serde_json::from_str(r#"{"columns":5}"#).unwrap();

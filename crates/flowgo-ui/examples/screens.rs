@@ -1155,7 +1155,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .open_versions(&app.applications[0], &app.applications);
                 } else if i == 14 {
                     app.settings.draft.discovery = flowgo_core::Discovery::Review;
-                    app.settings.start_batch_review();
+                    app.settings.show_pending_apps();
                     app.applications[2].elevated = true;
                 } else if i == 13 {
                     let app0 = &mut app.applications[0];

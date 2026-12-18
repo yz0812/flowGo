@@ -239,15 +239,14 @@ impl Application {
                     }
                     _ => false,
                 }))
+            && !self.sources.is_empty()
+            && self
+                .sources
+                .iter()
+                .all(|s| s.artifact_reason().is_some() || s.likely_helper(&self.program))
+            && !p.bound(id)
         {
-            if !self.sources.is_empty()
-                && self.sources.iter().all(|s| s.artifact_reason().is_some())
-                && !p.bound(id)
-            {
-                (AppState::FileOnly, None)
-            } else {
-                (AppState::Review, None)
-            }
+            (AppState::FileOnly, None)
         } else {
             (AppState::Included, None)
         }

@@ -289,10 +289,71 @@ impl Session {
 }
 
 impl Desktop {
+    pub(super) fn start_hotkeys(&mut self, port: &Port) {
+        if self.prefs.hotkeys_paused {
+            self.hotkey.pause_all(&self.prefs);
+            if let Some(tray) = &self.tray {
+                tray.set_hotkey_paused(true);
+            }
+            return;
+        }
+        let mut conflict_msg: Option<(HotkeySlot, String)> = None;
+        match hotkey::Binding::register_with_policy(
+            self.prefs.launcher_hotkey(),
+            self.prefs.hotkeys.launcher_override,
+            HotkeySlot::Launcher,
+            port.clone(),
+        ) {
+            Ok(h) => self.hotkey.install_slot(HotkeySlot::Launcher, h),
+            Err(e) => {
+                self.log_failure(Module::Desktop, Stage::Register, Code::HotkeyConflict, &e);
+                let msg =
+                    language::hotkey_conflict_startup_msg(&self.prefs.launcher_hotkey_label());
+                self.launcher.notice = Some(msg.clone());
+                conflict_msg = Some((HotkeySlot::Launcher, msg));
+            }
+        }
+        for slot in [HotkeySlot::Files, HotkeySlot::Clipboard] {
+            if let Some(chord) = self.prefs.hotkey_chord(slot) {
+                match hotkey::Binding::register_with_policy(
+                    chord,
+                    self.prefs.hotkeys.override_enabled(slot),
+                    slot,
+                    port.clone(),
+                ) {
+                    Ok(h) => self.hotkey.install_slot(slot, h),
+                    Err(e) => {
+                        self.log_failure(
+                            Module::Desktop,
+                            Stage::Register,
+                            Code::HotkeyConflict,
+                            &e,
+                        );
+                        self.hotkey.mark_unavailable(slot);
+                        if conflict_msg.is_none() {
+                            conflict_msg =
+                                Some((slot, language::hotkey_conflict_startup_msg(&chord.label())));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((slot, msg)) = conflict_msg {
+            self.settings.error = Some(msg);
+            self.settings.set_hotkey_conflict(Some(slot));
+        }
+    }
+
     pub(super) fn set_hotkey_paused(&mut self, paused: bool, app: &mut AppControl<'_>) {
         let Some(port) = self.port.clone() else {
             return;
         };
+        if self.read_only {
+            return;
+        }
+        if paused && !self.save_pause_state(true, self.prefs.index_paused) {
+            return;
+        }
         let result = if paused {
             self.hotkey.pause_all(&self.prefs);
             Ok(())
@@ -300,6 +361,10 @@ impl Desktop {
             self.hotkey.resume_all(&self.prefs, &port)
         };
 
+        if !self.hotkey.paused() && !self.save_pause_state(false, self.prefs.index_paused) {
+            self.hotkey.pause_all(&self.prefs);
+            return;
+        }
         if let Some(tray) = &self.tray {
             tray.set_hotkey_paused(self.hotkey.paused());
         }
@@ -330,11 +395,15 @@ impl Desktop {
     fn commit_single_hotkey(
         &mut self,
         slot: HotkeySlot,
-        next: Preferences,
+        mut next: Preferences,
         binding: Binding,
         feedback: String,
     ) {
+        if slot == HotkeySlot::Launcher {
+            next.hotkeys_paused = false;
+        }
         if next != self.prefs {
+            self.history_saver.cancel_and_wait();
             if let Err(e) = self.store.save(&next) {
                 self.settings.error = Some(self.failure(
                     Module::Settings,
@@ -359,7 +428,6 @@ impl Desktop {
             if let Some(tray) = &self.tray {
                 tray.set_hotkey_paused(false);
             }
-
         }
         if self.hotkey.active() {
             self.launcher.notice = None;

@@ -30,6 +30,32 @@ pub(super) const AGENTS: [(Agent, &str); 6] = [
 ];
 
 impl Agent {
+    fn icon(self) -> &'static cpui::Bitmap {
+        static ICONS: std::sync::OnceLock<[cpui::Bitmap; AGENTS.len()]> =
+            std::sync::OnceLock::new();
+        &ICONS.get_or_init(|| {
+            let images: [&[u8]; AGENTS.len()] = [
+                include_bytes!("../../../assets/agents/codex.png"),
+                include_bytes!("../../../assets/agents/claude.png"),
+                include_bytes!("../../../assets/agents/cursor.png"),
+                include_bytes!("../../../assets/agents/antigravity.png"),
+                include_bytes!("../../../assets/agents/pi.png"),
+                include_bytes!("../../../assets/agents/opencode.png"),
+            ];
+            images.map(|bytes| {
+                let pixels = image::ImageReader::with_format(
+                    io::Cursor::new(bytes),
+                    image::ImageFormat::Png,
+                )
+                .decode()
+                .expect("embedded agent icon")
+                .into_rgba8();
+                cpui::Bitmap::from_rgba(pixels.width(), pixels.height(), pixels.into_raw())
+                    .expect("valid agent icon dimensions")
+            })
+        })[self as usize - 1]
+    }
+
     fn path(self, home: &Path) -> PathBuf {
         match self {
             Self::Codex => env::var_os("CODEX_HOME")
@@ -161,7 +187,6 @@ impl Editor {
         &mut self,
         registry: &Registry,
         agent: Agent,
-        name: &str,
         path: &Path,
         replace: bool,
         url: &str,
@@ -170,7 +195,8 @@ impl Editor {
         let Some(id) = self.selected else {
             return;
         };
-        let result = match registry.with_credential(id, |key| {
+        let name = AGENTS[agent as usize - 1].1;
+        let result = match registry.install_credential(id, name, |key| {
             let spec = agent_config(agent as usize, self.stdio, url, Some(key));
             agent.install(path, &spec, replace)
         }) {
@@ -191,6 +217,10 @@ impl Editor {
     }
 
     fn agent_list(&mut self, registry: &Registry, ui: &mut Ui<'_>, ready: bool, url: &str) {
+        let installed = self
+            .selected
+            .map(|id| registry.installed_agents(id))
+            .unwrap_or_default();
         section(
             ui,
             tr("选择客户端"),
@@ -204,24 +234,33 @@ impl Editor {
                         .map(|home| agent.path(&home))
                         .unwrap_or_default();
                     let replace = self.replace_agent == Some(agent);
-                    row(ui, name, &path.display().to_string(), |ui| {
-                        if replace && ui.button(tr("取消")).ghost().clicked() {
-                            self.replace_agent = None;
-                            self.notice.clear();
-                        }
-                        if ui
-                            .button(if replace {
-                                tr("确认替换")
-                            } else {
-                                tr("安装")
-                            })
-                            .outline()
-                            .disabled(!ready || self.selected.is_none() || !path.is_absolute())
-                            .clicked()
-                        {
-                            self.save_agent(registry, agent, name, &path, replace, url);
-                        }
-                    });
+                    super::super::settings_row_with_icon(
+                        ui,
+                        name,
+                        &path.display().to_string(),
+                        55,
+                        Some(agent.icon()),
+                        |ui| {
+                            if replace && ui.button(tr("取消")).ghost().clicked() {
+                                self.replace_agent = None;
+                                self.notice.clear();
+                            }
+                            if ui
+                                .button(if replace {
+                                    tr("确认替换")
+                                } else if installed.iter().any(|n| n == name) {
+                                    tr("重新安装")
+                                } else {
+                                    tr("安装")
+                                })
+                                .outline()
+                                .disabled(!ready || self.selected.is_none() || !path.is_absolute())
+                                .clicked()
+                            {
+                                self.save_agent(registry, agent, &path, replace, url);
+                            }
+                        },
+                    );
                 }
             },
         );
@@ -249,13 +288,11 @@ impl Editor {
             },
             |ui| {
                 ui.column().w_fill().p(16).gap(6).children(|ui| {
+                    ui.text(tr("同一凭证可安装到多个客户端，共享权限和调用统计。"))
+                        .w_fill()
+                        .text_size(13);
                     ui.text(tr(
-                        "多个客户端可共用同一授权和 Token。安装会将 Token 明文写入客户端配置。",
-                    ))
-                    .w_fill()
-                    .text_size(13);
-                    ui.text(tr(
-                        "轮换或撤权会影响所有共用该授权的客户端。停服或退出后，请重新授权并安装。",
+                        "Token 会明文写入配置。轮换或撤销凭证会影响所有共用它的客户端。",
                     ))
                     .muted()
                     .text_size(12)
@@ -264,30 +301,31 @@ impl Editor {
                 for (id, g) in &clients {
                     divider(ui);
                     let selected = self.selected == Some(*id);
-                    row(
-                        ui,
-                        &format!("{} · {}", g.name, id.label()),
-                        &grant_summary(g),
-                        |ui| {
-                            if ui.button(tr("详情")).ghost().clicked() {
-                                self.open_grant(Some((*id, g.clone())));
-                            }
-                            if ui
-                                .button(if selected {
-                                    tr("已选中")
-                                } else {
-                                    tr("选择")
-                                })
-                                .outline()
-                                .disabled(!ready || selected)
-                                .clicked()
-                            {
-                                self.selected = Some(*id);
-                                self.replace_agent = None;
-                                self.notice.clear();
-                            }
-                        },
-                    );
+                    let mut title = format!("{} · {}", g.name, id.label());
+                    let agents = s.mcp.installed_agents(*id);
+                    if !agents.is_empty() {
+                        title.push_str(" · ");
+                        title.push_str(&agents.join(" / "));
+                    }
+                    row(ui, &title, &grant_summary(g), |ui| {
+                        if ui.button(tr("详情")).ghost().clicked() {
+                            self.open_grant(Some((*id, g.clone())));
+                        }
+                        if ui
+                            .button(if selected {
+                                tr("已选中")
+                            } else {
+                                tr("选择")
+                            })
+                            .outline()
+                            .disabled(!ready || selected)
+                            .clicked()
+                        {
+                            self.selected = Some(*id);
+                            self.replace_agent = None;
+                            self.notice.clear();
+                        }
+                    });
                 }
             },
         );
@@ -391,28 +429,55 @@ mod tests {
     const URL: &str = "http://127.0.0.1:8286/mcp";
 
     #[test]
-    fn one_grant_installs_all_agents_until_explicit_rotation() {
+    fn every_agent_has_an_embedded_icon_and_stable_index() {
+        for (index, (agent, _)) in AGENTS.iter().enumerate() {
+            assert_eq!(*agent as usize, index + 1);
+            agent.icon();
+        }
+    }
+
+    #[test]
+    fn one_credential_installs_all_agents_and_tracks_replacements() {
         let dir = tempfile::tempdir().unwrap();
         let registry = Registry::new(dir.path().join("private"));
         let (id, key) = registry.create(Grant::software("shared".into())).unwrap();
-        let mut editor = Editor {
-            selected: Some(id),
-            ..Default::default()
-        };
         for (agent, name) in AGENTS {
             let path = dir.path().join(name);
-            editor.save_agent(&registry, agent, name, &path, false, URL);
-            let config = fs::read_to_string(&path).unwrap();
-            assert!(config.contains(&key));
-            assert!(config.contains("X-FlowGo-Agent") && config.contains(&name.replace(' ', "-")));
-            assert_eq!(registry.authenticate(&key), Ok(id));
+            let mut editor = Editor {
+                selected: Some(id),
+                stdio: agent as usize % 2 == 0,
+                ..Default::default()
+            };
+            for _ in 0..2 {
+                editor.save_agent(&registry, agent, &path, false, URL);
+                assert!(fs::read_to_string(&path).unwrap().contains(&key));
+            }
         }
+        assert_eq!(registry.installed_agents(id), AGENTS.map(|(_, name)| name));
+        assert_eq!(registry.authenticate(&key), Ok(id));
+        let (other, _) = registry.create(Grant::software("other".into())).unwrap();
+        let mut editor = Editor {
+            selected: Some(other),
+            ..Default::default()
+        };
+        let path = dir.path().join("Cursor");
+        editor.save_agent(&registry, Agent::Cursor, &path, false, URL);
+        assert!(registry.installed_agents(other).is_empty());
+        assert!(registry.installed_agents(id).iter().any(|n| n == "Cursor"));
+        editor.save_agent(&registry, Agent::Cursor, &path, true, URL);
+        assert_eq!(registry.installed_agents(other), ["Cursor"]);
+        assert!(!registry.installed_agents(id).iter().any(|n| n == "Cursor"));
+        assert_eq!(registry.installed_agents(id).len(), 5);
         let new_key = registry.rotate(id).unwrap();
         assert!(registry.authenticate(&key).is_err());
         let new_id = registry.authenticate(&new_key).unwrap();
-        assert!(registry.with_credential(id, |_| Ok(())).is_err());
+        assert!(registry.installed_agents(new_id).is_empty());
         registry.revoke(new_id);
-        assert!(registry.authenticate(&new_key).is_err());
+        assert!(
+            registry
+                .install_credential(new_id, "Cursor", |_| Ok(()))
+                .is_err()
+        );
     }
 
     #[test]
@@ -430,14 +495,14 @@ mod tests {
                     stdio,
                     ..Default::default()
                 };
-                editor.save_agent(&r, agent, "test", &path, false, URL);
+                editor.save_agent(&r, agent, &path, false, URL);
                 assert!(!path.exists());
                 fs::write(&path, configuration(agent as usize, stdio, URL)).unwrap();
                 editor.selected = Some(id);
-                editor.save_agent(&r, agent, "test", &path, false, URL);
+                editor.save_agent(&r, agent, &path, false, URL);
                 assert!(editor.replace_agent == Some(agent));
                 assert_eq!(r.authenticate(&old), Ok(id));
-                editor.save_agent(&r, agent, "test", &path, true, URL);
+                editor.save_agent(&r, agent, &path, true, URL);
                 assert_eq!(editor.selected, Some(id));
                 let data = fs::read_to_string(&path).unwrap();
                 let raw = if agent == Agent::Codex {

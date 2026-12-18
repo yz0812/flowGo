@@ -18,6 +18,36 @@ pub struct Source {
 }
 
 impl Source {
+    pub fn likely_helper(&self, program: &std::path::Path) -> bool {
+        let stem = program
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
+        [
+            "helper",
+            "updater",
+            "unins",
+            "crash",
+            "reporter",
+            "installer",
+            "setup",
+            "uninstall",
+        ]
+        .iter()
+        .any(|token| stem.contains(token))
+            || program
+                .strip_prefix(&self.root)
+                .unwrap_or(program)
+                .components()
+                .any(|c| {
+                    matches!(
+                        c.as_os_str().to_string_lossy().to_lowercase().as_str(),
+                        "build" | "cache" | "obj" | "temp" | "debug" | "release"
+                    )
+                })
+    }
+
     /// Strong evidence of an auxiliary file is relative to a discovery root.
     /// Never infer this from a user-selected executable or a shortcut target.
     pub fn artifact_reason(&self) -> Option<&'static str> {
@@ -322,13 +352,6 @@ impl Application {
                         | SourceKind::Packaged
                 )
             })
-    }
-
-    pub fn batch_eligible(&self, p: &Preferences) -> bool {
-        self.state(p) == AppState::Review
-            && !self.changed
-            && !self.elevated
-            && self.program_id.is_some()
     }
 
     pub fn same_program(&self, other: &Self) -> bool {
@@ -1005,7 +1028,7 @@ mod tests {
         let mut p = Preferences::default();
         assert_eq!(app.state(&p), AppState::Included);
         p.discovery = Discovery::Smart;
-        assert_eq!(app.state(&p), AppState::Review);
+        assert_eq!(app.state(&p), AppState::Included);
         app.recommended = true;
         assert_eq!(app.state(&p), AppState::Included);
         p.discovery = Discovery::Review;

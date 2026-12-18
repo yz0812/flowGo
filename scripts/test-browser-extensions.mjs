@@ -25,7 +25,8 @@ function event() {
   };
 }
 
-function profile(userAgent = "Chrome/120") {
+const key = "f".repeat(64);
+function profile(userAgent = "Chrome/120", data = {}) {
   const sent = [], actions = [], timers = new Set();
   const tab = {id:1, windowId:7, index:0, title:"Example", incognito:false,
     url:"https://example.org/private?q=test", status:"complete"};
@@ -36,7 +37,7 @@ function profile(userAgent = "Chrome/120") {
     disconnect() { this.closed = true; }
   };
   const runtime = {
-    id:"extension", getURL:path => "local://" + path, onMessage:event(),
+    onStartup:event(), onInstalled:event(), id:"extension", getURL:path => "local://" + path, onMessage:event(),
     sendMessage:async () => {}, connectNative:() => port
   };
   const permissions = {
@@ -53,7 +54,12 @@ function profile(userAgent = "Chrome/120") {
     getAll:async () => [{...win}], get:async () => ({...win}),
     update:async (id, patch) => { actions.push(["window",id]); Object.assign(win,patch); }
   };
-  const api = {runtime, permissions, tabs, windows};
+  const alarms = {onAlarm:event(), create(name) { this.name = name; }, clear() { this.name = null; }};
+  const storage = {local:{
+    get:async () => ({...data}), set:async value => Object.assign(data,value),
+    remove:async name => { delete data[name]; }
+  }};
+  const api = {runtime, permissions, tabs, windows, storage, alarms};
   const crypto = {randomUUID, subtle:{
     digest:async (_, data) => createHash("sha256").update(data).digest()
   }};
@@ -68,8 +74,8 @@ function profile(userAgent = "Chrome/120") {
     return result;
   }
   const popup = op => request({op, code, attempt:request({op:"status"}).attempt});
-  const native = async (op, token) => { port.onMessage.emit({op, token}); await settle(); };
-  return {tab, win, port, actions, sent, tabs, windows, permissions, runtime, crypto, popup, native, request,
+  const native = async (op, token) => { port.onMessage.emit({op, token, key}); await settle(); };
+  return {data, storage, alarms, tab, win, port, actions, sent, tabs, windows, permissions, runtime, crypto, popup, native, request,
     async pair() { popup("connect"); await native("ready"); },
     async tick() { for (const fn of [...timers]) { timers.delete(fn); fn(); } await settle(); },
     token:() => sent.findLast(x => x.op === "snapshot").tabs[0].token
@@ -88,7 +94,7 @@ function mountPopup(p) {
   const notify = p.runtime.sendMessage;
   p.runtime.sendMessage = async msg => { runtime.onMessage.emit(msg); await notify(msg); };
   runInNewContext(popupSource, {
-    chrome:{runtime,permissions:p.permissions}, document:{getElementById:id => elements[id]}
+    chrome:{runtime,permissions:p.permissions,storage:p.storage}, document:{getElementById:id => elements[id]}
   }, {filename:"popup.js"});
   return {elements, runtime, submit() {
     elements.code.value = code;
@@ -112,7 +118,7 @@ test("pairing precedes enumeration and filters private or non-web pages", async 
     assert.equal(p.sent.length, 0);
     p.popup("connect");
     await settle();
-    assert.deepEqual(p.sent, [{browser,code,protocol:2}]);
+    assert.deepEqual(p.sent, [{browser,code,protocol:3}]);
     assert.equal(reads, 0);
     await p.native("ready");
     assert.equal(reads, 1);
@@ -185,7 +191,7 @@ test("missing permission and revocation during enumeration stop all publication"
   resume([b.tab]);
   await settle();
   assert.ok(b.port.closed);
-  assert.equal(b.sent.length, 1);
+  assert.deepEqual(b.sent.slice(1), [{op:"revoke"}]);
 });
 
 test("a changed page during window restore must not take focus", async () => {
@@ -227,7 +233,7 @@ test("revocation during activation cannot trigger any follow-up reads or focus",
   await settle();
   assert.equal(reads, 0);
   assert.equal(p.win.focused, false);
-  assert.equal(p.sent.length, 2);
+  assert.deepEqual(p.sent.slice(2), [{op:"revoke"}]);
 });
 
 test("an incomplete list is marked partial and never keeps omitted tokens", async () => {
@@ -365,7 +371,7 @@ test("a delayed old activation cannot schedule work on the replacement session",
   const next = {...p.port,onMessage:event(),onDisconnect:event(),closed:false};
   p.runtime.connectNative = () => next;
   p.popup("connect");
-  next.onMessage.emit({op:"ready"});
+  next.onMessage.emit({op:"ready",key});
   await settle();
   const count = p.sent.length;
   assert.equal(p.sent.at(-1).op,"snapshot");
@@ -396,7 +402,7 @@ test("the popup pairs once and retries a failed permission release without recon
   await settle();
   await Promise.all([form.submit(), form.submit()]);
   assert.equal(p.sent.length, 1);
-  assert.equal(p.sent[0].protocol, 2);
+  assert.equal(p.sent[0].protocol, 3);
   await p.native("ready");
   assert.equal(form.elements.pair.hidden, true);
   assert.equal(form.elements.stop.hidden, false);
@@ -413,7 +419,7 @@ test("the popup pairs once and retries a failed permission release without recon
   await settle();
   assert.equal(p.permissions.allowed, false);
   assert.equal(form.elements.stop.hidden, true);
-  assert.equal(p.sent.length, 2);
+  assert.deepEqual(p.sent.at(-1), {op:"revoke"});
 });
 
 test("a delayed approval from a stale popup cannot revoke a replacement connection", async () => {
@@ -515,4 +521,58 @@ test("multibyte captions respect the native byte limit and omit full URLs", asyn
   assert.ok(new TextEncoder().encode(JSON.stringify(message)).length <= 248 * 1024);
   assert.equal(JSON.stringify(message).includes("/private"),false);
   assert.ok(message.tabs.every(t => Array.from(t.title).length === 180));
+});
+
+test("only the trusted key survives a restart and transient host failures", async () => {
+  for (const ua of ["Chrome/", "Chrome/ Edg/", "Firefox/"]) {
+    const p = profile(ua);
+    await p.pair();
+    assert.deepEqual(p.data, {flowgoKey:key});
+    const next = profile(ua, p.data);
+    await settle();
+    assert.deepEqual(next.sent, [{code:key, browser:p.sent[0].browser, protocol:3}]);
+    assert.equal(next.tabs.onUpdated.size, 0);
+    await next.native("ready");
+    assert.notEqual(next.token(), p.token());
+    next.port.onDisconnect.emit();
+    assert.equal(next.tabs.onUpdated.size, 0);
+    assert.equal(next.permissions.allowed, true);
+    assert.equal(next.data.flowgoKey, key);
+    assert.equal(next.popup("status").attempt, null);
+    next.popup("connect");
+    assert.equal(next.data.flowgoKey, key);
+    next.alarms.onAlarm.emit({name:next.alarms.name});
+    await settle();
+    assert.equal(next.sent.at(-1).code, key);
+    await next.native("ready");
+    await next.native("revoke");
+    assert.deepEqual(next.data, {});
+    assert.equal(next.permissions.allowed, false);
+    next.runtime.onStartup.emit();
+    await settle();
+    assert.equal(next.popup("status").connected, false);
+  }
+});
+
+test("stop and missing permission prevent stale startup or alarm callbacks reconnecting", async () => {
+  for (const stop of [true, false]) {
+    const p = profile("Chrome/", {flowgoKey:key});
+    if (stop) p.popup("stop");
+    else p.permissions.allowed = false;
+    await settle();
+    p.alarms.onAlarm.emit({name:"flowgo-reconnect"});
+    await settle();
+    assert.deepEqual(p.sent, []);
+    assert.deepEqual(p.data, {});
+  }
+});
+
+test("a short code never becomes a persistent credential", async () => {
+  const p = profile();
+  p.popup("connect");
+  p.port.onMessage.emit({op:"ready",key:code});
+  await settle();
+  assert.deepEqual(p.data, {});
+  assert.equal(p.permissions.allowed, false);
+  assert.equal(p.sent.length, 1);
 });

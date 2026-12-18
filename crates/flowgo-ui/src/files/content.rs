@@ -12,7 +12,6 @@ fn scope_label(spec: &Content) -> String {
 
 #[derive(Default)]
 pub(super) struct Session {
-    regex: bool,
     running: bool,
     report: Option<Report>,
     selected: Option<usize>,
@@ -122,7 +121,7 @@ impl Browser {
                     });
                     ui.row().w_fill().items_center().gap(12).children(|ui| {
                         if ui
-                            .button(if state.regex {
+                            .button(if self.view.regex {
                                 tr("正则逐行 · 开启")
                             } else {
                                 tr("正则逐行 · 关闭")
@@ -131,7 +130,7 @@ impl Browser {
                             .small()
                             .clicked()
                         {
-                            state.regex = !state.regex;
+                            self.view.regex = !self.view.regex;
                             changed = true;
                         }
                         ui.text(tr("单文件 ≤ 512 KiB    总量 ≤ 4 MiB    不保存正文"))
@@ -379,7 +378,7 @@ impl Browser {
             state.clear();
             state.running = true;
             self.notice = None;
-            return Some(Intent::ReadText(state.regex));
+            return Some(Intent::ReadText(self.view.regex));
         }
         None
     }

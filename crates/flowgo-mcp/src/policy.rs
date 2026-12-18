@@ -1,5 +1,8 @@
-//! Session-only grants. The UI owns the registry and explicitly supplies each snapshot.
+//! Desktop registries restore encrypted grants. Pending requests never survive a session.
+mod persistence;
 use crate::{Access, MANAGEMENT, NAMES, Result, access};
+pub use persistence::ServiceSettings;
+use serde::{Deserialize, Serialize};
 mod desktop;
 pub use desktop::{DesktopReply, DesktopRequest};
 use flowgo_core::diagnostics::{Code, Diagnostics, Event, Level, Module, Operation, Stage};
@@ -18,7 +21,7 @@ use std::{
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Global {
     #[default]
     Deny,
@@ -26,7 +29,7 @@ pub enum Global {
     Allow,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grant {
     pub name: String,
     pub roots: Vec<Root>,
@@ -121,15 +124,17 @@ impl Grant {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Client(Uuid);
 impl Client {
     pub fn label(self) -> String {
         self.0.simple().to_string()[..8].to_owned()
     }
 }
+#[derive(Clone, Serialize, Deserialize)]
 struct Account {
     key: String,
+    installed_agents: Vec<String>,
     grant: Grant,
     stats: Stats,
 }
@@ -137,17 +142,20 @@ fn issue() -> String {
     format!("fg_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Stats {
     pub calls: u64,
     pub denied: u64,
     pub succeeded: u64,
     pub bytes: u64,
+    #[serde(skip)]
     pub last_error: Option<&'static str>,
+    #[serde(skip)]
     pub last_failure: Option<(&'static str, Operation)>,
     pub by_tool: [u64; 8],
     pub by_extra: [u64; 10],
     pub by_management: [u64; 7],
+    #[serde(skip)]
     pub last_tool: Option<&'static str>,
     elapsed: u64,
     recent: VecDeque<u64>,
@@ -220,6 +228,7 @@ struct Task {
 }
 #[derive(Default)]
 struct State {
+    disk: persistence::Disk,
     titles: [Arc<Vec<String>>; 2],
     diagnostics: Option<Arc<dyn Diagnostics>>,
     desktop: Option<desktop::Handler>,
@@ -270,6 +279,7 @@ impl State {
         bytes: usize,
         ms: u64,
     ) {
+        self.disk.dirty = true;
         self.stats.record(tool, error, bytes, ms);
         if let Some(ac) = self.accounts.get_mut(&id) {
             ac.stats.record(tool, error, bytes, ms);
@@ -385,8 +395,13 @@ impl Registry {
             IndexSettings::default()
         };
         if s.index != next {
+            let before = s.accounts.len();
             s.accounts
                 .retain(|_, a| a.grant.roots.iter().all(|r| next.roots.contains(r)));
+            if before != s.accounts.len() {
+                // A narrowed scope must take effect even on a read-only disk.
+                let _ = s.persist();
+            }
             let State {
                 running, accounts, ..
             } = &mut *s;
@@ -415,7 +430,11 @@ impl Registry {
         }
         s.validate_grant(&mut grant, Some(id))?;
         s.cancel(Some(id));
-        s.accounts.get_mut(&id).ok_or("UNAUTHORIZED")?.grant = grant;
+        let previous = std::mem::replace(&mut s.accounts.get_mut(&id).unwrap().grant, grant);
+        if s.persist().is_err() {
+            s.accounts.get_mut(&id).unwrap().grant = previous;
+            return Err("SAVE_FAILED");
+        }
         Ok(())
     }
 
@@ -428,24 +447,51 @@ impl Registry {
             id,
             Account {
                 key: key.clone(),
+                installed_agents: Vec::new(),
                 grant,
                 stats: Stats::default(),
             },
         );
+        if s.persist().is_err() {
+            s.accounts.remove(&id);
+            return Err("SAVE_FAILED");
+        }
         Ok((id, key))
     }
-    /// Borrow the current session credential without rotating it. Do not reenter the registry.
-    pub fn with_credential<T>(
-        &self,
-        id: Client,
-        write: impl FnOnce(&str) -> std::io::Result<T>,
-    ) -> std::io::Result<T> {
-        let s = self.lock();
-        let account = s
+    pub fn installed_agents(&self, id: Client) -> Vec<String> {
+        self.lock()
             .accounts
             .get(&id)
+            .map(|a| a.installed_agents.clone())
+            .unwrap_or_default()
+    }
+
+    /// Serialize installation with rotation and revocation. A failed write
+    /// (including a pending overwrite prompt) leaves the previous installation intact.
+    /// The writer must not reenter this registry.
+    pub fn install_credential<T>(
+        &self,
+        id: Client,
+        agent: &'static str,
+        write: impl FnOnce(&str) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        let mut s = self.lock();
+        let account = s
+            .accounts
+            .get_mut(&id)
             .ok_or(std::io::ErrorKind::PermissionDenied)?;
-        write(&account.key)
+        let result = write(&account.key)?;
+        // Each agent has one flowgo entry, but a credential can serve many agents.
+        if !account.installed_agents.iter().any(|a| a == agent) {
+            account.installed_agents.push(agent.to_owned());
+            for (other, account) in &mut s.accounts {
+                if *other != id {
+                    account.installed_agents.retain(|name| name != agent);
+                }
+            }
+            s.persist()?;
+        }
+        Ok(result)
     }
 
     pub fn rotate(&self, id: Client) -> Result<String> {
@@ -453,26 +499,41 @@ impl Registry {
         let mut account = s.accounts.remove(&id).ok_or("UNAUTHORIZED")?;
         s.cancel(Some(id));
         let key = issue();
-        account.key = key.clone();
-        s.accounts.insert(Client(Uuid::new_v4()), account);
+        let old_key = std::mem::replace(&mut account.key, key.clone());
+        let installed = std::mem::take(&mut account.installed_agents);
+        let replacement = Client(Uuid::new_v4());
+        s.accounts.insert(replacement, account);
+        if s.persist().is_err() {
+            let mut old = s.accounts.remove(&replacement).unwrap();
+            old.key = old_key;
+            old.installed_agents = installed;
+            s.accounts.insert(id, old);
+            return Err("SAVE_FAILED");
+        }
         Ok(key)
     }
     pub fn revoke(&self, id: Client) {
         let mut s = self.lock();
         s.cancel(Some(id));
         s.accounts.remove(&id);
+        let _ = s.persist();
     }
     pub fn clear(&self) {
         let mut s = self.lock();
         s.cancel(None);
         s.accounts.clear();
+        let _ = s.persist();
     }
     pub fn authenticate(&self, key: &str) -> Result<Client> {
         if key.len() != 67 || !key.starts_with("fg_") {
             return Err("UNAUTHORIZED");
         }
         let mut found = None;
-        for (id, a) in &self.lock().accounts {
+        let state = self.lock();
+        if state.disk.stopped {
+            return Err("UNAUTHORIZED");
+        }
+        for (id, a) in &state.accounts {
             if bool::from(a.key.as_bytes().ct_eq(key.as_bytes())) {
                 found = Some(*id);
             }
@@ -513,6 +574,9 @@ impl Registry {
         timeout_ms: u64,
     ) -> Result<Call> {
         let mut s = self.lock();
+        if s.disk.stopped {
+            return Err("UNAUTHORIZED");
+        }
         let account = s.accounts.get(&id).ok_or("UNAUTHORIZED")?;
         if let Err(e) = account.grant.permits(tool, body) {
             s.record(id, tool, Some(e), 0, 0);

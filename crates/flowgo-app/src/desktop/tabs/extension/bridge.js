@@ -10,8 +10,9 @@ let session = null;
 let attempt = crypto.randomUUID();
 let prompting = false;
 let releasing = false;
+let waiting = false;
 let cleanup;
-let message = "未连接。在「效率中心 → 片段与来源」生成一次性配对码。";
+let message = "未连接。在「设置 → 插件与模块 → 配对浏览器」生成一次性配对码。";
 const encoder = new TextEncoder();
 
 function setStatus(text) {
@@ -19,12 +20,37 @@ function setStatus(text) {
   api.runtime.sendMessage({op:"changed"}).catch(() => {});
 }
 
-function disconnect(s, reason) {
+const retryAlarm = "flowgo-reconnect";
+const trustedKey = key => typeof key === "string" && /^[a-f0-9]{64}$/.test(key);
+
+async function restore() {
+  if (session || releasing || prompting) return;
+  const requested = attempt;
+  try {
+    const {flowgoKey:key} = await api.storage.local.get("flowgoKey");
+    if (!trustedKey(key)) return;
+    const allowed = await api.permissions.contains({permissions:["tabs"]});
+    if (session || releasing || prompting || requested !== attempt) return;
+    if (!allowed) return disconnect(null, "已撤销标签权限。");
+    connect(key, requested, true);
+  } catch {
+    if (!session && requested === attempt) setStatus("无法读取配对信息。");
+  }
+}
+
+function retry() {
+  waiting = true;
+  api.alarms.create(retryAlarm, {delayInMinutes:1});
+  setStatus("已配对，等待本机重连。若已在本机撤销，请断开后重新配对。");
+}
+
+function disconnect(s, reason, transient = false) {
   if (session !== s) return;
   session = null;
   prompting = false;
   const release = attempt = crypto.randomUUID();
-  releasing = true;
+  const keep = transient && s?.trusted;
+  releasing = !keep;
   if (s) {
     if (s.ready) watch(false);
     clearTimeout(s.timer);
@@ -32,21 +58,26 @@ function disconnect(s, reason) {
     s.items.clear();
     try { s.port.disconnect(); } catch { /* already closed */ }
   }
+  if (keep) return retry();
+  waiting = false;
+  api.alarms.clear(retryAlarm);
   setStatus("连接已关闭，正在撤销标签权限…");
   cleanup = cleanup ? cleanup.then(() => releasePermission(release, reason))
                     : releasePermission(release, reason);
 }
 
 async function releasePermission(release, reason) {
+  const forget = api.storage.local.remove("flowgoKey").then(() => true, () => false);
   let removed = false;
   try {
     await api.permissions.remove({permissions:["tabs"]});
     removed = !await api.permissions.contains({permissions:["tabs"]});
   } catch { /* keep the retry action available */ }
+  const forgotten = await forget;
   if (release !== attempt) return;
   cleanup = null;
   releasing = false;
-  setStatus(removed ? reason : "连接已关闭，未能确认标签权限已撤销，请重试或在扩展设置中撤销。");
+  setStatus(!forgotten ? "无法清除配对信息，请重试断开。" : removed ? reason : "连接已关闭，未能确认标签权限已撤销，请重试或在扩展设置中撤销。");
 }
 
 function send(s, payload) {
@@ -54,7 +85,7 @@ function send(s, payload) {
   try {
     s.port.postMessage(payload);
   } catch {
-    disconnect(s, "本机连接已断开。");
+    disconnect(s, "本机连接已断开。", true);
   }
 }
 
@@ -180,26 +211,42 @@ async function select(s, token) {
   }
 }
 
-function connect(code, requested) {
-  if (session) return;
-  if (releasing || requested !== attempt || typeof code !== "string" || !/^[0-9a-f]{16}$/.test(code)) {
+function connect(code, requested, trusted = false) {
+  if (session || (waiting && !trusted)) return;
+  if (releasing || requested !== attempt || typeof code !== "string" || !(trusted ? trustedKey(code) : /^[0-9a-f]{16}$/.test(code))) {
     disconnect(null, "配对已取消，请重新输入配对码。");
     return;
   }
   let port;
   try { port = api.runtime.connectNative("local.flowgo.tabs"); }
-  catch { disconnect(null, "本机连接失败，请核对注册。"); return; }
-  const s = session = {port, items:new Map(), ready:false, revision:0};
+  catch { if (trusted) retry(); else disconnect(null, "本机连接失败，请核对注册。"); return; }
+  waiting = false;
+  const s = session = {port, trusted, items:new Map(), ready:false, revision:0};
   prompting = false;
   setStatus("正在核对本机配对码…");
-  s.timeout = setTimeout(() => disconnect(s, "配对超时，请重新申请。"), 8000);
+  s.timeout = setTimeout(() => disconnect(s, "配对超时，请重新申请。", true), 8000);
   port.onDisconnect.addListener(() => {
     void api.runtime.lastError;
-    disconnect(s, "已断开。请核对本机注册、浏览器配置和配对码。");
+    disconnect(s, "已断开。请核对本机注册、浏览器配置和配对码。", true);
   });
-  port.onMessage.addListener(msg => {
+  port.onMessage.addListener(async msg => {
     if (session !== s) return;
+    if (msg.op === "revoke") return disconnect(s, "本机已撤销配对。");
     if (!s.ready && msg.op === "ready") {
+      if (!trusted) {
+        if (!trustedKey(msg.key)) return disconnect(s, "请升级本机连接后重新配对。");
+        s.trusted = true;
+        try { await api.storage.local.set({flowgoKey:msg.key}); }
+        catch {
+          if (session === s) {
+            send(s, {op:"revoke"});
+            disconnect(s, "无法保存配对信息。");
+          }
+          return;
+        }
+        if (session !== s) return;
+      }
+      api.alarms.clear(retryAlarm);
       clearTimeout(s.timeout);
       s.ready = true;
       watch(true);
@@ -209,12 +256,12 @@ function connect(code, requested) {
     else if (s.ready && msg.op === "ping") send(s, {op:"alive"});
     else disconnect(s, "不支持的连接请求。");
   });
-  send(s, {code, browser:browserName, protocol:2});
+  send(s, {code, browser:browserName, protocol:3});
 }
 
 api.runtime.onMessage.addListener((msg, sender, reply) => {
   if (sender.id !== api.runtime.id || sender.url !== api.runtime.getURL("popup.html")) return;
-  if (!session && !releasing && msg.attempt === attempt) {
+  if (!session && !waiting && !releasing && msg.attempt === attempt) {
     if (msg.op === "prompt") {
       prompting = true;
       setStatus("正在等待标签权限，可取消配对。");
@@ -224,13 +271,24 @@ api.runtime.onMessage.addListener((msg, sender, reply) => {
     }
   }
   if (msg.op === "connect") connect(msg.code, msg.attempt);
-  if (msg.op === "cancel" && !session) disconnect(null, "配对已取消。");
-  if (msg.op === "stop") disconnect(session, "已断开。");
-  reply({connected:!!session, message, releasing, prompting, attempt:session || releasing ? null : attempt});
+  if (msg.op === "cancel" && !session && !waiting) disconnect(null, "配对已取消。");
+  if (msg.op === "stop") {
+    if (session?.ready) send(session, {op:"revoke"});
+    disconnect(session, "已断开。");
+  }
+  reply({connected:!!session, waiting, message, releasing, prompting, attempt:session || waiting || releasing ? null : attempt});
 });
 
+api.runtime.onStartup.addListener(restore);
+api.runtime.onInstalled.addListener(restore);
+api.alarms.onAlarm.addListener(alarm => { if (alarm.name === retryAlarm) restore(); });
+restore();
+
 api.permissions.onRemoved.addListener(p => {
-  if (!releasing && p.permissions?.includes("tabs")) disconnect(session, "已撤销标签权限。");
+  if (!releasing && p.permissions?.includes("tabs")) {
+    if (session?.ready) send(session, {op:"revoke"});
+    disconnect(session, "已撤销标签权限。");
+  }
 });
 function invalidate(id) {
   if (!session?.ready) return;
