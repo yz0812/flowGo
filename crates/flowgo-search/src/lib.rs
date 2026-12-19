@@ -819,6 +819,14 @@ mod tests {
             "wx",
         );
         link.shortcut_program = Some(exe.clone());
+        let mut desktop_link = Target::new(
+            "desktop-link",
+            "微信",
+            Glyph::Application,
+            D::Link(r"C:\Users\Public\Desktop\微信.lnk".into()),
+            "wx",
+        );
+        desktop_link.shortcut_program = Some(exe.clone());
         let program = Target::new(
             "exe",
             "Weixin",
@@ -826,15 +834,17 @@ mod tests {
             D::Program(exe.clone()),
             "wx 微信",
         );
-        let catalog = Catalog::new([program, link]);
+        let catalog = Catalog::new([program, link, desktop_link]);
         let mut p = Preferences::default();
         for q in ["wx", "app wx", "微信"] {
             let hits = catalog.query(q, &p, 0).items;
             assert_eq!(hits.len(), 1);
-            assert_eq!(hits[0].id, "link");
+            assert_eq!(hits[0].id, "desktop-link");
             assert!(mixed::equivalents(&hits, &p).contains(&exe));
         }
-        assert_eq!(catalog.query("weixin", &p, 0).items[0].id, "exe");
+        let weixin_hits = catalog.query("weixin", &p, 0).items;
+        assert_eq!(weixin_hits.len(), 1);
+        assert_eq!(weixin_hits[0].id, "exe");
         p.aliases.insert("wx".into(), vec!["exe".into()]);
         assert_eq!(catalog.query("wx", &p, 0).items[0].id, "exe");
         p.arguments.insert("exe".into(), vec!["--other".into()]);

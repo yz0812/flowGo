@@ -196,10 +196,26 @@ fn lost_target(app: &Application) -> bool {
         && missing_program(&app.program)
 }
 
+fn plain_shortcut_arguments(arguments: &str) -> bool {
+    let trimmed = arguments.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let Some((flag, value)) = trimmed.split_once('=') else {
+        return false;
+    };
+    (flag.eq_ignore_ascii_case("--scene")
+        || flag.eq_ignore_ascii_case("--source-shortcut-location"))
+        && !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
 fn plain_shortcut(link: &LinkInfo) -> bool {
     !link.elevated
         && link.show == 1
-        && link.arguments.is_empty()
+        && plain_shortcut_arguments(&link.arguments)
         && (link.working_dir.as_os_str().is_empty()
             || link.program.parent() == Some(link.working_dir.as_path()))
 }
@@ -1221,6 +1237,26 @@ mod tests {
         link.show = 1;
         link.arguments = "--profile".into();
         assert!(!plain_shortcut(&link));
+        for args in [
+            "--scene=startmenu",
+            "--scene=desktop",
+            "--source-shortcut-location=start-menu",
+            "--source-shortcut-location=desktop",
+        ] {
+            link.arguments = args.into();
+            assert!(plain_shortcut(&link), "{args}");
+            assert_ne!(profile("app:123", &link), "app:123", "{args}");
+        }
+        for args in [
+            "--profile",
+            "--mod=uninstall",
+            "--scene=",
+            "--scene=desktop --profile=work",
+            "--profile-directory=\"Default\" --source-shortcut-location=desktop",
+        ] {
+            link.arguments = args.into();
+            assert!(!plain_shortcut(&link), "{args}");
+        }
     }
 
     #[test]
