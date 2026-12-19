@@ -10,6 +10,12 @@ pub(super) struct Workspaces {
     run: Option<(String, Vec<Step>, Run)>,
 }
 
+impl Workspaces {
+    pub(super) fn busy(&self) -> bool {
+        self.run.as_ref().is_some_and(|(_, _, r)| !r.finished())
+    }
+}
+
 fn resolve(d: &Desktop, steps: &[Step], i: usize) -> Option<Launch> {
     let s = steps.get(i)?;
     // Launcher runs have no free-text input, so Input bindings are rejected.

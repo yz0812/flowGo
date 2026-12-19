@@ -20,6 +20,7 @@ enum Request {
     Desktop(Option<DesktopEvent>),
     Background,
     Relaunch,
+    RelaunchBackground,
     RelaunchMcp,
     Safe,
 }
@@ -37,6 +38,9 @@ fn request(mut args: impl Iterator<Item = String>) -> io::Result<Request> {
         None => None,
         Some("--safe-mode") if args.next().is_none() => return Ok(Request::Safe),
         Some("--relaunch-mcp") if args.next().is_none() => return Ok(Request::RelaunchMcp),
+        Some("--relaunch-background") if args.next().is_none() => {
+            return Ok(Request::RelaunchBackground);
+        }
         Some("--relaunch") if args.next().is_none() => return Ok(Request::Relaunch),
         Some("--settings") => Some(DesktopEvent::Settings),
         Some("--show") => Some(DesktopEvent::Show(String::new())),
@@ -191,7 +195,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let request = request(env::args().skip(1))?;
     let root = data_root()?;
     let mut instance = Instance::acquire(&root)?;
-    if instance.is_none() && matches!(request, Request::Relaunch | Request::RelaunchMcp) {
+    if instance.is_none()
+        && matches!(
+            request,
+            Request::Relaunch | Request::RelaunchMcp | Request::RelaunchBackground
+        )
+    {
         for _ in 0..40 {
             thread::sleep(Duration::from_millis(100));
             instance = Instance::acquire(&root)?;
@@ -202,7 +211,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let Some(_instance) = instance else {
         let event = match request {
-            Request::Background => return Ok(()),
+            Request::Background | Request::RelaunchBackground => return Ok(()),
             Request::Safe => {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
@@ -221,9 +230,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (prefs, protection) = load_preferences(&root, &store, &log, request == Request::Safe);
     log.configure(prefs.errors, prefs.private);
     let mcp = request == Request::RelaunchMcp && protection.is_none();
-    let background = request == Request::Background;
+    let background = matches!(request, Request::Background | Request::RelaunchBackground);
     let initial = match request {
-        Request::Background => None,
+        Request::Background | Request::RelaunchBackground => None,
         Request::Desktop(event) if protection.is_none() => event,
         _ => Some(DesktopEvent::Settings),
     };
@@ -248,6 +257,11 @@ mod tests {
         assert!(parse(vec!["--background", "--show"]).is_err());
         assert_eq!(parse(vec!["--safe-mode"]).unwrap(), Request::Safe);
         assert_eq!(parse(vec!["--relaunch"]).unwrap(), Request::Relaunch);
+        assert_eq!(
+            parse(vec!["--relaunch-background"]).unwrap(),
+            Request::RelaunchBackground
+        );
+        assert!(parse(vec!["--relaunch-background", "--show"]).is_err());
         assert_eq!(parse(vec!["--relaunch-mcp"]).unwrap(), Request::RelaunchMcp);
         assert!(parse(vec!["--relaunch-mcp", "--show"]).is_err());
         assert!(parse(vec!["--safe-mode", "--show"]).is_err());

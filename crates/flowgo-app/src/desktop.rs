@@ -102,6 +102,8 @@ enum Message {
     BrowserTabs(String, tabs::Event),
     Update(Ticket, Box<update::Answer>),
     Release(Ticket, io::Result<update::release::ResultPage>),
+    SilentUpdateTick,
+    SilentUpdate(Ticket, Box<update::SilentOutcome>),
     Display(Ticket, io::Result<display_profile::ResultPage>),
     McpReview,
     McpRequest(Box<flowgo_mcp::DesktopRequest>),
@@ -853,8 +855,10 @@ impl Desktop {
             let _ = windows::set_elevated_startup(true);
         }
         if !self.read_only {
+            update::release::cleanup_staged(&self.root.join("updates"));
             self.rescan();
         }
+        self.sync_silent_updater();
         self.sync_bookmarks(None);
         self.sync_clips();
         if !self.read_only && (self.prefs.files.enabled || flowgo_files::has_cache(&self.root)) {
@@ -1482,6 +1486,7 @@ impl Desktop {
             self.sync_bookmarks(None);
         }
         self.log.configure(self.prefs.errors, self.prefs.private);
+        self.sync_silent_updater();
         self.settings.draft = self.prefs.clone();
         if index_changed {
             self.launcher.batch = Default::default();
@@ -2751,6 +2756,7 @@ impl Desktop {
                 self.settings.feedback = None;
                 self.settings.error = None;
                 self.log.detail(None);
+                self.sync_silent_updater();
             }
             Some(SettingEvent::ReadOnly(_)) => (),
             Some(SettingEvent::Export(path)) => {
@@ -2896,6 +2902,10 @@ impl App for Desktop {
                     self.open_settings(app);
                 }
                 Message::Release(ticket, result) if ticket.current() => self.release_answer(result),
+                Message::SilentUpdateTick => self.tick_silent_update(app),
+                Message::SilentUpdate(ticket, outcome) if ticket.current() => {
+                    self.silent_update_answer(*outcome, app)
+                }
                 Message::Update(ticket, answer) if ticket.current() => {
                     self.update_answer(*answer, app)
                 }
@@ -3113,6 +3123,7 @@ impl Drop for Desktop {
         self.mcp.suspend();
         self.scan.cancel();
         self.upgrades.cancel();
+        self.updates.cancel_silent();
         self.indexed.generation.cancel();
         self.clips = Default::default();
         self.hotkey = Default::default();

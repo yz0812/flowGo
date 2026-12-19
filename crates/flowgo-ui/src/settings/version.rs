@@ -186,6 +186,59 @@ impl Settings {
                         .muted();
                 });
             }
+            divider(ui);
+            let t = ui.theme();
+            let silent_label = tr("空闲时自动静默更新");
+            let silent_desc = if self.portable {
+                tr("系统空闲且处于后台时自动检查并替换便携版，完成后静默重启。")
+            } else if self.publisher_pinned {
+                tr("系统空闲且处于后台时自动下载、校验签名并静默升级，完成后后台重启。")
+            } else {
+                tr("当前为未签名预览构建，开启后仅保存偏好，不会自动执行未签名安装包。")
+            };
+            ui.row()
+                .w_fill()
+                .min_h(58)
+                .items_center()
+                .px(16)
+                .py(8)
+                .gap(12)
+                .children(|ui| {
+                    ui.column().w_fill().gap(4).children(|ui| {
+                        ui.row().items_center().gap(6).children(|ui| {
+                            ui.text(silent_label).font_medium().text_size(14);
+                            let (_, help_response) = ui
+                                .row()
+                                .size(16, 16)
+                                .rounded(8)
+                                .border(1, t.muted_foreground)
+                                .center()
+                                .hover(|s| s.border(1, t.foreground))
+                                .children_with_response(|ui| {
+                                    ui.text("?").text_size(11).muted();
+                                });
+                            ui.tooltip(
+                                &help_response,
+                                tr(
+                                    "开启后，当系统持续空闲 10 分钟且 flowGo 处于后台时，自动检查、校验并静默安装 GitHub 稳定版更新，完成后自动在后台重启。",
+                                ),
+                            );
+                        });
+                        ui.text(silent_desc)
+                            .text_size(12)
+                            .muted()
+                            .w_fill()
+                            .line_clamp(2);
+                    });
+                    let mut silent = self.draft.auto_silent_update;
+                    if crate::toggle::switch(ui, &mut silent)
+                        .aria_label(silent_label)
+                        .disabled(locked)
+                        .changed()
+                    {
+                        *online = Some(UpdateAction::SetAutoSilentUpdate(silent));
+                    }
+                });
             if !self.portable {
                 divider(ui);
                 settings_row(

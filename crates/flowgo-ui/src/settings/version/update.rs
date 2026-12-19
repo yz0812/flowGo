@@ -6,6 +6,7 @@ use flowgo_core::update::Verification;
 pub enum UpdateAction {
     Check,
     Download,
+    SetAutoSilentUpdate(bool),
     Select(PathBuf),
     Install,
     Cancel,

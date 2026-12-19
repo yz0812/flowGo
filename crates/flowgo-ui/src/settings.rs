@@ -105,7 +105,7 @@ const PAGES: [(&str, &str, &str); 12] = [
     (
         "查看版本",
         "当前版本、更新校验与便携显示设置",
-        "GitHub 更新 升级 签名 检查更新 便携模式 便携版 便携显示设置 version portable update installer verification package signature",
+        "GitHub 更新 升级 签名 检查更新 便携模式 便携版 便携显示设置 version portable update installer verification package signature 空闲 自动更新 静默更新 silent auto",
     ),
     (
         "快捷键",

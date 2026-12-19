@@ -47,6 +47,7 @@ Var Cache
 Var Data
 Var Status
 Var Retries
+Var FromFlowGo
 Var Dialog
 
 Page custom InstallPage InstallLeave
@@ -121,9 +122,11 @@ UninstPage custom un.Maintenance un.Confirm
     StrCpy $INSTDIR "${TESTROOT}\Local\Programs\flowGo"
   !else
     StrCpy $INSTDIR "$LOCALAPPDATA\Programs\flowGo"
-    IfSilent 0 +3
+    ${If} ${Silent}
+    ${AndIf} $FromFlowGo != 1
       SetErrorLevel 13
       Quit
+    ${EndIf}
   !endif
   InitPluginsDir
   File "/oname=$PLUGINSDIR\flowgo-maintenance.exe" "${HELPER}"
@@ -156,6 +159,7 @@ UninstPage custom un.Maintenance un.Confirm
 Function .onInit
   ; Advance past NSIS's implicit "completed" page into our two-action finish page.
   SetAutoClose true
+  StrCpy $FromFlowGo 0
   StrCpy $Retries 0
   ${GetParameters} $0
   ClearErrors
@@ -164,9 +168,23 @@ Function .onInit
     !ifdef LOCAL_OVERWRITE
       !insertmacro StopWith 15 "本地未签名包只能手动打开。"
     !endif
+    StrCpy $FromFlowGo 1
     StrCpy $Retries 30
   ${EndIf}
   !insertmacro Init
+  !ifndef TESTROOT
+    ${If} ${Silent}
+      ${If} $Current == ""
+        SetErrorLevel 13
+        Quit
+      ${EndIf}
+      ${VersionCompare} "$Current" "${VERSION}" $0
+      ${If} $0 != 2
+        SetErrorLevel 17
+        Quit
+      ${EndIf}
+    ${EndIf}
+  !endif
   StrCpy $Action install
   ${If} $Current == ""
     StrCpy $Action install-110
@@ -496,10 +514,18 @@ Section
     ${EndIf}
   !endif
   StrCpy $Installed 1
+  !ifndef TESTROOT
+    ${If} ${Silent}
+    ${AndIf} $FromFlowGo == 1
+      StrCpy $OUTDIR "$INSTDIR"
+      Exec '"$INSTDIR\flowgo.exe" --relaunch-background'
+    ${EndIf}
+  !endif
   !insertmacro Progress "已完成。"
 SectionEnd
 
 Function un.onInit
+  StrCpy $FromFlowGo 0
   StrCpy $Retries 0
   !insertmacro Init
   ${If} $Current != "${VERSION}"

@@ -43,6 +43,12 @@ pub(crate) struct Offer {
     files: Vec<Asset>,
 }
 
+impl Offer {
+    pub(super) fn signed(&self) -> bool {
+        !self.portable && self.files.len() == 3
+    }
+}
+
 pub(crate) enum ResultPage {
     Current(String),
     Available(Offer),
@@ -195,7 +201,31 @@ fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+pub(in crate::desktop) fn cleanup_staged(updates_dir: &Path) {
+    let Ok(entries) = fs::read_dir(updates_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_staged = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("flowGo-"));
+        if is_staged && fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+}
+
 pub(super) fn prepare(offer: &Offer, ticket: &Ticket) -> io::Result<ResultPage> {
+    prepare_to(offer, None, ticket)
+}
+
+pub(super) fn prepare_in(offer: &Offer, dest_root: &Path, ticket: &Ticket) -> io::Result<ResultPage> {
+    prepare_to(offer, Some(dest_root), ticket)
+}
+
+fn prepare_to(offer: &Offer, dest_root: Option<&Path>, ticket: &Ticket) -> io::Result<ResultPage> {
     if offer.portable {
         let exe = std::env::current_exe()?;
         if !exe
@@ -208,10 +238,18 @@ pub(super) fn prepare(offer: &Offer, ticket: &Ticket) -> io::Result<ResultPage> 
         let data = download(offer, &offer.files[0], ticket)?;
         return stage(dir, &data).map(ResultPage::Portable);
     }
-    let downloads = windows::known_folder(windows::KnownFolder::Downloads).ok_or_else(invalid)?;
+    let folder = match dest_root {
+        Some(dir) => {
+            fs::create_dir_all(dir)?;
+            dir.to_path_buf()
+        }
+        None => windows::known_folder(windows::KnownFolder::Downloads)
+            .ok_or_else(invalid)?
+            .into(),
+    };
     let stage = tempfile::Builder::new()
         .prefix(&format!("flowGo-{}-", offer.version))
-        .tempdir_in(downloads)?;
+        .tempdir_in(folder)?;
     for file in &offer.files {
         write(
             &stage.path().join(&file.name),

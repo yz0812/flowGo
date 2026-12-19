@@ -264,6 +264,8 @@ pub struct Preferences {
     pub autostart: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub run_as_admin: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_silent_update: bool,
     pub hide_on_blur: bool,
     pub private: bool,
     pub errors: bool,
@@ -334,6 +336,7 @@ impl Default for Preferences {
             discovery: Discovery::Basic,
             autostart: false,
             run_as_admin: false,
+            auto_silent_update: false,
             hide_on_blur: true,
             private: false,
             errors: true,
@@ -724,5 +727,22 @@ mod tests {
         p.record_success("two", 30 * 86400 + 1);
         assert_eq!(p.history.len(), 1);
         assert_eq!(p.history[0].id, "two");
+    }
+
+    #[test]
+    fn auto_silent_update_defaults_off_and_roundtrips() {
+        let mut p = Preferences::default();
+        assert!(!p.auto_silent_update);
+        let serialized = serde_json::to_string(&p).unwrap();
+        assert!(!serialized.contains("auto_silent_update"));
+        let decoded: Preferences = serde_json::from_str(&serialized).unwrap();
+        assert!(!decoded.auto_silent_update);
+        p.auto_silent_update = true;
+        let saved = serde_json::to_string(&p).unwrap();
+        assert!(
+            serde_json::from_str::<Preferences>(&saved)
+                .unwrap()
+                .auto_silent_update
+        );
     }
 }

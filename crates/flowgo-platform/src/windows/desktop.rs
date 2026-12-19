@@ -3,7 +3,7 @@
 //! when explicitly enabled for a conflicting hotkey; no keystrokes are retained or logged.
 use std::{
     cell::RefCell, io, mem::size_of, num::NonZeroIsize, ptr::null, ptr::null_mut, rc::Rc,
-    sync::mpsc, thread,
+    sync::mpsc, thread, time::Duration,
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
@@ -11,14 +11,16 @@ use windows_sys::Win32::{
     System::{
         LibraryLoader::GetModuleHandleW,
         ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
+        SystemInformation::GetTickCount,
         Threading::{GetCurrentProcess, GetCurrentThreadId},
     },
     UI::{
         HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
         Input::KeyboardAndMouse::{
-            GetAsyncKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
-            RegisterHotKey, UnregisterHotKey, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
-            VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE,
+            GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+            MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey, VK_CONTROL, VK_LCONTROL,
+            VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN,
+            VK_SHIFT, VK_SPACE,
         },
         WindowsAndMessaging::{
             CallNextHookEx, GetCursorPos, GetMessageW, GetWindowThreadProcessId, HC_ACTION, HHOOK,
@@ -333,6 +335,21 @@ pub fn process_memory() -> io::Result<(usize, usize)> {
         return Err(io::Error::last_os_error());
     }
     Ok((data.WorkingSetSize, data.PrivateUsage))
+}
+
+/// Returns elapsed time since the last keyboard or mouse input in the current session.
+pub fn idle_duration() -> Option<Duration> {
+    let mut info = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: read-only Win32 query with properly sized output struct.
+    if unsafe { GetLastInputInfo(&raw mut info) } == 0 {
+        return None;
+    }
+    // SAFETY: read-only monotonic millisecond tick count; wrapping_sub handles 49.7-day wraparound.
+    let elapsed_ms = unsafe { GetTickCount() }.wrapping_sub(info.dwTime);
+    Some(Duration::from_millis(u64::from(elapsed_ms)))
 }
 
 #[cfg(test)]
