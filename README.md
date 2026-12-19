@@ -6,7 +6,7 @@
 
 **用 Rust 与 CPUI 构建的 Windows 原生启动器、零依赖本地文件索引引擎与本机 MCP 工作台**
 
-[![Version](https://img.shields.io/badge/version-v0.3.6-07C160?style=flat-square)](Cargo.toml)
+[![Version](https://img.shields.io/badge/version-v0.3.7-07C160?style=flat-square)](Cargo.toml)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=flat-square)](packaging/windows/READINESS.md)
 [![Rust](https://img.shields.io/badge/rust-2024%20edition-DEA584?style=flat-square)](Cargo.toml)
 [![UI](https://img.shields.io/badge/UI-CPUI%200.3.0-42B883?style=flat-square)](Cargo.toml)
@@ -22,10 +22,10 @@
 
 - **无需 Everything**：内置 Windows 原生文件名与 NTFS 卷日志增量索引引擎，按盘符（如 `@f`）即搜即得。
 - **开箱即用**：应用检索、拼音/首字母匹配、计算器、时区换算、编解码、工作空间与外部插件（WASM / 常驻进程）一站集成。
-- **为本地 AI Agent 而生**：内置遵循 MCP 2025-11-25 规范的本机 HTTP 回环 / stdio 服务，提供 **18 个只读查询工具** 和 **7 个受控管理/设置工具**，支持一键写入 Codex、Claude Code、Cursor、Antigravity、Pi、OpenCode 配置。
+- **为本地 AI Agent 而生**：内置遵循 MCP 2025-11-25 规范的本机 HTTP 回环 / stdio 服务，提供 **18 个只读查询工具** 和 **7 个受控管理/设置工具**，支持一键写入 Codex、Claude Code、Cursor、Antigravity、Pi、OpenCode 配置，并同步安装引导 Agent 优先调用索引的 flowgo Skill。
 
 > [!NOTE]
-> 新安装配置默认索引本机可读固定磁盘，**MCP 服务默认关闭且不启用任何工具**。项目当前处于活跃开发阶段（`v0.3.6`），尚未签发正式 1.0 放行，发行说明与验证矩阵见 [Windows x64 放行表](packaging/windows/READINESS.md)。
+> 新安装配置默认索引本机可读固定磁盘，**MCP 服务默认关闭且不启用任何工具**。项目当前处于活跃开发阶段（`v0.3.7`），尚未签发正式 1.0 放行，发行说明与验证矩阵见 [Windows x64 放行表](packaging/windows/READINESS.md)。
 
 ---
 
