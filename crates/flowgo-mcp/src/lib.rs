@@ -88,6 +88,10 @@ fn all_tools() -> Vec<Value> {
     v
 }
 pub const VERSION: &str = "2025-11-25";
+/// Agent skill installed next to client MCP entries. It routes file lookups to these tools.
+pub const SKILL: &str = include_str!("../skill/SKILL.md");
+/// Folder name under each client's skills root, matching the `name` in [`SKILL`].
+pub const SKILL_NAME: &str = "flowgo";
 pub type Result<T> = std::result::Result<T, &'static str>;
 
 pub const PATH_BYTES: usize = 512 * 1024;
@@ -199,6 +203,66 @@ pub fn tools() -> Vec<Value> {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+    #[test]
+    fn skill_names_itself_and_only_references_real_tools() {
+        let skill = SKILL.replace(
+            "
+", "
+",
+        );
+        let head = skill
+            .strip_prefix(
+                "---
+",
+            )
+            .and_then(|s| {
+                s.split_once(
+                    "
+---
+",
+                )
+            });
+        let (front, body) = head.expect("SKILL.md frontmatter");
+        assert!(front.lines().any(|l| l == format!("name: {SKILL_NAME}")));
+        let description = front.lines().find_map(|l| l.strip_prefix("description: "));
+        assert!(description.is_some_and(|d| !d.is_empty() && d.len() <= 1024));
+        let known: BTreeSet<&str> = NAMES
+            .iter()
+            .chain(&EXTRA)
+            .chain(&MANAGEMENT)
+            .copied()
+            .collect();
+        let mut mentioned = BTreeSet::new();
+        for word in body.split('`').skip(1).step_by(2) {
+            if word.contains('_') && word.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+                mentioned.insert(word);
+            }
+        }
+        let fields = [
+            "dry_run",
+            "max_results",
+            "start_line",
+            "max_lines",
+            "tail_lines",
+            "next_offset",
+            "app_id",
+            "node_modules",
+        ];
+        let unknown: Vec<_> = mentioned
+            .iter()
+            .filter(|w| !known.contains(*w) && !fields.contains(w))
+            .collect();
+        assert!(unknown.is_empty(), "unknown tools in SKILL.md: {unknown:?}");
+        for tool in [
+            "search_everywhere",
+            "search_in_folder",
+            "grep",
+            "search_documents",
+            "get_settings",
+        ] {
+            assert!(body.contains(&format!("`{tool}`")), "{tool}");
+        }
+    }
     #[test]
     fn every_declared_tool_has_a_read_only_boundary() {
         let tools = tools();

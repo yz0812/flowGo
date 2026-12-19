@@ -6,10 +6,10 @@
 
 1. 新配置默认不启动服务，也未启用任何工具。打开「设置 → MCP」，选择 HTTP 回环、stdio 管道或两者，按需设置端口。点击「启动服务」，再点击「编辑权限」。
 2. 在「权限管理」弹框中选择预设或自定义目录与工具权限。「全选」和「取消全选」只影响当前权限允许的查询工具。选择「文件搜索」可关闭管理权限，选择「软件管理」可仅授权管理工具，无需指定目录。「保存权限」会取消执行中的请求并立即生效。取消或关闭弹框会丢弃修改。
-3. 启动服务后，打开「安装到 AI Agent」，核对传输协议后点击目标客户端的「安装」。若已有不同的 flowGo 配置，需确认替换。重新加载客户端即可连接。手动配置时可在「运行配置诊断」复制模板。
+3. 启动服务后，打开「安装到 AI Agent」，核对传输协议后点击目标客户端的「安装」。若已有不同的 flowGo 配置，需确认替换。安装会同时写入 MCP 配置和 [flowgo Skill](skill/SKILL.md)，Skill 引导 Agent 在查找文件时优先调用 flowGo，而不是递归扫描磁盘。重新加载客户端即可连接。需要手动配置时，在页面下方的「手动安装」中复制配置和 Skill。
 4. 收到逐次审核请求时核对客户端、查询范围或设置差异，再选择允许本次或拒绝。超时自动拒绝。
 
-自动安装支持 Codex、Claude Code、Cursor、Antigravity、Pi 和 OpenCode 的 HTTP 与 stdio 配置。Antigravity 默认使用 `~/.gemini/config/mcp_config.json`，仅存在旧配置时沿用 `~/.gemini/antigravity/mcp_config.json`。Pi 使用 `~/.pi/agent/mcp.json`。OpenCode 使用 `~/.config/opencode/opencode.json` 的 `mcp.servers`，也会识别已有的 `opencode.jsonc`。自动合并仅支持标准 JSON，带注释或尾逗号的文件请使用模板手动合并。
+自动安装支持 Codex、Claude Code、Cursor、Antigravity、Pi 和 OpenCode 的 HTTP 与 stdio 配置。Skill 写入 `<Skill 目录>/flowgo/SKILL.md`。Codex、Cursor、Pi 和 OpenCode 共用 `~/.agents/skills`，避免同名 Skill 重复加载。Claude Code 使用 `~/.claude/skills`（遵循 `CLAUDE_CONFIG_DIR`），Antigravity 使用 `~/.gemini/config/skills`，仅存在旧配置时沿用 `~/.gemini/antigravity/skills`。Antigravity 默认使用 `~/.gemini/config/mcp_config.json`，仅存在旧配置时沿用 `~/.gemini/antigravity/mcp_config.json`。Pi 使用 `~/.pi/agent/mcp.json`。OpenCode 使用 `~/.config/opencode/opencode.json` 的 `mcp.servers`，也会识别已有的 `opencode.jsonc`。自动合并仅支持标准 JSON，带注释或尾逗号的文件请使用模板手动合并。
 
 ### 重启与停服
 
