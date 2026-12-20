@@ -64,7 +64,10 @@ fn history_and_baseline_are_bound_even_without_a_journal() -> io::Result<()> {
         let m: cache::ManifestV2 = serde_json::from_value(raw.clone())?;
         decode_manifest(m, None, &scope)
     };
-    assert_eq!(decode(&raw)?.unwrap().changes, Arc::new(manifest.changes.clone()));
+    assert_eq!(
+        decode(&raw)?.unwrap().changes,
+        Arc::new(manifest.changes.clone())
+    );
     for (field, replacement) in [
         ("/sequence", 4.into()),
         ("/revision", 1.into()),
@@ -83,7 +86,10 @@ fn history_and_baseline_are_bound_even_without_a_journal() -> io::Result<()> {
         );
     }
     let mut legacy_proof = raw.clone();
-    legacy_proof.as_object_mut().unwrap().remove("proof_version");
+    legacy_proof
+        .as_object_mut()
+        .unwrap()
+        .remove("proof_version");
     legacy_proof.as_object_mut().unwrap().remove("proof");
     let mut legacy = decode(&legacy_proof)?.unwrap();
     assert!(legacy.gap && !legacy.coverage[0].visible());
@@ -490,20 +496,19 @@ fn history_tracks_swaps_overwrites_and_ambiguous_links() {
 }
 
 /// Use a real drive root but exclude siblings at every level down to the fixture.
-#[test]
-#[ignore = "requires NTFS and readable USN records on the current drive"]
-fn probe_drive_controller_restart() -> io::Result<()> {
+fn isolated_drive_fixture(use_journal: bool) -> io::Result<(PathBuf, IndexSettings)> {
     let dir = std::env::current_dir()?.join(flowgo_core::diagnostics::Operation::begin().id());
     let private = dir.join("private");
     fs::create_dir_all(&private)?;
     let drive = dir.ancestors().last().unwrap();
     let mut scope = IndexSettings {
         enabled: true,
-        use_journal: true,
+        use_journal,
+        history: !use_journal,
         ..Default::default()
     };
     let root = authorize(drive, "drive", &scope, &private)?;
-    scope.roots.push(root.clone());
+    scope.roots.push(root);
     for parent in dir.ancestors().skip(1) {
         for child in fs::read_dir(parent)? {
             let path = child?.path();
@@ -513,6 +518,51 @@ fn probe_drive_controller_restart() -> io::Result<()> {
         }
     }
     assert!(scope.valid());
+    Ok((dir, scope))
+}
+
+#[test]
+#[ignore = "uses the current drive with only the fixture included"]
+fn probe_drive_rebuild_retires_segments_without_a_journal() -> io::Result<()> {
+    let (dir, scope) = isolated_drive_fixture(false)?;
+    let private = dir.join("private");
+    let drive = scope.roots[0].drive().unwrap();
+    fs::write(dir.join("one.txt"), "one")?;
+    let engine = Controller::start(private.clone(), || {})?;
+    engine.configure(scope.clone(), false)?;
+    let mut previous = None;
+    for i in 0..=4 {
+        if i != 0 {
+            engine.rebuild_volume(&scope, drive)?;
+        }
+        let view = wait(&engine, |v| v.coverage[0].phase == Phase::Ready);
+        assert!(!view.cache_failed);
+        let (seg, delta) = view.coverage[0].entries.disk_parts().unwrap();
+        assert!(!delta);
+        assert!(seg.path().is_file());
+        // Read the raw manifest. Loading a view would sweep orphans and mask the bug.
+        let ManifestRead::V2(manifest) =
+            cache::read_manifest(fs::File::open(private.join(CACHE))?)?
+        else {
+            panic!("expected a segment manifest");
+        };
+        assert_eq!(manifest.coverage[0].segment.as_deref(), seg.file_name());
+        assert_ne!(previous.as_deref(), seg.file_name());
+        previous = manifest.coverage[0].segment.clone();
+        assert_eq!(fs::read_dir(private.join(cache::SEG_DIR))?.count(), 1);
+    }
+    drop(engine);
+    assert_eq!(fs::read_dir(private.join(cache::SEG_DIR))?.count(), 1);
+    fs::remove_dir_all(dir)
+}
+
+#[test]
+#[ignore = "requires NTFS and readable USN records on the current drive"]
+fn probe_drive_controller_restart() -> io::Result<()> {
+    let (dir, scope) = isolated_drive_fixture(true)?;
+    let private = dir.join("private");
+    let root = &scope.roots[0];
+    let drive = &root.path;
     let file = dir.join("first.txt");
     let renamed = dir.join("renamed.txt");
     let relative = |p: &Path| p.strip_prefix(drive).unwrap().to_owned();
@@ -552,6 +602,8 @@ fn probe_drive_controller_restart() -> io::Result<()> {
         ready(v) && !v.coverage[0].entries.contains_key(&relative(&renamed))
     });
     drop(engine);
+    // Each retained reader can still hold a scoped Windows segment handle.
+    drop((first, live, restored));
     fs::remove_dir_all(dir)
 }
 

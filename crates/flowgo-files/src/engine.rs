@@ -20,7 +20,7 @@ use std::{
     io::{self, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         mpsc::{self, Receiver, Sender},
     },
     thread::{self, JoinHandle},
@@ -516,7 +516,26 @@ fn too_large<T>(result: &io::Result<T>) -> bool {
         .is_err_and(|e| e.kind() == io::ErrorKind::FileTooLarge)
 }
 
-type PersistedSegments = HashMap<String, (String, Option<JournalCheckpoint>)>;
+#[derive(Default)]
+struct SegmentState {
+    // A scan can supply a new baseline cursor before the manifest is sealed.
+    // Keep the previous manifest's reader separately until the swap succeeds.
+    baseline: String,
+    checkpoint: Option<JournalCheckpoint>,
+    committed: Weak<DiskSegment>,
+}
+
+type PersistedSegments = HashMap<String, SegmentState>;
+
+fn retire_segments(persisted: &PersistedSegments, keep: &HashSet<String>) {
+    for state in persisted.values() {
+        if let Some(seg) = state.committed.upgrade()
+            && seg.file_name().is_some_and(|name| !keep.contains(name))
+        {
+            seg.set_persisted(false);
+        }
+    }
+}
 
 fn save_cache(
     path: &Path,
@@ -537,100 +556,84 @@ fn save_cache_selective(
     ticket: &Ticket,
 ) -> io::Result<Vec<Option<Snapshot>>> {
     let seg_dir = cache::seg_dir_for(path).ok_or(io::ErrorKind::InvalidInput)?;
-    let mut new_segments: Vec<Arc<DiskSegment>> = Vec::new();
-    let mut superseded: Vec<Arc<DiskSegment>> = Vec::new();
     let mut keep_names = HashSet::new();
     let mut compacted = vec![None; view.coverage.len()];
     let mut manifest_checkpoints = HashMap::new();
     let mut next_persisted = PersistedSegments::new();
 
-    let build_res: io::Result<Vec<ManifestCoverage>> = (|| {
-        let mut cov_out = Vec::with_capacity(view.coverage.len());
-        for (i, row) in view.coverage.iter().enumerate() {
-            if !ticket.current() {
-                return Err(io::ErrorKind::ConnectionAborted.into());
-            }
-            let (segment, segment_sha256, checkpoint) = if row.entries.is_empty() {
-                (None, None, view.checkpoints.get(&row.root.identity).copied())
-            } else if let Some((seg, has_delta)) = row.entries.disk_parts()
-                && seg.path().parent() == Some(seg_dir.as_path())
-                && seg.path().is_file()
-                // Upgrade older name-only segments on the next cache save.
-                && seg.has_parent_index()?
-                && let Some(name) = seg.file_name()
-                && (!has_delta
-                    || (row.entries.delta_len() < min_compact_delta
-                        && persisted
-                            .get(&row.root.identity)
-                            .is_some_and(|(prev_name, _)| prev_name == name)))
-            {
-                keep_names.insert(name.to_owned());
-                let cp = if has_delta {
-                    persisted
-                        .get(&row.root.identity)
-                        .and_then(|(_, cp)| *cp)
-                } else {
-                    view.checkpoints.get(&row.root.identity).copied()
-                };
-                (Some(name.to_owned()), Some(seg.content_sha256()), cp)
+    let mut coverage = Vec::with_capacity(view.coverage.len());
+    for (i, row) in view.coverage.iter().enumerate() {
+        if !ticket.current() {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        let current_cp = view.checkpoints.get(&row.root.identity).copied();
+        let previous = persisted.get(&row.root.identity);
+        let (segment, checkpoint) = if row.entries.is_empty() {
+            (None, current_cp)
+        } else if let Some((seg, has_delta)) = row.entries.disk_parts()
+            && seg.path().parent() == Some(seg_dir.as_path())
+            && seg.path().is_file()
+            // Upgrade older name-only segments on the next cache save.
+            && seg.has_parent_index()?
+            && let Some(name) = seg.file_name()
+            && (!has_delta
+                || (row.entries.delta_len() < min_compact_delta
+                    // A later history must not be paired with an older baseline.
+                    // Otherwise a restart can report a rename as a second add.
+                    && !(scope.history && view.changes.iter().any(|e| e.root == row.root.identity))
+                    && previous.is_some_and(|state| state.baseline == name)))
+        {
+            let cp = if has_delta {
+                previous.and_then(|state| state.checkpoint)
             } else {
-                fs::create_dir_all(&seg_dir)?;
-                let final_path = cache::next_seg_path(&seg_dir, &row.root);
-                let mut writer = SegmentWriter::create(final_path, cache::DISK_LIMIT)?;
-                for (n, (p, e)) in row.entries.iter().enumerate() {
-                    if n % 4096 == 0 && !ticket.current() {
-                        return Err(io::ErrorKind::ConnectionAborted.into());
-                    }
-                    writer.push_path(&p, &e)?;
-                }
-                let new_seg = writer.finish(Some(ticket))?;
-                let name = new_seg
-                    .file_name()
-                    .ok_or(io::ErrorKind::InvalidData)?
-                    .to_owned();
-                let sha = new_seg.content_sha256();
-                keep_names.insert(name.clone());
-                new_segments.push(new_seg.clone());
-                compacted[i] = Some(Snapshot::from_disk(new_seg));
-                if let Some((old_seg, _)) = row.entries.disk_parts()
-                    && old_seg.path().parent() == Some(seg_dir.as_path())
-                {
-                    superseded.push(old_seg.clone());
-                }
-                (
-                    Some(name),
-                    Some(sha),
-                    view.checkpoints.get(&row.root.identity).copied(),
-                )
+                current_cp
             };
-            if let Some(cp) = checkpoint {
-                manifest_checkpoints.insert(row.root.identity.clone(), cp);
+            (Some(seg.clone()), cp)
+        } else {
+            fs::create_dir_all(&seg_dir)?;
+            let final_path = cache::next_seg_path(&seg_dir, &row.root);
+            let mut writer = SegmentWriter::create(final_path, cache::DISK_LIMIT)?;
+            for (n, (p, e)) in row.entries.iter().enumerate() {
+                if n % 4096 == 0 && !ticket.current() {
+                    return Err(io::ErrorKind::ConnectionAborted.into());
+                }
+                writer.push_path(&p, &e)?;
             }
-            if let Some(name) = &segment {
-                next_persisted.insert(row.root.identity.clone(), (name.clone(), checkpoint));
-            }
-            cov_out.push(ManifestCoverage {
-                root: row.root.clone(),
-                phase: row.phase,
-                watching: row.watching,
-                visited: row.visited,
-                updated: row.updated,
-                segment,
-                segment_sha256,
-            });
+            let new_seg = writer.finish(Some(ticket))?;
+            compacted[i] = Some(Snapshot::from_disk(new_seg.clone()));
+            (Some(new_seg), current_cp)
+        };
+        if let Some(cp) = checkpoint {
+            manifest_checkpoints.insert(row.root.identity.clone(), cp);
         }
-        Ok(cov_out)
-    })();
-
-    let coverage = match build_res {
-        Ok(c) => c,
-        Err(e) => {
-            for seg in new_segments {
-                seg.mark_delete_on_drop();
-            }
-            return Err(e);
-        }
-    };
+        let (segment, segment_sha256) = if let Some(seg) = segment {
+            let name = seg
+                .file_name()
+                .ok_or(io::ErrorKind::InvalidData)?
+                .to_owned();
+            keep_names.insert(name.clone());
+            next_persisted.insert(
+                row.root.identity.clone(),
+                SegmentState {
+                    baseline: name.clone(),
+                    checkpoint,
+                    committed: Arc::downgrade(&seg),
+                },
+            );
+            (Some(name), Some(seg.content_sha256()))
+        } else {
+            (None, None)
+        };
+        coverage.push(ManifestCoverage {
+            root: row.root.clone(),
+            phase: row.phase,
+            watching: row.watching,
+            visited: row.visited,
+            updated: row.updated,
+            segment,
+            segment_sha256,
+        });
+    }
 
     let mut manifest = ManifestV2 {
         proof_version: 2,
@@ -644,44 +647,34 @@ fn save_cache_selective(
         checkpoints: manifest_checkpoints,
         coverage,
     };
-    manifest.proof = match incremental::seal_manifest(&manifest, ticket) {
-        Ok(p) => p,
-        Err(e) => {
-            for seg in new_segments {
-                seg.mark_delete_on_drop();
-            }
-            return Err(e);
-        }
-    };
+    manifest.proof = incremental::seal_manifest(&manifest, ticket)?;
 
-    let write_res = atomic_write_with(
+    atomic_write_with(
         path,
         |file| cache::write_manifest(file, &manifest, ticket),
         || ticket.current(),
-    );
-    if let Err(e) = write_res {
-        for seg in new_segments {
-            seg.mark_delete_on_drop();
-        }
-        return Err(e);
-    }
+    )?;
 
-    *persisted = next_persisted;
-    for seg in superseded {
-        seg.mark_delete_on_drop();
+    // Both reused and compacted segments are still held by view or compacted.
+    // Until the atomic rename above, a failed write must preserve the old files.
+    for state in next_persisted.values() {
+        if let Some(seg) = state.committed.upgrade() {
+            seg.set_persisted(true);
+        }
     }
+    retire_segments(persisted, &keep_names);
+    *persisted = next_persisted;
     cache::sweep_seg_dir(&seg_dir, &keep_names);
     Ok(compacted)
 }
 
 fn clear(path: &Path) -> bool {
-    let manifest_ok = match fs::remove_file(path) {
-        Ok(()) => true,
-        Err(e) => e.kind() == io::ErrorKind::NotFound,
-    };
-    let segs_ok = cache::seg_dir_for(path)
-        .is_none_or(|dir| cache::sweep_seg_dir(&dir, &HashSet::new()));
-    manifest_ok && segs_ok
+    if let Err(e) = fs::remove_file(path)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        return false;
+    }
+    cache::seg_dir_for(path).is_none_or(|dir| cache::sweep_seg_dir(&dir, &HashSet::new()))
 }
 
 pub fn has_cache(private: &Path) -> bool {
@@ -881,10 +874,16 @@ fn check_paused(view: &mut FileView, private: &Path) -> bool {
     changed
 }
 
-fn apply_compacted(view: &mut FileView, compacted: Vec<Option<Snapshot>>) -> bool {
+fn apply_compacted(
+    view: &mut FileView,
+    compacted: Vec<Option<Snapshot>>,
+    parents: &mut [std::cell::RefCell<volume::Parents>],
+) -> bool {
     let mut updated = false;
-    for (row, next) in view.coverage.iter_mut().zip(compacted) {
+    for ((row, next), map) in view.coverage.iter_mut().zip(compacted).zip(parents) {
         if let Some(snap) = next {
+            // The directory lookup cache also holds a snapshot of the old segment.
+            *map.get_mut() = Default::default();
             row.entries = Arc::new(snap);
             updated = true;
         }
@@ -900,10 +899,11 @@ fn persisted_from_view(view: &FileView) -> PersistedSegments {
         {
             out.insert(
                 row.root.identity.clone(),
-                (
-                    name.to_owned(),
-                    view.checkpoints.get(&row.root.identity).copied(),
-                ),
+                SegmentState {
+                    baseline: name.to_owned(),
+                    checkpoint: view.checkpoints.get(&row.root.identity).copied(),
+                    committed: Arc::downgrade(seg),
+                },
             );
         }
     }
@@ -965,11 +965,14 @@ fn run_messages<M: IntoWorkerMsg>(
         } = request;
         if !config.enabled || config.roots.is_empty() {
             scope = None;
-            persisted.clear();
             view = FileView {
                 cache_failed: !clear(&path),
                 ..Default::default()
             };
+            if !view.cache_failed {
+                retire_segments(&persisted, &HashSet::new());
+            }
+            persisted.clear();
             publish(&ticket, &view);
             continue;
         }
@@ -1001,6 +1004,9 @@ fn run_messages<M: IntoWorkerMsg>(
                 ..Default::default()
             });
             purged = vec![false; config.roots.len()];
+            if scope.is_some() && !view.cache_failed {
+                retire_segments(&persisted, &HashSet::new());
+            }
             persisted = persisted_from_view(&view);
             scope = Some(config.clone());
         }
@@ -1009,8 +1015,11 @@ fn run_messages<M: IntoWorkerMsg>(
             // enumeration and publication, never an accepted deletion.
             purged.fill(true);
             view.checkpoints.clear();
-            persisted.clear();
             view.cache_failed = maintenance::purge(&path, &config, &view).is_err();
+            if !view.cache_failed {
+                retire_segments(&persisted, &HashSet::new());
+                persisted.clear();
+            }
         }
         if !ticket.current() {
             continue;
@@ -1045,8 +1054,7 @@ fn run_messages<M: IntoWorkerMsg>(
         let mut last_poll = Instant::now();
         let mut last_save: Option<Instant> = None;
         let mut pending_save = false;
-        // An oversized view fails the same way on every retry. Keep the last
-        // sealed cache and stop rewriting until the scope changes.
+        // Avoid retrying the same oversized view on every journal update.
         let mut oversized = false;
         let has_volumes = config.roots.iter().any(|r| r.path.parent().is_none());
         let mut last_check = Instant::now();
@@ -1055,6 +1063,7 @@ fn run_messages<M: IntoWorkerMsg>(
             pending.mark(&config, &mut dirty, &mut force);
             let mut changed = false;
             let mut committed = false;
+            let mut baseline_changed = false;
             let previous_gap = view.gap;
             let mut batch = VecDeque::new();
             for (i, root) in config.roots.iter().enumerate() {
@@ -1156,14 +1165,18 @@ fn run_messages<M: IntoWorkerMsg>(
                         last_scan[i] = Instant::now();
                         continue;
                     }
-                    if let Some((seg, _)) = entries.disk_parts()
-                        && let Some(name) = seg.file_name()
-                        && let Some(base_cp) = base_checkpoint
-                        && persisted
-                            .get(&root.identity)
-                            .is_none_or(|(prev, _)| prev != name)
+                    if (entries.is_disk() || previous.is_disk())
+                        && !entries.same_disk_segment(&previous)
                     {
-                        persisted.insert(root.identity.clone(), (name.to_owned(), Some(base_cp)));
+                        baseline_changed = true;
+                        if let Some((seg, _)) = entries.disk_parts()
+                            && let Some(name) = seg.file_name()
+                            && let Some(base_cp) = base_checkpoint
+                        {
+                            let state = persisted.entry(root.identity.clone()).or_default();
+                            state.baseline = name.to_owned();
+                            state.checkpoint = Some(base_cp);
+                        }
                     }
                     let stamp = now();
                     if config.history {
@@ -1178,6 +1191,8 @@ fn run_messages<M: IntoWorkerMsg>(
                     if let Some(cp) = checkpoint {
                         view.checkpoints.insert(root.identity.clone(), cp);
                     } else {
+                        // No replay will rebind this cache to the rebuilt baseline.
+                        *parents[i].get_mut() = Default::default();
                         view.checkpoints.remove(&root.identity);
                     }
                     let row = &mut view.coverage[i];
@@ -1187,6 +1202,7 @@ fn run_messages<M: IntoWorkerMsg>(
                     row.visited = entries.len();
                     row.entries = Arc::new(entries);
                 } else {
+                    *parents[i].get_mut() = Default::default();
                     let row = &mut view.coverage[i];
                     if row.phase == Phase::CatchingUp {
                         row.visited = row.entries.len();
@@ -1208,7 +1224,11 @@ fn run_messages<M: IntoWorkerMsg>(
                 // Do not rewrite the same snapshot on every offline retry.
                 pending_save |= committed
                     || (!previous_gap && view.gap && view.coverage.iter().any(|c| c.updated != 0));
-                if pending_save && !oversized && (!has_volumes || last_save.is_none()) {
+                // A full rebuild already wrote a new segment and often has
+                // zero delta. Commit the batch now so its predecessor can retire.
+                if pending_save
+                    && (baseline_changed || (!oversized && (!has_volumes || last_save.is_none())))
+                {
                     let disk = maintenance::disk_view(
                         &view,
                         &purged,
@@ -1225,7 +1245,7 @@ fn run_messages<M: IntoWorkerMsg>(
                     oversized = too_large(&result);
                     view.cache_failed = result.is_err();
                     if let Ok(compacted) = result {
-                        apply_compacted(&mut view, compacted);
+                        apply_compacted(&mut view, compacted, &mut parents);
                     }
                     last_save = Some(Instant::now());
                     pending_save = false;
@@ -1268,7 +1288,7 @@ fn run_messages<M: IntoWorkerMsg>(
                     let failed = result.is_err();
                     let mut updated = false;
                     if let Ok(compacted) = result {
-                        updated = apply_compacted(&mut view, compacted);
+                        updated = apply_compacted(&mut view, compacted, &mut parents);
                     }
                     if view.cache_failed != failed || updated {
                         view.cache_failed = failed;

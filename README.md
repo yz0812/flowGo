@@ -205,6 +205,7 @@ cargo build --release --locked --bin flowgo
 
 - **按盘符与类型过滤**：`f @f ext:rs;toml`（仅文件）、`d @f`（仅文件夹）、`es @f`（同时列出文件与文件夹）
 - **路径片段匹配**：直接输入 `src\config\settings` 匹配任意片段，或以 `\src\config` 从目录边界匹配（支持 `/`）
+- 在文件搜索窗口输入 `"D:\项目\会议记录.docx"` 可精确查找文件。输入 `D:\项目\ ext:docx` 可搜索该目录及子目录。
 - **专业窗口正文搜索**：按 `Ctrl+F` 或在主搜索框选中条件进入后，使用 `@f ext:rs content:"fn main"` 扫描已授权文件内容（仅在手动确认开始读取后执行）
 
 ### 内置插件指令

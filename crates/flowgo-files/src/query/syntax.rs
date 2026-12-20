@@ -15,7 +15,7 @@ pub(super) enum Expr {
     Not(Box<Expr>),
     Name(Regex, Vec<String>),
     Path(Regex, PathKeys),
-    FolderPath(String),
+    Absolute(String, PathKeys),
     Kind(Category),
     Extension(Vec<String>),
     Roman(String, bool),
@@ -28,6 +28,31 @@ pub(super) enum BlockFilter {
     All,
     Empty,
     Blocks(Vec<u32>),
+}
+
+impl BlockFilter {
+    /// Bound each worker's read buffer even on volumes with very long names.
+    pub(super) fn runs(&self, blocks: usize) -> impl Iterator<Item = std::ops::Range<usize>> {
+        const RUN: usize = 4;
+        let mut next = 0;
+        std::iter::from_fn(move || match self {
+            Self::Empty => None,
+            Self::All => {
+                let start = next;
+                next = (start + RUN).min(blocks);
+                (start < next).then_some(start..next)
+            }
+            Self::Blocks(ids) => {
+                let first = *ids.get(next)? as usize;
+                let mut n = 1;
+                while n < RUN && ids.get(next + n).copied() == Some((first + n) as u32) {
+                    n += 1;
+                }
+                next += n;
+                Some(first..first + n)
+            }
+        })
+    }
 }
 
 pub(super) fn intersect_sorted(a: &[u32], b: &[u32]) -> Vec<u32> {
@@ -152,7 +177,10 @@ impl PathKeys {
     }
 }
 
-fn blocks_for_trigrams(segment: &DiskSegment, trigrams: &[u32]) -> io::Result<BlockFilter> {
+pub(super) fn blocks_for_trigrams(
+    segment: &DiskSegment,
+    trigrams: &[u32],
+) -> io::Result<BlockFilter> {
     if trigrams.is_empty() {
         return Ok(BlockFilter::All);
     }
@@ -179,7 +207,7 @@ fn blocks_for_trigrams(segment: &DiskSegment, trigrams: &[u32]) -> io::Result<Bl
 impl Expr {
     pub(super) fn needs_path(&self) -> bool {
         match self {
-            Self::Path(..) | Self::FolderPath(_) => true,
+            Self::Path(..) | Self::Absolute(..) => true,
             Self::Not(e) => e.needs_path(),
             Self::All(v) | Self::Any(v) => v.iter().any(Expr::needs_path),
             _ => false,
@@ -200,6 +228,16 @@ impl Expr {
     ) -> io::Result<BlockFilter> {
         match self {
             Self::Path(_, keys) => keys.plan(segment, root),
+            Self::Absolute(path, keys) => {
+                let bytes = root.as_os_str().as_encoded_bytes();
+                if bytes.get(1) == Some(&b':')
+                    && path.as_bytes().get(1) == Some(&b':')
+                    && !bytes[0].eq_ignore_ascii_case(&path.as_bytes()[0])
+                {
+                    return Ok(BlockFilter::Empty);
+                }
+                keys.plan(segment, root)
+            }
             Self::Name(_, literals) => {
                 let mut tgs = Vec::new();
                 for lit in literals {
@@ -290,11 +328,25 @@ impl Expr {
             Self::Not(expr) => !expr.test(name, path, entry),
             Self::Name(re, _) => re.is_match(name),
             Self::Path(re, _) => re.is_match(&path.to_string_lossy()),
-            Self::FolderPath(dir) => path
-                .to_string_lossy()
-                .replace('/', r"\")
-                .to_lowercase()
-                .starts_with(dir),
+            Self::Absolute(prefix, _) => {
+                // A trailing separator always scopes descendants. Without one,
+                // a pasted full file path can also identify that file itself.
+                let path = path.to_string_lossy();
+                let folded;
+                let candidate = if path.is_ascii() && !path.contains('/') {
+                    path.as_ref()
+                } else {
+                    folded = path.replace('/', r"\").to_lowercase();
+                    &folded
+                };
+                let bytes = candidate.as_bytes();
+                bytes
+                    .get(..prefix.len())
+                    .is_some_and(|s| s.eq_ignore_ascii_case(prefix.as_bytes()))
+                    && (prefix.ends_with('\\')
+                        || bytes.get(prefix.len()) == Some(&b'\\')
+                        || (bytes.len() == prefix.len() && !entry.directory()))
+            }
             Self::Kind(k) => super::includes(*k, name, entry),
             Self::Extension(list) => {
                 // The extension of the key is the extension of its name.
@@ -609,11 +661,7 @@ fn pattern(term: &str, mode: &str) -> Result<Expr, &'static str> {
         if text.contains(r"\..\") {
             return Err("目录范围无效");
         }
-        let mut root = text.to_lowercase();
-        if !root.ends_with('\\') {
-            root.push('\\');
-        }
-        return Ok(Expr::FolderPath(root));
+        return Ok(Expr::Absolute(text.to_lowercase(), PathKeys::new(&text)));
     }
     let literals = if regex || path {
         Vec::new()

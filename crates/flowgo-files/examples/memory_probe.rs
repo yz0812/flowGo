@@ -2,9 +2,11 @@
 //! cache first):
 //! `cargo run --release -p flowgo-files --example memory_probe -- <v2-dir>`
 //! `cargo run --release -p flowgo-files --example memory_probe -- --convert <v1.cache> <out-dir>`
+//! Append query strings, "suggest:term" or "filtered:term" to override the default workload.
 use flowgo_files::{Phase, convert_v1_cache_for_probe, open_v2_for_probe};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
+    hash::{DefaultHasher, Hash, Hasher},
     path::Path,
     sync::atomic::{AtomicIsize, AtomicUsize, Ordering},
     time::{Instant, SystemTime},
@@ -95,22 +97,70 @@ fn main() {
         (after.0 - zero.0) as f64 / rows.max(1) as f64
     );
     let ticket = flowgo_core::Generation::default().begin();
-    for term in [
-        "flowgo",
-        "*.rs",
-        "path:windows\\system32 dll",
-        "ext:jpg",
-        "py:wj",
-        "size:>1mb",
-    ] {
+    let mut terms: Vec<_> = args.collect();
+    if terms.is_empty() {
+        terms.extend(
+            [
+                "flowgo",
+                "*.rs",
+                "path:windows\\system32 dll",
+                "ext:jpg",
+                "py:wj",
+                "size:>1mb",
+            ]
+            .map(str::to_owned),
+        );
+    }
+    for term in terms {
+        PEAK.store(
+            LIVE.load(Ordering::Relaxed).max(0) as usize,
+            Ordering::Relaxed,
+        );
         let t = Instant::now();
-        let req = flowgo_files::query::Request {
-            input: term.into(),
-            limit: 50,
-            ..Default::default()
+        let result = if let Some(input) = term.strip_prefix("suggest:") {
+            view.suggest(
+                input,
+                &Default::default(),
+                &ticket,
+                std::time::Duration::MAX,
+            )
+        } else {
+            let filtered = term.strip_prefix("filtered:");
+            let req = flowgo_files::query::Request {
+                input: filtered.unwrap_or(&term).to_owned(),
+                limit: 50,
+                ..Default::default()
+            };
+            if filtered.is_some() {
+                view.search_filtered(&req, SystemTime::now(), &ticket, |_, _, _| Ok(true))
+            } else {
+                view.search(&req, SystemTime::now(), &ticket)
+            }
         };
-        match view.search(&req, SystemTime::now(), &ticket) {
-            Ok(p) => println!("search {term:<28} {:>9} hits {:?}", p.total, t.elapsed()),
+        let elapsed = t.elapsed();
+        let peak = PEAK.load(Ordering::Relaxed) as isize;
+        match result {
+            Ok(p) => {
+                // Compare ordered pages across builds without printing file names.
+                let mut hash = DefaultHasher::new();
+                for hit in &p.items {
+                    hit.root.hash(&mut hash);
+                    hit.path.hash(&mut hash);
+                    hit.entry.directory.hash(&mut hash);
+                    hit.entry.size.hash(&mut hash);
+                    hit.entry.modified.hash(&mut hash);
+                    hit.entry.created.hash(&mut hash);
+                    hit.entry.number.hash(&mut hash);
+                    hit.entry.attributes.hash(&mut hash);
+                }
+                println!(
+                    "search {term:<28} {:>9} hits {elapsed:?} peak {} partial={} page={:016x}",
+                    p.total,
+                    mib(peak),
+                    p.partial,
+                    hash.finish()
+                );
+            }
             Err(e) => println!("search {term:<28} error {e}"),
         }
     }

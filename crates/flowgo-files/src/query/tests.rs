@@ -1,5 +1,5 @@
 use super::*;
-use crate::Coverage;
+use crate::{Coverage, disk::DiskSegment};
 use flowgo_core::Generation;
 use std::{
     sync::Arc,
@@ -117,6 +117,10 @@ fn boolean_exclusions_patterns_sizes_and_local_time() {
     let expected = [
         (r"@demo ext:rs;toml !\target\", 2),
         (r"D:\项目甲\ main.rs", 2),
+        (r"d:\项目甲\SRC\Main.RS", 1),
+        (r"D:/项目甲/src", 2),
+        (r"D:\项目甲\src\main.rs\", 0),
+        (r#"path:"D:\项目甲\Big File.zip""#, 1),
         ("@demo <*.rs | *.toml> !target", 3),
         ("pic:", 0),
         (r#"zip: "Big File""#, 1),
@@ -485,8 +489,8 @@ fn disk_trigrams_and_deltas_match_memory_across_queries_and_suggest() {
                 attributes: 0x20,
             },
         );
-        snap.remove(Path::new(r"s0\main.rs"));
-        snap.remove_subtree(Path::new("s2"));
+        assert!(snap.remove(Path::new(r"d0\s0\main.rs")).is_some());
+        assert!(snap.remove_subtree(Path::new("d2")) > 0);
     }
 
     let ticket = Generation::default().begin();
@@ -511,7 +515,13 @@ fn disk_trigrams_and_deltas_match_memory_across_queries_and_suggest() {
         r"regex:^main",
         "",
     ] {
-        for sort in [Sort::Name, Sort::Path, Sort::Size, Sort::Modified] {
+        for sort in [
+            Sort::Name,
+            Sort::Path,
+            Sort::Size,
+            Sort::Modified,
+            Sort::Created,
+        ] {
             let request = Request {
                 input: input.into(),
                 sort,
@@ -524,14 +534,10 @@ fn disk_trigrams_and_deltas_match_memory_across_queries_and_suggest() {
             assert_eq!(disk_page.items, mem_page.items, "{input} {sort:?}");
 
             let mem_filtered = mem_view
-                .search_filtered(&request, clock, &ticket, |_, p, _| {
-                    Ok(!p.starts_with("s1"))
-                })
+                .search_filtered(&request, clock, &ticket, |_, p, _| Ok(!p.starts_with("s1")))
                 .unwrap();
             let disk_filtered = disk_view
-                .search_filtered(&request, clock, &ticket, |_, p, _| {
-                    Ok(!p.starts_with("s1"))
-                })
+                .search_filtered(&request, clock, &ticket, |_, p, _| Ok(!p.starts_with("s1")))
                 .unwrap();
             assert_eq!(disk_filtered.total, mem_filtered.total, "filtered {input}");
             assert_eq!(disk_filtered.items, mem_filtered.items, "filtered {input}");
@@ -551,6 +557,96 @@ fn disk_trigrams_and_deltas_match_memory_across_queries_and_suggest() {
     }
 
     drop(disk_view);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn paged_disk_matches_use_the_right_metadata_after_skips_and_edits() {
+    let dir = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+    std::fs::create_dir(&dir).unwrap();
+    let mut view = fixture();
+    view.coverage.truncate(1);
+    let mut writer =
+        crate::disk::SegmentWriter::create(dir.join("rows.seg"), 16 * 1024 * 1024).unwrap();
+    let base = Entry {
+        number: None,
+        directory: false,
+        size: 0,
+        modified: None,
+        created: None,
+        attributes: 0x20,
+    };
+    // More than one parallel run, with repeated names, omitted parents and
+    // records that cross both block and directory boundaries.
+    for i in 0..(BLOCK_SIZE * 5 + 7) {
+        let name = format!(r"g{:04}\nested\item-{:02}.txt", i / 32, i % 32);
+        let entry = Entry {
+            number: std::num::NonZeroU64::new(i as u64 + 1),
+            size: i as u64,
+            created: Some(UNIX_EPOCH + Duration::from_secs(i as u64)),
+            ..base
+        };
+        writer.push_path(Path::new(&name), &entry).unwrap();
+    }
+    let mut snap = crate::Snapshot::from_disk(writer.finish(None).unwrap());
+    assert_eq!(snap.remove_subtree(Path::new("g0032")), 32);
+    let old = snap.remove(Path::new(r"g0063\nested\item-31.txt")).unwrap();
+    snap.insert(r"g0063\nested\item-renamed.txt", old);
+    snap.insert(
+        r"g0064\nested\item-00.txt",
+        Entry {
+            size: 99999,
+            ..base
+        },
+    );
+    snap.insert(r"g0032\new\item-00.txt", base);
+    view.coverage[0].entries = Arc::new(snap);
+    let ticket = Generation::default().begin();
+    for (input, sort) in [
+        ("item", Sort::Name),
+        ("ext:txt", Sort::Path),
+        ("size:>12", Sort::Size),
+        ("item", Sort::Created),
+        ("item-00", Sort::Name),
+    ] {
+        for reverse in [true, false] {
+            let req = Request {
+                input: input.into(),
+                sort,
+                reverse,
+                limit: 19,
+                offset: 77,
+                ..Default::default()
+            };
+            let page = view.search(&req, UNIX_EPOCH, &ticket).unwrap();
+            let serial = view
+                .search_filtered(&req, UNIX_EPOCH, &ticket, |_, _, _| Ok(true))
+                .unwrap();
+            assert_eq!(page.total, serial.total);
+            assert_eq!(page.items, serial.items);
+            assert!(!page.partial);
+        }
+    }
+    let covered = [view.coverage[0].root.path.join(r"g0000\nested\item-00.txt")]
+        .into_iter()
+        .collect();
+    let suggestions = view
+        .suggest("item", &covered, &ticket, Duration::MAX)
+        .unwrap();
+    assert_eq!(suggestions.total, view.count() - 1);
+    assert_eq!(suggestions.items.len(), 48);
+    assert!(
+        suggestions
+            .items
+            .iter()
+            .all(|item| !covered.contains(&item.path))
+    );
+    assert!(
+        view.suggest("item", &covered, &ticket, Duration::ZERO)
+            .unwrap()
+            .partial
+    );
+    drop(view);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -596,7 +692,7 @@ fn disk_path_candidates_include_parents_roots_and_deltas() {
     writer
         .push_path(Path::new(r"ſrc\中文\demo.txt"), &entry)
         .unwrap();
-    drop(writer.finish(None).unwrap());
+    writer.finish(None).unwrap().set_persisted(true);
     let segment = DiskSegment::open_file(std::fs::File::open(&path).unwrap(), path).unwrap();
     let mut view = fixture();
     view.coverage.truncate(1);
@@ -611,6 +707,37 @@ fn disk_path_candidates_include_parents_roots_and_deltas() {
     let mut snapshot = crate::Snapshot::from_disk(segment);
     snapshot.insert(r"delta_only\new_file.txt", entry);
     view.coverage[0].entries = Arc::new(snapshot);
+    let mut seen = Vec::new();
+    let filtered = view
+        .search_filtered(
+            &Request {
+                input: r"alpha\file-0001 | new_file | socks5-access.json".into(),
+                offset: 1,
+                limit: 1,
+                sort: Sort::Path,
+                ..Default::default()
+            },
+            UNIX_EPOCH,
+            &ticket,
+            |_, path, _| {
+                seen.push(path.to_owned());
+                Ok(!path.starts_with("delta_only"))
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        seen,
+        [
+            Path::new(r"alpha\file-0001"),
+            Path::new(r"delta_only\new_file.txt"),
+            Path::new(r"proxy\secrets\socks5-access.json"),
+        ]
+    );
+    assert_eq!(filtered.total, 2);
+    assert_eq!(
+        filtered.items[0].path,
+        view.coverage[0].root.path.join(&seen[2])
+    );
     for (input, expected) in [
         (r"proxy\secrets\socks5-access", 2),
         (r"\PROXY\secrets\socks5-access", 2),
@@ -622,6 +749,10 @@ fn disk_path_candidates_include_parents_roots_and_deltas() {
         (r"alpha\file | proxy\secrets\socks5", BLOCK_SIZE + 2),
         (r"proxy\secrets\socks5 !path:accessories", 1),
         (r"path:workspace", 2 * BLOCK_SIZE + 7),
+        (r"D:\workspace\proxy\secrets\socks5-access.json", 1),
+        (r"d:\WORKSPACE\proxy\secrets", BLOCK_SIZE + 3),
+        (r"D:\workspace\delta_only\new_file.txt", 1),
+        (r"E:\workspace\proxy", 0),
     ] {
         let request = Request {
             input: input.into(),

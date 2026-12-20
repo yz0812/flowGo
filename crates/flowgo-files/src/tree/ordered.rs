@@ -3,7 +3,10 @@
 //! into the snapshot instead of staging every file on a volume.
 use super::{Arc, Builder, ControlFlow, Entry, OsStr, OsString, Packer, Parts, Row, Snapshot};
 use crate::disk::SegmentWriter;
-use std::{io, path::{Path, PathBuf}};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 #[derive(Default)]
 struct Pending {
@@ -159,8 +162,7 @@ pub(crate) fn walk_directories_to_disk<T>(
     while let Some(level) = levels.last_mut() {
         if let Some((name, entry, descend)) = level.next() {
             comp_stack.push(name);
-            let refs: Vec<&OsStr> = comp_stack.iter().map(OsString::as_os_str).collect();
-            writer.push_components(&refs, &entry)?;
+            writer.push_components(&comp_stack, &entry)?;
             total += 1;
             if let Some(token) = descend {
                 let child_name = comp_stack.last().unwrap();

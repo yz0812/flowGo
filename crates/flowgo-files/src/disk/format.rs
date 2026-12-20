@@ -33,16 +33,6 @@ const COMP_WIDE: u8 = 0;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct OrderedPath(pub PathBuf);
 
-pub(crate) fn cmp_components(a: &[&OsStr], b: &[&OsStr]) -> Ordering {
-    for (x, y) in a.iter().zip(b.iter()) {
-        match x.as_encoded_bytes().cmp(y.as_encoded_bytes()) {
-            Ordering::Equal => continue,
-            ord => return ord,
-        }
-    }
-    a.len().cmp(&b.len())
-}
-
 pub(crate) fn cmp_paths(a: &Path, b: &Path) -> Ordering {
     let mut ca = a.components();
     let mut cb = b.components();
@@ -153,11 +143,11 @@ pub(crate) fn decode_component<'a>(
     }
 }
 
-pub(crate) fn encode_key(comps: &[&OsStr], out: &mut Vec<u8>) -> io::Result<()> {
+pub(crate) fn encode_key(comps: &[impl AsRef<OsStr>], out: &mut Vec<u8>) -> io::Result<()> {
     let count = u16::try_from(comps.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
     out.extend_from_slice(&count.to_le_bytes());
     for comp in comps {
-        encode_component(comp, out)?;
+        encode_component(comp.as_ref(), out)?;
     }
     Ok(())
 }
@@ -173,7 +163,9 @@ pub(crate) fn cmp_encoded_key_with_comps(
     for target_comp in target.iter().take(common) {
         let ord = match decode_component(encoded, &mut pos, scratch)? {
             Some(s) => s.as_bytes().cmp(target_comp.as_encoded_bytes()),
-            None => scratch.as_encoded_bytes().cmp(target_comp.as_encoded_bytes()),
+            None => scratch
+                .as_encoded_bytes()
+                .cmp(target_comp.as_encoded_bytes()),
         };
         if ord != Ordering::Equal {
             return Ok(ord);
@@ -249,54 +241,39 @@ pub(crate) fn collect_trigrams(text: &str, out: &mut Vec<u32>) {
         return;
     }
     if text.is_ascii() {
-        let bytes = text.as_bytes();
-        for w in bytes.windows(3) {
-            let tg = (u32::from(w[0].to_ascii_lowercase()) << 16)
-                | (u32::from(w[1].to_ascii_lowercase()) << 8)
-                | u32::from(w[2].to_ascii_lowercase());
-            out.push(tg);
+        let mut tg = 0u32;
+        out.reserve(text.len() - 2);
+        for (i, &b) in text.as_bytes().iter().enumerate() {
+            tg = ((tg & 0xffff) << 8) | u32::from(b.to_ascii_lowercase());
+            if i >= 2 {
+                out.push(tg);
+            }
         }
         return;
     }
     thread_local! {
-        static LOWER: std::cell::RefCell<(String, String)> = const {
-            std::cell::RefCell::new((String::new(), String::new()))
+        static LOWER: std::cell::RefCell<String> = const {
+            std::cell::RefCell::new(String::new())
         };
     }
-    LOWER.with_borrow_mut(|(lower, norm)| {
+    LOWER.with_borrow_mut(|lower| {
         lower.clear();
-        norm.clear();
-        let mut has_fullwidth = false;
+        let mut fullwidth = false;
         for ch in text.chars() {
-            for lc in ch.to_lowercase() {
-                lower.push(lc);
-            }
-            let mapped = match ch {
-                '\u{ff01}'..='\u{ff5e}' => {
-                    has_fullwidth = true;
-                    char::from_u32(ch as u32 - 0xfee0).unwrap()
-                }
-                '\u{3000}' => {
-                    has_fullwidth = true;
-                    ' '
-                }
-                other => other,
-            };
-            for lc in mapped.to_lowercase() {
-                norm.push(lc);
-            }
+            fullwidth |= matches!(ch, '\u{ff01}'..='\u{ff5e}' | '\u{3000}');
+            lower.extend(ch.to_lowercase());
         }
-        for s in [lower.as_str(), norm.as_str()] {
-            let bytes = s.as_bytes();
-            if bytes.len() >= 3 {
-                for w in bytes.windows(3) {
-                    let tg = (u32::from(w[0]) << 16) | (u32::from(w[1]) << 8) | u32::from(w[2]);
-                    out.push(tg);
-                }
-            }
-            if !has_fullwidth {
-                break;
-            }
+        append_trigrams(lower, out);
+        if fullwidth {
+            append_trigrams(&flowgo_core::search::normalize(text), out);
         }
     });
+}
+
+fn append_trigrams(text: &str, out: &mut Vec<u32>) {
+    out.extend(
+        text.as_bytes()
+            .windows(3)
+            .map(|w| (u32::from(w[0]) << 16) | (u32::from(w[1]) << 8) | u32::from(w[2])),
+    );
 }

@@ -4,23 +4,22 @@ use super::{
     format::{
         BLOCK_SIZE, DIR_NUM_RECORD_SIZE, FENCE_STRIDE, HAS_PARENTS, HEADER_SIZE, META_RECORD_SIZE,
         PARENT_TAG, ROW_FLAG_DIRECTORY, ROW_FLAG_NUMBERED, TRIGRAM_DIR_RECORD_SIZE, VERSION,
-        cmp_components, collect_index_trigrams, encode_component, encode_key, split_normal_components,
+        collect_index_trigrams, encode_component, encode_key, split_normal_components,
         write_varint,
     },
-    reader::{BlockEntry, SegmentHeader},
+    reader::{BlockEntry, SegmentCleanup, SegmentHeader},
 };
 use crate::{Entry, tree::pack_time};
 use flowgo_core::Ticket;
 use sha2::{Digest, Sha256};
 use std::{
-    cmp::Ordering,
     collections::HashMap,
     ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions},
     io::{self, BufWriter, Read, Seek, SeekFrom, Write},
     num::NonZeroU64,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, atomic::AtomicBool},
+    sync::{Arc, Mutex},
 };
 
 struct TempCleanup {
@@ -80,22 +79,21 @@ impl HashedWriter {
 #[derive(Default)]
 struct Posting {
     last_block: u32,
-    has_any: bool,
     bytes: Vec<u8>,
 }
 
 impl Posting {
     fn push(&mut self, block_id: u32) {
-        if !self.has_any {
-            write_varint(block_id, &mut self.bytes);
-            self.has_any = true;
-        } else {
-            let delta = block_id - self.last_block;
-            write_varint(delta, &mut self.bytes);
+        // A key can reappear after a collision in the block-local cache.
+        if self.last_block != block_id || self.bytes.is_empty() {
+            write_varint(block_id - self.last_block, &mut self.bytes);
+            self.last_block = block_id;
         }
-        self.last_block = block_id;
     }
 }
+
+// 32 KiB of direct-mapped slots per active writer, cleared once per block.
+const RECENT_BITS: u32 = 13;
 
 pub(crate) struct SegmentWriter {
     final_path: PathBuf,
@@ -107,10 +105,10 @@ pub(crate) struct SegmentWriter {
     row_count: u32,
     block_count: u32,
     prev_comps: Vec<OsString>,
-    block_prev_comps: Vec<OsString>,
     block_rows: usize,
     block_buf: Vec<u8>,
-    block_trigrams: Vec<u32>,
+    trigrams: Vec<u32>,
+    recent: Box<[u32]>,
     block_index: Vec<BlockEntry>,
     first_keys_arena: Vec<u8>,
     dir_nums: Vec<(u64, u32)>,
@@ -157,10 +155,10 @@ impl SegmentWriter {
             row_count: 0,
             block_count: 0,
             prev_comps: Vec::new(),
-            block_prev_comps: Vec::new(),
             block_rows: 0,
             block_buf: Vec::with_capacity(32 * 1024),
-            block_trigrams: Vec::new(),
+            trigrams: Vec::new(),
+            recent: vec![u32::MAX; 1 << RECENT_BITS].into_boxed_slice(),
             block_index: Vec::new(),
             first_keys_arena: Vec::new(),
             dir_nums: Vec::new(),
@@ -176,16 +174,30 @@ impl SegmentWriter {
         self.push_components(&comps, entry)
     }
 
-    pub fn push_components(&mut self, comps: &[&OsStr], entry: &Entry) -> io::Result<()> {
+    pub fn push_components<S: AsRef<OsStr>>(
+        &mut self,
+        comps: &[S],
+        entry: &Entry,
+    ) -> io::Result<()> {
         if comps.is_empty() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        if self.row_count > 0 {
-            let prev_refs: Vec<&OsStr> = self.prev_comps.iter().map(OsString::as_os_str).collect();
-            if cmp_components(&prev_refs, comps) != Ordering::Less {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
+        // One comparison establishes both strict DFS ordering and the prefix
+        // length. The first row of a block must still be self-contained.
+        let shared = self
+            .prev_comps
+            .iter()
+            .zip(comps)
+            .take_while(|(a, b)| a.as_os_str() == (*b).as_ref())
+            .count();
+        if shared == comps.len()
+            || self.prev_comps.get(shared).is_some_and(|prev| {
+                prev.as_encoded_bytes() > comps[shared].as_ref().as_encoded_bytes()
+            })
+        {
+            return Err(io::ErrorKind::InvalidData.into());
         }
+        let shared_depth = if self.block_rows == 0 { 0 } else { shared };
         let row_id = self.row_count;
         self.row_count = self
             .row_count
@@ -195,7 +207,6 @@ impl SegmentWriter {
         if self.block_rows == 0 {
             self.block_buf.clear();
             self.block_buf.extend_from_slice(&0u16.to_le_bytes());
-            self.block_prev_comps.clear();
             let key_start = u32::try_from(self.first_keys_arena.len())
                 .map_err(|_| io::ErrorKind::FileTooLarge)?;
             encode_key(comps, &mut self.first_keys_arena)?;
@@ -209,19 +220,13 @@ impl SegmentWriter {
             });
         }
 
-        let shared_depth = self
-            .block_prev_comps
-            .iter()
-            .zip(comps.iter())
-            .take_while(|(a, b)| a.as_os_str() == **b)
-            .count();
         let added = comps.len() - shared_depth;
         let shared_u16 = u16::try_from(shared_depth).map_err(|_| io::ErrorKind::InvalidInput)?;
         let added_u16 = u16::try_from(added).map_err(|_| io::ErrorKind::InvalidInput)?;
         self.block_buf.extend_from_slice(&shared_u16.to_le_bytes());
         self.block_buf.extend_from_slice(&added_u16.to_le_bytes());
         for comp in &comps[shared_depth..] {
-            encode_component(comp, &mut self.block_buf)?;
+            encode_component(comp.as_ref(), &mut self.block_buf)?;
         }
         let mut row_flags = 0u8;
         if entry.directory {
@@ -251,25 +256,17 @@ impl SegmentWriter {
         // Index each shared parent once per block, including parents whose
         // own directory entry is absent or stored in an earlier block.
         let parents = &comps[..comps.len() - 1];
-        let shared_parents = shared_depth.min(self.block_prev_comps.len().saturating_sub(1));
-        let start = self.block_trigrams.len();
+        let shared_parents = shared_depth.min(self.prev_comps.len().saturating_sub(1));
         for parent in &parents[shared_parents..] {
-            collect_index_trigrams(&parent.to_string_lossy(), &mut self.block_trigrams);
+            self.index_text(&parent.as_ref().to_string_lossy(), PARENT_TAG);
         }
-        for key in &mut self.block_trigrams[start..] {
-            *key |= PARENT_TAG;
-        }
-        if let Some(name) = comps.last().and_then(|c| c.to_str()) {
-            collect_index_trigrams(name, &mut self.block_trigrams);
+        if let Some(name) = comps.last().and_then(|c| c.as_ref().to_str()) {
+            self.index_text(name, 0);
         }
 
-        self.prev_comps.truncate(shared_depth);
-        for comp in &comps[shared_depth..] {
-            self.prev_comps.push((*comp).to_owned());
-        }
-        self.block_prev_comps.truncate(shared_depth);
-        for comp in &comps[shared_depth..] {
-            self.block_prev_comps.push((*comp).to_owned());
+        self.prev_comps.resize_with(comps.len(), OsString::new);
+        for (prev, comp) in self.prev_comps[shared..].iter_mut().zip(&comps[shared..]) {
+            comp.as_ref().clone_into(prev);
         }
 
         self.block_rows += 1;
@@ -277,6 +274,21 @@ impl SegmentWriter {
             self.flush_block()?;
         }
         Ok(())
+    }
+
+    // Keep only one name's trigrams in scratch. The direct-mapped cache
+    // skips repeated lookups; posting lists themselves guarantee uniqueness.
+    fn index_text(&mut self, text: &str, tag: u32) {
+        self.trigrams.clear();
+        collect_index_trigrams(text, &mut self.trigrams);
+        for &tg in &self.trigrams {
+            let key = tg | tag;
+            let slot = (key.wrapping_mul(0x9e37_79b9) >> (32 - RECENT_BITS)) as usize;
+            if self.recent[slot] != key {
+                self.recent[slot] = key;
+                self.postings.entry(key).or_default().push(self.block_count);
+            }
+        }
     }
 
     fn flush_block(&mut self) -> io::Result<()> {
@@ -299,14 +311,9 @@ impl SegmentWriter {
         entry.len = block_len;
 
         if block_id == 0 {
-            self.block_trigrams.push(HAS_PARENTS);
+            self.postings.entry(HAS_PARENTS).or_default().push(0);
         }
-        self.block_trigrams.sort_unstable();
-        self.block_trigrams.dedup();
-        for &tg in &self.block_trigrams {
-            self.postings.entry(tg).or_default().push(block_id);
-        }
-        self.block_trigrams.clear();
+        self.recent.fill(u32::MAX);
         self.block_rows = 0;
         self.block_count = self
             .block_count
@@ -380,8 +387,8 @@ impl SegmentWriter {
         sorted_postings.sort_unstable_by_key(|(tg, _)| *tg);
         let trigram_count =
             u32::try_from(sorted_postings.len()).map_err(|_| io::ErrorKind::FileTooLarge)?;
-        let trigram_postings_offset = trigram_dir_offset
-            + (sorted_postings.len() as u64) * (TRIGRAM_DIR_RECORD_SIZE as u64);
+        let trigram_postings_offset =
+            trigram_dir_offset + (sorted_postings.len() as u64) * (TRIGRAM_DIR_RECORD_SIZE as u64);
 
         let mut trigram_fence = Vec::with_capacity(sorted_postings.len().div_ceil(FENCE_STRIDE));
         let mut cur_posting_off = trigram_postings_offset;
@@ -419,7 +426,11 @@ impl SegmentWriter {
             trigram_postings_offset,
             content_sha256,
         };
-        let mut seg_file = self.seg_writer.inner.into_inner().map_err(|e| e.into_error())?;
+        let mut seg_file = self
+            .seg_writer
+            .inner
+            .into_inner()
+            .map_err(|e| e.into_error())?;
         seg_file.seek(SeekFrom::Start(0))?;
         seg_file.write_all(&header.encode())?;
         seg_file.flush()?;
@@ -429,11 +440,13 @@ impl SegmentWriter {
         fs::rename(&self.seg_tmp_guard.path, &self.final_path)?;
         self.seg_tmp_guard.disarm();
 
+        // A scan may still be cancelled or rejected after the rename. Only
+        // a successful manifest commit makes the segment durable.
+        let cleanup = SegmentCleanup::pending(self.final_path.clone());
         let file = File::open(&self.final_path)?;
         Ok(Arc::new(DiskSegment {
             file,
-            path: self.final_path,
-            delete_on_drop: AtomicBool::new(false),
+            cleanup,
             header,
             block_index: self.block_index,
             first_keys_arena: self.first_keys_arena.into_boxed_slice(),

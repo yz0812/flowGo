@@ -1,12 +1,13 @@
 //! Concurrent, zero-unsafe reader for v2 per-volume immutable disk segments.
 use super::format::{
     BLOCK_SIZE, DIR_NUM_RECORD_SIZE, FENCE_STRIDE, HEADER_SIZE, MAGIC, META_RECORD_SIZE,
-    ROW_FLAG_DIRECTORY, TRIGRAM_DIR_RECORD_SIZE, VERSION,
-    cmp_encoded_key_with_comps, decode_component, read_u16, read_u32, read_u64, read_varint,
+    ROW_FLAG_DIRECTORY, TRIGRAM_DIR_RECORD_SIZE, VERSION, cmp_encoded_key_with_comps,
+    decode_component, read_u16, read_u32, read_u64, read_varint,
 };
 use crate::{Entry, tree::unpack_time};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     cmp::Ordering,
     collections::{HashMap, VecDeque},
     ffi::{OsStr, OsString},
@@ -152,9 +153,10 @@ pub(crate) struct BlockCache {
 }
 
 pub(crate) struct DiskSegment {
+    // Fields drop in declaration order. Scoped Windows handles must close
+    // before the last reader can unlink a retired segment.
     pub(super) file: File,
-    pub(super) path: PathBuf,
-    pub(super) delete_on_drop: AtomicBool,
+    pub(super) cleanup: SegmentCleanup,
     pub(super) header: SegmentHeader,
     pub(super) block_index: Vec<BlockEntry>,
     pub(super) first_keys_arena: Box<[u8]>,
@@ -164,9 +166,23 @@ pub(crate) struct DiskSegment {
     pub(crate) block_cache: Mutex<BlockCache>,
 }
 
-impl Drop for DiskSegment {
+pub(super) struct SegmentCleanup {
+    path: PathBuf,
+    persisted: AtomicBool,
+}
+
+impl SegmentCleanup {
+    pub(super) fn pending(path: PathBuf) -> Self {
+        Self {
+            path,
+            persisted: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Drop for SegmentCleanup {
     fn drop(&mut self) {
-        if self.delete_on_drop.load(AtomicOrdering::Acquire) {
+        if !self.persisted.load(AtomicOrdering::Acquire) {
             let _ = fs::remove_file(&self.path);
         }
     }
@@ -253,8 +269,10 @@ impl DiskSegment {
 
         Ok(Arc::new(Self {
             file,
-            path,
-            delete_on_drop: AtomicBool::new(false),
+            cleanup: SegmentCleanup {
+                path,
+                persisted: AtomicBool::new(true),
+            },
             header,
             block_index,
             first_keys_arena: arena.into_boxed_slice(),
@@ -265,16 +283,18 @@ impl DiskSegment {
         }))
     }
 
-    pub fn mark_delete_on_drop(&self) {
-        self.delete_on_drop.store(true, AtomicOrdering::Release);
+    pub fn set_persisted(&self, persisted: bool) {
+        self.cleanup
+            .persisted
+            .store(persisted, AtomicOrdering::Release);
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        &self.cleanup.path
     }
 
     pub fn file_name(&self) -> Option<&str> {
-        self.path.file_name().and_then(|n| n.to_str())
+        self.path().file_name().and_then(|n| n.to_str())
     }
 
     pub fn row_count(&self) -> usize {
@@ -323,7 +343,14 @@ impl DiskSegment {
     }
 
     pub fn read_block_cached(&self, block_id: usize) -> io::Result<Arc<[u8]>> {
-        if let Some(hit) = self.block_cache.lock().unwrap().entries.get(&block_id).cloned() {
+        if let Some(hit) = self
+            .block_cache
+            .lock()
+            .unwrap()
+            .entries
+            .get(&block_id)
+            .cloned()
+        {
             return Ok(hit);
         }
         let entry = self
@@ -348,7 +375,12 @@ impl DiskSegment {
     }
 
     /// Read `count` contiguous blocks starting at `start_block` in a single syscall.
-    pub fn read_block_run(&self, start_block: usize, count: usize, buf: &mut Vec<u8>) -> io::Result<()> {
+    pub fn read_block_run(
+        &self,
+        start_block: usize,
+        count: usize,
+        buf: &mut Vec<u8>,
+    ) -> io::Result<()> {
         if count == 0 || start_block + count > self.block_index.len() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -709,13 +741,25 @@ impl DiskSegment {
     }
 }
 
+/// Read just the required column from a validated metadata record.
+pub(crate) fn meta_size(raw: &[u8]) -> u64 {
+    u64::from_le_bytes(raw[..8].try_into().unwrap())
+}
+
+pub(crate) fn meta_date(raw: &[u8], created: bool) -> Option<std::time::SystemTime> {
+    let start = if created { 16 } else { 8 };
+    unpack_time(u64::from_le_bytes(
+        raw[start..start + 8].try_into().unwrap(),
+    ))
+}
+
 pub(crate) fn decode_meta(raw: &[u8]) -> io::Result<Entry> {
     if raw.len() < META_RECORD_SIZE {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let size = u64::from_le_bytes(raw[0..8].try_into().unwrap());
-    let modified = unpack_time(u64::from_le_bytes(raw[8..16].try_into().unwrap()));
-    let created = unpack_time(u64::from_le_bytes(raw[16..24].try_into().unwrap()));
+    let size = meta_size(raw);
+    let modified = meta_date(raw, false);
+    let created = meta_date(raw, true);
     let number = NonZeroU64::new(u64::from_le_bytes(raw[24..32].try_into().unwrap()));
     let attributes = u32::from_le_bytes(raw[32..36].try_into().unwrap());
     let directory = raw[36] != 0;
@@ -734,50 +778,93 @@ pub(crate) fn visit_raw_block<B>(
     raw: &[u8],
     f: &mut impl FnMut(DecodedRow<'_>) -> ControlFlow<B>,
 ) -> io::Result<ControlFlow<B>> {
+    visit_block_names(block_id, raw, &mut |mut row| {
+        f(DecodedRow {
+            row_id: row.row_id,
+            path: row.path.get(),
+            name: row.name,
+            text: row.text,
+            depth: row.depth,
+            directory: row.directory,
+        })
+    })
+}
+
+/// Most candidates only need the last component. Expand the shared path
+/// prefix on demand, keeping any already-built ancestors across siblings.
+pub(crate) struct RowPath<'a> {
+    path: &'a mut PathBuf,
+    depth: &'a mut usize,
+    components: &'a [Cow<'a, OsStr>],
+}
+
+impl RowPath<'_> {
+    pub fn get(&mut self) -> &Path {
+        for name in &self.components[*self.depth..] {
+            self.path.push(name);
+        }
+        *self.depth = self.components.len();
+        self.path
+    }
+}
+
+pub(crate) struct NameRow<'a> {
+    pub row_id: u32,
+    pub path: RowPath<'a>,
+    pub name: &'a OsStr,
+    pub text: Option<&'a str>,
+    pub depth: usize,
+    pub directory: bool,
+}
+
+pub(crate) fn visit_block_names<B>(
+    block_id: usize,
+    raw: &[u8],
+    f: &mut impl FnMut(NameRow<'_>) -> ControlFlow<B>,
+) -> io::Result<ControlFlow<B>> {
     let mut pos = 0;
     let count = read_u16(raw, &mut pos)? as usize;
-    let base_row_id = u32::try_from(block_id * BLOCK_SIZE).map_err(|_| io::ErrorKind::InvalidData)?;
+    if count == 0 || count > BLOCK_SIZE {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let base_row_id =
+        u32::try_from(block_id * BLOCK_SIZE).map_err(|_| io::ErrorKind::InvalidData)?;
     let mut path = PathBuf::new();
-    let mut cur_depth = 0usize;
+    let mut built = 0;
+    let mut components = Vec::with_capacity(16);
     let mut odd_buf = OsString::new();
 
     for idx in 0..count {
         let shared = read_u16(raw, &mut pos)? as usize;
         let added = read_u16(raw, &mut pos)? as usize;
-        if shared > cur_depth || added == 0 {
+        if shared > components.len() || added == 0 {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        for _ in 0..(cur_depth - shared) {
+        while built > shared {
             path.pop();
+            built -= 1;
         }
-        let mut last_text: Option<&str> = None;
-        for k in 0..added {
-            let text = decode_component(raw, &mut pos, &mut odd_buf)?;
-            if let Some(s) = text {
-                path.push(s);
-            } else {
-                path.push(&odd_buf);
-            }
-            if k + 1 == added {
-                last_text = text;
-            }
+        components.truncate(shared);
+        let mut text = None;
+        for _ in 0..added {
+            text = decode_component(raw, &mut pos, &mut odd_buf)?;
+            components.push(match text {
+                Some(name) => Cow::Borrowed(OsStr::new(name)),
+                None => Cow::Owned(std::mem::take(&mut odd_buf)),
+            });
         }
-        cur_depth = shared + added;
-        let Some(&row_flags) = raw.get(pos) else {
-            return Err(io::ErrorKind::InvalidData.into());
-        };
+        let row_flags = *raw.get(pos).ok_or(io::ErrorKind::InvalidData)?;
         pos += 1;
-
-        let name = match last_text {
-            Some(s) => OsStr::new(s),
-            None => odd_buf.as_os_str(),
-        };
-        let row = DecodedRow {
+        let row = NameRow {
             row_id: base_row_id + idx as u32,
-            path: &path,
-            name,
-            text: last_text,
-            depth: cur_depth,
+            name: components.last().unwrap().as_ref(),
+            text,
+            path: RowPath {
+                path: &mut path,
+                depth: &mut built,
+                components: &components,
+            },
+            depth: components.len(),
             directory: row_flags & ROW_FLAG_DIRECTORY != 0,
         };
         if let ControlFlow::Break(b) = f(row) {

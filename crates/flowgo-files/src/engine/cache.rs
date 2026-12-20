@@ -7,7 +7,6 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 pub(super) const SEG_DIR: &str = "file-index-v2";
@@ -112,7 +111,6 @@ pub(super) fn valid_seg_name(name: &str) -> bool {
 }
 
 pub(super) fn next_seg_path(seg_dir: &Path, root: &Root) -> PathBuf {
-    static GEN: AtomicU64 = AtomicU64::new(1);
     let mut hasher = Sha256::new();
     hasher.update(root.identity.as_bytes());
     let digest = hasher.finalize();
@@ -121,8 +119,9 @@ pub(super) fn next_seg_path(seg_dir: &Path, root: &Root) -> PathBuf {
         use std::fmt::Write as _;
         let _ = write!(hex, "{b:02x}");
     }
-    let gen_id = GEN.fetch_add(1, Ordering::Relaxed);
-    seg_dir.join(format!("vol-{hex}-{:x}-{gen_id:x}.seg", std::process::id()))
+    // PIDs can be reused across launches while the last manifest is still live.
+    let generation = flowgo_core::diagnostics::Operation::begin().id();
+    seg_dir.join(format!("vol-{hex}-{generation}.seg"))
 }
 
 pub(super) fn sweep_seg_dir(seg_dir: &Path, keep: &HashSet<String>) -> bool {
@@ -133,7 +132,8 @@ pub(super) fn sweep_seg_dir(seg_dir: &Path, keep: &HashSet<String>) -> bool {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(s) = name.to_str() else { continue };
-        if (s.ends_with(".seg") || s.ends_with(".tmp"))
+        if (valid_seg_name(s)
+            || (s.starts_with("vol-") && (s.ends_with(".seg.tmp") || s.ends_with(".meta.tmp"))))
             && !keep.contains(s)
             && let Err(e) = fs::remove_file(entry.path())
             && e.kind() != io::ErrorKind::NotFound
@@ -290,6 +290,72 @@ mod tests {
         );
         assert!(!dir.join(SEG_DIR).exists());
 
+        fs::remove_dir_all(dir)
+    }
+
+    #[test]
+    fn segment_lifetime_follows_the_manifest_and_last_reader() -> io::Result<()> {
+        use crate::engine::{SegmentWriter, persisted_from_view, save_cache_selective};
+        use flowgo_platform::windows::{ScopedFile, directory_identity};
+
+        let dir = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+        fs::create_dir(&dir)?;
+        let path = dir.join(CACHE);
+        let segments = dir.join(SEG_DIR);
+        let ticket = Generation::default().begin();
+        let (scope, original) = sample_view(r"Q:\", 8);
+        save_cache(&path, &scope, &original, &ticket)?;
+        let manifest = fs::read(&path)?;
+        let old = read_cache(&path, &scope)?.unwrap();
+        let old_path = old.coverage[0]
+            .entries
+            .disk_parts()
+            .unwrap()
+            .0
+            .path()
+            .to_owned();
+        let mut persisted = persisted_from_view(&old);
+
+        // Hold the Windows manifest open to fail the final atomic replacement.
+        let lock = ScopedFile::open(&dir, &directory_identity(&dir)?, &path)?;
+        let (_, mut rebuilt) = sample_view(r"Q:\", 12);
+        let candidate = next_seg_path(&segments, &scope.roots[0]);
+        let mut writer = SegmentWriter::create(candidate.clone(), DISK_LIMIT)?;
+        for (p, e) in rebuilt.coverage[0].entries.iter() {
+            writer.push_path(&p, &e)?;
+        }
+        rebuilt.coverage[0].entries = Snapshot::from_disk(writer.finish(Some(&ticket))?).into();
+        let save = |view: &FileView, state: &mut crate::engine::PersistedSegments| {
+            save_cache_selective(&path, &scope, view, state, DELTA_COMPACT_THRESHOLD, &ticket)
+        };
+        assert!(save(&rebuilt, &mut persisted).is_err());
+        assert_eq!(fs::read(&path)?, manifest);
+        assert!(old_path.is_file());
+        drop(rebuilt);
+        assert!(!candidate.exists());
+        assert!(save(&original, &mut persisted).is_err());
+        assert_eq!(fs::read_dir(&segments)?.count(), 1);
+        drop(lock);
+
+        // Successful replacement must leave readers of the old scoped handle
+        // usable. Closing the last reader releases it without a restart or sweep.
+        let (_, replacement) = sample_view(r"Q:\", 16);
+        drop(save(&replacement, &mut persisted)?);
+        assert!(
+            old.coverage[0]
+                .entries
+                .contains_key(Path::new("items/file-7.txt"))
+        );
+        assert!(old_path.is_file());
+        drop(old);
+        assert!(!old_path.exists());
+        assert_eq!(fs::read_dir(&segments)?.count(), 1);
+        let restored = read_cache(&path, &scope)?.unwrap();
+        assert_eq!(
+            restored.coverage[0].entries,
+            replacement.coverage[0].entries
+        );
+        drop(restored);
         fs::remove_dir_all(dir)
     }
 

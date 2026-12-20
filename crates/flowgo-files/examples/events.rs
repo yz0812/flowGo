@@ -547,6 +547,11 @@ fn reused_destination_is_not_paired_when_the_birth_time_changes() -> io::Result<
 }
 
 #[test]
+fn journal_restart_preserves_rename_and_move_history() -> io::Result<()> {
+    restart_probe(true)
+}
+
+#[test]
 fn each_mutation_is_visible_and_history_survives_reopening() -> io::Result<()> {
     run(true, 1, 0, 4)
 }

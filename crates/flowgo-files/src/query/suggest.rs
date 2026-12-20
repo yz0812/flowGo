@@ -1,12 +1,41 @@
 //! Bounded, name-only lookup for ordinary launcher input. Explicit requests
 //! continue to use the full file query grammar and unmodified pagination.
 use super::*;
-use crate::disk::{collect_trigrams, visit_raw_block};
+use crate::disk::{
+    collect_trigrams,
+    reader::{RowPath, visit_block_names},
+};
 use flowgo_core::search::normalize;
-use std::{collections::HashSet, ops::ControlFlow, time::Duration};
+use std::{
+    collections::HashSet,
+    sync::atomic::{AtomicUsize, Ordering as AtomicOrdering},
+    time::Duration,
+};
 
 const LIMIT: usize = 48;
-type Ranked<'a> = ((u8, String, PathBuf), &'a str, Entry);
+
+enum Source<'a> {
+    Memory(usize, Entry),
+    Delta(&'a Path, Entry),
+    Segment(u32, RowPath<'a>),
+}
+
+enum Metadata {
+    Ready(Entry),
+    Row(u32),
+}
+
+struct Ranked {
+    key: (u8, String, PathBuf, usize),
+    metadata: Metadata,
+}
+
+#[derive(Default)]
+struct Matches {
+    total: usize,
+    best: Vec<Ranked>,
+    partial: bool,
+}
 
 impl FileView {
     pub fn suggest(
@@ -22,58 +51,62 @@ impl FileView {
         if words.is_empty() || words.len() > 16 || normalized.len() > 512 {
             return Err(Error::Limit);
         }
-        let longest = words.iter().map(|word| word.len()).max().unwrap();
-        let covered_names: HashSet<_> = covered
-            .iter()
-            .filter_map(|path| path.file_name()?.to_str())
-            .collect();
+        if !ticket.current() {
+            return Err(Error::Cancelled);
+        }
         let mut page = Page {
             revision: self.revision,
+            partial: self.coverage.iter().any(|c| c.phase != Phase::Ready),
             ..Default::default()
         };
-        let mut best: Vec<Ranked<'_>> = Vec::with_capacity(LIMIT + 1);
-        let mut ready = false;
-        'roots: for scope in &self.coverage {
-            page.partial |= scope.phase != Phase::Ready;
-            if !scope.visible() {
-                continue;
-            }
-            ready = true;
+        let roots: Vec<_> = self
+            .coverage
+            .iter()
+            .filter(|c| c.visible())
+            .map(|c| OwnedRoot {
+                root: c.root.clone(),
+                entries: c.entries.clone(),
+            })
+            .collect();
+        if roots.is_empty() {
+            return Err(Error::Unavailable);
+        }
+        let longest = words.iter().map(|word| word.len()).max().unwrap();
+        let mut tgs = Vec::new();
+        for word in &words {
+            collect_trigrams(word, &mut tgs);
+        }
+        tgs.sort_unstable();
+        tgs.dedup();
+        let jobs = plan_jobs(&roots, |disk, _| {
+            syntax::blocks_for_trigrams(&disk.segment, &tgs).unwrap_or(syntax::BlockFilter::All)
+        });
+        let roots = Arc::new(roots);
+        let scopes = roots.clone();
+        let covered = covered.clone();
+        let covered_names: HashSet<_> = covered
+            .iter()
+            .filter_map(|path| path.file_name()?.to_str().map(str::to_owned))
+            .collect();
+        let next = AtomicUsize::new(0);
+        let worker_ticket = ticket.clone();
+        // Share the file query pool; a short input should not monopolize it.
+        let workers = std::thread::available_parallelism()
+            .map_or(1, |n| n.get().min(8))
+            .min(jobs.len().div_ceil(4).max(1));
+        let parts = QueryPool::run(workers, move || -> Result<Matches, Error> {
+            let mut matches = Matches::default();
+            let mut buf = Vec::new();
             let mut ascii = String::new();
-            if let Some(disk) = scope.entries.disk_snapshot() {
-                let mut tgs = Vec::new();
-                for w in &words {
-                    collect_trigrams(w, &mut tgs);
+            let words: Vec<_> = normalized.split_whitespace().collect();
+            let stopped = || !worker_ticket.current() || start.elapsed() >= budget;
+            while let Some(job) = jobs.get(next.fetch_add(1, AtomicOrdering::Relaxed)) {
+                if stopped() {
+                    matches.partial = true;
+                    break;
                 }
-                tgs.sort_unstable();
-                tgs.dedup();
-                let mut candidate_blocks: Option<Vec<u32>> = None;
-                let mut empty_blocks = false;
-                for &tg in &tgs {
-                    let list = disk
-                        .segment
-                        .query_trigram_blocks_cached(tg)
-                        .unwrap_or_default();
-                    if list.is_empty() {
-                        empty_blocks = true;
-                        break;
-                    }
-                    candidate_blocks = Some(match candidate_blocks.take() {
-                        None => list.to_vec(),
-                        Some(prev) => {
-                            let merged = syntax::intersect_sorted(&prev, &list);
-                            if merged.is_empty() {
-                                empty_blocks = true;
-                                break;
-                            }
-                            merged
-                        }
-                    });
-                }
-                let mut check_name = |name: &str,
-                                      rel_path: Option<&Path>,
-                                      row_id: Option<u32>,
-                                      delta_entry: Option<Entry>| {
+                let scope = &scopes[job.range_idx];
+                let mut consider = |name: &str, source: Source<'_>| {
                     let unicode;
                     let lower = if name.is_ascii() {
                         if name.len() < longest {
@@ -99,197 +132,144 @@ impl FileView {
                     } else {
                         3
                     };
-                    if best.len() == LIMIT {
-                        let (last_rank, last_name, _) = &best[LIMIT - 1].0;
-                        if (rank, lower) > (*last_rank, last_name.as_str())
-                            && !covered_names.contains(name)
-                        {
-                            page.total += 1;
+                    let skip = matches.best.len() == LIMIT && {
+                        let last = &matches.best[LIMIT - 1].key;
+                        (rank, lower) > (last.0, last.1.as_str()) && !covered_names.contains(name)
+                    };
+                    // An overridden row must not count even when it ranks below
+                    // the cutoff. Resolve other paths only for ties or duplicates.
+                    let (path, metadata) = match source {
+                        Source::Segment(id, mut path) => {
+                            let disk = scope.entries.disk_snapshot().unwrap();
+                            if !disk.delta.is_empty()
+                                && disk.delta.override_for(path.get()).is_some()
+                            {
+                                return;
+                            }
+                            if skip {
+                                matches.total += 1;
+                                return;
+                            }
+                            (scope.root.path.join(path.get()), Metadata::Row(id))
+                        }
+                        _ if skip => {
+                            matches.total += 1;
                             return;
                         }
-                    }
-                    let Some(rel) = rel_path else {
-                        return;
+                        Source::Memory(i, entry) => {
+                            let Some((rel, _)) = scope.entries.nth(i) else {
+                                return;
+                            };
+                            (scope.root.path.join(rel), Metadata::Ready(entry))
+                        }
+                        Source::Delta(rel, entry) => {
+                            (scope.root.path.join(rel), Metadata::Ready(entry))
+                        }
                     };
-                    let full = scope.root.path.join(rel);
-                    if covered.contains(&full) {
+                    if covered.contains(&path) {
                         return;
                     }
-                    let Some(entry) = delta_entry.or_else(|| {
-                        row_id.and_then(|id| disk.segment.read_meta(id).ok())
-                    }) else {
-                        return;
-                    };
-                    page.total += 1;
-                    let key = (rank, lower.to_owned(), full);
-                    let at = best.partition_point(|(other, _, _)| other < &key);
+                    matches.total += 1;
+                    let key = (rank, lower.to_owned(), path, job.range_idx);
+                    let at = matches.best.partition_point(|other| other.key < key);
                     if at < LIMIT {
-                        best.insert(at, (key, &scope.root.identity, entry));
-                        best.truncate(LIMIT);
+                        matches.best.insert(at, Ranked { key, metadata });
+                        matches.best.truncate(LIMIT);
                     }
                 };
-                for (i, (dk, dv)) in disk.delta.changes.iter().enumerate() {
-                    if i % 128 == 0 {
-                        if !ticket.current() {
-                            return Err(Error::Cancelled);
-                        }
-                        if start.elapsed() >= budget {
-                            page.partial = true;
-                            break 'roots;
+                match &job.kind {
+                    JobKind::Mem(rows) => {
+                        let flow = scope.entries.visit_candidates(rows.clone(), false, |item| {
+                            if item.ordinal % 128 == 0 && stopped() {
+                                return ControlFlow::Break(());
+                            }
+                            if let Some(name) = item.text() {
+                                consider(name, Source::Memory(item.ordinal, item.entry()));
+                            }
+                            ControlFlow::Continue(())
+                        });
+                        if flow.is_break() {
+                            matches.partial = true;
+                            break;
                         }
                     }
-                    if let Some(entry) = dv
-                        && let Some(name) = dk.0.file_name().and_then(|n| n.to_str())
-                    {
-                        check_name(name, Some(&dk.0), None, Some(*entry));
-                    }
-                }
-                if !empty_blocks {
-                    let mut run_buf = Vec::new();
-                    let mut seen = 0usize;
-                    let delta_empty = disk.delta.is_empty();
-                    let blocks: Vec<u32> = match candidate_blocks {
-                        Some(list) => list,
-                        None => (0..disk.segment.block_count() as u32).collect(),
-                    };
-                    let mut idx = 0usize;
-                    while idx < blocks.len() {
-                        let start_block = blocks[idx] as usize;
-                        let mut run_len = 1usize;
-                        while run_len < 16
-                            && idx + run_len < blocks.len()
-                            && blocks[idx + run_len] == blocks[idx + run_len - 1] + 1
-                        {
-                            run_len += 1;
-                        }
-                        let run_ok = disk
-                            .segment
-                            .read_block_run(start_block, run_len, &mut run_buf)
-                            .is_ok();
-                        if run_ok {
-                            for offset in 0..run_len {
-                                let block_id = start_block + offset;
-                                let Some(raw) =
-                                    disk.segment.block_slice_in_run(start_block, block_id, &run_buf)
-                                else {
-                                    continue;
-                                };
-                                let mut timed_out = false;
-                                let mut cancelled = false;
-                                let _ = visit_raw_block(block_id, raw, &mut |row| {
-                                    if seen % 128 == 0 {
-                                        if !ticket.current() {
-                                            cancelled = true;
-                                            return ControlFlow::Break(());
-                                        }
-                                        if start.elapsed() >= budget {
-                                            timed_out = true;
-                                            return ControlFlow::Break(());
-                                        }
-                                    }
-                                    seen += 1;
-                                    if !delta_empty && disk.delta.override_for(row.path).is_some() {
-                                        return ControlFlow::Continue(());
-                                    }
-                                    if let Some(name) = row.text {
-                                        check_name(name, Some(row.path), Some(row.row_id), None);
-                                    }
-                                    ControlFlow::Continue(())
-                                });
-                                if cancelled {
-                                    return Err(Error::Cancelled);
-                                }
-                                if timed_out {
-                                    page.partial = true;
-                                    break 'roots;
-                                }
+                    JobKind::DiskDelta => {
+                        let disk = scope.entries.disk_snapshot().ok_or(Error::Unavailable)?;
+                        for (i, (path, entry)) in disk.delta.changes.iter().enumerate() {
+                            if i % 128 == 0 && stopped() {
+                                matches.partial = true;
+                                break;
+                            }
+                            if let Some(entry) = entry
+                                && let Some(name) = path.0.file_name().and_then(OsStr::to_str)
+                            {
+                                consider(name, Source::Delta(&path.0, *entry));
                             }
                         }
-                        idx += run_len;
                     }
-                }
-                continue;
-            }
-            for (i, name, entry) in scope.entries.names() {
-                if i % 128 == 0 {
-                    if !ticket.current() {
-                        return Err(Error::Cancelled);
+                    JobKind::DiskRange(run) => {
+                        let disk = scope.entries.disk_snapshot().ok_or(Error::Unavailable)?;
+                        disk.segment
+                            .read_block_run(run.start, run.len(), &mut buf)
+                            .map_err(|_| Error::Unavailable)?;
+                        for id in run.clone() {
+                            let raw = disk
+                                .segment
+                                .block_slice_in_run(run.start, id, &buf)
+                                .ok_or(Error::Unavailable)?;
+                            let flow = visit_block_names(id, raw, &mut |row| {
+                                if row.row_id % 128 == 0 && stopped() {
+                                    return ControlFlow::Break(());
+                                }
+                                if let Some(name) = row.text {
+                                    consider(name, Source::Segment(row.row_id, row.path));
+                                }
+                                ControlFlow::Continue(())
+                            })
+                            .map_err(|_| Error::Unavailable)?;
+                            if flow.is_break() {
+                                matches.partial = true;
+                                break;
+                            }
+                        }
                     }
-                    if start.elapsed() >= budget {
-                        page.partial = true;
-                        break 'roots;
-                    }
-                }
-                let Some(name) = name.to_str() else {
-                    continue;
-                };
-                let unicode;
-                let lower = if name.is_ascii() {
-                    if name.len() < longest {
-                        continue;
-                    }
-                    ascii.clear();
-                    ascii.push_str(name);
-                    ascii.make_ascii_lowercase();
-                    ascii.as_str()
-                } else {
-                    unicode = normalize(name);
-                    unicode.as_str()
-                };
-                if !words.iter().all(|word| lower.contains(word)) {
-                    continue;
-                }
-                let rank = if lower == normalized {
-                    0
-                } else if lower.starts_with(&normalized) {
-                    1
-                } else if lower.contains(&normalized) {
-                    2
-                } else {
-                    3
-                };
-                // Resolving an indexed name walks the path map. Only ties need
-                // the path for ordering. A potential duplicate still needs an
-                // exact path check so it does not inflate the total.
-                if best.len() == LIMIT {
-                    let (last_rank, last_name, _) = &best[LIMIT - 1].0;
-                    if (rank, lower) > (*last_rank, last_name.as_str())
-                        && !covered_names.contains(name)
-                    {
-                        page.total += 1;
-                        continue;
-                    }
-                }
-                let Some((path, _)) = scope.entries.nth(i) else {
-                    continue;
-                };
-                let full = scope.root.path.join(path);
-                if covered.contains(&full) {
-                    continue;
-                }
-                page.total += 1;
-                let key = (rank, lower.to_owned(), full);
-                let at = best.partition_point(|(other, _, _)| other < &key);
-                if at < LIMIT {
-                    best.insert(at, (key, &scope.root.identity, entry));
-                    best.truncate(LIMIT);
                 }
             }
-        }
+            Ok(matches)
+        })?;
         if !ticket.current() {
             return Err(Error::Cancelled);
         }
-        if !ready {
-            return Err(Error::Unavailable);
+        let mut best = Vec::new();
+        for part in parts {
+            let part = part?;
+            page.partial |= part.partial;
+            page.total += part.total;
+            best.extend(part.best);
         }
-        page.items = best
-            .into_iter()
-            .map(|((_, _, path), root, entry)| Hit {
+        best.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+        for item in best.into_iter().take(LIMIT) {
+            if !ticket.current() {
+                return Err(Error::Cancelled);
+            }
+            let (_, _, path, idx) = item.key;
+            let root = &roots[idx];
+            let entry = match item.metadata {
+                Metadata::Ready(entry) => entry,
+                Metadata::Row(id) => root
+                    .entries
+                    .disk_snapshot()
+                    .ok_or(Error::Unavailable)?
+                    .segment
+                    .read_meta(id)
+                    .map_err(|_| Error::Unavailable)?,
+            };
+            page.items.push(Hit {
                 path,
-                root: root.to_owned(),
+                root: root.root.identity.clone(),
                 entry,
-            })
-            .collect();
+            });
+        }
         page.elapsed_ms = start.elapsed().as_millis();
         Ok(page)
     }
