@@ -109,7 +109,6 @@ pub fn theme_preview(ui: &mut Ui<'_>, layout: &HomeLayout, icons: &IconPack, the
             .border(1, theme.border)
             .bg(backdrop(theme, layout))
             .p(1)
-            .overflow_hidden()
             .children(|ui| {
                 ui.row()
                     .w_fill()

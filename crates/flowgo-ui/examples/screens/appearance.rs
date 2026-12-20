@@ -1267,6 +1267,30 @@ fn changing_system_colors_and_scale_preserves_live_file_selection() {
 }
 
 #[test]
+fn appearance_preview_paints_search_and_results() {
+    for dark in [false, true] {
+        let mut view = fixture_for(&Preferences::default());
+        let mut ctx = Context::new(palette(dark));
+        let mut surface = Offscreen::new(1000., 720., 1.).unwrap();
+        for _ in 0..4 {
+            ctx.frame(&mut surface, &mut view);
+        }
+        let image = surface.snapshot();
+        // Sample the search text and each result title, away from the card borders.
+        for y in [410, 468, 520, 572] {
+            let colors = image
+                .pixels
+                .chunks_exact(1000)
+                .skip(y)
+                .take(32)
+                .flat_map(|row| &row[270..510])
+                .collect::<std::collections::HashSet<_>>();
+            assert!(colors.len() > 10, "empty preview at y={y}, dark={dark}");
+        }
+    }
+}
+
+#[test]
 fn mouse_and_keyboard_change_preview_without_touching_saved_appearance() {
     let saved = Preferences::default();
     let mut view = fixture_for(&saved);
