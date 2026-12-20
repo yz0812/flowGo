@@ -38,6 +38,7 @@ Var Action
 Var Menu
 Var DesktopLink
 Var Startup
+Var AdminMode
 Var Destination
 Var TitleFont
 Var LabelFont
@@ -187,7 +188,7 @@ Function .onInit
   !endif
   StrCpy $Action install
   ${If} $Current == ""
-    StrCpy $Action install-110
+    StrCpy $Action install-1101
     !ifdef TESTROOT
       ; Silent fixtures do not visit InstallPage or InstallLeave.
       ${If} ${Silent}
@@ -315,10 +316,14 @@ Function InstallPage
     Pop $Startup
     SetCtlColors $Startup "${INK}" FFFFFF
     ${NSD_Uncheck} $Startup
-    ${NSD_CreateLabel} 16u 151u 299u 14u "新配置默认索引本机固定磁盘，可在设置中关闭。MCP 默认关闭。"
+    ${NSD_CreateCheckbox} 16u 142u 299u 14u "管理员模式（首次引导完成后请求授权）"
+    Pop $AdminMode
+    SetCtlColors $AdminMode "${INK}" FFFFFF
+    ${NSD_Check} $AdminMode
+    ${NSD_CreateLabel} 16u 157u 299u 12u "加快 NTFS 文件名建库和变更同步。普通模式也可搜索文件。"
     Pop $0
     SetCtlColors $0 "${MUTED}" FFFFFF
-    ${NSD_CreateLabel} 16u 167u 299u 14u "未签名的本地预览，仅供本机验证。"
+    ${NSD_CreateLabel} 16u 170u 299u 12u "未签名的本地预览，仅供本机验证。"
     Pop $0
     SetCtlColors $0 "${MUTED}" FFFFFF
     !insertmacro Button "立即安装"
@@ -408,7 +413,8 @@ Function InstallLeave
   ${NSD_GetState} $Menu $0
   ${NSD_GetState} $DesktopLink $1
   ${NSD_GetState} $Startup $2
-  StrCpy $Action "install-$0$1$2"
+  ${NSD_GetState} $AdminMode $3
+  StrCpy $Action "install-$0$1$2$3"
 FunctionEnd
 
 Function InstallProgress

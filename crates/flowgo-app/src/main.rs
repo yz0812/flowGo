@@ -20,6 +20,7 @@ enum Request {
     Desktop(Option<DesktopEvent>),
     Background,
     Relaunch,
+    RelaunchShow,
     RelaunchBackground,
     RelaunchMcp,
     Safe,
@@ -41,6 +42,7 @@ fn request(mut args: impl Iterator<Item = String>) -> io::Result<Request> {
         Some("--relaunch-background") if args.next().is_none() => {
             return Ok(Request::RelaunchBackground);
         }
+        Some("--relaunch-show") if args.next().is_none() => return Ok(Request::RelaunchShow),
         Some("--relaunch") if args.next().is_none() => return Ok(Request::Relaunch),
         Some("--settings") => Some(DesktopEvent::Settings),
         Some("--show") => Some(DesktopEvent::Show(String::new())),
@@ -198,7 +200,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if instance.is_none()
         && matches!(
             request,
-            Request::Relaunch | Request::RelaunchMcp | Request::RelaunchBackground
+            Request::Relaunch
+                | Request::RelaunchShow
+                | Request::RelaunchMcp
+                | Request::RelaunchBackground
         )
     {
         for _ in 0..40 {
@@ -220,6 +225,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .into());
             }
             Request::Relaunch | Request::RelaunchMcp => Some(DesktopEvent::Settings),
+            Request::RelaunchShow => Some(DesktopEvent::Show(String::new())),
             Request::Desktop(event) => event,
         };
         send(&root, &event.unwrap_or(DesktopEvent::Show(String::new())))?;
@@ -233,6 +239,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let background = matches!(request, Request::Background | Request::RelaunchBackground);
     let initial = match request {
         Request::Background | Request::RelaunchBackground => None,
+        Request::RelaunchShow if protection.is_none() => Some(DesktopEvent::Show(String::new())),
         Request::Desktop(event) if protection.is_none() => event,
         _ => Some(DesktopEvent::Settings),
     };
@@ -256,6 +263,11 @@ mod tests {
         assert_eq!(parse(vec!["--background"]).unwrap(), Request::Background);
         assert!(parse(vec!["--background", "--show"]).is_err());
         assert_eq!(parse(vec!["--safe-mode"]).unwrap(), Request::Safe);
+        assert_eq!(
+            parse(vec!["--relaunch-show"]).unwrap(),
+            Request::RelaunchShow
+        );
+        assert!(parse(vec!["--relaunch-show", "--show"]).is_err());
         assert_eq!(parse(vec!["--relaunch"]).unwrap(), Request::Relaunch);
         assert_eq!(
             parse(vec!["--relaunch-background"]).unwrap(),

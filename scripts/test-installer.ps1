@@ -128,6 +128,8 @@ if($BaselineProgram){
 }
 Assert-FixturePage '安装' -Complete
 Assert-InstalledProgram $version
+$pending=(Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json).preferences
+if($pending.run_as_admin -or $pending.onboarded -or $pending.autostart){throw 'admin opt-out was not preserved for onboarding'}
 if((Test-Path "$local/TestStartup") -or (Test-Path "$data/desktop.endpoint")){throw 'unexpected startup after install'}
 ./scripts/test-desktop.ps1 -Release -InstalledFixture $folder
 $original=(Get-FileHash -LiteralPath $settings).Hash

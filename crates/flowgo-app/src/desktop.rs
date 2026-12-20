@@ -3073,6 +3073,27 @@ impl App for Desktop {
         {
             match self.commit(next) {
                 Ok(()) => {
+                    if self.prefs.run_as_admin && !windows::is_elevated() {
+                        match windows::relaunch_elevated("--relaunch-show") {
+                            Ok(()) => {
+                                ui.quit();
+                                return;
+                            }
+                            Err(e) => {
+                                self.guide.draft.run_as_admin = false;
+                                let mut normal = self.prefs.clone();
+                                normal.run_as_admin = false;
+                                if let Err(error) = self.commit(normal) {
+                                    self.guide.error = Some(error);
+                                    return;
+                                }
+                                if e.raw_os_error() != Some(1223) {
+                                    self.guide.error = Some(tr("无法以管理员身份重启").into());
+                                    return;
+                                }
+                            }
+                        }
+                    }
                     ui.close_window();
                     let event = self
                         .initial

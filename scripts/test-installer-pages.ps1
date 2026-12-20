@@ -75,7 +75,7 @@ function Assert-FixturePage([string]$stage,[switch]$Complete,[switch]$Custom){
         $title="$stage flowGo"
         $button=if($stage -eq '回退'){'确认回退'}elseif($stage -eq '安装'){'立即安装'}else{$stage}
         $required=@($title,$button)
-        if($stage -eq '安装'){$required+=@('浏览…','创建桌面快捷方式','在开始菜单创建快捷方式','开机自动启动')}
+        if($stage -eq '安装'){$required+=@('浏览…','创建桌面快捷方式','在开始菜单创建快捷方式','开机自动启动','管理员模式（首次引导完成后请求授权）')}
         if($stage -eq '卸载'){$required+=@('清除可重建的文件索引缓存','删除设置、收藏和历史')}
         for($i=0;$i -lt 120;$i++){
             if($process.HasExited){throw "premature exit $stage $($process.ExitCode)"}
@@ -88,10 +88,12 @@ function Assert-FixturePage([string]$stage,[switch]$Complete,[switch]$Custom){
         }
         if($missing.Count){throw "missing controls for $title ($($missing -join ', '))"}
         if($stage -eq '安装' -and ($labels['在开始菜单创建快捷方式'] -ne 1 -or
-            $labels['创建桌面快捷方式'] -ne 1 -or $labels['开机自动启动'] -ne 0)){throw 'unexpected setup defaults'}
+            $labels['创建桌面快捷方式'] -ne 1 -or $labels['管理员模式（首次引导完成后请求授权）'] -ne 1 -or $labels['开机自动启动'] -ne 0)){throw 'unexpected setup defaults'}
         if($stage -eq '卸载' -and ($labels['清除可重建的文件索引缓存'] -ne 0 -or
             $labels['删除设置、收藏和历史'] -ne 0)){throw 'unexpected uninstall defaults'}
         if($Complete){
+            if($stage -eq '安装' -and !$Custom -and
+                ![FlowWizard]::Click($process.Id,$window,'管理员模式（首次引导完成后请求授权）')){throw 'Could not disable admin mode'}
             if($Custom -and (![FlowWizard]::Click($process.Id,$window,'浏览…') -or
                 ![FlowWizard]::Click($process.Id,$window,'开机自动启动'))){throw 'Could not select custom options'}
             if($stage -notin '安装','覆盖安装' -or ![FlowWizard]::Click($process.Id,$window,$button)){throw 'Cannot start fixture install'}

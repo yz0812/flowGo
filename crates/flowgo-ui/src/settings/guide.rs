@@ -5,10 +5,7 @@ const STEPS: [(&str, &str); 5] = [
         "按下快捷键即可在任意桌面窗口上方打开启动器",
     ),
     ("选择首页展示模式", "随时可在设置中心切换，默认推荐收藏宫格"),
-    (
-        "应用发现与目录范围",
-        "文件索引默认扫描全部可读固定磁盘，不申请提权",
-    ),
+    ("应用发现与目录范围", "文件索引默认扫描全部可读固定磁盘"),
     (
         "本地数据与启动偏好",
         "收藏与使用记录只保存在本机，开机启动默认关闭",
@@ -253,19 +250,25 @@ impl Guide {
                                                 ui,
                                                 tr("本地数据"),
                                                 tr("不会自动上传使用记录或开启外部服务"),
-                                                60,
+                                                54,
                                                 |ui| {
                                                     ui.text(tr("仅本地"))
                                                         .text_color(crate::accent_text(t));
                                                 },
                                             );
                                             divider(ui);
+                                            let admin = tr("管理员权限（极速 NTFS 索引）");
+                                            settings_row(ui, admin, tr("直接读取 NTFS 主文件表和变更日志，加快首次建库和文件变更同步。授权后重启，极速执行、标签页扩展安装和正文沙盒检索将不可用。"), 84, |ui| {
+                                                crate::toggle::switch(ui, &mut self.draft.run_as_admin)
+                                                    .aria_label(admin);
+                                            });
+                                            divider(ui);
                                             version::startup(
                                                 ui,
                                                 self.portable,
                                                 &mut self.draft.autostart,
                                                 tr("登录后静默驻留后台"),
-                                                60,
+                                                54,
                                             );
                                             divider(ui);
                                             let label = tr("本地错误日志");
@@ -273,7 +276,7 @@ impl Guide {
                                                 ui,
                                                 label,
                                                 tr("仅记录脱敏错误码和故障阶段"),
-                                                60,
+                                                54,
                                                 |ui| {
                                                     crate::toggle::switch(
                                                         ui,
@@ -475,6 +478,8 @@ impl Guide {
             if ui
                 .button(if self.step < 4 {
                     tr("下一步")
+                } else if self.draft.run_as_admin && !flowgo_platform::windows::is_elevated() {
+                    tr("开始使用并请求管理员权限")
                 } else {
                     tr("开始使用")
                 })

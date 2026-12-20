@@ -177,9 +177,18 @@ fn clear_startup(program: &Path) -> io::Result<()> {
     }
 }
 
-fn enable_startup(folders: &Folders, deployment: &Deployment) -> io::Result<()> {
+fn save_startup(folders: &Folders, deployment: &Deployment, choices: &Choices) -> io::Result<()> {
     let store = Store::new(&folders.local.join("flowGo"));
     let mut prefs = store.load_or_else(flowgo_app::new_desktop_preferences)?;
+    if !choices.startup && (prefs.onboarded || prefs.run_as_admin == choices.admin) {
+        return Ok(());
+    }
+    if !prefs.onboarded {
+        prefs.run_as_admin = choices.admin;
+    }
+    if !choices.startup {
+        return store.save(&prefs);
+    }
     let program = deployment.install_dir().join("flowgo.exe");
     #[cfg(not(feature = "installer-fixture"))]
     flowgo_platform::windows::enable_installed_startup(&program)?;
@@ -194,17 +203,18 @@ fn enable_startup(folders: &Folders, deployment: &Deployment) -> io::Result<()> 
     Ok(())
 }
 
-/// The three independent checkboxes are passed as bits, never as paths or commands.
+/// The four independent checkboxes are passed as bits, never as paths or commands.
 struct Choices {
     menu: bool,
     desktop: bool,
     startup: bool,
+    admin: bool,
 }
 
 impl Choices {
     fn parse(op: &str) -> io::Result<Self> {
         let flags = op.strip_prefix("install-").ok_or_else(invalid)?;
-        let [menu, desktop, startup] = flags.as_bytes() else {
+        let [menu, desktop, startup, admin] = flags.as_bytes() else {
             return Err(invalid());
         };
         if !flags.bytes().all(|b| matches!(b, b'0' | b'1')) {
@@ -214,6 +224,7 @@ impl Choices {
             menu: *menu == b'1',
             desktop: *desktop == b'1',
             startup: *startup == b'1',
+            admin: *admin == b'1',
         })
     }
 
@@ -229,7 +240,7 @@ impl Choices {
                 .desktop
                 .as_ref()
                 .is_some_and(|dir| deployment.add_desktop_shortcut(dir, &link).is_ok());
-        let startup_ok = !self.startup || enable_startup(dirs, deployment).is_ok();
+        let startup_ok = save_startup(dirs, deployment, self).is_ok();
         match (menu_ok && desktop_ok, startup_ok) {
             (true, true) => 0,
             (false, true) => 16,
@@ -410,21 +421,54 @@ mod tests {
     use super::*;
     #[test]
     fn setup_choices_are_independent_and_strictly_bounded() {
-        for flags in ["000", "001", "010", "011", "100", "101", "110", "111"] {
+        for bits in 0..16 {
+            let flags = format!("{bits:04b}");
             let choice = Choices::parse(&format!("install-{flags}")).unwrap();
             assert_eq!(choice.menu, flags.starts_with('1'));
             assert_eq!(choice.desktop, flags.as_bytes()[1] == b'1');
-            assert_eq!(choice.startup, flags.ends_with('1'));
+            assert_eq!(choice.startup, flags.as_bytes()[2] == b'1');
+            assert_eq!(choice.admin, flags.ends_with('1'));
         }
         for op in [
             "install",
             "install-menu",
             "install-10",
-            "install-1011",
+            "install-101",
+            "install-10110",
+            "install-101x",
             "install-10x",
         ] {
             assert!(Choices::parse(op).is_err());
         }
+    }
+
+    #[test]
+    fn admin_choice_only_updates_pending_onboarding() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let folders = Folders {
+            local: root.path().join("Local"),
+            menu: None,
+            desktop: None,
+        };
+        std::fs::create_dir(&folders.local)?;
+        let deployment = folders.open()?;
+        let store = Store::new(&folders.local.join("flowGo"));
+        let load = || store.load_or_else(flowgo_app::new_desktop_preferences);
+        let defaults = load()?;
+        assert!(defaults.run_as_admin);
+        assert!(!defaults.skip_onboarding().run_as_admin);
+        let off = Choices::parse("install-1100")?;
+        let on = Choices::parse("install-1101")?;
+        save_startup(&folders, &deployment, &off)?;
+        let mut prefs = load()?;
+        assert!(!prefs.run_as_admin && !prefs.autostart);
+        save_startup(&folders, &deployment, &on)?;
+        assert!(load()?.run_as_admin);
+        prefs.onboarded = true;
+        store.save(&prefs)?;
+        save_startup(&folders, &deployment, &on)?;
+        assert!(!load()?.run_as_admin);
+        Ok(())
     }
 
     #[test]
