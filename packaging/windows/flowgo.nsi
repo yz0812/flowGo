@@ -47,6 +47,8 @@ Var Cache
 Var Data
 Var Status
 Var Retries
+Var AutoUpdate
+Var RestartStatus
 Var Dialog
 
 Page custom InstallPage InstallLeave
@@ -121,9 +123,13 @@ UninstPage custom un.Maintenance un.Confirm
     StrCpy $INSTDIR "${TESTROOT}\Local\Programs\flowGo"
   !else
     StrCpy $INSTDIR "$LOCALAPPDATA\Programs\flowGo"
-    IfSilent 0 +3
+    ; Ordinary silent installs remain unsupported. Only the reviewed updater
+    ; handoff may run silently, still with the helper's unelevated-user checks.
+    ${If} ${Silent}
+    ${AndIf} $AutoUpdate != 1
       SetErrorLevel 13
       Quit
+    ${EndIf}
   !endif
   InitPluginsDir
   File "/oname=$PLUGINSDIR\flowgo-maintenance.exe" "${HELPER}"
@@ -157,14 +163,36 @@ Function .onInit
   ; Advance past NSIS's implicit "completed" page into our two-action finish page.
   SetAutoClose true
   StrCpy $Retries 0
+  StrCpy $AutoUpdate 0
   ${GetParameters} $0
   ClearErrors
   ${GetOptions} $0 "/FROMFLOWGO" $1
   ${IfNot} ${Errors}
     StrCpy $Retries 30
   ${EndIf}
+  ClearErrors
+  ${GetOptions} $0 "/AUTOUPDATE" $1
+  ${IfNot} ${Errors}
+    StrCpy $AutoUpdate 1
+    ${IfNot} ${Silent}
+      !insertmacro StopWith 14 "自动更新参数无效。"
+    ${EndIf}
+    ${If} $Retries == 0
+      !insertmacro StopWith 14 "自动更新必须由 flowGo 启动。"
+    ${EndIf}
+  ${EndIf}
   !insertmacro Init
   StrCpy $Action install
+  ${If} $AutoUpdate == 1
+    ; Silent mode never visits InstallPage. Require a validated older release.
+    ${If} $Current == ""
+      !insertmacro StopWith 17 "自动更新仅适用于已安装的旧版本。"
+    ${EndIf}
+    ${VersionCompare} "$Current" "${VERSION}" $0
+    ${If} $0 != 2
+      !insertmacro StopWith 17 "自动更新必须是严格升级，不能重新安装、降级或修复。"
+    ${EndIf}
+  ${EndIf}
   ${If} $Current == ""
     StrCpy $Action install-110
     !ifdef TESTROOT
@@ -437,6 +465,60 @@ Function LaunchFlowGo
   !endif
 FunctionEnd
 
+; This path is deliberately separate from the interactive finish-page action.
+; Exec does not wait for the desktop's lifetime; --background never opens search.
+Function RestartInstalled
+  !ifdef TESTROOT
+    ; Unlike interactive fixture installs, updater tests exercise a real launch.
+    ; Redirect every discovery/profile root before starting the pinned program.
+    !macro FixtureEnvironment Name Value
+      System::Call 'kernel32::SetEnvironmentVariableW(w "${Name}", w "${Value}")'
+    !macroend
+    !insertmacro FixtureEnvironment LOCALAPPDATA "${TESTROOT}\Local"
+    !insertmacro FixtureEnvironment APPDATA "${TESTROOT}\Local"
+    !insertmacro FixtureEnvironment USERPROFILE "${TESTROOT}\Local"
+    !insertmacro FixtureEnvironment ProgramData "${TESTROOT}\Local"
+    !insertmacro FixtureEnvironment PUBLIC "${TESTROOT}\Local"
+    !insertmacro FixtureEnvironment ProgramFiles "${TESTROOT}\Local"
+    !insertmacro FixtureEnvironment "ProgramFiles(x86)" "${TESTROOT}\Local"
+    !insertmacro FixtureEnvironment PATH "${TESTROOT}\Local"
+    !insertmacro FixtureEnvironment FLOWGO_FIXTURE "${TESTROOT}\Local"
+  !endif
+  StrCpy $OUTDIR "$INSTDIR"
+  ClearErrors
+  Exec '"$INSTDIR\flowgo.exe" --background'
+  ${If} ${Errors}
+    ; The transaction has completed; never undo it just because launch failed.
+    StrCpy $Status 14
+  ${EndIf}
+  SetErrorLevel $Status
+FunctionEnd
+
+Function RecoverAutoUpdate
+  ; No manual file restoration, rollback, kill, or guessed executable paths.
+  ; Reopening preview reconciles an interrupted transaction and validates the
+  ; complete live bundle. Restart only the original release at its original path.
+  ${If} $AutoUpdate != 1
+    Return
+  ${EndIf}
+  StrCpy $RestartStatus $Status
+  Delete "$PLUGINSDIR\summary.ini"
+  Delete "$PLUGINSDIR\preview.json"
+  !insertmacro RunHelper preview
+  ${If} $Status == 0
+    ReadINIStr $0 "$PLUGINSDIR\summary.ini" versions current
+    ReadINIStr $1 "$PLUGINSDIR\summary.ini" versions directory
+    ${If} $0 == $Current
+    ${AndIf} $1 S== $INSTDIR
+    ${AndIf} $Current != ""
+      Call RestartInstalled
+    ${EndIf}
+  ${EndIf}
+  ; Report the original failure even when recovery or restart also failed.
+  StrCpy $Status $RestartStatus
+  SetErrorLevel $Status
+FunctionEnd
+
 !define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\flowGo"
 Section
   !insertmacro Progress "正在解压程序文件…"
@@ -452,7 +534,15 @@ Section
     StrCpy $OUTDIR "$PLUGINSDIR"
   ${EndIf}
   !insertmacro Progress "正在校验并安装 flowGo…"
-  !insertmacro InvokeHelper $Action
+  !insertmacro RunHelper $Action
+  ${If} $AutoUpdate == 1
+  ${AndIf} $Status != 0
+  ${AndIf} $Status != 16
+  ${AndIf} $Status != 20
+  ${AndIf} $Status != 21
+    Call RecoverAutoUpdate
+  ${EndIf}
+  !insertmacro CheckResult
   !ifndef TESTROOT
     ReadRegStr $0 HKCU "${ARP}" "UninstallString"
     ${If} $0 == ""
@@ -467,6 +557,11 @@ Section
     ${EndIf}
   !endif
   StrCpy $Installed 1
+  ${If} ${Silent}
+  ${AndIf} $AutoUpdate == 1
+    Call RestartInstalled
+    Quit
+  ${EndIf}
   !insertmacro Progress "已完成。"
 SectionEnd
 

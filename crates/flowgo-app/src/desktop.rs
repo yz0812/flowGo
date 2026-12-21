@@ -19,7 +19,9 @@ pub(crate) mod tabs;
 mod task_windows;
 mod update;
 use files::{FileOps, file_window};
-use flowgo_actions::{Action, Outcome, PendingLaunch, Prepared, PreparedProfile, arguments, perform};
+use flowgo_actions::{
+    Action, Outcome, PendingLaunch, Prepared, PreparedProfile, arguments, perform,
+};
 use flowgo_app::logging::Log;
 use flowgo_core::applications::{AppState, Application, Source, SourceKey, SourceReport};
 use flowgo_core::hotkeys::HotkeySlot;
@@ -95,6 +97,8 @@ enum Message {
     BrowserTabs(String, tabs::Event),
     Filter(flowgo_core::index::Request),
     Update(Ticket, Box<update::Answer>),
+    AutoUpdateStarted(Ticket),
+    AutoUpdateFailed(Ticket),
     Display(Ticket, io::Result<display_profile::ResultPage>),
     McpReview,
     McpRequest(Box<flowgo_mcp::DesktopRequest>),
@@ -850,9 +854,7 @@ impl Desktop {
         }
         self.sync_bookmarks(None);
         self.sync_clips();
-        if !self.read_only
-            && (self.prefs.files.enabled || flowgo_files::has_cache(&self.root))
-        {
+        if !self.read_only && (self.prefs.files.enabled || flowgo_files::has_cache(&self.root)) {
             self.configure_index(false);
         }
         if !self.prefs.onboarded {
@@ -1527,11 +1529,12 @@ impl Desktop {
             )
         };
         if action == Action::Open {
-            let prepared = flowgo_actions::prepare_profile(owner, &self.prefs, profile)
-                .map_err(map_err)?;
+            let prepared =
+                flowgo_actions::prepare_profile(owner, &self.prefs, profile).map_err(map_err)?;
             return Ok(Ok((prepared, profile.application.clone(), false)));
         }
-        let verified = flowgo_actions::verify_profile(owner, &self.prefs, profile).map_err(map_err)?;
+        let verified =
+            flowgo_actions::verify_profile(owner, &self.prefs, profile).map_err(map_err)?;
         let mut program = owner.target.clone();
         program.id.clone_from(&verified.program_id);
         program.destination = Destination::Program(owner.program.clone());
@@ -2313,6 +2316,9 @@ impl Desktop {
             hotkey_slots: self.hotkey.all_statuses(),
             elevated: windows::is_elevated(),
             read_only: self.read_only,
+            auto_update_enabled: self.studio.auto_update_enabled(),
+            automatic_update_available: self.studio.automatic_update_available(),
+            auto_update_status: self.studio.auto_update_status(),
             damaged: self.damaged,
             level: self.log.detail_level(),
             programs: &self.programs,
@@ -2335,6 +2341,23 @@ impl Desktop {
             self.leave_update();
         }
         match event {
+            Some(SettingEvent::AutomaticUpdate(enabled)) => {
+                let result = if self.read_only || self.settings.portable {
+                    Err(studio::l(
+                        "便携版或只读安全模式下不能修改自动更新设置。",
+                        "Automatic update settings are locked in portable or read-only mode.",
+                    )
+                    .into())
+                } else {
+                    let mut studio = std::mem::take(&mut self.studio);
+                    let result = studio.set_automatic_update(self, enabled);
+                    self.studio = studio;
+                    result
+                };
+                self.settings.saved = result.is_ok();
+                self.settings.error = result.err();
+                self.settings.feedback = None;
+            }
             Some(SettingEvent::Update(action)) => self.request_update(action),
             Some(SettingEvent::Display(action)) => self.request_display(action),
             Some(SettingEvent::ReplaceFavorite(old, id, title)) => {
@@ -2734,24 +2757,21 @@ impl Desktop {
                     self.settings.error = Some(tr("无法打开日志目录").into());
                 }
             }
-            Some(SettingEvent::RestartElevated) => {
-                match windows::relaunch_elevated("--relaunch") {
-                    Ok(()) => ui.quit(),
-                    Err(e) if e.raw_os_error() == Some(1223) => {
-                        self.settings.error =
-                            Some(tr("已取消管理员授权，继续以普通权限运行。").into());
-                    }
-                    Err(e) => {
-                        self.settings.error = Some(self.failure(
-                            Module::Settings,
-                            Stage::Execute,
-                            Code::LaunchFailed,
-                            &e,
-                            tr("无法以管理员身份重启"),
-                        ));
-                    }
+            Some(SettingEvent::RestartElevated) => match windows::relaunch_elevated("--relaunch") {
+                Ok(()) => ui.quit(),
+                Err(e) if e.raw_os_error() == Some(1223) => {
+                    self.settings.error = Some(tr("已取消管理员授权，继续以普通权限运行。").into());
                 }
-            }
+                Err(e) => {
+                    self.settings.error = Some(self.failure(
+                        Module::Settings,
+                        Stage::Execute,
+                        Code::LaunchFailed,
+                        &e,
+                        tr("无法以管理员身份重启"),
+                    ));
+                }
+            },
             Some(SettingEvent::Quit) => ui.quit(),
             None => (),
         }
@@ -2765,13 +2785,13 @@ impl App for Desktop {
             self.attach(app);
         }
         self.expire_rules(now());
-        self.studio.release_tick(
-            !self.read_only
-                && !self.prefs.private
-                && self.prefs.onboarded
-                && !self.settings.portable,
-            self.port.as_ref(),
-        );
+        let update_allowed = !self.read_only
+            && !self.prefs.private
+            && self.prefs.onboarded
+            && !self.settings.portable;
+        self.studio.release_tick(update_allowed, self.port.as_ref());
+        self.studio
+            .auto_update_tick(update_allowed, &self.root, self.port.as_ref());
         if let Some(files) = self.index.as_ref().and_then(Controller::take) {
             if files.cache_failed && !self.files.cache_failed {
                 self.log.writer().record(Event::failure(
@@ -2805,7 +2825,7 @@ impl App for Desktop {
                     .zip(&files.coverage)
                     .any(|(a, b)| !std::sync::Arc::ptr_eq(&a.entries, &b.entries));
             if indexed_changed {
-                self.studio.invalidate_files(&files)
+                self.studio.invalidate_files(&files);
             }
             self.files = files;
             if indexed_changed && self.prefs.indexed_apps {
@@ -2833,6 +2853,13 @@ impl App for Desktop {
                 }
                 Message::Update(ticket, answer) if ticket.current() => {
                     self.update_answer(*answer, app)
+                }
+                Message::AutoUpdateStarted(ticket) if ticket.current() => {
+                    self.leave_update();
+                    app.quit();
+                }
+                Message::AutoUpdateFailed(ticket) if ticket.current() => {
+                    self.studio.auto_install_failed()
                 }
                 Message::Display(ticket, result) if ticket.current() => self.display_answer(result),
                 Message::File(ticket, result) if ticket.current() => self.file_answer(result),
@@ -2955,8 +2982,12 @@ impl App for Desktop {
                 self.leave_update();
             }
         }
+        // This must run every frame. Waiting for a new inbox message can strand
+        // a staged update forever after the user becomes idle.
+        self.auto_update_idle_tick(app);
     }
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        ui.request_repaint_after(std::time::Duration::from_secs(5));
         let stamp = now();
         self.expire_rules(stamp);
         if let Some(end) = self.next_expiry
@@ -3556,7 +3587,11 @@ mod tests {
         saver.flush_and_join();
         let loaded = store.load()?;
         assert_eq!(
-            loaded.history.iter().find(|h| h.id == "explorer").map(|h| h.last),
+            loaded
+                .history
+                .iter()
+                .find(|h| h.id == "explorer")
+                .map(|h| h.last),
             Some(30)
         );
 

@@ -28,6 +28,9 @@ impl Export {
             ..Default::default()
         }
     }
+    pub(super) fn is_pending(&self) -> bool {
+        self.query.is_some()
+    }
 }
 impl Studio {
     pub(super) fn export_files(&mut self, d: &Desktop, ui: &mut Ui<'_>) -> R<()> {

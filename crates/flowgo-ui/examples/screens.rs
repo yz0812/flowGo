@@ -389,6 +389,9 @@ impl PreferencesScreen {
                     ],
                     elevated: false,
                     read_only: self.settings.protected_start(),
+                    auto_update_enabled: false,
+                    automatic_update_available: true,
+                    auto_update_status: None,
                     damaged: self.settings.protected_start(),
                     level: None,
                     programs: &[

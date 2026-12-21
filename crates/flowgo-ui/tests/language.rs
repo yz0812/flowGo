@@ -43,6 +43,11 @@ fn localize_errors_without_changing_aliases_or_query_positions() {
     let percent = Tool::Url.convert("中%G1", 1).unwrap_err();
     let units = Tool::Units.convert("1 km to kg", 0).unwrap_err();
     set_english(true);
+    assert_eq!(tr("静默自动更新"), "Silent automatic updates");
+    assert_eq!(
+        tr("联网声明：开启后会连接更新服务器查询版本信息，并在有新版本时下载安装包。"),
+        "Network notice: when enabled, connects to the update server to check version information and downloads the installer when a new version is available."
+    );
     assert_eq!(tool_message(json), "Invalid JSON · Line 2, column 1");
     assert_eq!(tool_message(percent), "Invalid percent encoding at byte 4");
     assert_eq!(

@@ -104,6 +104,7 @@ impl Settings {
         status: &Status<'_>,
     ) -> Option<SettingEvent> {
         let mut action = None;
+        let mut automatic_update = None;
         let locked = status.read_only;
         if !locked
             && let Some(file) = ui
@@ -157,8 +158,13 @@ impl Settings {
                         tr("只读安全模式")
                     } else if active {
                         tr("已通过可写性检查")
+                    } else if status.auto_update_enabled
+                        && status.automatic_update_available
+                        && !self.portable
+                    {
+                        tr("自动更新已开启")
                     } else {
-                        tr("默认不联网")
+                        tr("自动更新已关闭")
                     })
                     .text_color(crate::accent_text(t))
                     .text_size(12);
@@ -226,7 +232,7 @@ impl Settings {
                                 .text_size(13)
                                 .muted();
                         } else {
-                            group(ui, tr("当前程序版本与离线更新"), |ui| {
+                            group(ui, tr("当前程序版本与更新"), |ui| {
                                 settings_row(
                                     ui,
                                     &format!(
@@ -261,10 +267,47 @@ impl Settings {
                                     tr("本地校验"),
                                     tr("版本、发布者签名和安装文件摘要均通过校验后，方可更换版本。"),
                                     46,
+                                    |_| {},
+                                );
+                                divider(ui);
+                                settings_row(
+                                    ui,
+                                    tr("静默自动更新"),
+                                    tr("默认关闭。开启后在后台下载并校验更新，应用空闲时静默安装并重启。"),
+                                    62,
                                     |ui| {
-                                        ui.text(tr("未启用自动更新")).muted().text_size(12);
+                                        let mut enabled = status.auto_update_enabled;
+                                        if crate::toggle::switch(ui, &mut enabled)
+                                            .aria_label(tr("静默自动更新"))
+                                            .disabled(locked || self.portable || !status.automatic_update_available)
+                                            .changed()
+                                        {
+                                            automatic_update = Some(SettingEvent::AutomaticUpdate(enabled));
+                                        }
                                     },
                                 );
+                                ui.text(tr("联网声明：开启后会连接更新服务器查询版本信息，并在有新版本时下载安装包。"))
+                                    .w_fill()
+                                    .mx(16)
+                                    .mb(6)
+                                    .text_size(12)
+                                    .muted();
+                                ui.text(if self.portable {
+                                    tr("便携版不支持自动更新，请手动选择更新包。")
+                                } else if locked {
+                                    tr("只读安全模式下自动更新已暂停。")
+                                } else if !status.automatic_update_available {
+                                    tr("当前构建未配置可信更新源或更新配置已损坏，自动更新不可用。")
+                                } else if !status.auto_update_enabled {
+                                    tr("自动更新已关闭")
+                                } else {
+                                    tr(status.auto_update_status.unwrap_or("自动更新已开启"))
+                                })
+                                .w_fill()
+                                .mx(16)
+                                .mb(10)
+                                .text_size(12)
+                                .muted();
                             });
                             group(ui, tr("便携显示设置"), |ui| {
                                 settings_row(
@@ -360,6 +403,6 @@ impl Settings {
                 });
             }
         });
-        action.map(SettingEvent::Display)
+        automatic_update.or_else(|| action.map(SettingEvent::Display))
     }
 }

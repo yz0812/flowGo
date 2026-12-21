@@ -4,6 +4,65 @@ use super::*;
 use flowgo_storage::update::{self, Checked};
 use flowgo_ui::settings::UpdateAction;
 
+/// A private, pinned staging directory. Dropping an unconsumed result cleans only
+/// the files created for this attempt, including cancellation and stale replies.
+pub(in crate::desktop) struct Staged {
+    pub path: PathBuf,
+    pub stamp: [u8; 32],
+    directory: Option<PathBuf>,
+    pub(crate) identity: String,
+    root_pin: Option<windows::PinnedDirectory>,
+    pin: Option<windows::PinnedDirectory>,
+}
+impl Staged {
+    pub fn create(root: &Path) -> io::Result<Self> {
+        let identity = windows::directory_identity(root)?;
+        let root_pin = windows::PinnedDirectory::open(root, &identity)?;
+        let directory = root.join(format!("update-{}", Operation::begin().id()));
+        std::fs::create_dir(&directory)?;
+        let identity = windows::directory_identity(&directory)?;
+        let pin = windows::PinnedDirectory::open(&directory, &identity)?;
+        Ok(Self {
+            path: directory.join("flowgo.exe"),
+            stamp: [0; 32],
+            directory: Some(directory),
+            identity,
+
+            root_pin: Some(root_pin),
+            pin: Some(pin),
+        })
+    }
+    pub fn handed_off(&mut self) {
+        self.directory = None;
+        self.pin = None;
+        self.root_pin = None;
+    }
+    pub fn cleanup(&mut self) {
+        self.drop_staged_files();
+    }
+    fn drop_staged_files(&mut self) {
+        if let Some(directory) = self.directory.take() {
+            let still_owned = windows::directory_identity(&directory)
+                .is_ok_and(|identity| identity == self.identity);
+            if still_owned {
+                for name in ["flowgo.exe", "flowgo.exe.json", "flowgo.exe.sig"] {
+                    let _ = std::fs::remove_file(directory.join(name));
+                }
+            }
+            self.pin = None;
+            self.root_pin = None;
+            if still_owned {
+                let _ = std::fs::remove_dir(directory);
+            }
+        }
+    }
+}
+impl Drop for Staged {
+    fn drop(&mut self) {
+        self.drop_staged_files();
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Session {
     jobs: Generation,
@@ -56,6 +115,78 @@ impl Desktop {
         self.updates.jobs.cancel();
         self.updates.reviewed = None;
         self.settings.close_update();
+    }
+
+    pub(super) fn auto_update_idle_tick(&mut self, app: &mut AppControl<'_>) {
+        if !self.studio.automatic_update_ready()
+            || self.settings.portable
+            || self.read_only
+            || self.active
+            || self.scanning
+            || self.rescanning.is_some()
+            || self.indexed.busy
+            || self.settings.has_update()
+            || self.settings.reviewing_display()
+            || self.settings.draft != self.prefs
+            || app.windows().contains(&settings_window())
+            || app.windows().contains(&studio::window())
+            || app.windows().contains(&file_window())
+            || app.windows().contains(&guide_window())
+            || !self.studio.idle_for_update()
+        {
+            return;
+        }
+        let Some(mut staged) = self.studio.take_auto_update() else {
+            return;
+        };
+        if !installed_desktop() {
+            self.studio.auto_install_failed();
+            return;
+        }
+        let Some(port) = self.port.clone() else {
+            self.studio.auto_install_failed();
+            return;
+        };
+        let ticket = self.updates.jobs.begin();
+        let root = self.root.clone();
+        self.studio.auto_install_started();
+        if thread::Builder::new()
+            .name("flowgo-auto-update-verify".into())
+            .spawn(move || {
+                let checked = update::check(
+                    &staged.path,
+                    current(),
+                    update::release_channel(),
+                    update::PUBLISHER,
+                    || ticket.current(),
+                );
+                let success = checked
+                    .as_ref()
+                    .is_ok_and(|v| v.report().accepted() && v.stamp() == staged.stamp);
+                if success && ticket.current() {
+                    let started = std::process::Command::new(&staged.path)
+                        .arg("/S")
+                        .arg("/FROMFLOWGO")
+                        .arg("/AUTOUPDATE")
+                        .current_dir(root)
+                        .spawn()
+                        .is_ok();
+                    if started {
+                        staged.handed_off();
+                        port.send(Message::AutoUpdateStarted(ticket));
+                    } else {
+                        staged.cleanup();
+                        port.send(Message::AutoUpdateFailed(ticket));
+                    }
+                } else {
+                    staged.cleanup();
+                    port.send(Message::AutoUpdateFailed(ticket));
+                }
+            })
+            .is_err()
+        {
+            self.studio.auto_install_failed();
+        }
     }
 
     pub(super) fn request_update(&mut self, action: UpdateAction) {

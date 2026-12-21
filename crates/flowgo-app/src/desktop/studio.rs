@@ -94,6 +94,7 @@ impl Page {
 #[serde(default, deny_unknown_fields)]
 struct Data {
     check_releases: bool,
+    auto_update: bool,
     actions: BTreeMap<String, custom::Action>,
     artwork: Option<Artwork>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -393,6 +394,7 @@ impl Studio {
         self.notice = tr("已保存").into();
         Ok(())
     }
+
     fn clear_page(&mut self) {
         self.task.stop();
         self.input.clear();
@@ -758,6 +760,14 @@ impl Studio {
                 });
             });
         });
+    }
+
+    pub(in crate::desktop) fn idle_for_update(&self) -> bool {
+        self.task.pending.is_none()
+            && self.sync.is_none()
+            && self.recycle.is_none()
+            && !self.export.is_pending()
+            && !self.transfer.is_active()
     }
 }
 impl Desktop {

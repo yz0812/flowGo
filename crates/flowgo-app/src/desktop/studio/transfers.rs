@@ -153,6 +153,7 @@ impl Progress {
                 m.target.display()
             ));
         }
+        self.stage.store(0, Ordering::Relaxed);
         if !originals.is_empty() && !stopped && self.active(&ticket) {
             Ok(Answer::VerifyOriginals(
                 Review {
@@ -280,6 +281,7 @@ impl Progress {
             };
             report.push_str(&format!("{status} · {}\n", item.hit.path.display()));
         }
+        self.stage.store(0, Ordering::Relaxed);
         Ok(Answer::Output(report))
     }
 
@@ -298,6 +300,9 @@ impl Progress {
         };
         self.stage.store(RECYCLING, Ordering::Relaxed);
         item.target.recycle(|| self.active(ticket))
+    }
+    pub(super) fn is_active(&self) -> bool {
+        self.stage.load(Ordering::Relaxed) != 0
     }
 }
 

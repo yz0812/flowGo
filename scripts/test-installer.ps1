@@ -14,6 +14,7 @@ if($id -cnotmatch '^[a-f0-9]{32}$' -or $folder -cne (Join-Path (Resolve-Path tar
 $local=Join-Path $folder 'Local'
 $live=Join-Path $local 'Programs/flowGo'
 $data=Join-Path $local 'flowGo'
+$runningMarker=Join-Path $data 'desktop.endpoint'
 $menu=Join-Path $folder 'TestMenu/flowGo.lnk'
 $desktop=Join-Path $folder 'TestDesktop/flowGo.lnk'
 $settings=Join-Path $data 'config/settings.json'
@@ -33,7 +34,7 @@ function Invoke-IsolatedMaintenance([string]$name,[int]$expected=0,[string]$mode
         $arguments="/S $mode _?=$live"
     }else{
         $file=Join-Path $folder "$name.exe"
-        if($mode -eq '/FROMFLOWGO'){$arguments+=' /FROMFLOWGO'}
+        if($mode){$arguments+=' '+$mode}
     }
     $process=Start-Process -FilePath $file -WorkingDirectory $folder -ArgumentList $arguments -WindowStyle Hidden -PassThru
     if(!$process.WaitForExit(45000)){throw "timeout waiting for $name (PID $($process.Id), fixture $id)"}
@@ -154,7 +155,36 @@ try{
 if((Get-FileHash -LiteralPath $marker).Hash -ne $initial -or (Get-FileHash -LiteralPath $settings).Hash -ne $original){
     throw 'invalid update replaced a live file'
 }
-Invoke-IsolatedMaintenance setup-b 0 '/FROMFLOWGO'
+# Automatic updates are strictly upgrade-only and require the complete caller
+# contract. Every rejection must leave the installed bundle and settings intact.
+$stableMarker=(Get-FileHash -LiteralPath $marker).Hash
+Invoke-IsolatedMaintenance setup-a 17 '/FROMFLOWGO /AUTOUPDATE'
+Invoke-IsolatedMaintenance setup-b 14 '/AUTOUPDATE'
+if((Get-FileHash -LiteralPath $marker).Hash -ne $stableMarker -or (Get-FileHash -LiteralPath $settings).Hash -ne $original){
+    throw 'Rejected automatic update changed the installed release or settings'
+}
+$autoProcess=Start-Process -FilePath (Join-Path $folder 'setup-b.exe') -WorkingDirectory $folder -ArgumentList '/S /FROMFLOWGO /AUTOUPDATE' -WindowStyle Hidden -PassThru
+if(!$autoProcess.WaitForExit(45000)){
+    Stop-Process -Id $autoProcess.Id -Force -ErrorAction SilentlyContinue
+    throw "silent automatic upgrade timed out (PID $($autoProcess.Id), fixture $id)"
+}
+if($autoProcess.ExitCode -ne 0){throw "silent automatic upgrade failed with exit $($autoProcess.ExitCode)"}
+Assert-InstalledProgram $next
+if(!(Test-Path -LiteralPath "$folder/setup-b.exe.json") -or !(Test-Path -LiteralPath "$folder/setup-b.exe.sig")){
+    throw 'Installer removed caller-owned update sidecars before handoff completed'
+}
+for($n=0;$n -lt 80 -and !(Test-Path -LiteralPath $runningMarker);$n++){
+    Start-Sleep -Milliseconds 100
+}
+if(!(Test-Path -LiteralPath $runningMarker)){throw 'Automatic update did not restart the installed app'}
+$endpoint=(Get-Content -LiteralPath $runningMarker -Raw).Trim()
+if($endpoint -notmatch '^\d+ [a-f0-9]{64}$'){throw 'Restarted fixture published an invalid isolated endpoint'}
+$restart=Get-Process -Id ([int]($endpoint -split ' ')[0]) -ErrorAction SilentlyContinue
+if(!$restart -or $restart.Path -cne (Join-Path $live 'flowgo.exe')){throw 'Automatic update restarted the wrong executable'}
+Stop-Process -InputObject $restart -Force
+for($n=0;$n -lt 40 -and (Test-Path -LiteralPath $runningMarker);$n++){
+    Start-Sleep -Milliseconds 100
+}
 Assert-InstalledProgram $next
 if((Get-FileHash -LiteralPath $settings).Hash -ne $original -or !(Test-Path "$archive/program/flowgo.exe")){
     throw 'missing prior version or settings changed during upgrade'
