@@ -12,8 +12,7 @@ pub(super) fn path_line(ui: &mut Ui<'_>, path: &Path, font: FontKind) {
             .text_size(12)
             .muted()
             .w_fill()
-            .truncate()
-            .tooltip(original.as_ref());
+            .truncate();
     });
 }
 

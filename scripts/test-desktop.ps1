@@ -529,6 +529,12 @@ function Invoke-FlowEnter([IntPtr]$window) {
     [void][FlowSmoke]::PostMessage($window,256,13,0x001C0001)
     [void][FlowSmoke]::PostMessage($window,257,13,-1071906815)
 }
+function Invoke-FlowEnterFolder([IntPtr]$window) {
+    # Folder rows have no enter button; Alt+→ enters the selected folder.
+    [void][FlowSmoke]::PostMessage($window,260,0x27,0x214D0001)
+    [void][FlowSmoke]::PostMessage($window,261,0x27,-1052966911)
+    Start-Sleep -Milliseconds 600
+}
 function Invoke-FlowLaunch([string[]]$cli) {
     $other=Start-Process -FilePath $exe -ArgumentList $cli -PassThru -WindowStyle Hidden -Environment $envTest -RedirectStandardError "$root/secondary.err"
     if(!$other.WaitForExit(5000) -or $other.ExitCode -ne 0){throw "secondary failed $($other.ExitCode)"}
@@ -636,18 +642,18 @@ try{
         Invoke-FlowButton $launcher '关闭预览'
         if(![FlowSmoke]::Anchored($app.Id,$launcher,$false)){throw 'input did not return to its initial anchor'}
         Write-Output 'work area, DPI anchor and preview bounds passed'
-        Invoke-FlowButton $launcher '进入 Project'
-        Assert-FlowPreview $launcher 'flowGo' '进入 src' $true
+        Invoke-FlowEnterFolder $launcher
+        Assert-FlowPreview $launcher 'flowGo' 'src' $true
         Assert-FlowPreview $launcher 'flowGo' 'readme.txt' $true
         Assert-FlowPreview $launcher 'flowGo' 'main.rs' $false
         Save-FlowWindow $launcher 'browse-root'
-        Invoke-FlowButton $launcher '进入 src'
+        Invoke-FlowEnterFolder $launcher
         Assert-FlowPreview $launcher 'flowGo' 'main.rs' $true
         Assert-FlowPreview $launcher 'flowGo' 'readme.txt' $false
         Save-FlowWindow $launcher 'browse-src'
         Invoke-FlowButton $launcher '上一级'
-        Assert-FlowPreview $launcher 'flowGo' '进入 src' $true
-        Invoke-FlowButton $launcher '进入 src'
+        Assert-FlowPreview $launcher 'flowGo' 'src' $true
+        Invoke-FlowEnterFolder $launcher
         Invoke-FlowButton $launcher '查看全部'
         $view=Find-FlowWindow 'flowGo 文件搜索'
         Assert-FlowPreview $view 'flowGo 文件搜索' 'main.rs' $true

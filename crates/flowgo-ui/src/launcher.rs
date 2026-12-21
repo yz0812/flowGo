@@ -1451,64 +1451,6 @@ impl Launcher {
                                                         }
                                                         return;
                                                     }
-                                                    if matches!(
-                                                        item.destination,
-                                                        Destination::Folder(_)
-                                                    ) && (item.id.starts_with("temporary:file:")
-                                                        || item
-                                                            .id
-                                                            .starts_with("temporary:directory:"))
-                                                        && self.menu.is_none()
-                                                    {
-                                                        ui.row()
-                                                            .w_fill()
-                                                            .gap(6)
-                                                            .items_center()
-                                                            .children(|ui| {
-                                                                ui.column().w_fill().children(
-                                                                    |ui| {
-                                                                        let r = if let Some(dir) =
-                                                                            &self.results.directory
-                                                                        {
-                                                                            dir.row(
-                                                                                ui,
-                                                                                item,
-                                                                                self.selected
-                                                                                    == index,
-                                                                            )
-                                                                        } else {
-                                                                            result_row(
-                                                                                ui,
-                                                                                item,
-                                                                                RowState {active:self.selected==index, search:true,..Default::default()},
-                                                                                Skin::new(
-                                                                                    p,
-                                                                                    &self.icons,
-                                                                                    &self.results.window_icons,
-                                                                                ),
-                                                                            )
-                                                                        };
-                                                                        respond(index, r);
-                                                                    },
-                                                                );
-                                                                if browse::enter_button(
-                                                                    ui,
-                                                                    &item.title,
-                                                                    self.selected == index,
-                                                                ) && !blocked
-                                                                    && !ui.input().command
-                                                                    && !ui.input().shift
-                                                                {
-                                                                    intent =
-                                                                        Some(Intent::Navigate(
-                                                                            Navigation::Enter(
-                                                                                index,
-                                                                            ),
-                                                                        ));
-                                                                }
-                                                            });
-                                                        return;
-                                                    }
                                                     if let Some(dir) = &self.results.directory {
                                                         let r = dir.row(
                                                             ui,
