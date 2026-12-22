@@ -167,10 +167,11 @@ impl Matches {
                 .segment
                 .block_slice_in_run(run.start, id, raw)
                 .ok_or_else(damaged)?;
-            let mut overrides = None;
+            let hidden = disk.delta.hidden(id);
             let mut visit = |mut row: Row<'_>| {
                 let next = Ok(ControlFlow::<Infallible>::Continue(()));
-                if row.wide() {
+                let i = row.row_id as usize % BLOCK_SIZE;
+                if row.wide() || hidden.is_some_and(|rows| rows[i / 64] >> (i % 64) & 1 != 0) {
                     return next;
                 }
                 let folded;
@@ -183,16 +184,6 @@ impl Matches {
                 let Some(rank) = wanted.rank(lower, hit) else {
                     return next;
                 };
-                // An overridden row must not count even when it ranks below
-                // the cutoff.
-                if overrides.is_none() {
-                    overrides = Some(disk.delta.overrides_in(&disk.segment, id)?);
-                }
-                if overrides.as_ref().is_some_and(|o| o.may_apply(&row))
-                    && disk.delta.override_for(row.path()?).is_some()
-                {
-                    return next;
-                }
                 if self.beyond(wanted, rank, lower, row.bytes()) {
                     self.total += 1;
                 } else {
@@ -249,9 +240,14 @@ impl FileView {
         }
         tgs.sort_unstable();
         tgs.dedup();
-        let jobs = plan_jobs(&roots, |disk, _| {
-            syntax::blocks_for_trigrams(&disk.segment, &tgs).unwrap_or(syntax::BlockFilter::All)
-        });
+        let blocks: Vec<_> = roots
+            .iter()
+            .map(|root| {
+                let segment = &root.entries.disk_snapshot()?.segment;
+                Some(syntax::blocks_for_trigrams(segment, &tgs).unwrap_or(syntax::BlockFilter::All))
+            })
+            .collect();
+        let jobs = plan_jobs(&roots, &blocks, None, false);
         let roots = Arc::new(roots);
         let scopes = roots.clone();
         let wanted = Wanted::new(normalized, covered);
@@ -291,9 +287,10 @@ impl FileView {
                             break;
                         }
                     }
-                    JobKind::DiskDelta => {
+                    JobKind::DiskDelta(run) => {
                         let disk = scope.entries.disk_snapshot().ok_or(Error::Unavailable)?;
-                        for (i, (key, entry)) in disk.delta.changes.iter().enumerate() {
+                        let edits = disk.delta.changes.iter().skip(run.start);
+                        for (i, (key, entry)) in edits.take(run.len()).enumerate() {
                             if i % 128 == 0 && stopped() {
                                 matches.partial = true;
                                 break;
@@ -307,7 +304,7 @@ impl FileView {
                             }
                         }
                     }
-                    JobKind::DiskRange(run) => {
+                    JobKind::Blocks(run) => {
                         let done = matches
                             .blocks(&wanted, idx, scope, run.clone(), &mut buffers, &stopped)
                             .map_err(unavailable)?;

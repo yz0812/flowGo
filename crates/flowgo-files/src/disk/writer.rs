@@ -444,10 +444,12 @@ impl SegmentWriter {
         // a successful manifest commit makes the segment durable.
         let cleanup = SegmentCleanup::pending(self.final_path.clone());
         let file = File::open(&self.final_path)?;
-        Ok(Arc::new(DiskSegment {
+        let segment = DiskSegment {
             file,
             scan_handles: Default::default(),
             zones: Default::default(),
+            names: Default::default(),
+            columns: Default::default(),
             cleanup,
             header,
             block_index: self.block_index,
@@ -456,6 +458,9 @@ impl SegmentWriter {
             trigram_fence: trigram_fence.into_boxed_slice(),
             trigram_cache: Mutex::new(HashMap::new()),
             block_cache: Mutex::new(Default::default()),
-        }))
+        };
+        check_ticket()?;
+        segment.load_names();
+        Ok(Arc::new(segment))
     }
 }

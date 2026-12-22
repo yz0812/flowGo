@@ -226,41 +226,41 @@ mod tests {
         assert!(front.lines().any(|l| l == format!("name: {SKILL_NAME}")));
         let description = front.lines().find_map(|l| l.strip_prefix("description: "));
         assert!(description.is_some_and(|d| !d.is_empty() && d.len() <= 1024));
-        let known: BTreeSet<&str> = NAMES
+        let all = all_tools();
+        let known: BTreeSet<String> = all
             .iter()
-            .chain(&EXTRA)
-            .chain(&MANAGEMENT)
-            .copied()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
             .collect();
+        let mut fields: BTreeSet<String> = all
+            .iter()
+            .flat_map(|t| t["inputSchema"]["properties"].as_object().unwrap().keys())
+            .cloned()
+            .collect();
+        fields.extend(
+            [
+                "next_offset",
+                "truncated_reason",
+                "original_title",
+                "aliases_partial",
+                "requires_approval",
+                "node_modules",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
         let mut mentioned = BTreeSet::new();
         for word in body.split('`').skip(1).step_by(2) {
             if word.contains('_') && word.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
                 mentioned.insert(word);
             }
         }
-        let fields = [
-            "dry_run",
-            "max_results",
-            "start_line",
-            "max_lines",
-            "tail_lines",
-            "next_offset",
-            "app_id",
-            "node_modules",
-        ];
         let unknown: Vec<_> = mentioned
             .iter()
-            .filter(|w| !known.contains(*w) && !fields.contains(w))
+            .filter(|w| !known.contains(**w) && !fields.contains(**w))
             .collect();
         assert!(unknown.is_empty(), "unknown tools in SKILL.md: {unknown:?}");
-        for tool in [
-            "search_everywhere",
-            "search_in_folder",
-            "grep",
-            "search_documents",
-            "get_settings",
-        ] {
-            assert!(body.contains(&format!("`{tool}`")), "{tool}");
+        for tool in NAMES.iter().chain(&EXTRA).chain(&MANAGEMENT) {
+            assert!(body.contains(&format!("`{tool}`")), "missing tool {tool}");
         }
     }
     #[test]

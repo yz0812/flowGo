@@ -4,6 +4,7 @@ use super::{Entry, FileView, Phase};
 use crate::{
     disk::{
         BLOCK_SIZE, DiskSegment, META_RECORD_SIZE, cmp_paths, decode_meta,
+        names::{DIRECTORY, size_codes},
         scan::{Needles, Row, RowScan},
         zones::Zone,
     },
@@ -12,11 +13,12 @@ use crate::{
 use flowgo_core::{Ticket, index::Root};
 use std::{
     borrow::Cow,
+    cell::OnceCell,
     cmp::Ordering,
     collections::VecDeque,
     ffi::{OsStr, OsString},
     fmt, io,
-    ops::ControlFlow,
+    ops::{ControlFlow, Range},
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, OnceLock,
@@ -25,10 +27,12 @@ use std::{
     time::{Instant, SystemTime},
 };
 
+pub(crate) mod columns;
 mod literals;
 mod suggest;
 mod syntax;
 
+use columns::{Known, Lookup};
 use flowgo_core::index::Category::*;
 pub use flowgo_core::index::{Category, Request, Sort};
 
@@ -170,61 +174,151 @@ impl std::error::Error for Error {}
 
 struct Match<'a> {
     root: &'a Root,
-    entries: &'a crate::Snapshot,
-    /// Memory ordinal or immutable disk row ID. Filtered and folder views
-    /// always carry both the relative path and the full entry.
+    entries: &'a Arc<crate::Snapshot>,
+    /// Memory ordinal or row of the segment. Both are in path order.
     ordinal: usize,
     name: Cow<'a, OsStr>,
-    /// Only disk rows sorted by name or path can defer the metadata read.
+    /// Rows that only their names and paths put in order do without until
+    /// they are on the page.
     entry: Option<Entry>,
-    /// Kept for exports, folder views, and disk hits, which know their paths anyway.
+    /// Kept for exports, folder views and edits. Anything else finds it by
+    /// its ordinal.
     path: Option<Cow<'a, Path>>,
+    /// See `place`.
+    place: Cow<'a, OnceCell<usize>>,
 }
 impl Match<'_> {
     fn relative(&self) -> Cow<'_, Path> {
-        match &self.path {
-            Some(p) => Cow::Borrowed(p),
-            None => Cow::Owned(
-                self.entries
-                    .nth(self.ordinal)
-                    .map(|(p, _)| p)
-                    .unwrap_or_default(),
-            ),
+        if let Some(path) = &self.path {
+            return Cow::Borrowed(path);
         }
+        let found = match self.entries.disk_snapshot() {
+            Some(disk) => disk.segment.nth(self.ordinal).ok().flatten(),
+            None => self.entries.nth(self.ordinal),
+        };
+        Cow::Owned(found.map(|(path, _)| path).unwrap_or_default())
+    }
+
+    /// Where an edit goes between the rows of the segment, as the first row
+    /// after it. Finding out takes a read, but only once.
+    fn place(&self) -> Option<usize> {
+        let path = self.path.as_deref()?;
+        let segment = &self.entries.disk_snapshot()?.segment;
+        let find = || segment.lower_bound(path).unwrap_or(usize::MAX);
+        Some(*self.place.get_or_init(find))
     }
 
     fn hit(&self) -> Result<Hit, Error> {
-        let entry = match self.entry {
-            Some(entry) => entry,
-            None => self
-                .entries
-                .disk_snapshot()
-                .ok_or(Error::Unavailable)?
-                .segment
-                .read_meta(self.ordinal as u32)
-                .map_err(|_| Error::Unavailable)?,
-        };
         Ok(Hit {
             root: self.root.identity.clone(),
             path: self.root.path.join(self.relative()),
-            entry,
+            entry: self.entry.ok_or(Error::Unavailable)?,
         })
     }
 
-    fn cmp_path(&self, other: &Self) -> std::cmp::Ordering {
+    fn cmp_path(&self, other: &Self) -> Ordering {
         self.root.path.cmp(&other.root.path).then_with(|| {
-            if std::ptr::eq(self.entries, other.entries)
-                && !self.entries.is_disk()
-                && self.path.is_none()
-                && other.path.is_none()
-            {
-                self.ordinal.cmp(&other.ordinal)
-            } else {
-                cmp_paths(&self.relative(), &other.relative())
+            if Arc::ptr_eq(self.entries, other.entries) {
+                match (&self.path, &other.path) {
+                    (None, None) => return self.ordinal.cmp(&other.ordinal),
+                    // An edit hides the row with its path, so there are no ties.
+                    (Some(_), None) => {
+                        if let Some(place) = self.place() {
+                            return place.cmp(&other.ordinal).then(Ordering::Less);
+                        }
+                    }
+                    (None, Some(_)) => {
+                        if let Some(place) = other.place() {
+                            return self.ordinal.cmp(&place).then(Ordering::Greater);
+                        }
+                    }
+                    (Some(_), Some(_)) => (),
+                }
             }
+            cmp_paths(&self.relative(), &other.relative())
         })
     }
 }
+
+/// Read the paths and the records of the rows that do without them so far.
+fn read_rows(page: &mut [Match<'_>]) -> Result<(), Error> {
+    let mut rows: Vec<_> = page
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.path.is_none() && m.entries.is_disk())
+        .map(|(at, m)| (m.entries.clone(), m.ordinal, at))
+        .collect();
+    rows.sort_by_key(|(entries, row, _)| (Arc::as_ptr(entries).addr(), *row));
+    let blocks: Vec<_> = rows
+        .chunk_by(|a, b| Arc::ptr_eq(&a.0, &b.0) && a.1 / BLOCK_SIZE == b.1 / BLOCK_SIZE)
+        .map(<[_]>::to_vec)
+        .collect();
+    // A few reads take less time than it takes to wake up a thread.
+    let workers = workers(blocks.len() / 4);
+    let next = AtomicUsize::new(0);
+    let read = move || {
+        let mut buffers = ScanBuffers::default();
+        let mut found = Vec::new();
+        while let Some(rows) = blocks.get(next.fetch_add(1, AtomicOrdering::Relaxed)) {
+            let disk = rows[0].0.disk_snapshot();
+            let disk = disk.ok_or(io::ErrorKind::InvalidInput)?;
+            read_block_rows(&disk.segment, rows, &mut buffers, &mut found)?;
+        }
+        Ok(found)
+    };
+    for part in QueryPool::run(workers, read)? {
+        let part: io::Result<Vec<_>> = part;
+        for (at, path, entry) in part.map_err(unavailable)? {
+            page[at].path = Some(Cow::Owned(path));
+            page[at].entry = Some(entry);
+        }
+    }
+    Ok(())
+}
+
+/// `rows` holds the numbers of rows of one block, in order, and what to
+/// return along with their paths and records.
+fn read_block_rows(
+    segment: &DiskSegment,
+    rows: &[(Arc<crate::Snapshot>, usize, usize)],
+    buffers: &mut ScanBuffers,
+    found: &mut Vec<(usize, PathBuf, Entry)>,
+) -> io::Result<()> {
+    let (first, last) = (rows[0].1, rows[rows.len() - 1].1);
+    let block = first / BLOCK_SIZE;
+    segment.read_meta_range(first as u32, last - first + 1, &mut buffers.metadata)?;
+    let records = buffers.metadata.as_chunks::<META_RECORD_SIZE>().0;
+    if let Some(names) = segment.names() {
+        let known = found.len();
+        for &(_, id, at) in rows {
+            let Some(path) = names.path(segment, id as u32) else {
+                break;
+            };
+            found.push((at, path, decode_meta(&records[id - first])?));
+        }
+        if found.len() == known + rows.len() {
+            return Ok(());
+        }
+        found.truncate(known);
+    }
+    segment.read_block_run(block, 1, &mut buffers.blocks)?;
+    let mut rest = rows.iter().peekable();
+    let flow = buffers.rows.all(block, &buffers.blocks, &mut |mut row| {
+        if let Some((_, id, at)) = rest.next_if(|(_, id, _)| *id == row.row_id as usize) {
+            let entry = decode_meta(&records[id - first])?;
+            found.push((*at, row.path()?.to_path_buf(), entry));
+        }
+        Ok(match rest.peek() {
+            Some(_) => ControlFlow::Continue(()),
+            None => ControlFlow::Break(()),
+        })
+    })?;
+    if flow.is_continue() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(())
+}
+
 fn compare<T: Ord>(a: Option<T>, b: Option<T>, rev: bool) -> std::cmp::Ordering {
     match (a, b) {
         (Some(a), Some(b)) if rev => b.cmp(&a),
@@ -239,6 +333,8 @@ fn compare<T: Ord>(a: Option<T>, b: Option<T>, rev: bool) -> std::cmp::Ordering 
 /// large enough that skipping to the start stays negligible.
 const CHUNK: usize = if cfg!(test) { 1 << 6 } else { 1 << 17 };
 const CHECK: usize = 4096;
+/// Edits per job.
+const EDITS: usize = if cfg!(test) { 2 } else { 512 };
 
 /// The best `keep` matches seen so far, plus a count of all of them.
 /// Memory stays bounded by about twice the requested window.
@@ -403,6 +499,7 @@ impl FileView {
                                 name,
                                 entry: Some(entry),
                                 path: Some(Cow::Owned(path)),
+                                place: Cow::default(),
                             });
                         }
                     }
@@ -417,6 +514,7 @@ impl FileView {
                         disk,
                         root: &range.root,
                         criteria: &criteria,
+                        lookup: None,
                         need_meta: true,
                         ticket,
                     };
@@ -429,6 +527,7 @@ impl FileView {
                                 name: Cow::Owned(name.to_owned()),
                                 entry: Some(entry),
                                 path: Some(Cow::Owned(path.to_path_buf())),
+                                place: Cow::default(),
                             });
                         }
                         Ok(())
@@ -457,6 +556,7 @@ impl FileView {
                                 name: Cow::Owned(item.name.to_owned()),
                                 entry: Some(*item.entry),
                                 path: keep_path.then(|| Cow::Owned(item.path.to_owned())),
+                                place: Cow::default(),
                             }),
                             Ok(false) => (),
                             Err(e) => return std::ops::ControlFlow::Break(Err(e)),
@@ -469,22 +569,39 @@ impl FileView {
                 }
             }
         } else {
-            // Unrestricted: scan fixed ordinal chunks or disk block batches using the persistent pool.
-            let owned_roots: Vec<OwnedRoot> = usable
+            // Unrestricted: share the work between the threads of the pool.
+            let roots: Arc<[OwnedRoot]> = usable
                 .iter()
                 .map(|r| OwnedRoot {
                     root: r.root.clone(),
                     entries: r.entries.clone(),
                 })
                 .collect();
-            let jobs = plan_jobs(&owned_roots, |disk, root| {
-                criteria.blocks(&disk.segment, root)
-            });
-            let workers = std::thread::available_parallelism()
-                .map_or(1, |n| n.get().clamp(1, 16))
-                .min(jobs.len().max(1));
+            // An export has to read all of its rows anyway.
+            let filter = keep.and_then(|_| columns::Filter::new(&criteria));
+            let exact = filter.as_ref().is_some_and(|filter| filter.exact);
+            let blocks: Vec<_> = roots
+                .iter()
+                .map(|root| {
+                    let segment = &root.entries.disk_snapshot()?.segment;
+                    // The names in memory do not need this.
+                    Some(if exact && segment.names().is_some() {
+                        syntax::BlockFilter::All
+                    } else {
+                        criteria.blocks(segment, &root.root)
+                    })
+                })
+                .collect();
+            let lookup = match filter {
+                Some(filter) => Some(Lookup::new(&roots, filter, &blocks)?),
+                None => None,
+            };
+            let selects = exact && selects_page(request);
+            let jobs = plan_jobs(&roots, &blocks, lookup.as_deref(), selects);
+            let workers = workers(jobs.len());
             let plan = Arc::new(Plan {
-                roots: owned_roots,
+                lookup: lookup.clone(),
+                roots,
                 jobs,
                 next: AtomicUsize::new(0),
                 request: request.clone(),
@@ -510,10 +627,34 @@ impl FileView {
                         name: Cow::Owned(m.name),
                         entry: m.entry,
                         path: m.path.map(Cow::Owned),
+                        place: Cow::Owned(m.place),
                     });
                 }
                 if let Some(k) = keep {
                     best.trim(k);
+                }
+            }
+            if let (true, Some(lookup), Some(keep)) = (selects, &lookup, keep) {
+                for (at, owner) in usable.iter().enumerate() {
+                    let Some(disk) = owner.entries.disk_snapshot() else {
+                        continue;
+                    };
+                    let page = lookup.page(at, disk, request, keep);
+                    let (total, rows) = page.ok_or(Error::Unavailable)?;
+                    best.total += total;
+                    for row in rows {
+                        let name = disk.segment.names().and_then(|n| n.of_row(row));
+                        best.items.push(Match {
+                            root: &owner.root,
+                            entries: &owner.entries,
+                            ordinal: row as usize,
+                            name: Cow::Owned(name.ok_or(Error::Unavailable)?.into()),
+                            entry: None,
+                            path: None,
+                            place: Cow::default(),
+                        });
+                    }
+                    best.trim(keep);
                 }
             }
         }
@@ -555,6 +696,7 @@ impl FileView {
             return Err(Error::Cancelled);
         }
         self.verify_folder(request)?;
+        read_rows(visible)?;
         let mut items = Vec::with_capacity(visible.len());
         for m in visible {
             if !ticket.current() {
@@ -572,10 +714,16 @@ impl FileView {
     }
 }
 
+/// Whether the order of the page follows from the names and row numbers.
+fn selects_page(request: &Request) -> bool {
+    matches!(request.sort, Sort::Name | Sort::Path)
+}
+
 enum JobKind {
-    Mem(std::ops::Range<usize>),
-    DiskRange(std::ops::Range<usize>),
-    DiskDelta,
+    Mem(Range<usize>),
+    Blocks(Range<usize>),
+    /// Places in the changes of a delta.
+    DiskDelta(Range<usize>),
 }
 struct OwnedJob {
     range_idx: usize,
@@ -588,7 +736,8 @@ struct OwnedRoot {
 
 /// One unrestricted search, shared by the workers of the pool.
 struct Plan {
-    roots: Vec<OwnedRoot>,
+    roots: Arc<[OwnedRoot]>,
+    lookup: Option<Arc<Lookup>>,
     jobs: Vec<OwnedJob>,
     next: AtomicUsize,
     request: Request,
@@ -608,6 +757,7 @@ struct OwnedMatch {
     name: OsString,
     entry: Option<Entry>,
     path: Option<PathBuf>,
+    place: OnceCell<usize>,
 }
 
 #[derive(Default)]
@@ -661,6 +811,32 @@ impl Collector<'_> {
         }
     }
 
+    /// Count and drop the rows of a block whose size alone rules them out.
+    fn drop_sizes(&mut self, rows: &mut columns::Rows, sizes: &[u16]) {
+        let Some(last) = self.cutoff.and_then(|i| self.found.items[i].entry) else {
+            return;
+        };
+        if last.directory {
+            return;
+        }
+        let codes = size_codes(last.size, last.size).0;
+        let before = columns::count(rows);
+        for (word, sizes) in rows.iter_mut().zip(sizes.chunks(64)) {
+            let mut keep = 0;
+            for (i, &size) in sizes.iter().enumerate() {
+                // Directories have the largest code and always come last.
+                let close = if self.plan.request.reverse {
+                    size >= codes.start && size != DIRECTORY
+                } else {
+                    size < codes.end
+                };
+                keep |= u64::from(close) << i;
+            }
+            *word &= keep;
+        }
+        self.found.total += before - columns::count(rows);
+    }
+
     fn add(
         &mut self,
         range_idx: usize,
@@ -670,6 +846,7 @@ impl Collector<'_> {
         path: Option<&Path>,
     ) {
         self.found.total += 1;
+        let place = OnceCell::new();
         if let Some(i) = self.cutoff {
             let owner = &self.plan.roots[range_idx];
             let candidate = Match {
@@ -679,6 +856,7 @@ impl Collector<'_> {
                 name: Cow::Borrowed(name),
                 entry,
                 path: path.map(Cow::Borrowed),
+                place: Cow::Borrowed(&place),
             };
             let last = self.plan.borrow(&self.found.items[i]);
             if compare_match(&self.plan.request, &candidate, &last) != Ordering::Less {
@@ -691,6 +869,7 @@ impl Collector<'_> {
             name: name.to_owned(),
             entry,
             path: path.map(Path::to_owned),
+            place,
         });
         if let Some(k) = self.plan.keep
             && self.found.items.len() > k.max(64).saturating_mul(2)
@@ -721,6 +900,7 @@ impl Plan {
             name: Cow::Borrowed(m.name.as_os_str()),
             entry: m.entry,
             path: m.path.as_deref().map(Cow::Borrowed),
+            place: Cow::Borrowed(&m.place),
         }
     }
 
@@ -771,43 +951,58 @@ impl Plan {
                         return Err(Error::Cancelled);
                     }
                 }
-                JobKind::DiskRange(blocks) => {
+                JobKind::Blocks(blocks) => {
+                    if !self.ticket.current() {
+                        return Err(Error::Cancelled);
+                    }
+                    let at = job.range_idx;
                     let disk = owner.entries.disk_snapshot().ok_or(Error::Unavailable)?;
-                    let count_only = self.need_meta
-                        && !self.filters_meta
-                        && blocks.clone().all(|id| {
-                            let zone = disk.segment.zone(id);
-                            zone.is_some_and(|zone| out.beyond_block(zone))
-                        });
-                    let scan = DiskScan {
-                        disk,
-                        root: &owner.root,
-                        criteria: &criteria,
-                        need_meta: self.need_meta && !count_only,
-                        ticket: &self.ticket,
-                    };
-                    let mut partial = false;
-                    scan.run(blocks.clone(), &mut buffers, &mut partial, |row, entry| {
-                        if count_only {
-                            out.found.total += 1;
-                        } else if !out.beyond(row.bytes(), entry.as_ref()) {
-                            let id = row.row_id as usize;
-                            let name = row.name().map_err(unavailable)?;
-                            let path = row.path().map_err(unavailable)?;
-                            out.add(job.range_idx, id, &name, entry, Some(path));
-                        }
-                        Ok(())
-                    })?;
-                    out.found.partial |= partial;
+                    let mut rest = blocks.clone();
+                    while let Some(blocks) =
+                        self.unread(&mut rest, at, disk, &mut buffers, &mut out)?
+                    {
+                        let count_only = self.need_meta
+                            && !self.filters_meta
+                            && blocks.clone().all(|id| {
+                                let zone = disk.segment.zone(id);
+                                zone.is_some_and(|zone| out.beyond_block(zone))
+                            });
+                        let scan = DiskScan {
+                            disk,
+                            root: &owner.root,
+                            criteria: &criteria,
+                            lookup: self.lookup.as_deref().map(|lookup| (lookup, at)),
+                            need_meta: self.need_meta && !count_only,
+                            ticket: &self.ticket,
+                        };
+                        let mut partial = false;
+                        scan.run(blocks, &mut buffers, &mut partial, |row, entry| {
+                            if count_only {
+                                out.found.total += 1;
+                            } else if !out.beyond(row.bytes(), entry.as_ref()) {
+                                let id = row.row_id as usize;
+                                let name = row.name().map_err(unavailable)?;
+                                let path = if self.keep_path {
+                                    Some(row.path().map_err(unavailable)?)
+                                } else {
+                                    None
+                                };
+                                out.add(at, id, &name, entry, path);
+                            }
+                            Ok(())
+                        })?;
+                        out.found.partial |= partial;
+                    }
                 }
-                JobKind::DiskDelta => {
+                JobKind::DiskDelta(run) => {
                     let Some(disk) = owner.entries.disk_snapshot() else {
                         continue;
                     };
-                    for (i, (key, entry)) in disk.delta.changes.iter().enumerate() {
-                        if i % CHECK == 0 && !self.ticket.current() {
-                            return Err(Error::Cancelled);
-                        }
+                    if !self.ticket.current() {
+                        return Err(Error::Cancelled);
+                    }
+                    let edits = disk.delta.changes.iter().enumerate();
+                    for (i, (key, entry)) in edits.skip(run.start).take(run.len()) {
                         let Some(entry) = entry else { continue };
                         let name = key.0.file_name().unwrap_or_default();
                         match criteria.accepts(
@@ -834,25 +1029,120 @@ impl Plan {
     }
 }
 
+impl Plan {
+    /// The next blocks that a scan has to go through. Deals with the ones
+    /// before them.
+    fn unread(
+        &self,
+        rest: &mut Range<usize>,
+        at: usize,
+        disk: &DiskSnapshot,
+        buffers: &mut ScanBuffers,
+        out: &mut Collector<'_>,
+    ) -> Result<Option<Range<usize>>, Error> {
+        let mut settled = |id| self.settle(at, disk, id, buffers, out).map_err(unavailable);
+        while rest.start < rest.end && settled(rest.start)? {
+            rest.start += 1;
+        }
+        if rest.start == rest.end {
+            return Ok(None);
+        }
+        let start = rest.start;
+        let mut end = start + 1;
+        while end < rest.end && !settled(end)? {
+            end += 1;
+        }
+        // The block at `end`, if any, has just been dealt with.
+        rest.start = (end + 1).min(rest.end);
+        Ok(Some(start..end))
+    }
+
+    /// Collect the matches of a block without looking at its names. False if
+    /// that takes a scan.
+    fn settle(
+        &self,
+        at: usize,
+        disk: &DiskSnapshot,
+        id: usize,
+        buffers: &mut ScanBuffers,
+        out: &mut Collector<'_>,
+    ) -> io::Result<bool> {
+        let Some(lookup) = &self.lookup else {
+            return Ok(false);
+        };
+        let segment = &disk.segment;
+        let mask = match lookup.find(at, segment, id, &mut buffers.metadata)? {
+            Known::Nothing => return Ok(false),
+            Known::Empty => return Ok(true),
+            Known::Rows(mask) => mask,
+        };
+        if !lookup.exact() {
+            return Ok(false);
+        }
+        if selects_page(&self.request) {
+            // `Lookup::page` takes it from here.
+            return Ok(true);
+        }
+        let mut rows = mask.without(disk.delta.hidden(id));
+        if segment.zone(id).is_some_and(|zone| out.beyond_block(zone)) {
+            out.found.total += columns::count(&rows);
+            return Ok(true);
+        }
+        if self.request.sort == Sort::Size
+            && let Some(names) = segment.names()
+        {
+            out.drop_sizes(&mut rows, names.sizes(id));
+        }
+        if rows.iter().all(|word| *word == 0) {
+            return Ok(true);
+        }
+        let first = id * BLOCK_SIZE;
+        let count = (segment.row_count() - first).min(BLOCK_SIZE);
+        segment.read_meta_range(first as u32, count, &mut buffers.metadata)?;
+        let records = buffers.metadata.as_chunks::<META_RECORD_SIZE>().0;
+        for i in columns::each(&rows) {
+            let entry = decode_meta(&records[i])?;
+            if !out.beyond(b"", Some(&entry)) {
+                out.add(at, first + i, OsStr::new(""), Some(entry), None);
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// Longer reads wait less for the file cache, which serves one reader of a
+/// file at a time. Still bound each worker's buffer.
+const RUN: usize = 8;
+
+/// `blocks` are the ones that can hold a match, for roots with a segment.
+/// `selects`: the lookup needs no more than to know the rows.
 fn plan_jobs(
     roots: &[OwnedRoot],
-    blocks: impl Fn(&DiskSnapshot, &Root) -> syntax::BlockFilter,
+    blocks: &[Option<syntax::BlockFilter>],
+    lookup: Option<&Lookup>,
+    selects: bool,
 ) -> Vec<OwnedJob> {
-    let mut jobs = Vec::new();
-    for (range_idx, range) in roots.iter().enumerate() {
-        if let Some(disk) = range.entries.disk_snapshot() {
-            if !disk.delta.changes.is_empty() {
-                jobs.push(OwnedJob {
-                    range_idx,
-                    kind: JobKind::DiskDelta,
-                });
-            }
-            let filter = blocks(disk, &range.root);
-            for run in filter.runs(disk.segment.block_count()) {
-                jobs.push(OwnedJob {
-                    range_idx,
-                    kind: JobKind::DiskRange(run),
-                });
+    let mut all = Vec::new();
+    for ((range_idx, range), blocks) in roots.iter().enumerate().zip(blocks) {
+        let mut jobs = Vec::new();
+        if let (Some(disk), Some(blocks)) = (range.entries.disk_snapshot(), blocks) {
+            let edits = disk.delta.changes.len();
+            jobs.extend((0..edits).step_by(EDITS).map(|lo| OwnedJob {
+                range_idx,
+                kind: JobKind::DiskDelta(lo..(lo + EDITS).min(edits)),
+            }));
+            let settled = |id| match lookup.map(|lookup| lookup.known(range_idx, id)) {
+                Some(Known::Empty) => true,
+                Some(Known::Rows(_)) => selects,
+                _ => false,
+            };
+            for run in blocks.runs(disk.segment.block_count(), RUN) {
+                if !run.clone().all(settled) {
+                    jobs.push(OwnedJob {
+                        range_idx,
+                        kind: JobKind::Blocks(run),
+                    });
+                }
             }
         } else {
             for lo in (0..range.entries.len()).step_by(CHUNK) {
@@ -862,9 +1152,23 @@ fn plan_jobs(
                 });
             }
         }
+        // Readers of the same file wait for each other. Work through all
+        // files side by side, at a pace that finishes them together.
+        let count = jobs.len();
+        all.extend(
+            jobs.into_iter()
+                .enumerate()
+                .map(|(i, job)| (((i as u64) << 32) / count as u64, job)),
+        );
     }
+    all.sort_by_key(|(place, _)| *place);
+    all.into_iter().map(|(_, job)| job).collect()
+}
 
-    jobs
+fn workers(jobs: usize) -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, |n| n.get().clamp(1, 16))
+        .min(jobs.max(1))
 }
 
 type QueryTask = Box<dyn FnOnce() + Send>;
@@ -872,6 +1176,11 @@ type QueryTask = Box<dyn FnOnce() + Send>;
 struct QueryPool {
     queue: Arc<(Mutex<VecDeque<QueryTask>>, Condvar)>,
     helpers: usize,
+}
+
+/// Start the threads ahead of the first search.
+pub(crate) fn prepare() {
+    QueryPool::global();
 }
 
 impl QueryPool {
@@ -1132,6 +1441,8 @@ struct DiskScan<'a> {
     disk: &'a DiskSnapshot,
     root: &'a Root,
     criteria: &'a Criteria,
+    /// Knows the rows to test, and which root this is.
+    lookup: Option<(&'a Lookup, usize)>,
     need_meta: bool,
     ticket: &'a Ticket,
 }
@@ -1174,9 +1485,18 @@ impl DiskScan<'_> {
                 let rows = start..start + count * META_RECORD_SIZE;
                 segment.learn_zone(block_id, &buffers.metadata[rows]);
             }
-            let needles = self.criteria.needles.as_ref();
-            let mut overrides = None;
+            let known = match self.lookup.map(|(lookup, at)| lookup.known(at, block_id)) {
+                Some(Known::Rows(mask)) => Some(&mask.rows),
+                _ => None,
+            };
+            // Edits are visited separately.
+            let hidden = self.disk.delta.hidden(block_id);
             let mut visit = |mut row: Row<'_>| {
+                let i = row.row_id as usize % BLOCK_SIZE;
+                let has = |rows: &columns::Rows| rows[i / 64] >> (i % 64) & 1 != 0;
+                if known.is_some_and(|rows| !has(rows)) || hidden.is_some_and(has) {
+                    return Ok(ControlFlow::Continue(()));
+                }
                 let meta = self.need_meta.then(|| {
                     let off = (row.row_id as usize - first_row) * META_RECORD_SIZE;
                     &buffers.metadata[off..off + META_RECORD_SIZE]
@@ -1187,16 +1507,6 @@ impl DiskScan<'_> {
                 if accepted == Some(false) {
                     return Ok(ControlFlow::Continue(()));
                 }
-                // Overrides are visited separately. Consult the delta only
-                // after the inexpensive name and column tests.
-                if overrides.is_none() {
-                    overrides = Some(self.disk.delta.overrides_in(segment, block_id)?);
-                }
-                if overrides.as_ref().is_some_and(|o| o.may_apply(&row))
-                    && self.disk.delta.override_for(row.path()?).is_some()
-                {
-                    return Ok(ControlFlow::Continue(()));
-                }
                 if accepted.is_none() {
                     *partial = true;
                 } else if let Err(e) = emit(&mut row, meta.map(decode_meta).transpose()?) {
@@ -1204,6 +1514,7 @@ impl DiskScan<'_> {
                 }
                 Ok(ControlFlow::Continue(()))
             };
+            let needles = self.criteria.needles.as_ref();
             let flow = buffers
                 .rows
                 .search(block_id, raw, needles, &mut visit)
@@ -1258,7 +1569,7 @@ impl DiskScan<'_> {
         };
         let mut partial = false;
         let mut buffers = ScanBuffers::default();
-        for run in filter.runs(self.disk.segment.block_count()) {
+        for run in filter.runs(self.disk.segment.block_count(), RUN) {
             self.run(run, &mut buffers, &mut partial, |row, entry| {
                 let name = row.name().map_err(unavailable)?;
                 let path = row.path().map_err(unavailable)?;

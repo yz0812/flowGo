@@ -651,6 +651,138 @@ fn paged_disk_matches_use_the_right_metadata_after_skips_and_edits() {
 }
 
 #[test]
+fn warm_columns_preserve_counts_ties_and_edits_across_roots() {
+    let dir = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+    std::fs::create_dir(&dir).unwrap();
+    let mut writer =
+        crate::disk::SegmentWriter::create(dir.join("bits.seg"), 16 * 1024 * 1024).unwrap();
+    // Every block has the same short name. Long names tie on the stored
+    // prefix but the best suffix is in the last (incomplete) block.
+    let mut entries = crate::Snapshot::new();
+    for i in 0..(BLOCK_SIZE * 9 + 13) {
+        let name = match i % 8 {
+            0 => "src".to_owned(),
+            1 => "ſRc".to_owned(),
+            2 => "Kit".to_owned(),
+            3 => "1234567".to_owned(),
+            4 => "项目.rs".to_owned(),
+            _ => format!("1234567-{:05}.rs", 99999 - i),
+        };
+        let path = PathBuf::from(format!(r"p{i:05}\{name}"));
+        let entry = Entry {
+            number: None,
+            directory: i % 16 == 0,
+            size: (i % 4096) as u64,
+            modified: Some(UNIX_EPOCH + Duration::from_secs(i as u64)),
+            created: None,
+            attributes: 0,
+        };
+        writer.push_path(&path, &entry).unwrap();
+        entries.insert(path, entry);
+    }
+    let mut memory = fixture();
+    memory.coverage.reverse();
+    let mut disk = memory.clone();
+    let segment = writer.finish(None).unwrap();
+    for range in &mut memory.coverage {
+        range.entries = Arc::new(entries.clone());
+    }
+    for range in &mut disk.coverage {
+        range.entries = Arc::new(crate::Snapshot::from_disk(segment.clone()));
+    }
+    let ticket = Generation::default().begin();
+    for edited in [false, true] {
+        if edited {
+            for view in [&mut disk, &mut memory] {
+                let entries = Arc::make_mut(&mut view.coverage[1].entries);
+                let mut old = entries.remove(Path::new(r"p00000\src")).unwrap();
+                old.size = 8192;
+                old.directory = false;
+                entries.insert(r"p00000\src", old);
+                entries.remove_subtree(Path::new("p00016"));
+                let moved = entries.remove(Path::new(r"p00032\src")).unwrap();
+                entries.insert(r"p00032\new-src", moved);
+            }
+        }
+        for input in [
+            "folder:src",
+            "file:src",
+            "src",
+            "1234567-",
+            "1234567",
+            "k",
+            "s",
+            "!k rs",
+            "s !src",
+            "size:<1kb rs",
+            "size:<1kb",
+            "rs",
+            "项目",
+            "file: !s size:>10",
+            "rs s !src !kit",
+            "s !s",
+            "size:>4kb",
+        ] {
+            for (sort, reverse) in [
+                (Sort::Name, false),
+                (Sort::Name, true),
+                (Sort::Name, false),
+                (Sort::Size, true),
+                (Sort::Path, true),
+                (Sort::Modified, false),
+            ] {
+                let request = Request {
+                    input: input.into(),
+                    sort,
+                    reverse,
+                    offset: 1,
+                    limit: 3,
+                    ..Default::default()
+                };
+                let expected = memory.search(&request, UNIX_EPOCH, &ticket).unwrap();
+                let page = disk.search(&request, UNIX_EPOCH, &ticket).unwrap();
+                assert_eq!(
+                    (page.total, page.partial, page.items),
+                    (expected.total, expected.partial, expected.items),
+                    "{request:?}, edited={edited}"
+                );
+            }
+        }
+    }
+    // A warmed unrestricted search must never supply counts to a policy.
+    let req = Request {
+        input: "src".into(),
+        ..Default::default()
+    };
+    // A clean block in the first delta becomes dirty. The old snapshot
+    // must retain its own list of suppressed names, even after more edits.
+    let previous = disk.clone();
+    let count = |view: &FileView| view.search(&req, UNIX_EPOCH, &ticket).unwrap().total;
+    let total = count(&previous);
+    let removed = Arc::make_mut(&mut disk.coverage[1].entries)
+        .remove(Path::new(r"p02048\src"))
+        .unwrap();
+    assert_eq!(count(&disk), total - 1);
+    assert_eq!(count(&previous), total);
+    Arc::make_mut(&mut disk.coverage[1].entries).insert(r"p02048\src", removed);
+    assert_eq!(count(&disk), total);
+    assert_eq!(
+        Arc::make_mut(&mut disk.coverage[1].entries).remove_subtree(Path::new("p03072")),
+        1
+    );
+    assert_eq!(count(&disk), total - 1);
+    drop(previous);
+    assert_eq!(
+        disk.search_filtered(&req, UNIX_EPOCH, &ticket, |_, _, _| Ok(false))
+            .unwrap()
+            .total,
+        0
+    );
+    drop((disk, segment));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn disk_path_candidates_include_parents_roots_and_deltas() {
     let dir = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
     std::fs::create_dir(&dir).unwrap();
@@ -903,6 +1035,119 @@ fn awkward_paths() -> Vec<PathBuf> {
 }
 
 #[test]
+fn every_kind_of_name_matches_the_same_with_and_without_a_name_table() {
+    let dir = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+    std::fs::create_dir(&dir).unwrap();
+    // One kind of name per block, so that a wrong conclusion about letters,
+    // case folding, kind or size loses a whole block of matches.
+    let names = [
+        "ſRc",
+        "\u{212a}it",
+        "İma",
+        "ｍａｉｎ",
+        "报告",
+        "0",
+        "MAIN.RS",
+        "a.JS",
+        "éa",
+        "folder",
+        "ß",
+    ];
+    let mut writer =
+        crate::disk::SegmentWriter::create(dir.join("screen.seg"), 16 * 1024 * 1024).unwrap();
+    let mut entries = crate::Snapshot::new();
+    for i in 0..names.len() * BLOCK_SIZE {
+        let block = i / BLOCK_SIZE;
+        let directory = names[block] == "folder";
+        let path = PathBuf::from(format!(r"{i:06}\{}", names[block]));
+        let entry = Entry {
+            number: None,
+            directory,
+            size: if directory { 0 } else { 1 << (block * 3) },
+            modified: None,
+            created: None,
+            attributes: 0,
+        };
+        writer.push_path(&path, &entry).unwrap();
+        entries.insert(path, entry);
+    }
+    let segment = writer.finish(None).unwrap();
+    assert_eq!(segment.block_count(), names.len());
+    let path = segment.path().to_owned();
+    let unnamed = DiskSegment::open_file(std::fs::File::open(&path).unwrap(), path).unwrap();
+    unnamed.set_persisted(false);
+    assert!(segment.names().is_some() && unnamed.names().is_none());
+    let mut memory = fixture();
+    memory.coverage.truncate(1);
+    memory.coverage[0].entries = Arc::new(entries);
+    let disks = [segment, unnamed].map(|segment| {
+        let mut disk = memory.clone();
+        disk.coverage[0].entries = Arc::new(crate::Snapshot::from_disk(segment));
+        disk
+    });
+    let ticket = Generation::default().begin();
+    for input in [
+        "src",
+        "s",
+        "kit",
+        "KIT",
+        "İma",
+        "ima",
+        "i | src",
+        "MAIN",
+        "main ext:rs",
+        "*.js",
+        "ext:js;rs",
+        "ext:js !main",
+        "m*n",
+        "case:main",
+        "case:MAIN",
+        "regex:(?i)src",
+        r#"regex:"(SRC|MAIN)""#,
+        "报告",
+        "ß",
+        "é",
+        "py:bg | src",
+        "folder:folder",
+        "file:folder",
+        "folder: file:",
+        "folder: | src",
+        "!src main",
+        "ma rs !src",
+        "ma rs",
+        "sr it",
+        "size:1",
+        "size:8",
+        "size:<9",
+        "size:>511 ma",
+        "size:>1kb size:<1mb",
+        "size:0",
+        "size:0 | folder:",
+        "!folder:",
+    ] {
+        for category in [Category::All, Category::Folders, Category::Code] {
+            let request = Request {
+                input: input.into(),
+                category,
+                ..Default::default()
+            };
+            let expected = memory.search(&request, UNIX_EPOCH, &ticket).unwrap();
+            // The second search starts from what the first one learned.
+            for disk in disks.iter().chain(&disks) {
+                let page = disk.search(&request, UNIX_EPOCH, &ticket).unwrap();
+                assert_eq!(
+                    (page.total, page.partial, page.items),
+                    (expected.total, expected.partial, expected.items.clone()),
+                    "{request:?}"
+                );
+            }
+        }
+    }
+    drop(disks);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn segment_shortcuts_agree_with_the_full_test_on_awkward_names() {
     const DAY: u64 = 86_400;
     let clock = UNIX_EPOCH + Duration::from_secs(1_750_200_000);
@@ -1112,7 +1357,13 @@ fn a_column_scan_teaches_later_ones_which_blocks_to_skip() {
             .push_path(Path::new(&format!("{i:05}-b{block}")), &entry)
             .unwrap();
     }
-    let segment = writer.finish(None).unwrap();
+    let built = writer.finish(None).unwrap();
+    assert!((0..4).all(|id| built.zone(id).is_some()));
+    // Reopen without verification to exercise lazy column learning.
+    let path = built.path().to_owned();
+    built.set_persisted(true);
+    drop(built);
+    let segment = DiskSegment::open_file(std::fs::File::open(&path).unwrap(), path).unwrap();
     let mut view = fixture();
     view.coverage.truncate(1);
     let root = view.coverage[0].root.path.clone();
@@ -1214,6 +1465,8 @@ fn sorted_pages_only_count_blocks_that_cannot_enter_them() {
                         assert!(entries.remove(Path::new(&path(i))).is_some());
                     } else {
                         entries.insert(path(i), entry(i * 7 % 20_000));
+                        // Ties with a row of the segment next to it.
+                        entries.insert(format!("{}-new", path(i)), entry(i));
                     }
                 }
             }
@@ -1238,60 +1491,71 @@ fn sorted_pages_only_count_blocks_that_cannot_enter_them() {
                     "{what}"
                 );
                 // A single worker sees most blocks after it has filled a page.
-                let roots = vec![OwnedRoot {
+                let roots: Arc<[OwnedRoot]> = Arc::new([OwnedRoot {
                     root: disk.coverage[0].root.clone(),
                     entries: disk.coverage[0].entries.clone(),
-                }];
+                }]);
                 let expr = syntax::parse(input, UNIX_EPOCH).unwrap().1;
                 let filters_meta = expr.needs_meta();
                 let criteria = Criteria::new(&request, UNIX_EPOCH, expr);
-                let plan = Plan {
-                    jobs: plan_jobs(&roots, |disk, root| criteria.blocks(&disk.segment, root)),
-                    roots,
-                    next: AtomicUsize::new(0),
-                    with_paths: false,
-                    need_meta: filters_meta || !matches!(sort, Sort::Name | Sort::Path),
-                    filters_meta,
-                    keep_path: false,
-                    keep: Some(request.limit),
-                    ticket: ticket.clone(),
-                    criteria,
-                    request,
-                };
-                let mut found = plan.work().unwrap();
-                found
-                    .items
-                    .sort_by(|a, b| compare_match(&plan.request, &plan.borrow(a), &plan.borrow(b)));
-                assert_eq!(found.total, expected.total, "{what}");
-                let items: Vec<_> = found
-                    .items
-                    .iter()
-                    .map(|m| plan.borrow(m).hit().unwrap())
-                    .collect();
-                assert_eq!(items, expected.items, "{what}");
-                let worker = Collector {
-                    plan: &plan,
-                    cutoff: found.items.len().checked_sub(1),
-                    found,
-                };
-                let last = worker.found.items.last().unwrap().entry;
-                let mut skipped = 0;
-                for id in 0..BLOCKS {
-                    if worker.beyond_block(segment.zone(id as usize).unwrap()) {
-                        skipped += 1;
-                        // Equal rows of another root could still come first.
-                        let rows = id * BLOCK_SIZE as u64..(id + 1) * BLOCK_SIZE as u64;
-                        assert!(
-                            rows.map(entry).all(|entry| {
-                                let key = |entry| (&b""[..], entry);
-                                compare_key(&plan.request, key(Some(&entry)), key(last.as_ref()))
-                                    == Ordering::Greater
-                            }),
-                            "{what} {id}"
-                        );
+                let blocks = [Some(criteria.blocks(&segment, &roots[0].root))];
+                // Once from the columns, unless these pick the page as well.
+                let lookup = (!selects_page(&request)).then(|| {
+                    let filter = columns::Filter::new(&criteria).unwrap();
+                    Lookup::new(&roots, filter, &blocks).unwrap()
+                });
+                for lookup in lookup.map(Some).into_iter().chain([None]) {
+                    let plan = Plan {
+                        jobs: plan_jobs(&roots, &blocks, lookup.as_deref(), false),
+                        lookup,
+                        roots: roots.clone(),
+                        next: AtomicUsize::new(0),
+                        with_paths: false,
+                        need_meta: filters_meta || !matches!(sort, Sort::Name | Sort::Path),
+                        filters_meta,
+                        keep_path: false,
+                        keep: Some(request.limit),
+                        ticket: ticket.clone(),
+                        criteria: criteria.clone(),
+                        request: request.clone(),
+                    };
+                    let mut found = plan.work().unwrap();
+                    found.items.sort_by(|a, b| {
+                        compare_match(&plan.request, &plan.borrow(a), &plan.borrow(b))
+                    });
+                    assert_eq!(found.total, expected.total, "{what}");
+                    let mut page: Vec<_> = found.items.iter().map(|m| plan.borrow(m)).collect();
+                    read_rows(&mut page).unwrap();
+                    let items: Vec<_> = page.iter().map(|m| m.hit().unwrap()).collect();
+                    drop(page);
+                    assert_eq!(items, expected.items, "{what}");
+                    let worker = Collector {
+                        plan: &plan,
+                        cutoff: found.items.len().checked_sub(1),
+                        found,
+                    };
+                    let last = worker.found.items.last().unwrap().entry;
+                    let mut skipped = 0;
+                    for id in 0..BLOCKS {
+                        if worker.beyond_block(segment.zone(id as usize).unwrap()) {
+                            skipped += 1;
+                            // Equal rows of another root could still come first.
+                            let rows = id * BLOCK_SIZE as u64..(id + 1) * BLOCK_SIZE as u64;
+                            assert!(
+                                rows.map(entry).all(|entry| {
+                                    let key = |entry| (&b""[..], entry);
+                                    compare_key(
+                                        &plan.request,
+                                        key(Some(&entry)),
+                                        key(last.as_ref()),
+                                    ) == Ordering::Greater
+                                }),
+                                "{what} {id}"
+                            );
+                        }
                     }
+                    assert_eq!(skipped > 0, skips, "{what}");
                 }
-                assert_eq!(skipped > 0, skips, "{what}");
             }
         }
     }

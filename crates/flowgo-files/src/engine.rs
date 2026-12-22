@@ -396,7 +396,9 @@ fn decode_manifest(
         if row.segment_sha256 != Some(seg.content_sha256()) {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        if verify_sha && !seg.verify_sha256()? {
+        if !verify_sha {
+            seg.load_names();
+        } else if !seg.verify_sha256()? {
             return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(Some((seg_name.clone(), seg)))

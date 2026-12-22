@@ -1,9 +1,10 @@
 //! Concurrent, zero-unsafe reader for v2 per-volume immutable disk segments.
 use super::format::{
     BLOCK_SIZE, DIR_NUM_RECORD_SIZE, FENCE_STRIDE, HEADER_SIZE, MAGIC, META_RECORD_SIZE,
-    TRIGRAM_DIR_RECORD_SIZE, VERSION, cmp_encoded_key_with_comps, decode_component, read_u16,
-    read_u32, read_u64, read_varint,
+    TRIGRAM_DIR_RECORD_SIZE, VERSION, cmp_encoded_key_with_comps, cmp_paths, decode_component,
+    read_u16, read_u32, read_u64, read_varint,
 };
+use super::names::Names;
 use super::scan::RowScan;
 use super::zones::{Zone, Zones};
 use crate::{Entry, tree::unpack_time};
@@ -154,7 +155,8 @@ pub(crate) struct BlockCache {
 }
 
 /// Windows runs the reads of a synchronous handle one after another, so
-/// threads that scan together need one each. Opened on first use.
+/// threads that scan together need one each. Opened along with the names, or
+/// on first use without those.
 #[derive(Default)]
 pub(super) struct ScanHandles([OnceLock<Option<File>>; 16]);
 
@@ -186,6 +188,8 @@ pub(crate) struct DiskSegment {
     pub(super) trigram_cache: Mutex<HashMap<u32, Arc<[u32]>>>,
     pub(crate) block_cache: Mutex<BlockCache>,
     pub(super) zones: Zones,
+    pub(super) names: OnceLock<Names>,
+    pub(crate) columns: crate::query::columns::Cache,
 }
 
 pub(super) struct SegmentCleanup {
@@ -304,6 +308,8 @@ impl DiskSegment {
             trigram_cache: Mutex::new(HashMap::new()),
             block_cache: Mutex::new(BlockCache::default()),
             zones: Zones::default(),
+            names: OnceLock::new(),
+            columns: Default::default(),
         }))
     }
 
@@ -338,22 +344,56 @@ impl DiskSegment {
         self.header.content_sha256
     }
 
+    /// Check the content against its digest. Also learns the names, which
+    /// takes no longer than the digest does.
     pub fn verify_sha256(&self) -> io::Result<bool> {
-        let len = self.file.metadata()?.len();
-        if len < HEADER_SIZE as u64 {
-            return Ok(false);
+        std::thread::scope(|scope| {
+            let names = scope.spawn(|| Names::read(self));
+            if self.digest()? != self.header.content_sha256 {
+                return Ok(false);
+            }
+            // Only publish derived data on success.
+            if let Ok(Ok(read)) = names.join() {
+                self.install(read);
+            }
+            Ok(true)
+        })
+    }
+
+    /// Searches read the blocks instead if this fails.
+    pub fn load_names(&self) {
+        if let Ok(read) = Names::read(self) {
+            self.install(read);
         }
+    }
+
+    fn install(&self, (names, zones): (Names, Zones)) {
+        self.zones.install(zones);
+        let _ = self.names.set(names);
+        // Opening a file can take longer than a whole search, so the first
+        // one should not have to.
+        crate::query::prepare();
+        for slot in &self.scan_handles.0 {
+            slot.get_or_init(|| self.open_scan_file().ok());
+        }
+    }
+
+    pub fn names(&self) -> Option<&Names> {
+        self.names.get()
+    }
+
+    fn digest(&self) -> io::Result<[u8; 32]> {
         let mut hasher = Sha256::new();
-        let mut buf = vec![0u8; 64 * 1024];
+        let mut buf = vec![0u8; 256 * 1024];
         let mut pos = HEADER_SIZE as u64;
+        let len = self.file.metadata()?.len();
         while pos < len {
-            let want = buf.len().min((len - pos) as usize);
-            read_exact_from(&self.file, pos, &mut buf[..want])?;
-            hasher.update(&buf[..want]);
-            pos += want as u64;
+            let n = (len - pos).min(buf.len() as u64) as usize;
+            read_exact_from(&self.file, pos, &mut buf[..n])?;
+            hasher.update(&buf[..n]);
+            pos += n as u64;
         }
-        let actual: [u8; 32] = hasher.finalize().into();
-        Ok(actual == self.header.content_sha256)
+        Ok(hasher.finalize().into())
     }
 
     pub fn read_block(&self, block_id: usize, buf: &mut Vec<u8>) -> io::Result<()> {
@@ -416,19 +456,21 @@ impl DiskSegment {
         read_exact_from(self.scan_file(), first.offset, buf)
     }
 
-    /// A handle for the long reads of a scan.
+    /// A handle for the reads of a scan.
     fn scan_file(&self) -> &File {
         self.scan_handles
-            .get(|| {
-                let file = File::open(self.path())?;
-                let mut header = [0u8; HEADER_SIZE];
-                read_exact_from(&file, 0, &mut header)?;
-                if header != self.header.encode() {
-                    return Err(io::ErrorKind::InvalidData.into());
-                }
-                Ok(file)
-            })
+            .get(|| self.open_scan_file())
             .unwrap_or(&self.file)
+    }
+
+    fn open_scan_file(&self) -> io::Result<File> {
+        let file = File::open(self.path())?;
+        let mut header = [0u8; HEADER_SIZE];
+        read_exact_from(&file, 0, &mut header)?;
+        if header != self.header.encode() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(file)
     }
 
     pub fn block_slice_in_run<'a>(
@@ -548,8 +590,9 @@ impl DiskSegment {
         None
     }
 
-    /// Path of the first row, kept in memory for every block.
-    pub fn first_key(&self, block_id: usize) -> io::Result<PathBuf> {
+    /// The first `depth` components of the path of the first row, which is
+    /// kept in memory for every block.
+    pub fn first_key_start(&self, block_id: usize, depth: usize) -> io::Result<PathBuf> {
         let entry = self
             .block_index
             .get(block_id)
@@ -558,7 +601,7 @@ impl DiskSegment {
         let mut pos = 0;
         let mut scratch = OsString::new();
         let mut path = PathBuf::new();
-        for _ in 0..read_u16(encoded, &mut pos)? {
+        for _ in 0..depth.min(read_u16(encoded, &mut pos)?.into()) {
             match decode_component(encoded, &mut pos, &mut scratch)? {
                 Some(text) => path.push(text),
                 None => path.push(&scratch),
@@ -618,45 +661,46 @@ impl DiskSegment {
         Ok(lo.checked_sub(1))
     }
 
-    pub fn get_by_components(&self, target: &[&OsStr]) -> io::Result<Option<Entry>> {
-        let Some(block_id) = self.locate_block_for_key(target)? else {
-            return Ok(None);
-        };
-        let mut target_path = PathBuf::new();
-        for c in target {
-            target_path.push(c);
-        }
-        let mut found = None;
-        let _ = self.visit_block_rows(block_id, |row| {
-            if row.path == target_path {
-                found = Some(row.row_id);
-                return ControlFlow::Break(());
-            }
-            ControlFlow::Continue(())
-        })?;
-        match found {
-            Some(row_id) => Ok(Some(self.read_meta(row_id)?)),
-            None => Ok(None),
-        }
+    /// The row with this path.
+    pub fn row_of(&self, path: &Path) -> io::Result<Option<u32>> {
+        let (row, found) = self.seek(path)?;
+        Ok(found.then_some(row as u32))
     }
 
-    pub fn contains_by_components(&self, target: &[&OsStr]) -> io::Result<bool> {
-        let Some(block_id) = self.locate_block_for_key(target)? else {
-            return Ok(false);
+    /// The first row whose path does not come before this one.
+    pub fn lower_bound(&self, path: &Path) -> io::Result<usize> {
+        Ok(self.seek(path)?.0)
+    }
+
+    /// `lower_bound`, and whether that row has the path.
+    fn seek(&self, path: &Path) -> io::Result<(usize, bool)> {
+        let components: Vec<_> = path.iter().collect();
+        let Some(block_id) = self.locate_block_for_key(&components)? else {
+            return Ok((0, false));
         };
-        let mut target_path = PathBuf::new();
-        for c in target {
-            target_path.push(c);
-        }
-        let mut found = false;
-        let _ = self.visit_block_rows(block_id, |row| {
-            if row.path == target_path {
-                found = true;
-                return ControlFlow::Break(());
+        let start = block_id * BLOCK_SIZE;
+        let end = (start + BLOCK_SIZE).min(self.row_count());
+        // The names in memory lead to the few paths that this has to compare.
+        let known = self.names().and_then(|names| {
+            let (mut low, mut high) = (start, end);
+            while low < high {
+                let mid = (low + high) / 2;
+                match cmp_paths(&names.path(self, mid as u32)?, path) {
+                    Ordering::Less => low = mid + 1,
+                    Ordering::Equal => return Some((mid, true)),
+                    Ordering::Greater => high = mid,
+                }
             }
-            ControlFlow::Continue(())
+            Some((low, false))
+        });
+        if let Some(known) = known {
+            return Ok(known);
+        }
+        let flow = self.visit_block_rows(block_id, |row| match cmp_paths(row.path, path) {
+            Ordering::Less => ControlFlow::Continue(()),
+            order => ControlFlow::Break((row.row_id as usize, order.is_eq())),
         })?;
-        Ok(found)
+        Ok(flow.break_value().unwrap_or((end, false)))
     }
 
     pub fn nth(&self, index: usize) -> io::Result<Option<(PathBuf, Entry)>> {

@@ -41,7 +41,12 @@ impl Needles {
         }
     }
 
-    fn check_other_scripts(&self, raw: &[u8]) -> bool {
+    pub fn finders(&self) -> &[Finder<'static>] {
+        &self.finders
+    }
+
+    /// Whether names outside ASCII among these could match without a hit.
+    pub fn check_other_scripts(&self, raw: &[u8]) -> bool {
         self.other_scripts
             || (self.folds
                 && (memmem::find(raw, "ſ".as_bytes()).is_some()
@@ -114,6 +119,9 @@ pub(crate) struct Row<'a> {
     /// The name contains a needle. Rows without one are only passed on if
     /// they could match anyway.
     pub hit: bool,
+    /// The path is the one of an ancestor in the row before it, or of that
+    /// row itself, plus this name.
+    pub nested: bool,
     raw: &'a [u8],
     lower: &'a [u8],
     components: &'a [Component],
@@ -300,6 +308,7 @@ fn walk<B>(
             row_id: base + idx as u32,
             directory: flags & ROW_FLAG_DIRECTORY != 0,
             hit,
+            nested: added == 1,
             raw,
             lower,
             components,

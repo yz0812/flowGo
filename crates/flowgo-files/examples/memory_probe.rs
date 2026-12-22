@@ -5,7 +5,7 @@
 //! Append query strings to override the default workload. "suggest:term" and
 //! "filtered:term" take the other two paths; "by-size:term", "by-modified:term",
 //! "by-created:term" and "by-path:term" change the order, largest first.
-//! `--rounds N` repeats the workload and prints the median and slowest time of
+//! `--rounds N` repeats the workload and prints the first, median and slowest time of
 //! each query. Heap accounting is off then, because its counters are shared by
 //! all threads. `--delta N` first edits N evenly spaced entries in memory, the
 //! state a live index is in between two merges.
@@ -191,9 +191,10 @@ fn main() {
     }
     if rounds > 1 {
         for (term, (mut times, outcome)) in terms.into_iter().zip(seen) {
+            let first = times[0];
             times.sort_unstable();
             println!(
-                "search {term:<28} {outcome} median {:?} slowest {:?}",
+                "search {term:<28} {outcome} median {:?} slowest {:?} first {first:?}",
                 times[times.len() / 2],
                 times[times.len() - 1]
             );

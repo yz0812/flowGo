@@ -197,7 +197,7 @@ def measure_flowgo(probe, index, queries, rounds):
     output = subprocess.run([probe, index, "--rounds", str(rounds), *queries], check=True,
                             stdout=subprocess.PIPE, text=True, encoding="utf-8").stdout
     scale = {"ns": 1e-6, "µs": 1e-3, "ms": 1, "s": 1e3}
-    results = {}
+    results, first = {}, {}
     # The probe prints one line per query in the order it was given.
     lines = [line for line in output.splitlines() if line.startswith("search ")]
     for query, line in zip(queries, lines, strict=True):
@@ -205,9 +205,13 @@ def measure_flowgo(probe, index, queries, rounds):
         if not found:
             sys.exit(f"flowGo 没有完整执行查询：{line}")
         results[query] = int(found[1]), float(found[2]) * scale[found[3]]
+        # Older probes only print the median and maximum.
+        initial = re.search(r" first ([\d.]+)(ns|µs|ms|s)$", line)
+        if initial:
+            first[query] = float(initial[1]) * scale[initial[2]]
     roots = [int(rows) for rows in re.findall(r"^  root .* rows (\d+)$", output, re.MULTILINE)]
     memory = re.search(r"^after searches .*working set ([\d.]+) MiB  private commit ([\d.]+) MiB", output, re.MULTILINE)
-    return results, roots, (float(memory[1]), float(memory[2]))
+    return results, roots, (float(memory[1]), float(memory[2])), first
 
 
 def flowgo_version():
@@ -251,6 +255,8 @@ def label(query):
 
 def report(ev, fg, rows, overhead, options):
     faster = sum(y < x for _, x, _, y in rows.values())
+    first = fg["first"]
+    initial_column = " flowGo 首轮 (ms) |" if first else ""
     close = [label(query) for query, (_, x, _, y) in rows.items() if abs(x - y) < 0.05 * x]
     memory = ["读取失败" if m is None else f"{m[0]:.1f} / {m[1]:.1f} MiB" for m in (ev["memory"], fg["memory"])]
     lines = [
@@ -260,10 +266,10 @@ def report(ev, fg, rows, overhead, options):
         f"| **索引条目** | {ev['entries']:,} | {sum(fg['roots']):,}（{len(fg['roots'])} 个索引范围） |",
         f"| **搜索后内存**（工作集 / 私有提交） | {memory[0]} | {memory[1]}（查询测试程序） |",
         *(f"| **{name}** | {value} | 同左 |" for name, value in hardware().items()), "",
-        f"{len(rows)} 条查询中 flowGo 有 {faster} 条更快，{len(rows) - faster} 条更慢。"
+        f"按中位耗时比较，{len(rows)} 条查询中 flowGo 有 {faster} 条快于 Everything。"
         + (f"{'、'.join(close)} 相差不到 5%，可视为持平。" if close else ""), "",
-        "| 类型 | 查询 | Everything (ms) | flowGo (ms) | flowGo 速度倍数 | 命中数（Everything / flowGo） |",
-        "|---|---|---:|---:|---:|---:|",
+        f"| 类型 | 查询 | Everything (ms) | flowGo (ms) |{initial_column} flowGo 速度倍数 | 命中数（Everything / flowGo） |",
+        "|---|---|---:|---:|" + ("---:|" if first else "") + "---:|---:|",
     ]
     for kind, queries in QUERIES.items():
         for query in queries:
@@ -271,16 +277,20 @@ def report(ev, fg, rows, overhead, options):
             left, right = f"{x:.2f}", f"{y:.2f}"
             left, right = (left, f"**{right}**") if y < x else (f"**{left}**", right)
             ratio = f"{x / y:.{0 if x >= 10 * y else 1 if x >= 1.1 * y else 2}f}×"
-            lines.append(f"| {kind} | {label(query)} | {left} | {right} | {ratio} | {hits:,} / {ours:,} |")
+            initial = f" {first[query]:.2f} |" if first else ""
+            lines.append(f"| {kind} | {label(query)} | {left} | {right} |{initial} {ratio} | {hits:,} / {ours:,} |")
             kind = ""
     lines += [
         "",
-        f"- 两边都取前 {PAGE} 条结果和总命中数，排序均为降序。交替测 {options.blocks} 组、每组 {options.rounds} 次，"
-        "取各组中位数的中位数。索引都已预热。",
+        f"- 两边都取前 {PAGE} 条结果和总命中数，显式排序查询均为降序。交替测 {options.blocks} 组、每组 {options.rounds} 次，"
+        "取各组中位数的中位数。倍数按该中位耗时计算。",
         f"- Everything 的时间含约 {overhead:.1f} ms 的 IPC 往返，每次查询前先发一次空查询。"
         "flowGo 由 `memory_probe` 直接调用索引引擎，不含界面绘制和输入等待。",
         f"- flowGo 的内存不含约 {fg['bytes'] / 1e6:.0f} MB 磁盘索引在 Windows 文件缓存里占用的部分。",
     ]
+    if first:
+        lines.append("- 首轮为每组新启动的 flowGo 探针依次执行查询列表的第一轮耗时，取各组中位数。"
+                     "不含打开索引，可能复用前面条件的位图和系统文件缓存。")
     return "\n".join(lines) + "\n"
 
 
@@ -311,7 +321,7 @@ def main():
         sys.exit(f"{options.index} 里没有 flowGo 文件索引，请先开启文件索引，或用 --index 指定目录。")
     probe = options.probe or build()
     queries = [query for group in QUERIES.values() for query in group]
-    ours, theirs, empty = [], [], []
+    ours, theirs, empty, initial = [], [], [], []
     with TemporaryDirectory(prefix="flowgo-compare-") as directory:
         copy = Path(directory)
         try:
@@ -322,8 +332,9 @@ def main():
         size = sum(path.stat().st_size for path in copy.rglob("*") if path.is_file())
         for block in range(options.blocks):
             print(f"block {block + 1}/{options.blocks}", file=sys.stderr, flush=True)
-            results, roots, memory = measure_flowgo(probe, copy, queries, options.rounds)
+            results, roots, memory, first = measure_flowgo(probe, copy, queries, options.rounds)
             ours.append(results)
+            initial.append(first)
             results, overhead = everything.measure(queries, options.rounds)
             theirs.append(results)
             empty.append(overhead)
@@ -332,9 +343,10 @@ def main():
         # A live Everything can change between blocks, so show its last total.
         rows[query] = (theirs[-1][query][0], median(block[query][1] for block in theirs),
                        ours[-1][query][0], median(block[query][1] for block in ours))
+    first = {q: median(group[q] for group in initial) for q in queries} if all(initial) else {}
     text = report(
         dict(version=everything.version, entries=everything.query("")[0], memory=everything.memory()),
-        dict(version=flowgo_version(), roots=roots, memory=memory, bytes=size),
+        dict(version=flowgo_version(), roots=roots, memory=memory, bytes=size, first=first),
         rows, median(empty), options)
     if options.output:
         options.output.write_text(text, encoding="utf-8")

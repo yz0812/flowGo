@@ -11,6 +11,7 @@ use pinyin::ToPinyin;
 use regex::{Regex, RegexBuilder};
 use std::{
     cmp::Reverse,
+    fmt::Write,
     io,
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -34,6 +35,8 @@ pub(super) enum Expr {
 #[derive(Clone)]
 pub(super) struct NamePattern {
     regex: Regex,
+    /// The regex ignores case.
+    folds: bool,
     /// Every match contains a text of each list. Select the blocks to read.
     literals: Vec<Vec<String>>,
     /// Every match contains one of these, in ASCII lower case.
@@ -175,21 +178,24 @@ impl BlockFilter {
         })
     }
 
-    /// Bound each worker's read buffer even on volumes with very long names.
-    pub(super) fn runs(&self, blocks: usize) -> impl Iterator<Item = std::ops::Range<usize>> {
-        const RUN: usize = 4;
+    /// Runs of at most `longest` adjacent blocks, out of `blocks` in total.
+    pub(super) fn runs(
+        &self,
+        blocks: usize,
+        longest: usize,
+    ) -> impl Iterator<Item = std::ops::Range<usize>> {
         let mut next = 0;
         std::iter::from_fn(move || match self {
             Self::Empty => None,
             Self::All => {
                 let start = next;
-                next = (start + RUN).min(blocks);
+                next = (start + longest).min(blocks);
                 (start < next).then_some(start..next)
             }
             Self::Blocks(ids) => {
                 let first = *ids.get(next)? as usize;
                 let mut n = 1;
-                while n < RUN && ids.get(next + n).copied() == Some((first + n) as u32) {
+                while n < longest && ids.get(next + n).copied() == Some((first + n) as u32) {
                     n += 1;
                 }
                 next += n;
@@ -371,6 +377,15 @@ impl Expr {
             _ => false,
         }
     }
+    /// Whether no file can match.
+    pub(super) fn only_folders(&self) -> bool {
+        match self {
+            Self::Kind(category) => *category == Category::Folders,
+            Self::All(v) => v.iter().any(Expr::only_folders),
+            Self::Any(v) => v.iter().all(Expr::only_folders),
+            _ => false,
+        }
+    }
     pub(super) fn plan_blocks(
         &self,
         segment: &DiskSegment,
@@ -416,13 +431,50 @@ impl Expr {
             Self::Any(parts) => {
                 BlockFilter::any(parts.iter().map(|part| part.plan_blocks(segment, root)))
             }
-            Self::Size(least, _) => Ok(BlockFilter::zoned(segment, |zone| zone.largest >= *least)),
-            Self::Date(days, created) => Ok(BlockFilter::zoned(segment, |zone| {
-                zone.dated(*created, |first, last| days.overlaps(first, last))
-            })),
+            Self::Size(..) | Self::Date(..) => {
+                Ok(BlockFilter::zoned(segment, |zone| self.in_zone(zone)))
+            }
             Self::Not(_) | Self::Kind(_) | Self::Roman(..) => Ok(BlockFilter::All),
         }
     }
+
+    /// Whether the columns of a block allow a match.
+    pub(super) fn in_zone(&self, zone: &Zone) -> bool {
+        match self {
+            Self::Size(least, _) => zone.largest >= *least,
+            Self::Date(days, created) => {
+                zone.dated(*created, |first, last| days.overlaps(first, last))
+            }
+            _ => true,
+        }
+    }
+
+    /// Text that differs between expressions with different matches.
+    pub(super) fn write_key(&self, key: &mut String) {
+        let mut list = |tag: char, parts: &[Self]| {
+            key.push(tag);
+            key.push('(');
+            for part in parts {
+                part.write_key(key);
+            }
+            key.push(')');
+        };
+        // Quoted text cannot be mistaken for what follows it.
+        let _ = match self {
+            Self::All(parts) => return list('&', parts),
+            Self::Any(parts) => return list('|', parts),
+            Self::Not(part) => return list('!', std::slice::from_ref(part)),
+            Self::Name(p) => write!(key, "name{}{:?}", p.folds, p.regex.as_str()),
+            Self::Path(regex, _) => write!(key, "path{:?}", regex.as_str()),
+            Self::Absolute(prefix, _) => write!(key, "absolute{prefix:?}"),
+            Self::Kind(kind) => write!(key, "{kind:?};"),
+            Self::Extension(list) => write!(key, "extension{list:?}"),
+            Self::Roman(term, initials) => write!(key, "roman{initials}{term:?}"),
+            Self::Size(low, high) => write!(key, "size{low}-{high};"),
+            Self::Date(days, created) => write!(key, "date{created}{days:?}"),
+        };
+    }
+
     /// Text that lets a scan skip names without looking at them.
     pub(super) fn needles(&self) -> Option<Needles> {
         let (literals, other_scripts) = self.required()?;
@@ -531,7 +583,7 @@ impl Expr {
         }
     }
 
-    fn column(&self, entry: Properties<'_>) -> bool {
+    pub(super) fn column(&self, entry: Properties<'_>) -> bool {
         match self {
             Self::Size(a, b) => !entry.directory() && (*a..=*b).contains(&entry.size()),
             Self::Date(days, created) => entry.date(*created).is_some_and(|t| days.contains(t)),
@@ -890,8 +942,9 @@ fn pattern(term: &str, mode: &str) -> Result<Expr, &'static str> {
     if mode == "ww" {
         expr = format!(r"\b(?:{expr})\b");
     }
+    let folds = !matches!(mode, "case" | "regex");
     let re = RegexBuilder::new(&expr)
-        .case_insensitive(!matches!(mode, "case" | "regex"))
+        .case_insensitive(folds)
         .size_limit(256 * 1024)
         .dfa_size_limit(256 * 1024)
         .nest_limit(32)
@@ -919,6 +972,7 @@ fn pattern(term: &str, mode: &str) -> Result<Expr, &'static str> {
     };
     Ok(Expr::Name(Box::new(NamePattern {
         regex: re,
+        folds,
         literals,
         exact: mode.is_empty() && needles.first().is_some_and(|n| n.len() == text.len()),
         needles: needles

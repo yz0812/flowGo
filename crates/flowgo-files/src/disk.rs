@@ -1,5 +1,6 @@
 //! Per-volume immutable disk columnar segment and block-level trigram index.
 pub(crate) mod format;
+pub(crate) mod names;
 pub(crate) mod reader;
 pub(crate) mod scan;
 pub(crate) mod writer;

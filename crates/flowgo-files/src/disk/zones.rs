@@ -1,5 +1,6 @@
-//! Bounds of the metadata columns of each block. The first scan that reads
-//! the columns records them, and later ones skip blocks out of range.
+//! Bounds of the metadata columns of each block, so that scans skip blocks
+//! out of range. Recorded when a segment is written or opened, or else by
+//! the first scan that reads the columns.
 use super::{
     format::META_RECORD_SIZE,
     reader::{meta_raw_date, meta_size},
@@ -54,6 +55,12 @@ impl Zone {
 pub(super) struct Zones(OnceLock<Box<[OnceLock<Zone>]>>);
 
 impl Zones {
+    pub(super) fn install(&self, verified: Self) {
+        if let Some(zones) = verified.0.into_inner() {
+            let _ = self.0.set(zones);
+        }
+    }
+
     pub(super) fn get(&self, block_id: usize) -> Option<&Zone> {
         self.0.get()?.get(block_id)?.get()
     }

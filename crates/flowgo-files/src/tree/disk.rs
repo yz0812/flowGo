@@ -3,7 +3,7 @@
 use crate::{
     Entry,
     disk::{
-        BLOCK_SIZE, DiskSegment, META_RECORD_SIZE, OrderedPath, cmp_paths, decode_meta, scan::Row,
+        BLOCK_SIZE, DiskSegment, META_RECORD_SIZE, OrderedPath, cmp_paths, decode_meta,
         split_normal_components, visit_raw_block,
     },
 };
@@ -61,6 +61,10 @@ pub(crate) struct Delta {
     /// Sound supersets for zero-allocation negative lookups during disk scans.
     pub changed_hashes: HashSet<u64>,
     pub removed_first: HashSet<OsString>,
+    /// The rows of each block that `override_for` would find an override for.
+    /// They never come back: the next segment starts with a new delta. Empty
+    /// without edits.
+    hidden: Vec<Option<Arc<BlockRows>>>,
     pub len: usize,
 }
 
@@ -111,73 +115,33 @@ impl Delta {
         None
     }
 
-    /// Which rows of one block the delta can override. Edits cluster, so most
-    /// blocks need no path at all to know that their rows still hold.
-    pub fn overrides_in(&self, segment: &DiskSegment, block_id: usize) -> io::Result<Overrides> {
-        if self.is_empty() {
-            return Ok(Overrides::None);
+    /// The rows of a block that an edit replaces or removes.
+    pub fn hidden(&self, block_id: usize) -> Option<&BlockRows> {
+        self.hidden.get(block_id)?.as_deref()
+    }
+
+    fn hide(&mut self, segment: &DiskSegment, block_id: usize, rows: &BlockRows) {
+        if self.hidden.is_empty() {
+            self.hidden.resize(segment.block_count(), None);
         }
-        let first = OrderedPath(segment.first_key(block_id)?);
-        let next = if block_id + 1 < segment.block_count() {
-            let next = OrderedPath(segment.first_key(block_id + 1)?);
-            if next <= first {
-                return Err(io::ErrorKind::InvalidData.into());
+        if let Some(slot) = self.hidden.get_mut(block_id) {
+            let hidden = Arc::make_mut(slot.get_or_insert_default());
+            for (word, rows) in hidden.iter_mut().zip(rows) {
+                *word |= rows;
             }
-            Bound::Excluded(next)
-        } else {
-            Bound::Unbounded
-        };
-        let rows = (Bound::Included(&first), next.as_ref());
-        // Descendants follow their directory directly. One removed before
-        // this block therefore reaches into it only as an ancestor of its
-        // first row.
-        if self
-            .removed_subtrees
-            .range::<OrderedPath, _>(rows)
-            .next()
-            .is_some()
-            || self.is_masked_by_removed_subtrees(&first.0)
-        {
-            return Ok(Overrides::Any);
         }
-        let mut names: Vec<_> = self
-            .changes
-            .range::<OrderedPath, _>(rows)
-            .filter_map(|(path, _)| path.0.file_name())
-            .map(|name| name.as_encoded_bytes().into())
-            .collect();
-        names.sort_unstable();
-        names.dedup();
-        Ok(if names.is_empty() {
-            Overrides::None
-        } else {
-            Overrides::Named(names)
-        })
+    }
+
+    fn hide_row(&mut self, segment: &DiskSegment, row: u32) {
+        let (block_id, i) = (row as usize / BLOCK_SIZE, row as usize % BLOCK_SIZE);
+        let mut rows = BlockRows::default();
+        rows[i / 64] = 1 << (i % 64);
+        self.hide(segment, block_id, &rows);
     }
 }
 
-pub(crate) enum Overrides {
-    None,
-    /// Only rows with one of these names, in byte order.
-    Named(Vec<Box<[u8]>>),
-    Any,
-}
-
-impl Overrides {
-    /// False if the segment is certain to be authoritative for the row.
-    pub fn may_apply(&self, row: &Row<'_>) -> bool {
-        match self {
-            Self::None => false,
-            Self::Named(names) => {
-                row.wide()
-                    || names
-                        .binary_search_by(|name| name.as_ref().cmp(row.bytes()))
-                        .is_ok()
-            }
-            Self::Any => true,
-        }
-    }
-}
+/// One bit per row.
+pub(crate) type BlockRows = [u64; BLOCK_SIZE / 64];
 
 #[derive(Clone)]
 pub(crate) struct DiskSnapshot {
@@ -213,18 +177,21 @@ impl DiskSnapshot {
         if let Some(over) = self.delta.override_for(path) {
             return over;
         }
-        let comps = split_normal_components(path)?;
-        self.segment.get_by_components(&comps).ok().flatten()
+        let row = self.row_of(path)?;
+        self.segment.read_meta(row).ok()
     }
 
     pub fn contains_key(&self, path: &Path) -> bool {
         if let Some(over) = self.delta.override_for(path) {
             return over.is_some();
         }
-        let Some(comps) = split_normal_components(path) else {
-            return false;
-        };
-        self.segment.contains_by_components(&comps).unwrap_or(false)
+        self.row_of(path).is_some()
+    }
+
+    /// The row of the segment with this path, even if an edit hides it.
+    fn row_of(&self, path: &Path) -> Option<u32> {
+        split_normal_components(path)?;
+        self.segment.row_of(path).ok().flatten()
     }
 
     pub fn insert(&mut self, path: &Path, entry: Entry) -> Option<Entry> {
@@ -243,7 +210,11 @@ impl DiskSnapshot {
     }
 
     fn insert_with_old(&mut self, path: &Path, entry: Entry, old: Option<Entry>) {
+        let row = self.row_of(path);
         let d = Arc::make_mut(&mut self.delta);
+        if let Some(row) = row {
+            d.hide_row(&self.segment, row);
+        }
         if old.is_none() {
             d.len += 1;
         }
@@ -283,9 +254,11 @@ impl DiskSnapshot {
 
     pub fn remove(&mut self, path: &Path) -> Option<Entry> {
         let old = self.get(path)?;
-        let in_segment = !self.delta.is_masked_by_removed_subtrees(path)
-            && split_normal_components(path)
-                .is_some_and(|c| self.segment.contains_by_components(&c).unwrap_or(false));
+        let row = if self.delta.is_masked_by_removed_subtrees(path) {
+            None
+        } else {
+            self.row_of(path)
+        };
         let d = Arc::make_mut(&mut self.delta);
         d.len -= 1;
         if old.directory
@@ -301,7 +274,8 @@ impl DiskSnapshot {
             }
         }
         let key = OrderedPath(path.to_path_buf());
-        if in_segment {
+        if let Some(row) = row {
+            d.hide_row(&self.segment, row);
             d.changed_hashes.insert(hash_path(path));
             d.changes.insert(key, None);
         } else {
@@ -338,14 +312,16 @@ impl DiskSnapshot {
         }
 
         let mut removed_from_seg = 0usize;
-        let mut seg_has_descendants = false;
+        let mut hidden = Vec::new();
         if !self.delta.is_masked_by_removed_subtrees(path)
             && let Ok(range) = self.segment.block_range_for_prefix(&comps)
         {
             for block_id in range {
+                let mut rows = BlockRows::default();
                 let _ = self.segment.visit_block_rows(block_id, |row| {
                     if is_strict_descendant(path, row.path) {
-                        seg_has_descendants = true;
+                        let i = row.row_id as usize % BLOCK_SIZE;
+                        rows[i / 64] |= 1 << (i % 64);
                         let rkey = OrderedPath(row.path.to_path_buf());
                         if !self.delta.is_masked_by_removed_subtrees(row.path)
                             && !self.delta.changes.contains_key(&rkey)
@@ -355,15 +331,22 @@ impl DiskSnapshot {
                     }
                     ControlFlow::<()>::Continue(())
                 });
+                if rows != BlockRows::default() {
+                    hidden.push((block_id, rows));
+                }
             }
         }
 
+        let seg_has_descendants = !hidden.is_empty();
         let total_removed = removed_from_delta + removed_from_seg;
         if total_removed == 0 && delta_descendants.is_empty() && !seg_has_descendants {
             return 0;
         }
 
         let d = Arc::make_mut(&mut self.delta);
+        for (block_id, rows) in &hidden {
+            d.hide(&self.segment, *block_id, rows);
+        }
         for k in delta_descendants {
             if let Some(Some(e)) = d.changes.remove(&k)
                 && e.directory
