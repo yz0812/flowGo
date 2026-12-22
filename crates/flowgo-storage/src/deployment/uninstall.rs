@@ -49,6 +49,8 @@ fn data_files(root: &Path) -> io::Result<Vec<PathBuf>> {
         "mcp-v1.dat",
         "browser-trust-v1.bin",
         "file-view-v1.json",
+        "tool-window-v1.json",
+        "update-attempt-v1.json",
         "studio-v1.dat",
         "studio-v1.dat.bak",
         "desktop.endpoint",

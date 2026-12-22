@@ -204,6 +204,8 @@ fn uninstall_options_are_explicit_and_never_follow_indexed_paths() -> io::Result
             "mcp-v1.dat",
             "browser-trust-v1.bin",
             "file-view-v1.json",
+            "tool-window-v1.json",
+            "update-attempt-v1.json",
             "logs/flowgo-13000-0.jsonl",
             "clipboard-v1/0123456789abcdef0123456789abcdef.clip",
             "file-index-v2/vol-0123456789abcdef-1-1.seg",

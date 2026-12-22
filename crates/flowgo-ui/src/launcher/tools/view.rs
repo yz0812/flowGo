@@ -1,5 +1,19 @@
 use super::*;
-use cpui::FileDialog;
+use cpui::{CursorIcon, FileDialog};
+
+const EDGE: i32 = 6;
+const CORNER: i32 = 14;
+// Corners come last, so that they win where they overlap the edges.
+const HANDLES: [(Edge, CursorIcon); 8] = [
+    ((-1, 0), CursorIcon::ResizeHorizontal),
+    ((1, 0), CursorIcon::ResizeHorizontal),
+    ((0, -1), CursorIcon::ResizeVertical),
+    ((0, 1), CursorIcon::ResizeVertical),
+    ((-1, -1), CursorIcon::ResizeNwse),
+    ((1, 1), CursorIcon::ResizeNwse),
+    ((1, -1), CursorIcon::ResizeNesw),
+    ((-1, 1), CursorIcon::ResizeNesw),
+];
 
 impl Panel {
     pub(in crate::launcher) fn render(&mut self, ui: &mut Ui<'_>, gated: bool) -> Option<Intent> {
@@ -38,6 +52,9 @@ impl Panel {
         }
         self.tick(now);
         let t = ui.theme();
+        // Extra height is shared by the input and the output.
+        let spare = (ui.window_size().1 - 530.).max(0.);
+        let input_height = 84 + (spare * 0.4) as i32;
         ui.column()
             .fill()
             .bg(t.background)
@@ -62,14 +79,24 @@ impl Panel {
                         {
                             self.back = true;
                         }
-                        ui.text(tr("本地工具")).font_semibold().text_size(16);
-                        ui.text(tr("离线处理"))
-                            .font_semibold()
-                            .text_color(crate::accent_text(t))
-                            .text_size(12);
-                        ui.spacer();
-                        keycap(ui, "Esc");
-                        ui.text(tr("返回主搜索")).text_size(12).muted();
+                        let (_, bar) = ui
+                            .row()
+                            .fill()
+                            .items_center()
+                            .gap(12)
+                            .children_with_response(|ui| {
+                                ui.text(tr("本地工具")).font_semibold().text_size(16);
+                                ui.text(tr("离线处理"))
+                                    .font_semibold()
+                                    .text_color(crate::accent_text(t))
+                                    .text_size(12);
+                                ui.spacer();
+                                keycap(ui, "Esc");
+                                ui.text(tr("返回主搜索")).text_size(12).muted();
+                            });
+                        if bar.pressed() {
+                            ui.drag_window();
+                        }
                     });
                 ui.row().w_fill().h(1).bg(t.border).children(|_| {});
                 ui.row().fill().children(|ui| {
@@ -128,7 +155,7 @@ impl Panel {
                             let r = ui
                                 .textarea(&mut self.input)
                                 .multiline(3)
-                                .h(84)
+                                .h(input_height)
                                 .w_fill()
                                 .mono()
                                 .placeholder(tr(self.tool.hint()))
@@ -258,6 +285,7 @@ impl Panel {
                             .text_size(12)
                             .text_color(crate::accent_text(t));
                     });
+                self.resize = resize_handles(ui);
             });
         if self.busy() {
             ui.request_repaint_after(Duration::from_millis(24));
@@ -318,4 +346,33 @@ impl Panel {
                 }
             });
     }
+}
+
+/// Invisible strips over the borders. Returns the one being dragged.
+fn resize_handles(ui: &mut Ui<'_>) -> Option<Edge> {
+    let mut held = None;
+    let mut cursor = None;
+    for ((x, y), icon) in HANDLES {
+        let (_, r) = ui
+            .column()
+            .absolute()
+            .when(x == 0, |b| b.inset_x(CORNER).h(EDGE))
+            .when(y == 0, |b| b.inset_y(CORNER).w(EDGE))
+            .when(x != 0 && y != 0, |b| b.size(CORNER, CORNER))
+            .when(x < 0, |b| b.left(0))
+            .when(x > 0, |b| b.right(0))
+            .when(y < 0, |b| b.top(0))
+            .when(y > 0, |b| b.bottom(0))
+            .children_with_response(|_| {});
+        if r.pressed() {
+            held = Some((x, y));
+        }
+        if r.hovered() && held.is_none() || r.pressed() {
+            cursor = Some(icon);
+        }
+    }
+    if let Some(icon) = cursor {
+        ui.set_cursor(icon);
+    }
+    held
 }

@@ -3,7 +3,8 @@
 use super::*;
 use flowgo_storage::update::{self, Checked};
 use flowgo_ui::settings::{OnlineUpdate, UpdateAction};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
+mod attempt;
 pub(super) mod release;
 
 const SILENT_TICK_INTERVAL: Duration = Duration::from_secs(60);
@@ -45,6 +46,7 @@ pub(super) struct Session {
     started_at: Instant,
     next_silent_check: Option<Instant>,
     failed_version: Option<String>,
+    failed_until: Option<Instant>,
     staged: Option<SilentPrepared>,
 }
 
@@ -63,6 +65,7 @@ impl Default for Session {
             started_at: Instant::now(),
             next_silent_check: None,
             failed_version: None,
+            failed_until: None,
             staged: None,
         }
     }
@@ -147,6 +150,23 @@ impl Desktop {
         windows::idle_duration().is_some_and(|d| d >= SILENT_IDLE_THRESHOLD)
     }
 
+    /// Holds back a version whose silent installation ended without updating.
+    pub(super) fn resume_silent_update(&mut self) {
+        if self.read_only {
+            return;
+        }
+        if let Some((version, left)) = attempt::failed(&self.root, current(), SystemTime::now()) {
+            self.log.writer().record(Event::failure(
+                Module::Settings,
+                Stage::Finish,
+                Code::SaveFailed,
+                None,
+            ));
+            self.updates.failed_version = Some(version);
+            self.updates.failed_until = Some(Instant::now() + left);
+        }
+    }
+
     pub(super) fn sync_silent_updater(&mut self) {
         if !self.silent_update_supported() {
             self.updates.cancel_silent();
@@ -204,6 +224,8 @@ impl Desktop {
         self.settings.saved = true;
         self.updates.next_silent_check = None;
         self.updates.failed_version = None;
+        self.updates.failed_until = None;
+        attempt::clear(&self.root);
         self.sync_silent_updater();
     }
 
@@ -238,6 +260,14 @@ impl Desktop {
         };
         let portable = self.settings.portable;
         let updates_dir = self.root.join("updates");
+        if self
+            .updates
+            .failed_until
+            .is_some_and(|until| now_instant >= until)
+        {
+            self.updates.failed_until = None;
+            self.updates.failed_version = None;
+        }
         let failed_version = self.updates.failed_version.clone();
         let ticket = self.updates.silent_worker.begin();
         self.updates.silent_busy = true;
@@ -363,16 +393,21 @@ impl Desktop {
                     return;
                 }
                 let keep_dir = folder.keep();
-                let started = std::process::Command::new(&path)
-                    .args(["/S", "/FROMFLOWGO"])
-                    .current_dir(&self.root)
-                    .spawn();
+                // An attempt that cannot be remembered could repeat forever.
+                let started =
+                    attempt::begin(&self.root, &version, SystemTime::now()).and_then(|()| {
+                        std::process::Command::new(&path)
+                            .args(["/S", "/FROMFLOWGO"])
+                            .current_dir(&self.root)
+                            .spawn()
+                    });
                 drop(verified);
                 match started {
                     Ok(_) => {
                         app.quit();
                     }
                     Err(e) => {
+                        attempt::clear(&self.root);
                         let _ = std::fs::remove_dir_all(&keep_dir);
                         self.log.writer().record(Event::failure(
                             Module::Settings,

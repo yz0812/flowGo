@@ -35,7 +35,7 @@ mod quick;
 use flowgo_platform::windows::KeyboardFrame;
 pub use quick::QuickRequest;
 use quick::{Edit, Quick};
-mod tools;
+pub mod tools;
 mod windows;
 pub use directory::Directory;
 pub use windows::{PickerMode, WindowAction, WindowRow};
@@ -104,6 +104,7 @@ pub struct Launcher {
     pub origin: Option<(String, Option<std::path::PathBuf>)>,
     quick: Quick,
     tools: Option<tools::Panel>,
+    pub tool_size: tools::ToolSize,
     clip_suggestion: Option<clipboard::Suggestion>,
     selection: Option<std::ops::Range<usize>>,
     menu: Option<Menu>,
@@ -467,6 +468,9 @@ impl Launcher {
         self.select_all = !self.query.is_empty();
     }
     pub fn width(&self, p: &Preferences, available: f32) -> i32 {
+        if self.tools.is_some() {
+            return self.tool_size.width.min(available as i32);
+        }
         let expanded = p.layout.width + crate::PREVIEW_WIDTH;
         if self.preview.open && available >= expanded as f32 {
             expanded
@@ -488,7 +492,7 @@ impl Launcher {
     }
     pub fn height_for(&self, p: &Preferences, width: i32) -> i32 {
         if self.tools.is_some() {
-            return 530;
+            return self.tool_size.height;
         }
         if self.picker.is_some() || self.batch.plan.is_some() {
             return 442;

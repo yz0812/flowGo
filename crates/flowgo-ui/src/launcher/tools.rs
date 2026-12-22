@@ -6,9 +6,42 @@ use flowgo_tools::{MAX_INPUT, Output, Tool, Visual};
 use std::sync::mpsc::{self, Receiver};
 mod view;
 
+/// Which sides of the window a drag moves, as (x, y): -1 is left or top, 1 right or bottom.
+pub type Edge = (i32, i32);
+
+/// Logical size of the tool window, kept between visits and restarts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolSize {
+    pub width: i32,
+    pub height: i32,
+}
+
+impl ToolSize {
+    pub const MIN: Self = Self {
+        width: 640,
+        height: 480,
+    };
+    const MAX: i32 = 16_384;
+
+    pub fn valid(self) -> bool {
+        (Self::MIN.width..=Self::MAX).contains(&self.width)
+            && (Self::MIN.height..=Self::MAX).contains(&self.height)
+    }
+}
+
+impl Default for ToolSize {
+    fn default() -> Self {
+        Self {
+            width: 920,
+            height: 680,
+        }
+    }
+}
+
 type Reply = Result<Output, flowgo_tools::Error>;
 
 pub(super) struct Panel {
+    resize: Option<Edge>,
     tool: Tool,
     op: usize,
     input: String,
@@ -27,6 +60,7 @@ pub(super) struct Panel {
 impl Panel {
     pub(super) fn new(tool: Tool, input: String, op: usize) -> Self {
         let mut panel = Self {
+            resize: None,
             tool,
             op,
             input,
@@ -162,6 +196,13 @@ impl Launcher {
         self.focus = false;
         self.notice = None;
         true
+    }
+    pub fn tools_open(&self) -> bool {
+        self.tools.is_some()
+    }
+    /// The window edge held by the pointer in the last frame.
+    pub fn tool_resize(&self) -> Option<Edge> {
+        self.tools.as_ref().and_then(|p| p.resize)
     }
     pub fn tool_dialog(&self) -> bool {
         self.tools.as_ref().is_some_and(|p| p.dialog)

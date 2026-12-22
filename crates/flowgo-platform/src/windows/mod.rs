@@ -37,7 +37,9 @@ pub use update_signature::verify_manifest_signature;
 mod version;
 pub use appearance::{SystemColors, VisualSettings, english_ui, set_system_backdrop};
 pub use credential::set_profile_credential;
-pub use desktop::{Hotkey, WorkArea, idle_duration, place_window, process_memory};
+pub use desktop::{
+    Hotkey, WorkArea, cursor_position, idle_duration, place_window, process_memory, window_bounds,
+};
 pub use directory::{
     ChangeSignal, JournalBatch, JournalRecord, JournalWindow, VolumeJournal, journal_window,
     open_usn_journal, parse_usn_records, read_usn_journal, usn_reason,

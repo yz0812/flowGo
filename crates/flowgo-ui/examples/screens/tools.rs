@@ -81,9 +81,14 @@ pub(super) fn render(dark: bool, scale: f32) -> Result<(), Box<dyn std::error::E
         let h = if name == "local-suggestions" {
             458.
         } else {
-            530.
+            680.
         };
-        let mut surface = Offscreen::new(720., h, scale)?;
+        let w = if name == "local-suggestions" {
+            720.
+        } else {
+            920.
+        };
+        let mut surface = Offscreen::new(w, h, scale)?;
         for _ in 0..7 {
             ctx.frame(&mut surface, &mut view);
             if name == "local-qr" {
@@ -119,26 +124,56 @@ mod tests {
     fn tool_owns_input_and_escape_returns_without_executing_or_restoring_text() {
         let mut view = panel("json", r#"{"sample": 4}"#);
         let mut ctx = Context::new(palette(false));
-        let mut surface = Offscreen::new(720., 530., 1.).unwrap();
+        let mut surface = Offscreen::new(920., 680., 1.).unwrap();
         for _ in 0..4 {
             ctx.frame(&mut surface, &mut view);
         }
-        assert_eq!(view.launcher.height(&view.prefs), 530);
+        assert_eq!(view.launcher.height(&view.prefs), 680);
         ctx.input.push_key(Key::Enter);
         ctx.frame(&mut surface, &mut view);
         assert!(view.intent.is_none());
         ctx.input.preedit = "xu".into();
         ctx.input.push_key(Key::Escape);
         ctx.frame(&mut surface, &mut view);
-        assert_eq!(view.launcher.height(&view.prefs), 530);
+        assert_eq!(view.launcher.height(&view.prefs), 680);
         ctx.input.preedit.clear();
         ctx.frame(&mut surface, &mut view);
         ctx.input.push_key(Key::Escape);
         ctx.frame(&mut surface, &mut view);
-        assert_ne!(view.launcher.height(&view.prefs), 530);
+        assert_ne!(view.launcher.height(&view.prefs), 680);
         assert!(view.intent.is_none() && view.launcher.query.starts_with(":json"));
         view.launcher.suspend(Instant::now(), true);
         assert!(view.launcher.query.is_empty());
+    }
+    #[test]
+    fn dragging_a_corner_reports_the_held_edge_until_release() {
+        let mut view = panel("json", "{}");
+        let mut ctx = Context::new(palette(false));
+        let mut surface = Offscreen::new(920., 680., 1.).unwrap();
+        let mut at = |pos, pressed, down, released| {
+            ctx.input.pointer = Some(pos);
+            for first in [true, false] {
+                ctx.input.pressed = first && pressed;
+                ctx.input.released = first && released;
+                ctx.input.down = down;
+                ctx.frame(&mut surface, &mut view);
+            }
+            view.launcher.tool_resize()
+        };
+        for (pos, edge) in [
+            ((917., 677.), (1, 1)),
+            ((2., 300.), (-1, 0)),
+            ((400., 2.), (0, -1)),
+            ((3., 677.), (-1, 1)),
+        ] {
+            assert_eq!(at(pos, false, false, false), None);
+            assert_eq!(at(pos, true, true, false), Some(edge));
+            // The pointer may leave the window while the button is held.
+            let outside = (1000., 720.);
+            assert_eq!(at(outside, false, true, false), Some(edge));
+            assert_eq!(at(outside, false, false, true), None);
+        }
+        assert_eq!(at((500., 300.), true, true, false), None);
     }
     #[test]
     fn suggestion_is_transient_and_disabled_modules_cannot_reopen() {

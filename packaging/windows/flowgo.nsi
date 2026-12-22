@@ -60,9 +60,18 @@ UninstPage custom un.Maintenance un.Confirm
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
+; flowGo has already quit for a silent update. Bring back whichever version is
+; installed, also after a failure. Every other run leaves it closed.
+!macro Relaunch
+  !ifndef __UNINSTALL__
+    Call RelaunchFlowGo
+  !endif
+!macroend
+
 !macro StopWith Code Text
   IfSilent +2
     MessageBox MB_OK|MB_ICONSTOP "${Text}"
+  !insertmacro Relaunch
   SetErrorLevel ${Code}
   Quit
 !macroend
@@ -157,6 +166,45 @@ UninstPage custom un.Maintenance un.Confirm
   SendMessage $0 ${WM_SETTEXT} 0 "STR:${Text}"
 !macroend
 
+; Never stops the installer itself: the caller still reports its own exit code.
+Function RelaunchFlowGo
+  ${IfNot} ${Silent}
+  ${OrIf} $FromFlowGo != 1
+    Return
+  ${EndIf}
+  !ifdef TESTROOT
+    ; Only a caller that redirected every user folder into this sandbox.
+    ReadEnvStr $1 "FLOWGO_FIXTURE"
+    ${If} $1 != "${TESTROOT}\Local"
+      Return
+    ${EndIf}
+  !endif
+  ; Read the installed version again: a failed transaction may have been undone.
+  Push $Status
+  StrCpy $2 25
+  ${Do}
+    Delete "$PLUGINSDIR\summary.ini"
+    Delete "$PLUGINSDIR\preview.json"
+    !insertmacro RunHelper preview
+    ${If} $Status != 10
+    ${OrIf} $2 == 0
+      ${Break}
+    ${EndIf}
+    IntOp $2 $2 - 1
+    Sleep 200
+  ${Loop}
+  ${If} $Status == 0
+    ReadINIStr $1 "$PLUGINSDIR\summary.ini" versions current
+    ReadINIStr $2 "$PLUGINSDIR\summary.ini" versions directory
+    ${If} $1 != ""
+    ${AndIf} $2 != ""
+      StrCpy $OUTDIR "$2"
+      Exec '"$2\flowgo.exe" --relaunch-background'
+    ${EndIf}
+  ${EndIf}
+  Pop $Status
+FunctionEnd
+
 Function .onInit
   ; Advance past NSIS's implicit "completed" page into our two-action finish page.
   SetAutoClose true
@@ -171,6 +219,10 @@ Function .onInit
     !endif
     StrCpy $FromFlowGo 1
     StrCpy $Retries 30
+    ${If} ${Silent}
+      ; Nobody can retry a silent update, so wait longer for flowGo to quit.
+      StrCpy $Retries 150
+    ${EndIf}
   ${EndIf}
   !insertmacro Init
   !ifndef TESTROOT
@@ -181,6 +233,7 @@ Function .onInit
       ${EndIf}
       ${VersionCompare} "$Current" "${VERSION}" $0
       ${If} $0 != 2
+        !insertmacro Relaunch
         SetErrorLevel 17
         Quit
       ${EndIf}
@@ -520,13 +573,7 @@ Section
     ${EndIf}
   !endif
   StrCpy $Installed 1
-  !ifndef TESTROOT
-    ${If} ${Silent}
-    ${AndIf} $FromFlowGo == 1
-      StrCpy $OUTDIR "$INSTDIR"
-      Exec '"$INSTDIR\flowgo.exe" --relaunch-background'
-    ${EndIf}
-  !endif
+  !insertmacro Relaunch
   !insertmacro Progress "已完成。"
 SectionEnd
 

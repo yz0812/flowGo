@@ -702,7 +702,7 @@ mod tests {
 
     #[test]
     fn override_fallback_when_occupied_and_upgrade_back_to_standard() -> io::Result<()> {
-        let chord = HotkeyChord::new(true, true, true, 0x84); // Ctrl+Alt+Shift+F21
+        let chord = HotkeyChord::new(true, true, true, 0x82); // Ctrl+Alt+Shift+F19
         let occupied = Hotkey::register(chord.win32_modifiers(), u32::from(chord.key), || {})?;
         let (tx, _rx) = mpsc::sync_channel(4);
         let port = Port {

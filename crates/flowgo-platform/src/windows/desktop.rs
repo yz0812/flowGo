@@ -6,8 +6,11 @@ use std::{
     sync::mpsc, thread, time::Duration,
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
-    Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Graphics::Gdi::{
+        GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+        MonitorFromWindow,
+    },
     System::{
         LibraryLoader::GetModuleHandleW,
         ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
@@ -23,11 +26,11 @@ use windows_sys::Win32::{
             VK_SHIFT, VK_SPACE,
         },
         WindowsAndMessaging::{
-            CallNextHookEx, GetCursorPos, GetMessageW, GetWindowThreadProcessId, HC_ACTION, HHOOK,
-            KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, LLKHF_INJECTED, MSG, PM_NOREMOVE, PeekMessageW,
-            PostThreadMessageW, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, SetWindowsHookExW,
-            UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_QUIT,
-            WM_SYSKEYDOWN, WM_SYSKEYUP,
+            CallNextHookEx, GetCursorPos, GetMessageW, GetWindowRect, GetWindowThreadProcessId,
+            HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, LLKHF_INJECTED, MSG, PM_NOREMOVE,
+            PeekMessageW, PostThreadMessageW, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+            SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYDOWN,
+            WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
         },
     },
 };
@@ -264,7 +267,18 @@ pub struct WorkArea {
 impl WorkArea {
     /// Query from the per-monitor-aware UI thread, not the key listener.
     pub fn at_cursor() -> io::Result<Self> {
-        let mut pos = POINT::default();
+        let (x, y) = cursor_position()?;
+        // SAFETY: passes a plain value; the returned handle is borrowed.
+        Self::of(unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) })
+    }
+
+    /// The display showing most of the window.
+    pub fn of_window(id: NonZeroIsize) -> io::Result<Self> {
+        // SAFETY: Win32 validates the opaque window handle.
+        Self::of(unsafe { MonitorFromWindow(id.get() as HWND, MONITOR_DEFAULTTONEAREST) })
+    }
+
+    fn of(monitor: HMONITOR) -> io::Result<Self> {
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -272,10 +286,6 @@ impl WorkArea {
         let (mut x, mut y) = (0, 0);
         // SAFETY: all outputs are valid stack storage; monitor handle is borrowed.
         unsafe {
-            if GetCursorPos(&mut pos) == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let monitor = MonitorFromPoint(pos, MONITOR_DEFAULTTONEAREST);
             if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -293,6 +303,26 @@ impl WorkArea {
             dpi: x,
         })
     }
+}
+
+/// Cursor position in physical desktop coordinates.
+pub fn cursor_position() -> io::Result<(i32, i32)> {
+    let mut pos = POINT::default();
+    // SAFETY: the output is valid stack storage.
+    if unsafe { GetCursorPos(&mut pos) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((pos.x, pos.y))
+}
+
+/// Physical left, top, width and height of a window.
+pub fn window_bounds(id: NonZeroIsize) -> io::Result<(i32, i32, i32, i32)> {
+    let mut r = RECT::default();
+    // SAFETY: Win32 validates the opaque handle; the output is valid stack storage.
+    if unsafe { GetWindowRect(id.get() as HWND, &mut r) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((r.left, r.top, r.right - r.left, r.bottom - r.top))
 }
 
 /// Only reposition a window owned by the calling UI thread. The borrowed native
@@ -355,7 +385,7 @@ pub fn idle_duration() -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_CONTROL, MOD_SHIFT, VK_F24};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_CONTROL, MOD_SHIFT, VK_F20, VK_F24};
 
     #[test]
     fn conflict_keeps_first_registration_until_dropped() {
@@ -368,11 +398,11 @@ mod tests {
 
     #[test]
     fn override_hook_installs_and_unhooks_cleanly_while_hotkey_is_occupied() {
-        let occupied = Hotkey::register(MOD_ALT | MOD_CONTROL | MOD_SHIFT, VK_F24.into(), || {})
+        let occupied = Hotkey::register(MOD_ALT | MOD_CONTROL | MOD_SHIFT, VK_F20.into(), || {})
             .expect("standard registration should succeed");
-        assert!(Hotkey::register(MOD_ALT | MOD_CONTROL | MOD_SHIFT, VK_F24.into(), || {}).is_err());
+        assert!(Hotkey::register(MOD_ALT | MOD_CONTROL | MOD_SHIFT, VK_F20.into(), || {}).is_err());
         let override_hook =
-            Hotkey::register_override(MOD_ALT | MOD_CONTROL | MOD_SHIFT, VK_F24.into(), || {})
+            Hotkey::register_override(MOD_ALT | MOD_CONTROL | MOD_SHIFT, VK_F20.into(), || {})
                 .expect("override hook should install while hotkey is occupied");
         drop(override_hook);
         drop(occupied);

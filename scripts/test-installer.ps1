@@ -1,6 +1,7 @@
 #Requires -Version 7.4
 # This always builds its own fixture. Do not run a production installer as a test.
-param([string]$BaselineProgram,[string]$BaselineSha256,[switch]$SkipGuide,[switch]$BeforeFirstLaunch)
+param([string]$BaselineProgram,[string]$BaselineSha256,[switch]$SkipGuide,[switch]$BeforeFirstLaunch,[switch]$Silent)
+if($Silent -and $PSBoundParameters.Count -ne 1){throw 'Run the silent update scenario separately'}
 if($SkipGuide -and !$BaselineProgram){throw 'SkipGuide requires a pinned baseline program'}
 if($BeforeFirstLaunch -and (!$BaselineProgram -or $SkipGuide)){
     throw 'BeforeFirstLaunch requires a pinned baseline and cannot run the guide'
@@ -61,6 +62,59 @@ function Assert-InstalledProgram([string]$label,[string]$expectedProgram="$folde
             throw "wrong shortcut destination $path"
         }
     }
+}
+if($Silent){
+    # flowGo quits before a silent update, so every outcome must bring it back.
+    # The program runs hidden in the background with all user folders redirected.
+    $endpoint=Join-Path $data 'desktop.endpoint'
+    $program=Join-Path $live 'flowgo.exe'
+    function Get-FixtureProgram {
+        Get-Process -Name flowgo -ErrorAction SilentlyContinue | Where-Object Path -eq $program
+    }
+    function Assert-Relaunched([string]$name,[int]$code,[string]$label){
+        Remove-Item -LiteralPath $endpoint -ErrorAction Ignore
+        Invoke-IsolatedMaintenance $name $code '/FROMFLOWGO'
+        $deadline=[DateTime]::UtcNow.AddSeconds(15)
+        while(!(Test-Path -LiteralPath $endpoint) -and [DateTime]::UtcNow -lt $deadline){Start-Sleep -Milliseconds 100}
+        $running=@(Get-FixtureProgram)
+        $ready=Test-Path -LiteralPath $endpoint
+        $running | Stop-Process -Force
+        $running | Wait-Process -Timeout 10
+        if(!$ready -or $running.Count -ne 1){throw "$name exit $code left flowGo closed"}
+        Assert-InstalledProgram $label
+        Write-Output "$name exit=$code relaunched $label"
+    }
+    $redirect=@{LOCALAPPDATA=$local;APPDATA=$local;ProgramData=$local;PUBLIC=$local;USERPROFILE=$local
+        ProgramFiles=$local;'ProgramFiles(x86)'=$local;FLOWGO_FIXTURE=$local}
+    $saved=@{}
+    Invoke-IsolatedMaintenance setup-a
+    New-Item -ItemType Directory -Path "$data/config" -Force | Out-Null
+    '{"version":1,"preferences":{"onboarded":true,"run_as_admin":false}}' | Set-Content -LiteralPath $settings -Encoding utf8NoBOM
+    try{
+        foreach($key in $redirect.Keys){
+            $saved[$key]=[Environment]::GetEnvironmentVariable($key)
+            [Environment]::SetEnvironmentVariable($key,$redirect[$key])
+        }
+        Assert-Relaunched damaged 11 $version
+        $package=Join-Path $folder 'setup-b.exe'
+        $signature=[IO.File]::ReadAllBytes("$package.sig")
+        Copy-Item -LiteralPath "$package.foreign" -Destination "$package.sig" -Force
+        Assert-Relaunched setup-b 15 $version
+        [IO.File]::WriteAllBytes("$package.sig",$signature)
+        Assert-Relaunched setup-b 0 $next
+        Assert-Relaunched setup-a 17 $next
+        # A run that flowGo did not start leaves it closed.
+        Invoke-IsolatedMaintenance setup-b
+        Start-Sleep -Seconds 2
+        if(@(Get-FixtureProgram).Count){throw 'An ordinary install started flowGo'}
+    }finally{
+        foreach($key in $saved.Keys){[Environment]::SetEnvironmentVariable($key,$saved[$key])}
+        Get-FixtureProgram | Stop-Process -Force
+    }
+    Invoke-IsolatedMaintenance Uninstall
+    if(Test-Path -LiteralPath $live){throw 'Unexpected uninstall result'}
+    Write-Output "passed silent update recovery in $folder"
+    return
 }
 if(!$BeforeFirstLaunch){
     . "$PSScriptRoot/test-installer-pages.ps1"

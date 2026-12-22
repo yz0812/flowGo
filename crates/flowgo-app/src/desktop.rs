@@ -18,6 +18,7 @@ mod recovery;
 mod settings_position;
 pub(crate) mod tabs;
 mod task_windows;
+mod tool_window;
 mod ui_helpers;
 mod update;
 mod upgrades;
@@ -304,6 +305,7 @@ pub struct Desktop {
     sessions: task_windows::Sessions,
     settings: Settings,
     settings_position: settings_position::SettingsPosition,
+    tool_window: tool_window::ToolWindow,
     reports_io: diagnostics::Reports,
     runtime: diagnostics::Runtime,
     guide: Guide,
@@ -469,6 +471,7 @@ impl Desktop {
             sessions: Default::default(),
             settings,
             settings_position: Default::default(),
+            tool_window: Default::default(),
             reports_io: Default::default(),
             runtime: Default::default(),
             guide,
@@ -479,6 +482,7 @@ impl Desktop {
             pin_applied: false,
             history_saver: Default::default(),
         };
+        app.launcher.tool_size = tool_window::load(&app.root);
         app.sync_language();
         app.rebuild();
         app.mcp.set_diagnostics(app.log.writer());
@@ -858,6 +862,7 @@ impl Desktop {
             update::release::cleanup_staged(&self.root.join("updates"));
             self.rescan();
         }
+        self.resume_silent_update();
         self.sync_silent_updater();
         self.sync_bookmarks(None);
         self.sync_clips();
@@ -2182,7 +2187,12 @@ impl Desktop {
         self.place(ui);
     }
     fn place(&mut self, ui: &mut Ui<'_>) {
-        let position = std::mem::take(&mut self.position);
+        let mut position = std::mem::take(&mut self.position);
+        if self.launcher.tools_open() {
+            self.place_tools(ui, position);
+            return;
+        }
+        let left_tools = self.tool_window.leave();
         if let Some(id) = handle(ui) {
             if self.pin_applied != self.launcher.pinned
                 && windows::set_pinned(id, self.launcher.pinned).is_ok()
@@ -2204,6 +2214,9 @@ impl Desktop {
                 }
             }
         }
+        // The tool window has bounds of its own. Go back to the usual anchor,
+        // on the display it was on.
+        position |= left_tools;
         // A disconnected desktop can deny GetCursorPos. CPUI exposes this
         // window's work area in logical coordinates. Never scale the origin again.
         let (current_w, current_h) = ui.window_size();
