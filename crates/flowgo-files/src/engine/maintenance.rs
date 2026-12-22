@@ -117,7 +117,13 @@ pub fn clear_offline_cache(root: &Path, prefs: &flowgo_core::Preferences) -> io:
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
-    let view = read_cache_file(file, &path, &prefs.files)?.ok_or(io::ErrorKind::InvalidData)?;
+    let Some(view) = read_cache_file(file, &path, &prefs.files)? else {
+        // Reading a cache from before v0.3.0 already removes it.
+        return match path.try_exists()? {
+            true => Err(io::ErrorKind::InvalidData.into()),
+            false => Ok(()),
+        };
+    };
     let trimmed = disk_view(&view, &vec![true; view.coverage.len()], true);
     drop(view);
     if directory_identity(root)? != id {
@@ -129,6 +135,24 @@ pub fn clear_offline_cache(root: &Path, prefs: &flowgo_core::Preferences) -> io:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn offline_cleanup_accepts_a_legacy_cache_and_keeps_an_unknown_one() -> io::Result<()> {
+        let root =
+            std::env::temp_dir().join(format!("flowgo-legacy-{}-{}", std::process::id(), now()));
+        fs::create_dir(&root)?;
+        let path = root.join(CACHE);
+        let prefs = flowgo_core::Preferences::default();
+        let view = serde_json::json!({"revision":0,"coverage":[],"changes":[],"gap":false,
+            "cache_failed":false,"sequence":0});
+        let legacy = serde_json::json!({"version":1,"scope":prefs.files,"view":view});
+        fs::write(&path, serde_json::to_vec(&legacy)?)?;
+        clear_offline_cache(&root, &prefs)?;
+        assert!(!path.exists());
+        fs::write(&path, b"{")?;
+        assert!(clear_offline_cache(&root, &prefs).is_err() && path.exists());
+        fs::remove_dir_all(root)
+    }
+
     #[test]
     fn offline_cleanup_preserves_history_and_does_not_touch_the_source() -> io::Result<()> {
         let root =
