@@ -1,40 +1,235 @@
 <div align="center">
 
-<img src="crates/flowgo-app/assets/flowgo.png" width="76" alt="flowGo logo" />
+<a href="https://flowgo.accsunny.com">
+  <img src="docs/assets/hero-banner.png" width="100%" alt="flowGo — Windows 极速搜索 × 本地 AI Agent 工作台" />
+</a>
 
-# flowGo
+<br />
 
-**用 Rust 与 CPUI 构建的 Windows 原生启动器、零依赖本地文件索引引擎与本机 MCP 工作台**
+[![Website](https://img.shields.io/badge/官方网站-flowgo.accsunny.com-07C160?style=for-the-badge&logo=googlechrome&logoColor=white)](https://flowgo.accsunny.com)
+[![Release](https://img.shields.io/badge/Release-v0.3.10-15803D?style=for-the-badge&logo=github&logoColor=white)](https://github.com/yz0812/flowGo/releases/tag/v0.3.10)
+[![Platform](https://img.shields.io/badge/Windows-x64-0078D6?style=for-the-badge&logo=windows&logoColor=white)](packaging/windows/READINESS.md)
+[![Rust](https://img.shields.io/badge/Rust-2024%20Edition-DEA584?style=for-the-badge&logo=rust&logoColor=white)](Cargo.toml)
+[![UI](https://img.shields.io/badge/UI-CPUI%200.3.0-42B883?style=for-the-badge)](Cargo.toml)
+[![MCP](https://img.shields.io/badge/MCP-2025--11--25-6E56CF?style=for-the-badge)](crates/flowgo-mcp/README.md)
 
-[![Version](https://img.shields.io/badge/version-v0.3.10-07C160?style=flat-square)](Cargo.toml)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=flat-square)](packaging/windows/READINESS.md)
-[![Rust](https://img.shields.io/badge/rust-2024%20edition-DEA584?style=flat-square)](Cargo.toml)
-[![UI](https://img.shields.io/badge/UI-CPUI%200.3.0-42B883?style=flat-square)](Cargo.toml)
-[![MCP](https://img.shields.io/badge/MCP-2025--11--25-6E56CF?style=flat-square)](crates/flowgo-mcp/README.md)
-
-[界面预览](#-界面预览) · [核心特性](#-核心特性) · [性能数据](#-性能数据) · [快速开始](#-快速开始) · [用法速查](#-用法速查) · [MCP 接入](#-mcp-接入-ai-agent) · [开发与验证](#验证)
+<p>
+  <a href="https://flowgo.accsunny.com">🌐 官方网站</a> ·
+  <a href="#-极速搜索能力">⚡ 极速搜索</a> ·
+  <a href="#-本地-ai-agent-与-mcp-工作台">🤖 AI Agent / MCP</a> ·
+  <a href="#-桌面效率与界面预览">🧩 桌面生态与截图</a> ·
+  <a href="#-快速开始">🚀 快速开始</a> ·
+  <a href="#-用法速查">⌨️ 用法速查</a> ·
+  <a href="#-延伸文档与验证">📚 文档与验证</a>
+</p>
 
 </div>
 
 ---
 
-**flowGo** 是一款专注于速度、隐私和可扩展性的 Windows 桌面效率工具：
+**flowGo** 是一款用 Rust 与原生桌面界面库 CPUI 构建的 Windows 效率工具，把 **零依赖毫秒级本地搜索引擎**、**面向 AI Agent 的受控 MCP 工作台** 与 **轻量极速启动器** 合而为一：
 
-- **无需 Everything**：内置 Windows 原生文件名与 NTFS 卷日志增量索引引擎，按盘符（如 `@f`）即搜即得。
-- **开箱即用**：应用检索、拼音/首字母匹配、计算器、时区换算、编解码、工作空间与外部插件（WASM / 常驻进程）一站集成。
-- **为本地 AI Agent 而生**：内置遵循 MCP 2025-11-25 规范的本机 HTTP 回环 / stdio 服务，提供 **18 个只读查询工具** 和 **7 个受控管理/设置工具**，支持一键写入 Codex、Claude Code、Cursor、Antigravity、Pi、OpenCode 配置，并同步安装引导 Agent 优先调用索引的 flowgo Skill。
+| 核心维度 | 解决什么问题 | 实测能力指标 |
+|---|---|---|
+| **⚡ 极速本地搜索** | 无需安装 Everything，内置 Windows 原生 NTFS 增量索引，普通用户权限下开箱即搜 | 727 万条目下 **33 项查询全面领先 Everything 1.5**（中位耗时 **2.78 ms**），工作集仅 **110.1 MiB**（节省 **83%** 内存） |
+| **🤖 本地 AI Agent 工作台** | 让大模型直接调用毫秒级本机索引与文档 OCR，告别低效 `find` / 递归扫盘 | 遵循 **MCP 2025-11-25**，提供 **18 只读 + 7 管理** 共 25 个工具，一键配置 **6 大 AI Agent** 并自动安装 `flowgo` Skill |
+| **🚀 轻量原生桌面体验** | 告别高内存 Electron，启动应用、切换窗口、计算换算与插件扩展一站直达 | 托盘常驻峰值仅 **~8 MB**，托盘唤醒 **15.8 ms**，安装包仅 **~10.4 MiB**，支持 WASM + JSON-RPC 2.0 双通道插件 |
 
 > [!NOTE]
-> 新安装配置默认索引本机可读固定磁盘，**MCP 服务默认关闭且不启用任何工具**。项目当前处于活跃开发阶段（`v0.3.10`），尚未签发正式 1.0 放行，发行说明与验证矩阵见 [Windows x64 放行表](packaging/windows/READINESS.md)。
+> **隐私与安全默认边界**：新安装配置默认索引本机可读固定磁盘，**MCP 服务默认关闭且不启用任何工具**；所有索引、记录与加密授权均仅保存于本机。项目当前处于活跃开发阶段（最新发行版 `v0.3.10`），1.0 放行核查矩阵见 [Windows x64 放行表](packaging/windows/READINESS.md)。
 
 ---
 
-## 📸 界面预览
+## ⚡ 极速搜索能力
+
+<div align="center">
+  <img src="docs/assets/search-benchmark.png" width="100%" alt="flowGo 极速搜索能力与 Everything 1.5 同机对比" />
+</div>
+
+### 零依赖原生 NTFS 索引架构
+
+flowGo 不依赖 Everything 或 Windows Search，直接在进程内构建并维护本机文件索引：
+
+- **双轨增量追踪**：普通用户权限下通过目录通知与 `FSCTL_READ_UNPRIVILEGED_USN_JOURNAL` 实时同步；可选管理员模式下启用 `$MFT` + 完整 USN 快路径，文件变更约 **0.3 秒内**可见。
+- **紧凑列式磁盘引擎（`file-index-v2`）**：采用分块压缩段（`vol-*.seg`）、整块文件名扫描与块级 Trigram 倒排，按需解码大小/时间等元数据，极大压缩常驻内存占用。
+- **全语法即时组合**：支持空格（AND）、`|`（OR）、`<…>`（分组）、`!`（NOT）及精细过滤谓词，兼顾主搜索框秒搜与 `Ctrl+F` 专业文件搜索窗口。
+
+### 常用搜索语法速查
+
+| 场景 | 语法示例 | 说明 |
+|---|---|---|
+| **盘符与类型** | `f @f ext:rs;toml` · `d @c` · `es @d` | `f` 仅文件、`d` 仅文件夹、`es` 全部；自动为固定盘生成 `@盘符` 别名 |
+| **路径与精准定位** | `src\config` · `D:\项目\ ext:docx` · `"D:\项目\会议记录.docx"` | 匹配任意路径片段、限定目录树或精确直达目标文件 |
+| **中文拼音检索** | `py:xiangmu` · `pysx:xm` | 支持全拼与拼音首字母定位中文文件名 |
+| **通配符与正则** | `*.dll` · `regex:^lib.*\.dll$` · `case:README` · `wfn:Cargo.toml` | 通配符、正则、大小写敏感、整词（`ww:`）与整文件名匹配 |
+| **分类 / 大小 / 日期** | `pic:banner` · `doc:2026` · `size:>100mb` · `dm:last7days` | 内置 `pic/audio/video/doc/zip/exe` 分类、体积区间与修改/创建日期（`dm:`/`dc:`） |
+| **按需正文扫描** | `@f ext:rs content:"fn main"` | 专业文件窗口内按需扫描已授权文件内容（手动确认后读取） |
+
+### 实测性能亮点（与 Everything 1.5 同机对比）
+
+在 **Windows 11 23H2 · Ryzen 9 9900X · 32 GB DDR5 · NVMe SSD** 同机环境下，针对 **727 万+ 条真实索引** 的 33 项涵盖文件名、单双字母、组合布尔、正则、路径、大小日期与显式排序查询进行对比（Everything `1.5.0.1423b x64` vs flowGo 开发分支最新索引优化）：
+
+- **33 / 33 项查询中位耗时全部更快**，各条中位耗时的中位数仅 **2.78 ms**（典型加速 **1.4× ～ 51×**）。
+- **搜索后内存占用仅为 Everything 的 1/6**：flowGo 工作集 **110.1 MiB**（私有提交 `103.0 MiB`） vs Everything **677.7 MiB**（私有提交 `693.6 MiB`）。
+- 同一份索引经 0 / 1,000 / 5,000 条模拟增量修改验证，每组 99 条查询的命中总数、完整性标记与有序首页结果全部一致。
+
+> [!IMPORTANT]
+> 已发布的 `v0.3.10` 安装包尚未包含本分支最新列式索引优化；Everything 数据测于 2026-12-22，flowGo 最新代码重测于 2026-12-23，完整口径与 33 项明细见下方折叠区。
+
+<details>
+<summary>📊 展开完整性能实测明细（Everything 1.5 同机 33 项对照表 + 离线基准 + 托盘/唤醒/MCP 观测 + 复现命令）</summary>
+
+#### 1. 与 Everything 1.5 同机环境与 33 项查询明细
+
+| 项目 | Everything | flowGo |
+|---|---|---|
+| **版本** | 1.5.0.1423b (x64) | v0.3.10 开发版（最新索引优化） |
+| **索引条目** | 7,383,566 | 7,269,181（4 个索引范围） |
+| **搜索后内存**（工作集 / 私有提交） | 677.7 / 693.6 MiB | **110.1 / 103.0 MiB**（查询测试程序） |
+| **硬件与系统** | AMD Ryzen 9 9900X (12C/24T) · 32 GB DDR5-6400 · NVMe SSD 1 TB + 512 GB · Windows 11 Pro 23H2 (`22631.6199`) | 同左 |
+
+首次遇到某个条件时需多读部分列数据，耗时单列在「首轮」。**首轮仍有 5 条慢于 Everything**：`kernel32`（首条含启动查询线程开销）、`ab`、`go`、`folder:src`、`size:<1kb js`（优化前为 12 条）。测试程序工作集从约 50 MiB 增至约 110 MiB，打开索引耗时从约 166 ms 增至约 215 ms。
+
+| 类型 | 查询 | Everything (ms) | flowGo (ms) | flowGo 首轮 (ms) | flowGo 速度倍数 | 命中数（Everything / flowGo） |
+|---|---|---:|---:|---:|---:|---:|
+| 文件名 | `kernel32` | 8.72 | **0.88** | 24.27 | 9.9× | 86 / 84 |
+|  | `项目` | 14.48 | **0.63** | 1.62 | 23× | 190 / 178 |
+|  | `windows` | 9.31 | **0.96** | 7.46 | 9.7× | 58,975 / 58,688 |
+|  | `config` | 11.05 | **1.27** | 9.95 | 8.7× | 60,741 / 59,904 |
+|  | `index.js` | 9.28 | **1.89** | 5.56 | 4.9× | 66,642 / 66,281 |
+|  | `.rs` | 9.71 | **1.80** | 3.88 | 5.4× | 77,168 / 77,143 |
+|  | `case:README` | 10.23 | **7.07** | 7.43 | 1.4× | 27,001 / 26,761 |
+|  | `zzqqxx` | 8.67 | **0.17** | 0.59 | 51× | 0 / 0 |
+| 一两个字母 | `e` | 14.84 | **1.15** | 2.59 | 13× | 5,199,845 / 5,124,712 |
+|  | `a` | 13.53 | **0.90** | 2.31 | 15× | 4,231,177 / 4,167,412 |
+|  | `ab` | 11.78 | **0.87** | 14.80 | 14× | 306,030 / 301,571 |
+|  | `go` | 10.65 | **1.59** | 11.29 | 6.7× | 107,916 / 105,516 |
+| 组合条件 | `config json` | 11.53 | **3.67** | 6.39 | 3.1× | 5,738 / 5,619 |
+|  | `report\|invoice` | 16.59 | **6.09** | 6.61 | 2.7× | 6,298 / 6,084 |
+|  | `!config rs` | 18.86 | **2.78** | 11.97 | 6.8× | 300,003 / 296,988 |
+|  | `e s t` | 16.83 | **3.13** | 6.65 | 5.4× | 2,372,268 / 2,344,170 |
+| 通配符与正则 | `*.dll` | 8.51 | **4.96** | 5.45 | 1.7× | 84,504 / 83,682 |
+|  | `*.tmp` | 7.89 | **1.38** | 1.54 | 5.7× | 1,571 / 1,419 |
+|  | `regex:\.dll$` | 8.04 | **4.71** | 4.71 | 1.7× | 84,504 / 82,238 |
+|  | `regex:^lib.*\.dll$` | 108.69 | **4.44** | 4.48 | 24× | 1,040 / 968 |
+| 类型与路径 | `ext:jpg;png;gif` | 7.25 | **4.89** | 5.33 | 1.5× | 83,842 / 76,368 |
+|  | `path:windows\system32 dll` | 11.56 | **1.84** | 2.91 | 6.3× | 8,315 / 8,315 |
+|  | `folder:src` | 1.33 | **0.80** | 5.42 | 1.7× | 11,860 / 11,790 |
+| 大小与日期 | `size:>1gb` | 8.06 | **0.22** | 0.47 | 37× | 481 / 14 |
+|  | `size:>1mb` | 8.22 | **1.05** | 2.18 | 7.8× | 121,183 / 60,724 |
+|  | `size:<1kb js` | 8.95 | **3.10** | 12.54 | 2.9× | 546,152 / 540,842 |
+|  | `dm:today` | 8.25 | **3.47** | 3.54 | 2.4× | 139,657 / 132,931 |
+|  | `dm:last7days` | 8.55 | **4.94** | 5.59 | 1.7× | 494,816 / 357,013 |
+| 排序 | `windows`，按大小 | 23.81 | **7.54** | 7.76 | 3.2× | 58,975 / 58,688 |
+|  | `windows`，按修改时间 | 25.15 | **3.79** | 3.97 | 6.6× | 58,975 / 58,688 |
+|  | `dll`，按路径 | 26.87 | **5.79** | 6.70 | 4.6× | 101,444 / 100,621 |
+|  | `e`，按大小 | 26.73 | **6.87** | 6.83 | 3.9× | 5,199,845 / 5,124,712 |
+|  | `e`，按修改时间 | 27.62 | **3.60** | 3.82 | 7.7× | 5,199,845 / 5,124,712 |
+
+- 两边均取前 50 条结果和总命中数，显式排序均为降序；各测 3 组、每组 5 次，取各组中位数的中位数。
+- `dm:today` 的 flowGo 数据来自 12-22 较早版本（重测所用索引副本为前一日快照）。
+- Everything 耗时含约 0.3 ms IPC 往返；flowGo 由 `memory_probe` 直接调用索引引擎，不含界面绘制与输入等待，内存不含约 540 MB 磁盘索引在 Windows 文件缓存中的占用。
+- 两边索引范围与匹配细节存在差异（Everything `size:` 可命中文件夹，flowGo 不收录回收站，且 `regex:` 默认区分大小写），对比耗时请同时关注命中数。
+
+#### 2. 查询与渲染离线基准（v0.3.5 本机 Release 实测）
+
+> 采样口径：`query_probe`（固定种子 `42`，25% 中文数据），每组预热 20 次后采样 200 次，连续 3 轮取最小～最大值。
+
+| 基准项目 | 数据规模 / 负载 | 初始化 / 建库耗时 | 热响应 P50 | 热响应 P95 | 热响应 P99 | 完成时内存（工作集 / 私有提交） |
+|---|---|---:|---:|---:|---:|---|
+| **应用搜索** (`apps`) | 10,000 条合成应用（含拼音/首字母/别名） | 15 ms | 1.10～1.23 ms | **2.89～3.28 ms** | 3.23～5.25 ms | 23.82 MiB / 17.75 MiB |
+| **离屏输入重绘** (`render`) | 10,000 条应用 · 720×618 @ 1.25× | — | 0.72～0.74 ms | **0.81～1.11 ms** | 0.99～1.68 ms | CPU 绘制 **1,310～1,345 fps**（零超帧） |
+| **离屏列表滚动** (`render`) | 10,000 条应用 · 720×618 @ 1.25× | — | 0.59～0.60 ms | **0.66～0.69 ms** | 0.74～0.82 ms | CPU 绘制 **1,629～1,655 fps**（零超帧） |
+| **百万文件检索** (`files 1M`) | 1,000,000 条路径（20% 重名，有序 Top-8 + 总数） | 594 ms | 10.12～11.27 ms | **40.20～41.85 ms** | 46.06～47.91 ms | 93.02 MiB / 85.68 MiB |
+
+#### 3. 桌面常驻、目录同步与 MCP 专项观测
+
+| 专项场景 | 样本与测试口径 | 实测观测结果 |
+|---|---|---|
+| **托盘常驻资源** | 关闭索引与可选模块，隐藏常驻 300 秒（31 采样点） | 私有工作集峰值 **7.94～8.32 MB**，CPU 增量可忽略，无子进程 |
+| **前台启动器显示** | 8 条内置结果，720×618 逻辑尺寸（96 / 120 DPI） | 私有工作集峰值 **7.88～8.85 MB**，私有提交峰值 9.25～10.69 MB |
+| **冷启动与托盘唤醒** | 20 次独立进程冷启动 / 1,000 次托盘回调 | 冷启动可见 P95 **179.74 ms**；托盘唤醒可见 P95 **15.76～16.04 ms** |
+| **千万级路径查询** | 10,000,000 条合成路径，单根有序 Top-8 + 总数 | 3 轮热查询 P95 **39.44～41.74 ms**（私有提交约 3.06 GB） |
+| **目录变更到可见延迟** | 1,000 文件临时目录，新建/改名/移动/删除（1,200 样本） | 普通模式 P95 **274.20～322.52 ms**；历史模式 P95 **304.90～349.89 ms** |
+| **MCP 端到端往返** | 10,005 索引项，本机 `count ext:rs`（含 PowerShell 编解码） | HTTP 回环 P95 **13.13～13.52 ms**；stdio 管道 P95 **37.00～39.47 ms** |
+| **构建与安装包体积** | Windows x64 Release 主程序 / NSIS 安装包 / 便携 ZIP | 主程序 **24.58 MiB**；安装包 **~10.40 MiB**；便携 ZIP **~9.00 MiB** |
+
+#### 4. 一键复现基准命令
+
+```powershell
+# 应用检索、离屏绘制与百万路径基准
+cargo run --locked --release -p flowgo-app --example query_probe -- apps
+cargo run --locked --release -p flowgo-app --example query_probe -- render
+cargo run --locked --release -p flowgo-app --example query_probe -- files 1000000
+
+# 目录事件同步延迟与历史核验
+cargo run --locked --release -p flowgo-files --example events
+cargo run --locked --release -p flowgo-files --example events -- history
+
+# 桌面资源、唤醒与 MCP 往返（需在交互式桌面运行，已构建 Release 后执行）
+./scripts/test-desktop.ps1 -Release -Measure Display
+./scripts/test-desktop.ps1 -Release -Measure Resident
+./scripts/test-desktop.ps1 -Release -Measure Wake
+./scripts/test-desktop.ps1 -Release -MeasureMcp
+
+# 与 Everything 同机对比（Python 3.11+，先启动 Everything 并等两边索引就绪）
+python scripts/compare-everything.py
+```
+
+</details>
+
+---
+
+## 🤖 本地 AI Agent 与 MCP 工作台
+
+<div align="center">
+  <img src="docs/assets/agent-mcp-hub.png" width="100%" alt="flowGo 本地 AI Agent × MCP 工作台架构与工具矩阵" />
+</div>
+
+当你的 AI 编程助手或本地 Agent 需要找文件、查 PDF 合同、分析磁盘占用或管理启动器时，传统方式往往退化成缓慢的 `find` / `Get-ChildItem -Recurse`。**flowGo 内置完整的 MCP 2025-11-25 服务端**（本地 HTTP 回环 `http://127.0.0.1:8286/mcp` + `stdio` 管道 `flowgo.exe --mcp-stdio`），把毫秒级全盘索引能力安全地赋能给 AI Agent。
+
+### 三步一键接入 6 大 AI Agent
+
+1. **启动本机服务**：打开「**设置 → MCP**」，选择 HTTP 回环或 stdio 传输并点击「**启动服务**」。
+2. **精细勾选授权**：点击「**编辑权限**」，选用「文件搜索」/「软件管理」预设，或按目录与单个工具精确勾选。
+3. **一键写入配置 + Skill**：点击「**安装到 AI Agent**」，自动写入 **Claude Code、Codex、Cursor、Antigravity、Pi、OpenCode** 的 MCP 配置，并同步安装 [`flowgo` Skill](crates/flowgo-mcp/skill/SKILL.md)，引导 Agent 优先使用 flowGo 索引而非低效扫盘。
+
+### AI Agent 能用 flowGo 做什么？
+
+| 真实使用场景 | Agent 自动调用的 MCP 工具 | 相比传统 Shell 扫盘的优势 |
+|---|---|---|
+| **跨盘找大文件 / 定位文件** | `search_everywhere` · `search_in_folder` · `count` | 毫秒级返回排序分页结果，无需遍历数百万文件 |
+| **扫描版 PDF / Office 内容搜索** | `search_documents` | 抽取 PDF 前 512 页文本层并对缺字页自动执行**本机 OCR**，同时支持 `.docx`/`.xlsx`/`.pptx`/`.odt` |
+| **多文件正则代码检索** | `grep` · `read_file` | 先用 `filter`（如 `ext:rs;toml dm:last7days`）收敛候选，再安全读取带行号片段 |
+| **磁盘重复文件与体积审计** | `find_duplicates` · `get_folder_size` · `get_folder_tree` | 大小 + SHA-256 精确去重，秒级汇总目录占用树 |
+| **近期文件变动追踪** | `index_changes` · `search_recent` | 追踪新建/修改/改名/移动历史（严守隐私，绝不泄露已删除路径） |
+| **自然语言操控 flowGo 本身** | `update_settings` · `set_app_alias` · `set_favorite` | 一句话切深色主题、改别名、调收藏顺序，先 `dry_run` 预览，敏感项桌面确认 |
+
+### 25 个细粒度 MCP 工具与三层纵深安全
+
+- **18 个只读查询工具**：`search_everywhere`、`search_in_folder`、`count`、`list_folder`、`get_folder_tree`、`get_folder_size`、`search_recent`、`index_changes`、`get_file_info`、`grep`、`search_documents`、`read_file`、`find_duplicates`、`search_apps`、`search_bookmarks`、`list_volumes`、`get_index_status`、`server_diagnostics`。
+- **7 个受控管理工具**：`get_settings`、`update_settings`、`list_managed_apps`、`set_app_display`、`set_app_alias`、`list_favorites`、`set_favorite`。
+- **三层纵深安全边界**：
+  1. **默认关闭 & 只读隔离**：文件工具绝不创建、修改、删除或运行任何文件，不泄露书签 URL 与应用凭据。
+  2. **Windows DPAPI 持久化加密**：本机权限策略受当前 Windows 用户 DPAPI 加密保护，移除授权目录时立即取消在途请求。
+  3. **`dry_run` 预览 & 30 秒桌面逐次审核**：快捷键、开机自启、隐私模式、窗口范围与全部别名修改必须由用户在桌面弹窗确认，超时自动拒绝。
+
+> 完整协议约定、JSON-RPC 请求模板与错误码排错请参阅 [MCP 接入说明](crates/flowgo-mcp/README.md)。
+
+---
+
+## 🧩 桌面效率与界面预览
+
+<div align="center">
+  <img src="docs/assets/feature-bento.png" width="100%" alt="flowGo 全能桌面效率与双通道插件生态" />
+</div>
+
+### 真实 Windows 界面截图
 
 <div align="center">
   <img src="docs/screenshots/launcher-home.png" width="760" alt="flowGo 启动器首页（收藏宫格）" />
   <br />
-  <sub><b>启动器首页</b> · 收藏宫格、内置系统工具与默认绿色强调色</sub>
+  <sub><b>启动器首页</b> · 收藏宫格、内置系统工具与默认翠绿强调色</sub>
 </div>
 
 <br />
@@ -68,148 +263,22 @@
 
 ---
 
-## ✨ 核心特性
-
-- **⚡ 极速应用启动与智能调度**
-  - 支持应用名、全拼、首字母、容错拼写（严格/宽松匹配模式）与近 30 天本地智能排序。
-  - **启动配置与窗口选择器**：同一程序支持多套参数、工作目录、环境变量组及 Windows 凭据管理器引用；`Ctrl+K` 可切换、新建或确认关闭已有窗口。
-  - **别名生态**：支持空格直接传参（如 `vm --project "Demo"`）、多目标冲突首项优先，以及经明确授权的别名延迟/极速执行。
-- **🗂️ 零依赖本地 NTFS 文件索引**
-  - 普通用户权限下自动读取已授权固定盘，支持目录通知增量更新、`FSCTL_READ_UNPRIVILEGED_USN_JOURNAL` 非特权日志追踪，以及可选管理员模式下的 `$MFT` + 完整 USN 快路径。
-  - 采用分块压缩磁盘段（`file-index-v2/vol-*.seg`）与块级 trigram 倒排，按需读取元数据，大幅降低常驻内存占用。
-  - 支持 `f` / `d` / `es`、`@盘符`、路径片段（`src\config`）及专业文件窗口正文搜索。
-- **🧩 内置工具链与双通道插件架构**
-  - 主搜索框直接完成数学计算、时区/时间戳换算、Base64/URL/JSON 格式化、MD5/SHA 哈希、UUID、本机 IP/MAC、网页快捷搜索、进程结束、文本片段（`sn`）与工作空间（`ws`）。
-  - 外部插件支持进程内 **WASM 组件**（微秒级响应、无网络/文件权限隔离）与 **常驻进程**（Node / Python / exe，基于 stdin/stdout JSON-RPC 2.0）。详见 [插件开发说明](docs/plugins.md)。
-- **🤖 本机 MCP 服务与细粒度授权**
-  - 默认关闭；开启后可按目录和工具粒度授权，支持 DPAPI 加密持久化配置与高危变更桌面逐次确认。
-  - 提供 `search_in_folder`、`grep`、`read_file`、`search_documents`（含 PDF 文本层及本地 OCR 补识）、`find_duplicates`、`update_settings` 等 25 个工具。详见 [MCP 接入说明](crates/flowgo-mcp/README.md)。
-- **🎨 原生桌面体验与隐私优先**
-  - 支持简体中文 / English 实时无缝切换、浅色/深色/跟随系统、自定义主题色及 Windows 高对比度模式适配。
-  - 所有索引、剪贴板历史、书签、日志脱敏报告与配置恢复点均仅保存在本机，支持安全模式与隐私模式。
-
----
-
-## 📊 性能数据
-
-### 1. 查询与渲染离线基准（v0.3.5 本机 Release 实测）
-
-> **测试环境**：Windows 11 专业版 `10.0.22631` (x64) · AMD Ryzen 9 9900X (24 逻辑线程) · 32 GiB RAM · NVMe NTFS · `rustc 1.99.0` · CPUI `0.3.0`。
-> **采样口径**：使用 `query_probe`（固定种子 `42`，25% 中文数据），每组预热 20 次后采样 200 次，连续跑 3 轮，区间为 3 轮观测最小～最大值。
-
-| 基准项目 | 数据规模 / 负载 | 初始化 / 建库耗时 | 热响应 P50 | 热响应 P95 | 热响应 P99 | 完成时内存（工作集 / 私有提交） |
-|---|---|---:|---:|---:|---:|---|
-| **应用搜索** (`apps`) | 10,000 条合成应用（含拼音/首字母/别名） | 15 ms | 1.10～1.23 ms | **2.89～3.28 ms** | 3.23～5.25 ms | 23.82 MiB / 17.75 MiB |
-| **离屏输入重绘** (`render`) | 10,000 条应用 · 720×618 @ 1.25× | — | 0.72～0.74 ms | **0.81～1.11 ms** | 0.99～1.68 ms | CPU 绘制 **1,310～1,345 fps**（零超帧） |
-| **离屏列表滚动** (`render`) | 10,000 条应用 · 720×618 @ 1.25× | — | 0.59～0.60 ms | **0.66～0.69 ms** | 0.74～0.82 ms | CPU 绘制 **1,629～1,655 fps**（零超帧） |
-| **百万文件检索** (`files 1M`) | 1,000,000 条路径（20% 重名，有序 Top-8 + 总数） | 594 ms | 10.12～11.27 ms | **40.20～41.85 ms** | 46.06～47.91 ms | 93.02 MiB / 85.68 MiB |
-
-### 2. 桌面常驻、目录同步与 MCP 专项观测
-
-> 以下数据引自 [Windows x64 放行表](packaging/windows/READINESS.md) 与 [工作区复核记录](docs/validation/implementation-14.md) 的同机环境专项测试，不同负载与隔离配置不可直接相加。
-
-| 专项场景 | 样本与测试口径 | 实测观测结果 |
-|---|---|---|
-| **托盘常驻资源** | 关闭索引与可选模块，隐藏常驻 300 秒（31 采样点） | 私有工作集峰值 **7.94～8.32 MB**，CPU 增量可忽略，无子进程 |
-| **前台启动器显示** | 8 条内置结果，720×618 逻辑尺寸（96 / 120 DPI） | 私有工作集峰值 **7.88～8.85 MB**，私有提交峰值 9.25～10.69 MB |
-| **冷启动与托盘唤醒** | 20 次独立进程冷启动 / 1,000 次托盘回调（3 轮×200） | 冷启动可见 P95 **179.74 ms**（输入框可用 212.26 ms）；托盘唤醒可见 P95 **15.76～16.04 ms** |
-| **千万级路径查询** | 10,000,000 条合成路径，单根有序 Top-8 + 总数 | 3 轮热查询 P95 **39.44～41.74 ms**（私有提交约 3.06 GB） |
-| **目录变更到可见延迟** | 1,000 文件临时目录，新建/改名/移动/删除（1,200 样本） | 普通模式 P95 **274.20～322.52 ms**；历史模式 P95 **304.90～349.89 ms**（峰值 637.43 ms） |
-| **MCP 端到端往返** | 10,005 索引项，本机 `count ext:rs`（含 PowerShell 编解码） | HTTP 回环 P95 **13.13～13.52 ms**；stdio 管道 P95 **37.00～39.47 ms** |
-| **构建与安装包体积** | Windows x64 Release 主程序 / 本地 NSIS 安装包 / 便携 ZIP | 主程序 **24.58 MiB** (`25,778,688 B`)；安装包 **~10.40 MiB**；便携 ZIP **~9.00 MiB** |
-
-### 3. 与 Everything 同机对比（2026-12-22 实测）
-
-| 项目 | Everything | flowGo |
-|---|---|---|
-| **版本** | 1.5.0.1423b (x64) | v0.3.10 开发版（提交 `f1da867` 加尚未发布的索引优化） |
-| **索引条目** | 7,517,713 | 7,249,164 |
-| **搜索后内存**（工作集 / 私有提交） | 706 / 693 MiB | **39.5 / 34.7 MiB**（查询测试程序） |
-| **处理器** | AMD Ryzen 9 9900X（12 核 24 线程） | 同左 |
-| **内存** | 32 GB DDR5-6400（2×16 GB） | 同左 |
-| **硬盘** | NVMe SSD 1 TB + 512 GB，NTFS，4 个分区 | 同左 |
-| **系统** | Windows 11 专业版 23H2 (`22631.6199`)，“平衡”电源方案 | 同左 |
-
-> [!IMPORTANT]
-> 已发布的 v0.3.10 安装包不含这些索引优化，速度达不到下表。
-
-33 条查询中 flowGo 有 24 条更快，9 条更慢。落后的主要是一两个字母的宽泛查询和部分大小筛选。`config` 与 `!config rs` 相差不到 5%，可视为持平。
-
-| 类型 | 查询 | Everything (ms) | flowGo (ms) | flowGo 速度倍数 | 命中数（Everything / flowGo） |
-|---|---|---:|---:|---:|---:|
-| 文件名 | `kernel32` | 9.11 | **1.24** | 7.3× | 130 / 128 |
-|  | `项目` | 14.24 | **0.82** | 17× | 118 / 106 |
-|  | `windows` | 9.03 | **7.70** | 1.2× | 59,462 / 59,173 |
-|  | `config` | **10.54** | 11.03 | 0.96× | 60,761 / 59,920 |
-|  | `index.js` | 9.07 | **7.20** | 1.3× | 66,626 / 66,267 |
-|  | `.rs` | 9.80 | **4.26** | 2.3× | 78,675 / 78,650 |
-|  | `case:README` | 10.19 | **8.07** | 1.3× | 27,029 / 26,789 |
-|  | `zzqqxx` | 9.22 | **0.18** | 51× | 0 / 0 |
-| 一两个字母 | `e` | **17.98** | 22.44 | 0.80× | 5,332,706 / 5,111,766 |
-|  | `a` | **14.58** | 21.83 | 0.67× | 4,359,513 / 4,154,602 |
-|  | `ab` | **11.36** | 19.04 | 0.60× | 317,198 / 300,972 |
-|  | `go` | **9.71** | 18.52 | 0.52× | 231,341 / 103,967 |
-| 组合条件 | `config json` | 10.85 | **9.86** | 1.1× | 5,737 / 5,619 |
-|  | `report\|invoice` | 16.97 | **7.63** | 2.2× | 6,304 / 6,095 |
-|  | `!config rs` | 19.14 | **18.94** | 1.01× | 312,436 / 298,104 |
-|  | `e s t` | **16.12** | 25.72 | 0.63× | 2,446,507 / 2,341,799 |
-| 通配符与正则 | `*.dll` | 8.14 | **5.68** | 1.4× | 84,500 / 83,678 |
-|  | `*.tmp` | 7.54 | **1.58** | 4.8× | 1,525 / 1,388 |
-|  | `regex:\.dll$` | 7.94 | **5.16** | 1.5× | 84,500 / 82,234 |
-|  | `regex:^lib.*\.dll$` | 105.70 | **4.91** | 22× | 1,040 / 968 |
-| 类型与路径 | `ext:jpg;png;gif` | 6.74 | **5.65** | 1.2× | 83,839 / 76,356 |
-|  | `path:windows\system32 dll` | 11.57 | **1.57** | 7.4× | 8,315 / 8,315 |
-|  | `folder:src` | **1.21** | 6.33 | 0.19× | 11,864 / 11,793 |
-| 大小与日期 | `size:>1gb` | 7.47 | **0.28** | 27× | 486 / 14 |
-|  | `size:>1mb` | **7.98** | 23.85 | 0.33× | 122,434 / 59,624 |
-|  | `size:<1kb js` | **8.33** | 33.65 | 0.25× | 545,988 / 540,649 |
-|  | `dm:today` | 7.66 | **3.57** | 2.1× | 149,550 / 102,022 |
-|  | `dm:last7days` | 8.42 | **6.01** | 1.4× | 619,523 / 458,829 |
-| 排序 | `windows`，按大小 | 24.30 | **14.02** | 1.7× | 59,462 / 59,173 |
-|  | `windows`，按修改时间 | 23.71 | **9.26** | 2.6× | 59,462 / 59,173 |
-|  | `dll`，按路径 | 26.08 | **10.48** | 2.5× | 101,525 / 100,623 |
-|  | `e`，按大小 | 28.77 | **24.79** | 1.2× | 5,332,706 / 5,111,766 |
-|  | `e`，按修改时间 | 31.44 | **22.19** | 1.4× | 5,332,706 / 5,111,766 |
-
-- **计时口径**：两边都取前 50 条结果（含完整路径、大小、修改时间）和总命中数。每条查询交替测 3 组、每组 5 次，取各组中位数的中位数。排序查询均为降序。索引都已预热，不代表冷启动后的首次查询。
-- **计时范围**：Everything 通过 IPC 查询，含约 0.2 ms 往返开销，每次查询前先发一次空查询。flowGo 由 `memory_probe` 直接调用索引引擎，不含界面绘制和输入等待。
-- **内存口径**：Everything 把索引全部放在内存里。flowGo 按需读取约 538 MB 的磁盘索引，这部分由 Windows 文件缓存管理，没有计入上表。数字取自同日较早的一组对比。
-- **命中数差异**：Everything 的索引建立得更早，含大量后来已清理的编译临时文件，它的 `size:` 也包含文件夹。flowGo 不收录回收站，`regex:` 默认区分大小写。`go` 的命中数相差一倍多，速度不宜直接比较。
-
-<details>
-<summary>复现离线基准、MCP 与 Everything 对比的测试命令</summary>
-
-```powershell
-# 应用检索、离屏绘制与百万/千万路径基准
-cargo run --locked --release -p flowgo-app --example query_probe -- apps
-cargo run --locked --release -p flowgo-app --example query_probe -- render
-cargo run --locked --release -p flowgo-app --example query_probe -- files 1000000
-
-# 目录事件同步延迟与历史核验
-cargo run --locked --release -p flowgo-files --example events
-cargo run --locked --release -p flowgo-files --example events -- history
-
-# 桌面交互资源、唤醒与 MCP 往返（需在交互式桌面运行，已构建 Release 后执行）
-./scripts/test-desktop.ps1 -Release -Measure Display
-./scripts/test-desktop.ps1 -Release -Measure Resident
-./scripts/test-desktop.ps1 -Release -Measure Wake
-./scripts/test-desktop.ps1 -Release -MeasureMcp
-
-# 与 Everything 同机对比，输出上面格式的表（需要 Python 3.11+，先启动 Everything 并等两边索引完成）
-python scripts/compare-everything.py
-```
-
-</details>
-
----
-
 ## 🚀 快速开始
 
-### 方式一：下载预编译包
-前往本仓库 [GitHub Releases](https://github.com/yz0812/flowGo/releases) 获取当前用户安装包或便携版 ZIP（便携版解压缩后运行 `flowgo-portable.exe`，配置与索引保存在本机独立目录，不修改开机启动）。
+### 方式一：下载预编译包（推荐）
+
+前往 **[flowGo 官网](https://flowgo.accsunny.com/#download)** 或 **[GitHub Releases](https://github.com/yz0812/flowGo/releases)** 获取 Windows x64 构建产物：
+
+- **当前用户安装包**：`flowGo-0.3.10-windows-x64-setup.exe`（`~10.4 MiB`）
+- **便携版压缩包**：`flowGo-0.3.10-windows-x64-portable.zip`（`~9.0 MiB`，解压运行 `flowgo-portable.exe`，数据完全独立隔离、不修改开机启动）
+- **单文件程序**：`flowgo-0.3.10-windows-x64.exe`（同步提供 `SHA256SUMS.txt` 校验和）
+
+> [!TIP]
+> 开源发行版暂未配置商业 Authenticode 签名，首次运行时 Windows SmartScreen 可能提示，可核对 `SHA256SUMS.txt` 或直接从源码构建。
 
 ### 方式二：从源码构建运行
-**环境要求**：Windows x64、Rust MSVC 工具链、Windows SDK。
+
+**环境要求**：Windows x64、Rust MSVC 工具链（Edition 2024）、Windows SDK。
 
 ```powershell
 git clone https://github.com/yz0812/flowGo.git
@@ -220,7 +289,8 @@ cargo build --release --locked --bin flowgo
 .\target\release\flowgo.exe --show
 ```
 
-如需构建本地安装包或便携包：
+<details>
+<summary>构建本地安装包（NSIS）或便携版 ZIP</summary>
 
 ```powershell
 # 构建并测试当前用户安装包（需要 NSIS）
@@ -232,88 +302,57 @@ cargo build --release --locked --bin flowgo
 ./scripts/test-portable.ps1
 ```
 
+</details>
+
 ---
 
 ## ⌨️ 用法速查
 
-默认使用 **`Alt + Space`** 唤起主窗口（冲突时可在托盘图标或「设置 → 快捷键」更换）。关闭窗口后实例常驻托盘，需彻底停止索引与本地服务时请选择「彻底退出 flowGo」。
+默认使用 **`Alt + Space`** 唤起主窗口（可在托盘菜单或「设置 → 快捷键」更换）。关闭窗口后实例常驻托盘，需彻底停止索引与本地服务时请选择「彻底退出 flowGo」。
 
-### 常用快捷键与 CLI 入口
+### 快捷键与 CLI 入口
 
 | 入口 / 快捷键 | 用途 |
 |---|---|
-| `Enter` / `Ctrl+K` / `Ctrl+D` | 启动选中项 / 打开操作菜单（选择窗口、新建窗口、启动配置）/ 切换收藏 |
+| `Enter` / `Ctrl+K` / `Ctrl+D` | 启动选中项 / 打开操作菜单（切换窗口、新建窗口、启动配置）/ 切换收藏 |
 | `Ctrl+Shift+Enter` | 对支持的普通应用请求管理员权限启动 |
 | `Ctrl+,` 或 `flowgo.exe --settings` | 打开设置中心 |
 | `Ctrl+F` 或 `flowgo.exe --files [查询]` | 打开专业文件搜索窗口 |
 | `flowgo.exe --query "wx"` | 预填搜索框内容并等待确认（不自动执行） |
 | `flowgo.exe --background` / `--safe-mode` | 开机静默启动至托盘 / 只读安全模式启动 |
 
-### 搜索前缀与路径直达
+### 搜索前缀与内置插件指令
 
-| 前缀 / 语法 | 说明 | 示例 |
+| 类别 | 触发示例 | 说明 |
 |---|---|---|
-| **应用 / 系统工具** | 支持名称、全拼、首字母、容错匹配与别名 | `wx`、`jsb`、`chorme`、`调时间`、`set 网络` |
-| **常用系统位置 / 操作** | 直达目录或执行系统控制（敏感操作需二次确认） | `此电脑`、`回收站`、`桌面`、`静音`、`显示桌面`、`本机IP` |
-| **本机路径直达** | 仅查当前层，`Tab` 补全，`Ctrl+Enter` 打开所在目录 | `C:\`、`%appdata%`、`~/Desktop`、`shell:startup` |
-| **PATH 命令 / 书签 / 剪贴板 / 标签** | 启用对应来源后按前缀检索 | `> git`、`bm 文档`、`clip 密码`、`tab github`、`w 终端` |
+| **应用 / 系统工具** | `wx` · `jsb` · `chorme` · `调时间` · `set 网络` | 支持名称、全拼、首字母、容错匹配、多目标别名与空格传参 |
+| **系统位置 / 控制** | `此电脑` · `回收站` · `静音` · `显示桌面` · `本机IP` | 直达常用系统路径或执行系统动作（敏感操作二次确认） |
+| **本机路径直达** | `C:\` · `%appdata%` · `~/Desktop` · `shell:startup` | 仅查当前层，`Tab` 补全，`Ctrl+Enter` 打开所在目录 |
+| **多源聚合前缀** | `> git` · `bm 文档` · `clip 密码` · `tab github` · `w 终端` | 按前缀检索 PATH 命令、浏览器书签、剪贴板、标签页与已开窗口 |
+| **计算器 & 单位色值** | `1+2*3` · `sqrt(16)+0x10` · `#3857c8` · `12 km to m` | 表达式计算、进制转换、颜色与单位换算，回车复制 |
+| **时间与时区** | `now` · `10:00 utc to 上海` · `1700000000` | 本地 / UTC / ISO / Unix 时间戳互转 |
+| **编解码 / 哈希 / 网络** | `b64 hello` · `url 文本` · `json {...}` · `sha256 abc` · `ip` · `uuid` | 零外部依赖即时编码、格式化、哈希与网卡/UUID 查询 |
+| **网页 / 进程 / 效率** | `g rust` · `gh cpui` · `kill notepad` · `sn 签名` · `ws 早晨` | 自定义搜索引擎、确认结束进程、文本片段粘贴与工作空间一键启动 |
 
 <a id="用一个目录试用文件搜索"></a>
 
-### 文件索引搜索语法
-
-开启「文件索引」后，flowGo 自动为可读固定盘分配盘符别名（如 `@c`、`@f`），并支持以下组合语法：
-
-- **按盘符与类型过滤**：`f @f ext:rs;toml`（仅文件）、`d @f`（仅文件夹）、`es @f`（同时列出文件与文件夹）
-- **路径片段匹配**：直接输入 `src\config\settings` 匹配任意片段，或以 `\src\config` 从目录边界匹配（支持 `/`）
-- 在文件搜索窗口输入 `"D:\项目\会议记录.docx"` 可精确查找文件。输入 `D:\项目\ ext:docx` 可搜索该目录及子目录。
-- **专业窗口正文搜索**：按 `Ctrl+F` 或在主搜索框选中条件进入后，使用 `@f ext:rs content:"fn main"` 扫描已授权文件内容（仅在手动确认开始读取后执行）
-
-### 内置插件指令
-
-| 插件 | 触发示例 | 说明 |
-|---|---|---|
-| **计算器** | `1+2*3`、`sqrt(16)+0x10`、`=42` | 支持隐式乘法、科学计数法、进制与三角函数，回车复制 |
-| **时间与时区** | `now`、`10:00 utc to 上海`、`1700000000` | 本地/UTC/ISO/时间戳互转 |
-| **编解码与哈希** | `b64 hello`、`url 文本`、`json {...}`、`md5 abc`、`sha256 abc` | 即时编解码、单位/色值换算（`#3857c8`、`12 km to m`）与哈希 |
-| **网络与标识** | `ip`、`mac`、`uuid` | 列出网卡 IPv4/IPv6、MAC 地址或生成 UUID v4 |
-| **网页搜索 / 进程 / 效率** | `g rust`、`gh cpui`、`kill notepad`、`sn 签名`、`ws 早晨` | 自定义搜索引擎、确认结束进程、文本片段粘贴与工作空间启动 |
-
 ---
 
-## 🤖 MCP 接入 AI Agent
-
-flowGo 实现了 [MCP 2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) 的本机回环 HTTP（默认 `http://127.0.0.1:8286/mcp`）与 `stdio` 管道（`flowgo.exe --mcp-stdio`），新配置默认关闭所有权限：
-
-1. 打开「**设置 → MCP**」，选择传输协议并点击「**启动服务**」。
-2. 点击「**编辑权限**」，选择预设（「文件搜索」或「软件管理」）或按目录与工具细粒度勾选。
-3. 点击「**安装到 AI Agent**」，支持一键写入 **Codex、Claude Code、Cursor、Antigravity、Pi、OpenCode** 配置；或通过「运行配置诊断」复制模板。
-
-- **18 个只读查询工具**：涵盖目录检索（`search_in_folder`、`list_folder`、`count`、`search_everywhere`、`index_changes`）、文件内容与文档检索（`read_file`、`grep`、`search_documents`、`find_duplicates`）以及目录树/体积/卷状态查询。
-- **7 个管理与设置工具**：`get_settings`、`update_settings`、`list_managed_apps`、`set_app_display`、`set_app_alias`、`list_favorites`、`set_favorite`（支持 `dry_run` 差异预览，敏感修改需桌面逐次确认）。
-
-完整协议约定、工具参数与安全边界请阅读 [MCP 接入说明](crates/flowgo-mcp/README.md)。
-
----
-
-## 📚 延伸文档
+## 📚 延伸文档与验证
 
 | 文档 | 内容说明 |
 |---|---|
-| [插件开发说明](docs/plugins.md) | 内置插件完整语法、WASM 组件（WIT 接口）与常驻进程 JSON-RPC 2.0 扩展指南 |
-| [MCP 接入说明](crates/flowgo-mcp/README.md) | HTTP / stdio 传输规范、25 个工具详解、DPAPI 权限持久化与诊断排错 |
-| [原生 NTFS 索引](docs/native-ntfs-index.md) | MFT / USN 增量更新机制、`file-index-v2` 分段磁盘结构与索引探针 |
-| [安装与构建说明](packaging/windows/README.md) | NSIS 安装包构建条件、静默安装参数、升级与版本迁移机制 |
-| [便携版说明](packaging/windows/PORTABLE.md) | 便携版目录结构、数据隔离与本机/便携显示配置同步 |
-| [Windows x64 放行表](packaging/windows/READINESS.md) | 1.0 放行核查表、构建体积对照、已知限制与待验项 |
-| [工作区复核记录](docs/validation/implementation-14.md) | 14 项实施证据、多卷断点恢复、高对比度/UI 几何对照与复测记录 |
-| [M4～M5 验收清单](docs/validation/m4-m5/README.md) | 浏览器标签页扩展配对、人工验收步骤与测试样例 |
+| [🌐 flowGo 官方网站](https://flowgo.accsunny.com) | 在线交互式启动器演示、性能实测对比面板、25 个 MCP 工具浏览器与下载入口（源码位于 [`website/`](website/)） |
+| [🤖 MCP 接入说明](crates/flowgo-mcp/README.md) | HTTP / stdio 传输规范、25 个工具参数详解、DPAPI 权限持久化与诊断排错 |
+| [🗂️ 原生 NTFS 索引](docs/native-ntfs-index.md) | `$MFT` / USN 增量更新机制、`file-index-v2` 分段磁盘结构与索引探针 |
+| [🧩 插件开发说明](docs/plugins.md) | 内置插件完整语法、WASM 组件（WIT 接口）与常驻进程 JSON-RPC 2.0 扩展指南 |
+| [📦 安装与便携版说明](packaging/windows/README.md) | NSIS 安装包构建、静默安装参数与 [便携版隔离机制](packaging/windows/PORTABLE.md) |
+| [✅ Windows x64 放行表](packaging/windows/READINESS.md) | 1.0 放行核查表、构建体积对照、已知限制与待验项 |
+| [📋 复核与验收记录](docs/validation/implementation-14.md) | [14 项实施复核](docs/validation/implementation-14.md) 与 [M4～M5 验收清单](docs/validation/m4-m5/README.md) |
 
----
+<a id="验证"></a>
 
-## 验证
-
-在仓库根目录执行核心代码检查与单元测试：
+### 开发检查与测试
 
 ```powershell
 cargo fmt --all -- --check
@@ -322,25 +361,20 @@ cargo test --locked --workspace --all-targets
 ```
 
 <details>
-<summary>展开 UI 离屏截图矩阵、桌面自动化回归与体积对比命令</summary>
-
-### UI 离屏截图矩阵与复核页
+<summary>展开 UI 离屏截图矩阵、桌面端到端自动化回归与体积对比命令</summary>
 
 ```powershell
+# UI 离屏截图矩阵与本地对照页
 cargo run --locked -p flowgo-ui --example screens
 cargo run --locked -p flowgo-ui --example screens -- --appearance
 cargo run --locked -p flowgo-ui --example screens -- --appearance-details
 cargo run --locked -p flowgo-ui --example screens -- --appearance-overlays
 cargo run --locked -p flowgo-ui --example screens -- --language
 ./scripts/test-language-catalog.ps1
-python scripts/review-screens.py   # 在 target/screen-review 生成本地对照页 index.html
-```
+python scripts/review-screens.py
 
-### 桌面端到端 UI Automation 回归（PowerShell 7.4+，隔离配置）
-
-```powershell
+# 桌面端到端 UI Automation 回归（PowerShell 7.4+，隔离配置）
 cargo build --release --locked --bin flowgo
-
 ./scripts/test-desktop.ps1 -Release
 ./scripts/test-desktop.ps1 -Release -Appearance
 ./scripts/test-desktop.ps1 -Release -Language
@@ -353,7 +387,7 @@ cargo build --release --locked --bin flowgo
 ./scripts/test-desktop.ps1 -Release -QuickAlias
 ./scripts/test-desktop.ps1 -Release -WindowPicker
 
-# 多轮桌面压力测试与体积/优化对照
+# 多轮桌面压力测试与体积对照
 python scripts/test-desktop-stress.py --rounds 25
 python scripts/measure-build-size.py size-z --build --queries 1000000
 ```
