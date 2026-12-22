@@ -189,11 +189,30 @@ fn missing_program(path: &Path) -> bool {
     fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
-fn lost_target(app: &Application) -> bool {
-    app.health == Health::Available
-        && (matches!(app.target.destination, D::Link(_))
-            || matches!(app.sources[0].kind, K::Registered | K::Running))
-        && missing_program(&app.program)
+/// The program lives outside the watched tree, so its removal, replacement or
+/// return raises no change signal for this scope.
+fn stale_target(app: &Application) -> bool {
+    let link = matches!(app.target.destination, D::Link(_));
+    if !link && !matches!(app.sources[0].kind, K::Registered | K::Running) {
+        return false;
+    }
+    match app.health {
+        Health::Available => match file_identity(&app.program) {
+            // Updaters swap in a new file at the same path.
+            Ok(id) => app.program_id.as_ref() != Some(&id),
+            // A temporarily unreadable file is not evidence of a change.
+            Err(_) => missing_program(&app.program),
+        },
+        // A scan may have run while an updater was between removing and replacing.
+        Health::Missing => {
+            link && plain(&app.program, false)
+                && app
+                    .program
+                    .parent()
+                    .is_some_and(|dir| directory_identity(dir).is_ok())
+        }
+        _ => false,
+    }
 }
 
 fn plain_shortcut_arguments(arguments: &str) -> bool {
@@ -716,7 +735,9 @@ fn refresh(
                         continue;
                     }
                     let Some(mut app) = found
-                        .get_or_insert_with(|| candidate_cached(&path, cache, versions.as_deref_mut()))
+                        .get_or_insert_with(|| {
+                            candidate_cached(&path, cache, versions.as_deref_mut())
+                        })
                         .clone()
                     else {
                         break;
@@ -964,9 +985,15 @@ pub fn monitor_sources_cached(
                 if !watch.scope.rule.track {
                     continue;
                 }
-                // Removing an executable outside the watched tree leaves its .lnk unchanged.
-                if retry == 0 && watch.snapshot.items.iter().any(lost_target) {
-                    waiting.insert(i);
+                // Changing an executable outside the watched tree leaves its .lnk unchanged.
+                if retry == 0 {
+                    for app in watch.snapshot.items.iter().filter(|app| stale_target(app)) {
+                        // A replacement can keep the size and timestamp used as the cache key.
+                        if let Some(path) = app.target.destination.path() {
+                            cache.remove(path);
+                        }
+                        waiting.insert(i);
+                    }
                 }
                 if let Some(signal) = &mut watch.signal {
                     match signal.changed(Duration::ZERO) {
@@ -1027,10 +1054,23 @@ mod tests {
             candidate_cached(&link, &mut cache, None).unwrap().target.id,
             app.target.id
         );
+        assert!(!stale_target(&app));
         fs::rename(&exe, dir.join("old.exe"))?;
-        assert!(lost_target(&app));
+        assert!(stale_target(&app));
+        let mut missing = app.clone();
+        missing.health = Health::Missing;
+        assert!(!stale_target(&missing));
         fs::write(&exe, b"new")?;
-        assert!(!lost_target(&app));
+        assert!(stale_target(&app));
+        assert!(stale_target(&missing));
+        // Registered programs are watched by identity too; folder entries have their own signal.
+        let mut direct = app.clone();
+        direct.target.destination = D::Program(exe.clone());
+        assert!(!stale_target(&direct));
+        direct.sources[0].kind = K::Registered;
+        assert!(stale_target(&direct));
+        direct.program_id = file_identity(&exe).ok();
+        assert!(!stale_target(&direct));
         let refreshed = candidate_cached(&link, &mut cache, None).unwrap();
         assert_ne!(refreshed.program_id, app.program_id);
         assert_eq!(refreshed.health, Health::Unsupported);
@@ -1063,14 +1103,30 @@ mod tests {
         let prefs = Preferences::default();
         let ticket = flowgo_core::Generation::default().begin();
         let mut cache = CandidateCache::new();
-        refresh(&mut watches, &mut HashSet::from([0, 1]), &prefs, &ticket, &mut cache, None).unwrap();
+        refresh(
+            &mut watches,
+            &mut HashSet::from([0, 1]),
+            &prefs,
+            &ticket,
+            &mut cache,
+            None,
+        )
+        .unwrap();
         let batch = combine(&watches, &prefs);
         assert_eq!(batch.failed, 1);
         assert_eq!(batch.reports.len(), 1);
         assert_eq!(batch.reports[0].kind, K::Folder);
         assert_eq!(batch.reports[0].first_error, Some(io::ErrorKind::NotFound));
         fs::create_dir(&root).unwrap();
-        refresh(&mut watches, &mut HashSet::from([0, 1]), &prefs, &ticket, &mut cache, None).unwrap();
+        refresh(
+            &mut watches,
+            &mut HashSet::from([0, 1]),
+            &prefs,
+            &ticket,
+            &mut cache,
+            None,
+        )
+        .unwrap();
         fs::remove_dir(&root).unwrap();
         let batch = combine(&watches, &prefs);
         assert_eq!(batch.failed, 0);
@@ -1441,6 +1497,50 @@ mod tests {
         fs::remove_file(second)?;
         fs::remove_dir(b)?;
         fs::remove_dir(root)
+    }
+
+    #[test]
+    #[ignore = "waits for the 30 second target check and creates a shortcut via PowerShell"]
+    fn watching_link_follows_a_program_replaced_outside_the_tree() -> io::Result<()> {
+        let root = env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+        let (links, bin) = (root.join("links"), root.join("bin"));
+        fs::create_dir_all(&links)?;
+        fs::create_dir(&bin)?;
+        let exe = bin.join("Browser.exe");
+        let link = links.join("Browser.lnk");
+        fs::write(&exe, b"old")?;
+        let made = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command"])
+            .arg("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:T_LINK);$s.TargetPath=$env:T_EXE;$s.Save()")
+            .env("T_LINK", &link)
+            .env("T_EXE", &exe)
+            .status()?;
+        assert!(made.success());
+        let prefs = Preferences {
+            folders: vec![links.clone()],
+            shortcuts: false,
+            source_options: Default::default(),
+            ..Default::default()
+        };
+        let generation = flowgo_core::Generation::default();
+        let ticket = generation.begin();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker =
+            std::thread::spawn(move || monitor(&prefs, &ticket, |batch| tx.send(batch).is_ok()));
+        let first = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(verify(&first.apps[0].target).is_ok());
+        let new = bin.join("new_Browser.exe");
+        fs::write(&new, b"new")?;
+        fs::rename(&exe, bin.join("old_Browser.exe"))?;
+        fs::rename(&new, &exe)?;
+        assert!(verify(&first.apps[0].target).is_err());
+        let second = rx.recv_timeout(Duration::from_secs(70)).unwrap();
+        assert_ne!(second.apps[0].program_id, first.apps[0].program_id);
+        assert_eq!(second.apps[0].program_id, file_identity(&exe).ok());
+        assert!(verify(&second.apps[0].target).is_ok());
+        generation.cancel();
+        worker.join().unwrap();
+        fs::remove_dir_all(root)
     }
 
     #[test]
