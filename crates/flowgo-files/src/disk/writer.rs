@@ -446,6 +446,8 @@ impl SegmentWriter {
         let file = File::open(&self.final_path)?;
         Ok(Arc::new(DiskSegment {
             file,
+            scan_handles: Default::default(),
+            zones: Default::default(),
             cleanup,
             header,
             block_index: self.block_index,

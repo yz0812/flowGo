@@ -1,13 +1,14 @@
 //! Concurrent, zero-unsafe reader for v2 per-volume immutable disk segments.
 use super::format::{
     BLOCK_SIZE, DIR_NUM_RECORD_SIZE, FENCE_STRIDE, HEADER_SIZE, MAGIC, META_RECORD_SIZE,
-    ROW_FLAG_DIRECTORY, TRIGRAM_DIR_RECORD_SIZE, VERSION, cmp_encoded_key_with_comps,
-    decode_component, read_u16, read_u32, read_u64, read_varint,
+    TRIGRAM_DIR_RECORD_SIZE, VERSION, cmp_encoded_key_with_comps, decode_component, read_u16,
+    read_u32, read_u64, read_varint,
 };
+use super::scan::RowScan;
+use super::zones::{Zone, Zones};
 use crate::{Entry, tree::unpack_time};
 use sha2::{Digest, Sha256};
 use std::{
-    borrow::Cow,
     cmp::Ordering,
     collections::{HashMap, VecDeque},
     ffi::{OsStr, OsString},
@@ -18,8 +19,8 @@ use std::{
     os::windows::fs::FileExt,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering as AtomicOrdering},
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering},
     },
 };
 
@@ -152,10 +153,30 @@ pub(crate) struct BlockCache {
     order: VecDeque<usize>,
 }
 
+/// Windows runs the reads of a synchronous handle one after another, so
+/// threads that scan together need one each. Opened on first use.
+#[derive(Default)]
+pub(super) struct ScanHandles([OnceLock<Option<File>>; 16]);
+
+impl ScanHandles {
+    /// The handle of the calling thread. With more threads than handles some
+    /// take turns, which only costs time.
+    fn get(&self, open: impl FnOnce() -> io::Result<File>) -> Option<&File> {
+        static THREADS: AtomicUsize = AtomicUsize::new(0);
+        thread_local! {
+            static SLOT: usize = THREADS.fetch_add(1, AtomicOrdering::Relaxed);
+        }
+        self.0[SLOT.with(|slot| slot % self.0.len())]
+            .get_or_init(|| open().ok())
+            .as_ref()
+    }
+}
+
 pub(crate) struct DiskSegment {
     // Fields drop in declaration order. Scoped Windows handles must close
     // before the last reader can unlink a retired segment.
     pub(super) file: File,
+    pub(super) scan_handles: ScanHandles,
     pub(super) cleanup: SegmentCleanup,
     pub(super) header: SegmentHeader,
     pub(super) block_index: Vec<BlockEntry>,
@@ -164,6 +185,7 @@ pub(crate) struct DiskSegment {
     pub(super) trigram_fence: Box<[u32]>,
     pub(super) trigram_cache: Mutex<HashMap<u32, Arc<[u32]>>>,
     pub(crate) block_cache: Mutex<BlockCache>,
+    pub(super) zones: Zones,
 }
 
 pub(super) struct SegmentCleanup {
@@ -269,6 +291,7 @@ impl DiskSegment {
 
         Ok(Arc::new(Self {
             file,
+            scan_handles: ScanHandles::default(),
             cleanup: SegmentCleanup {
                 path,
                 persisted: AtomicBool::new(true),
@@ -280,6 +303,7 @@ impl DiskSegment {
             trigram_fence: trigram_fence.into_boxed_slice(),
             trigram_cache: Mutex::new(HashMap::new()),
             block_cache: Mutex::new(BlockCache::default()),
+            zones: Zones::default(),
         }))
     }
 
@@ -389,7 +413,22 @@ impl DiskSegment {
         let total = usize::try_from((last.offset + u64::from(last.len)) - first.offset)
             .map_err(|_| io::ErrorKind::FileTooLarge)?;
         buf.resize(total, 0);
-        read_exact_from(&self.file, first.offset, buf)
+        read_exact_from(self.scan_file(), first.offset, buf)
+    }
+
+    /// A handle for the long reads of a scan.
+    fn scan_file(&self) -> &File {
+        self.scan_handles
+            .get(|| {
+                let file = File::open(self.path())?;
+                let mut header = [0u8; HEADER_SIZE];
+                read_exact_from(&file, 0, &mut header)?;
+                if header != self.header.encode() {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                Ok(file)
+            })
+            .unwrap_or(&self.file)
     }
 
     pub fn block_slice_in_run<'a>(
@@ -439,7 +478,17 @@ impl DiskSegment {
         let bytes = count * META_RECORD_SIZE;
         buf.resize(bytes, 0);
         let off = self.header.meta_offset + u64::from(start_row) * (META_RECORD_SIZE as u64);
-        read_exact_from(&self.file, off, buf)
+        read_exact_from(self.scan_file(), off, buf)
+    }
+
+    /// Column bounds of a block, once a scan has seen them.
+    pub fn zone(&self, block_id: usize) -> Option<&Zone> {
+        self.zones.get(block_id)
+    }
+
+    /// `meta` holds the records of all rows of the block.
+    pub fn learn_zone(&self, block_id: usize, meta: &[u8]) {
+        self.zones.learn(self.block_count(), block_id, meta);
     }
 
     fn cmp_block_first_key(
@@ -497,6 +546,25 @@ impl DiskSegment {
             }
         }
         None
+    }
+
+    /// Path of the first row, kept in memory for every block.
+    pub fn first_key(&self, block_id: usize) -> io::Result<PathBuf> {
+        let entry = self
+            .block_index
+            .get(block_id)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let encoded = &self.first_keys_arena[entry.key_start as usize..entry.key_end as usize];
+        let mut pos = 0;
+        let mut scratch = OsString::new();
+        let mut path = PathBuf::new();
+        for _ in 0..read_u16(encoded, &mut pos)? {
+            match decode_component(encoded, &mut pos, &mut scratch)? {
+                Some(text) => path.push(text),
+                None => path.push(&scratch),
+            }
+        }
+        Ok(path)
     }
 
     pub fn block_range_for_prefix(&self, prefix: &[&OsStr]) -> io::Result<Range<usize>> {
@@ -747,10 +815,13 @@ pub(crate) fn meta_size(raw: &[u8]) -> u64 {
 }
 
 pub(crate) fn meta_date(raw: &[u8], created: bool) -> Option<std::time::SystemTime> {
+    unpack_time(meta_raw_date(raw, created))
+}
+
+/// In the order of the times they stand for. Zero is `None`.
+pub(crate) fn meta_raw_date(raw: &[u8], created: bool) -> u64 {
     let start = if created { 16 } else { 8 };
-    unpack_time(u64::from_le_bytes(
-        raw[start..start + 8].try_into().unwrap(),
-    ))
+    u64::from_le_bytes(raw[start..start + 8].try_into().unwrap())
 }
 
 pub(crate) fn decode_meta(raw: &[u8]) -> io::Result<Entry> {
@@ -778,103 +849,18 @@ pub(crate) fn visit_raw_block<B>(
     raw: &[u8],
     f: &mut impl FnMut(DecodedRow<'_>) -> ControlFlow<B>,
 ) -> io::Result<ControlFlow<B>> {
-    visit_block_names(block_id, raw, &mut |mut row| {
-        f(DecodedRow {
-            row_id: row.row_id,
-            path: row.path.get(),
-            name: row.name,
-            text: row.text,
-            depth: row.depth,
-            directory: row.directory,
-        })
-    })
-}
-
-/// Most candidates only need the last component. Expand the shared path
-/// prefix on demand, keeping any already-built ancestors across siblings.
-pub(crate) struct RowPath<'a> {
-    path: &'a mut PathBuf,
-    depth: &'a mut usize,
-    components: &'a [Cow<'a, OsStr>],
-}
-
-impl RowPath<'_> {
-    pub fn get(&mut self) -> &Path {
-        for name in &self.components[*self.depth..] {
-            self.path.push(name);
-        }
-        *self.depth = self.components.len();
-        self.path
-    }
-}
-
-pub(crate) struct NameRow<'a> {
-    pub row_id: u32,
-    pub path: RowPath<'a>,
-    pub name: &'a OsStr,
-    pub text: Option<&'a str>,
-    pub depth: usize,
-    pub directory: bool,
-}
-
-pub(crate) fn visit_block_names<B>(
-    block_id: usize,
-    raw: &[u8],
-    f: &mut impl FnMut(NameRow<'_>) -> ControlFlow<B>,
-) -> io::Result<ControlFlow<B>> {
-    let mut pos = 0;
-    let count = read_u16(raw, &mut pos)? as usize;
-    if count == 0 || count > BLOCK_SIZE {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let base_row_id =
-        u32::try_from(block_id * BLOCK_SIZE).map_err(|_| io::ErrorKind::InvalidData)?;
-    let mut path = PathBuf::new();
-    let mut built = 0;
-    let mut components = Vec::with_capacity(16);
-    let mut odd_buf = OsString::new();
-
-    for idx in 0..count {
-        let shared = read_u16(raw, &mut pos)? as usize;
-        let added = read_u16(raw, &mut pos)? as usize;
-        if shared > components.len() || added == 0 {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        while built > shared {
-            path.pop();
-            built -= 1;
-        }
-        components.truncate(shared);
-        let mut text = None;
-        for _ in 0..added {
-            text = decode_component(raw, &mut pos, &mut odd_buf)?;
-            components.push(match text {
-                Some(name) => Cow::Borrowed(OsStr::new(name)),
-                None => Cow::Owned(std::mem::take(&mut odd_buf)),
-            });
-        }
-        let row_flags = *raw.get(pos).ok_or(io::ErrorKind::InvalidData)?;
-        pos += 1;
-        let row = NameRow {
-            row_id: base_row_id + idx as u32,
-            name: components.last().unwrap().as_ref(),
+    RowScan::default().all(block_id, raw, &mut |mut row| {
+        let (row_id, depth, directory) = (row.row_id, row.depth(), row.directory);
+        let (name, text) = (row.name()?, row.text()?);
+        Ok(f(DecodedRow {
+            row_id,
+            path: row.path()?,
+            name: &name,
             text,
-            path: RowPath {
-                path: &mut path,
-                depth: &mut built,
-                components: &components,
-            },
-            depth: components.len(),
-            directory: row_flags & ROW_FLAG_DIRECTORY != 0,
-        };
-        if let ControlFlow::Break(b) = f(row) {
-            return Ok(ControlFlow::Break(b));
-        }
-    }
-    if pos != raw.len() {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    Ok(ControlFlow::Continue(()))
+            depth,
+            directory,
+        }))
+    })
 }
 
 fn read_exact_from(file: &File, mut offset: u64, mut dst: &mut [u8]) -> io::Result<()> {

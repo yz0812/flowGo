@@ -3,7 +3,7 @@
 use crate::{
     Entry,
     disk::{
-        BLOCK_SIZE, DiskSegment, META_RECORD_SIZE, OrderedPath, cmp_paths, decode_meta,
+        BLOCK_SIZE, DiskSegment, META_RECORD_SIZE, OrderedPath, cmp_paths, decode_meta, scan::Row,
         split_normal_components, visit_raw_block,
     },
 };
@@ -110,6 +110,73 @@ impl Delta {
         }
         None
     }
+
+    /// Which rows of one block the delta can override. Edits cluster, so most
+    /// blocks need no path at all to know that their rows still hold.
+    pub fn overrides_in(&self, segment: &DiskSegment, block_id: usize) -> io::Result<Overrides> {
+        if self.is_empty() {
+            return Ok(Overrides::None);
+        }
+        let first = OrderedPath(segment.first_key(block_id)?);
+        let next = if block_id + 1 < segment.block_count() {
+            let next = OrderedPath(segment.first_key(block_id + 1)?);
+            if next <= first {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            Bound::Excluded(next)
+        } else {
+            Bound::Unbounded
+        };
+        let rows = (Bound::Included(&first), next.as_ref());
+        // Descendants follow their directory directly. One removed before
+        // this block therefore reaches into it only as an ancestor of its
+        // first row.
+        if self
+            .removed_subtrees
+            .range::<OrderedPath, _>(rows)
+            .next()
+            .is_some()
+            || self.is_masked_by_removed_subtrees(&first.0)
+        {
+            return Ok(Overrides::Any);
+        }
+        let mut names: Vec<_> = self
+            .changes
+            .range::<OrderedPath, _>(rows)
+            .filter_map(|(path, _)| path.0.file_name())
+            .map(|name| name.as_encoded_bytes().into())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        Ok(if names.is_empty() {
+            Overrides::None
+        } else {
+            Overrides::Named(names)
+        })
+    }
+}
+
+pub(crate) enum Overrides {
+    None,
+    /// Only rows with one of these names, in byte order.
+    Named(Vec<Box<[u8]>>),
+    Any,
+}
+
+impl Overrides {
+    /// False if the segment is certain to be authoritative for the row.
+    pub fn may_apply(&self, row: &Row<'_>) -> bool {
+        match self {
+            Self::None => false,
+            Self::Named(names) => {
+                row.wide()
+                    || names
+                        .binary_search_by(|name| name.as_ref().cmp(row.bytes()))
+                        .is_ok()
+            }
+            Self::Any => true,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -201,7 +268,8 @@ impl DiskSnapshot {
                 .insert(new_num.get(), Some(OrderedPath(path.to_path_buf())));
         }
         d.changed_hashes.insert(hash_path(path));
-        d.changes.insert(OrderedPath(path.to_path_buf()), Some(entry));
+        d.changes
+            .insert(OrderedPath(path.to_path_buf()), Some(entry));
     }
 
     pub fn update(&mut self, path: &Path, f: impl FnOnce(&mut Entry)) -> bool {
@@ -479,10 +547,7 @@ impl DiskSnapshot {
                 && let Some(entry) = v
                 && let Some(name) = k.0.file_name()
             {
-                by_name.insert(
-                    name.as_encoded_bytes().to_vec(),
-                    (name.to_owned(), *entry),
-                );
+                by_name.insert(name.as_encoded_bytes().to_vec(), (name.to_owned(), *entry));
             }
         }
 
@@ -563,9 +628,7 @@ impl DiskSnapshot {
         for (k, v) in &self.delta.changes {
             if let Some(entry) = v
                 && !entry.directory
-                && k.0
-                    .extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case(ext))
+                && k.0.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext))
             {
                 f(&k.0, *entry)?;
             }
@@ -640,7 +703,13 @@ impl DiskSnapshot {
             };
 
             let flow = visit_raw_block(block_id, &block_buf, &mut |row| {
-                emit_delta_before(&mut delta_iter, Some(row.path), &mut ordinal, &in_range, &mut f)?;
+                emit_delta_before(
+                    &mut delta_iter,
+                    Some(row.path),
+                    &mut ordinal,
+                    &in_range,
+                    &mut f,
+                )?;
 
                 // Check if delta has an entry at this exact path.
                 let mut exact_override = None;
@@ -673,9 +742,9 @@ impl DiskSnapshot {
                 }
 
                 if meta_buf.is_empty() && row_count_in_block > 0 {
-                    let _ = self
-                        .segment
-                        .read_meta_range(base_row, row_count_in_block, &mut meta_buf);
+                    let _ =
+                        self.segment
+                            .read_meta_range(base_row, row_count_in_block, &mut meta_buf);
                 }
                 let local_idx = (row.row_id - base_row) as usize;
                 let off = local_idx * META_RECORD_SIZE;
@@ -807,7 +876,8 @@ pub(crate) struct DiskIter<'a> {
     snap: &'a DiskSnapshot,
     next_block: usize,
     buf: VecDeque<(PathBuf, Entry)>,
-    delta_iter: std::iter::Peekable<std::collections::btree_map::Iter<'a, OrderedPath, Option<Entry>>>,
+    delta_iter:
+        std::iter::Peekable<std::collections::btree_map::Iter<'a, OrderedPath, Option<Entry>>>,
     block_buf: Vec<u8>,
     meta_buf: Vec<u8>,
 }

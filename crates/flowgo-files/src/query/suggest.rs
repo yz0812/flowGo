@@ -1,23 +1,74 @@
 //! Bounded, name-only lookup for ordinary launcher input. Explicit requests
 //! continue to use the full file query grammar and unmodified pagination.
 use super::*;
-use crate::disk::{
-    collect_trigrams,
-    reader::{RowPath, visit_block_names},
-};
+use crate::disk::collect_trigrams;
 use flowgo_core::search::normalize;
-use std::{
-    collections::HashSet,
-    sync::atomic::{AtomicUsize, Ordering as AtomicOrdering},
-    time::Duration,
-};
+use memchr::memmem::Finder;
+use std::{collections::HashSet, convert::Infallible, time::Duration};
 
 const LIMIT: usize = 48;
 
-enum Source<'a> {
-    Memory(usize, Entry),
-    Delta(&'a Path, Entry),
-    Segment(u32, RowPath<'a>),
+/// What the user typed, in the form names are compared with.
+struct Wanted {
+    text: String,
+    whole: Finder<'static>,
+    /// The longest word comes first and preselects the rows of a segment.
+    words: Vec<Finder<'static>>,
+    needles: Needles,
+    covered: HashSet<PathBuf>,
+    covered_names: HashSet<String>,
+    /// One bit per name length modulo 64, to answer most lookups.
+    covered_lengths: u64,
+}
+
+impl Wanted {
+    fn new(text: String, covered: &HashSet<PathBuf>) -> Self {
+        let mut words: Vec<_> = text.split_whitespace().collect();
+        words.sort_by_key(|word| std::cmp::Reverse(word.len()));
+        let covered_names: HashSet<_> = covered
+            .iter()
+            .filter_map(|path| path.file_name()?.to_str().map(str::to_owned))
+            .collect();
+        Self {
+            whole: Finder::new(&text).into_owned(),
+            needles: Needles::new(&words[..1], true),
+            words: words
+                .iter()
+                .map(|word| Finder::new(word).into_owned())
+                .collect(),
+            covered: covered.clone(),
+            covered_lengths: covered_names
+                .iter()
+                .fold(0, |bits, name| bits | 1 << (name.len() % 64)),
+            covered_names,
+            text,
+        }
+    }
+
+    /// Rank a normalized name, best first. `None` if it lacks a word. With
+    /// `hit` it is known to contain the longest one.
+    fn rank(&self, name: &[u8], hit: bool) -> Option<u8> {
+        if !self.words[usize::from(hit)..]
+            .iter()
+            .all(|word| word.find(name).is_some())
+        {
+            return None;
+        }
+        let text = self.text.as_bytes();
+        let single = self.words[0].needle().len() == text.len();
+        Some(if name.starts_with(text) {
+            u8::from(name.len() != text.len())
+        } else if single || self.whole.find(name).is_some() {
+            2
+        } else {
+            3
+        })
+    }
+
+    fn covers_name(&self, name: &[u8]) -> bool {
+        self.covered_lengths >> (name.len() % 64) & 1 != 0
+            && std::str::from_utf8(name).is_ok_and(|name| self.covered_names.contains(name))
+    }
 }
 
 enum Metadata {
@@ -26,7 +77,7 @@ enum Metadata {
 }
 
 struct Ranked {
-    key: (u8, String, PathBuf, usize),
+    key: (u8, Vec<u8>, PathBuf, usize),
     metadata: Metadata,
 }
 
@@ -35,6 +86,127 @@ struct Matches {
     total: usize,
     best: Vec<Ranked>,
     partial: bool,
+    ascii: Vec<u8>,
+}
+
+impl Matches {
+    /// The match cannot be shown, and needs no path to be counted.
+    fn beyond(&self, wanted: &Wanted, rank: u8, lower: &[u8], name: &[u8]) -> bool {
+        self.best.len() == LIMIT
+            && {
+                let last = &self.best[LIMIT - 1].key;
+                (rank, lower) > (last.0, last.1.as_slice())
+            }
+            && !wanted.covers_name(name)
+    }
+
+    fn add(&mut self, wanted: &Wanted, key: (u8, Vec<u8>, PathBuf, usize), metadata: Metadata) {
+        if wanted.covered.contains(&key.2) {
+            return;
+        }
+        self.total += 1;
+        let at = self.best.partition_point(|other| other.key < key);
+        if at < LIMIT {
+            self.best.insert(at, Ranked { key, metadata });
+            self.best.truncate(LIMIT);
+        }
+    }
+
+    /// Consider an entry held in memory. Its full path is asked for only if
+    /// it can be shown.
+    fn entry(
+        &mut self,
+        wanted: &Wanted,
+        scope: usize,
+        name: &str,
+        entry: Entry,
+        path: impl FnOnce() -> Option<PathBuf>,
+    ) {
+        let folded;
+        let lower = if name.is_ascii() {
+            if name.len() < wanted.words[0].needle().len() {
+                return;
+            }
+            self.ascii.clear();
+            self.ascii.extend_from_slice(name.as_bytes());
+            self.ascii.make_ascii_lowercase();
+            self.ascii.as_slice()
+        } else {
+            folded = normalize(name);
+            folded.as_bytes()
+        };
+        let Some(rank) = wanted.rank(lower, false) else {
+            return;
+        };
+        if self.beyond(wanted, rank, lower, name.as_bytes()) {
+            self.total += 1;
+        } else if let Some(path) = path() {
+            let key = (rank, lower.to_vec(), path, scope);
+            self.add(wanted, key, Metadata::Ready(entry));
+        }
+    }
+
+    /// Consider every row of a run of blocks. False if stopped early.
+    fn blocks(
+        &mut self,
+        wanted: &Wanted,
+        scope: usize,
+        owner: &OwnedRoot,
+        run: std::ops::Range<usize>,
+        (raw, rows): &mut (Vec<u8>, RowScan),
+        stopped: &impl Fn() -> bool,
+    ) -> io::Result<bool> {
+        let damaged = || io::Error::from(io::ErrorKind::InvalidData);
+        let disk = owner.entries.disk_snapshot().ok_or_else(damaged)?;
+        disk.segment.read_block_run(run.start, run.len(), raw)?;
+        for id in run.clone() {
+            if stopped() {
+                return Ok(false);
+            }
+            let block = disk
+                .segment
+                .block_slice_in_run(run.start, id, raw)
+                .ok_or_else(damaged)?;
+            let mut overrides = None;
+            let mut visit = |mut row: Row<'_>| {
+                let next = Ok(ControlFlow::<Infallible>::Continue(()));
+                if row.wide() {
+                    return next;
+                }
+                let folded;
+                let (lower, hit) = if row.bytes().is_ascii() {
+                    (row.lower(), row.hit)
+                } else {
+                    folded = normalize(row.text()?.unwrap_or_default());
+                    (folded.as_bytes(), false)
+                };
+                let Some(rank) = wanted.rank(lower, hit) else {
+                    return next;
+                };
+                // An overridden row must not count even when it ranks below
+                // the cutoff.
+                if overrides.is_none() {
+                    overrides = Some(disk.delta.overrides_in(&disk.segment, id)?);
+                }
+                if overrides.as_ref().is_some_and(|o| o.may_apply(&row))
+                    && disk.delta.override_for(row.path()?).is_some()
+                {
+                    return next;
+                }
+                if self.beyond(wanted, rank, lower, row.bytes()) {
+                    self.total += 1;
+                } else {
+                    let path = owner.root.path.join(row.path()?);
+                    let key = (rank, lower.to_vec(), path, scope);
+                    self.add(wanted, key, Metadata::Row(row.row_id));
+                }
+                next
+            };
+            let ControlFlow::Continue(()) =
+                rows.search(id, block, Some(&wanted.needles), &mut visit)?;
+        }
+        Ok(true)
+    }
 }
 
 impl FileView {
@@ -71,7 +243,6 @@ impl FileView {
         if roots.is_empty() {
             return Err(Error::Unavailable);
         }
-        let longest = words.iter().map(|word| word.len()).max().unwrap();
         let mut tgs = Vec::new();
         for word in &words {
             collect_trigrams(word, &mut tgs);
@@ -83,11 +254,7 @@ impl FileView {
         });
         let roots = Arc::new(roots);
         let scopes = roots.clone();
-        let covered = covered.clone();
-        let covered_names: HashSet<_> = covered
-            .iter()
-            .filter_map(|path| path.file_name()?.to_str().map(str::to_owned))
-            .collect();
+        let wanted = Wanted::new(normalized, covered);
         let next = AtomicUsize::new(0);
         let worker_ticket = ticket.clone();
         // Share the file query pool; a short input should not monopolize it.
@@ -96,87 +263,15 @@ impl FileView {
             .min(jobs.len().div_ceil(4).max(1));
         let parts = QueryPool::run(workers, move || -> Result<Matches, Error> {
             let mut matches = Matches::default();
-            let mut buf = Vec::new();
-            let mut ascii = String::new();
-            let words: Vec<_> = normalized.split_whitespace().collect();
+            let mut buffers = Default::default();
             let stopped = || !worker_ticket.current() || start.elapsed() >= budget;
             while let Some(job) = jobs.get(next.fetch_add(1, AtomicOrdering::Relaxed)) {
                 if stopped() {
                     matches.partial = true;
                     break;
                 }
-                let scope = &scopes[job.range_idx];
-                let mut consider = |name: &str, source: Source<'_>| {
-                    let unicode;
-                    let lower = if name.is_ascii() {
-                        if name.len() < longest {
-                            return;
-                        }
-                        ascii.clear();
-                        ascii.push_str(name);
-                        ascii.make_ascii_lowercase();
-                        ascii.as_str()
-                    } else {
-                        unicode = normalize(name);
-                        unicode.as_str()
-                    };
-                    if !words.iter().all(|word| lower.contains(word)) {
-                        return;
-                    }
-                    let rank = if lower == normalized {
-                        0
-                    } else if lower.starts_with(&normalized) {
-                        1
-                    } else if lower.contains(&normalized) {
-                        2
-                    } else {
-                        3
-                    };
-                    let skip = matches.best.len() == LIMIT && {
-                        let last = &matches.best[LIMIT - 1].key;
-                        (rank, lower) > (last.0, last.1.as_str()) && !covered_names.contains(name)
-                    };
-                    // An overridden row must not count even when it ranks below
-                    // the cutoff. Resolve other paths only for ties or duplicates.
-                    let (path, metadata) = match source {
-                        Source::Segment(id, mut path) => {
-                            let disk = scope.entries.disk_snapshot().unwrap();
-                            if !disk.delta.is_empty()
-                                && disk.delta.override_for(path.get()).is_some()
-                            {
-                                return;
-                            }
-                            if skip {
-                                matches.total += 1;
-                                return;
-                            }
-                            (scope.root.path.join(path.get()), Metadata::Row(id))
-                        }
-                        _ if skip => {
-                            matches.total += 1;
-                            return;
-                        }
-                        Source::Memory(i, entry) => {
-                            let Some((rel, _)) = scope.entries.nth(i) else {
-                                return;
-                            };
-                            (scope.root.path.join(rel), Metadata::Ready(entry))
-                        }
-                        Source::Delta(rel, entry) => {
-                            (scope.root.path.join(rel), Metadata::Ready(entry))
-                        }
-                    };
-                    if covered.contains(&path) {
-                        return;
-                    }
-                    matches.total += 1;
-                    let key = (rank, lower.to_owned(), path, job.range_idx);
-                    let at = matches.best.partition_point(|other| other.key < key);
-                    if at < LIMIT {
-                        matches.best.insert(at, Ranked { key, metadata });
-                        matches.best.truncate(LIMIT);
-                    }
-                };
+                let idx = job.range_idx;
+                let scope = &scopes[idx];
                 match &job.kind {
                     JobKind::Mem(rows) => {
                         let flow = scope.entries.visit_candidates(rows.clone(), false, |item| {
@@ -184,7 +279,10 @@ impl FileView {
                                 return ControlFlow::Break(());
                             }
                             if let Some(name) = item.text() {
-                                consider(name, Source::Memory(item.ordinal, item.entry()));
+                                matches.entry(&wanted, idx, name, item.entry(), || {
+                                    let (path, _) = scope.entries.nth(item.ordinal)?;
+                                    Some(scope.root.path.join(path))
+                                });
                             }
                             ControlFlow::Continue(())
                         });
@@ -195,42 +293,27 @@ impl FileView {
                     }
                     JobKind::DiskDelta => {
                         let disk = scope.entries.disk_snapshot().ok_or(Error::Unavailable)?;
-                        for (i, (path, entry)) in disk.delta.changes.iter().enumerate() {
+                        for (i, (key, entry)) in disk.delta.changes.iter().enumerate() {
                             if i % 128 == 0 && stopped() {
                                 matches.partial = true;
                                 break;
                             }
                             if let Some(entry) = entry
-                                && let Some(name) = path.0.file_name().and_then(OsStr::to_str)
+                                && let Some(name) = key.0.file_name().and_then(OsStr::to_str)
                             {
-                                consider(name, Source::Delta(&path.0, *entry));
+                                matches.entry(&wanted, idx, name, *entry, || {
+                                    Some(scope.root.path.join(&key.0))
+                                });
                             }
                         }
                     }
                     JobKind::DiskRange(run) => {
-                        let disk = scope.entries.disk_snapshot().ok_or(Error::Unavailable)?;
-                        disk.segment
-                            .read_block_run(run.start, run.len(), &mut buf)
-                            .map_err(|_| Error::Unavailable)?;
-                        for id in run.clone() {
-                            let raw = disk
-                                .segment
-                                .block_slice_in_run(run.start, id, &buf)
-                                .ok_or(Error::Unavailable)?;
-                            let flow = visit_block_names(id, raw, &mut |row| {
-                                if row.row_id % 128 == 0 && stopped() {
-                                    return ControlFlow::Break(());
-                                }
-                                if let Some(name) = row.text {
-                                    consider(name, Source::Segment(row.row_id, row.path));
-                                }
-                                ControlFlow::Continue(())
-                            })
-                            .map_err(|_| Error::Unavailable)?;
-                            if flow.is_break() {
-                                matches.partial = true;
-                                break;
-                            }
+                        let done = matches
+                            .blocks(&wanted, idx, scope, run.clone(), &mut buffers, &stopped)
+                            .map_err(unavailable)?;
+                        if !done {
+                            matches.partial = true;
+                            break;
                         }
                     }
                 }

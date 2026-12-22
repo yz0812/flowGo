@@ -389,12 +389,11 @@ impl Desktop {
             .submit(port, ticket, move |ticket| {
                 // Short ASCII queries (< 3 bytes) cannot use the trigram index and scan
                 // every block; wait briefly so rapid typing cancels before scanning disk.
+                // A scan checks its ticket at every block, so one started in vain is short.
                 if initial && search.len() < 3 && search.is_ascii() {
-                    for _ in 0..3 {
-                        if !ticket.current() {
-                            return Supplement::Files(Err(Error::Cancelled));
-                        }
-                        thread::sleep(Duration::from_millis(15));
+                    thread::sleep(Duration::from_millis(15));
+                    if !ticket.current() {
+                        return Supplement::Files(Err(Error::Cancelled));
                     }
                 }
                 // A single wall-clock cutoff can starve every drive after C:.

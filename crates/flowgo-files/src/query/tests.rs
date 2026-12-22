@@ -838,3 +838,521 @@ fn bench_path_fragments() {
     drop(view);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Names on which a shortcut of the segment scan could disagree with the
+/// full test of the in-memory path.
+fn awkward_paths() -> Vec<PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    let lone = OsString::from_wide(&[0xd800, b'm' as u16, b'a' as u16, b'.' as u16, b'r' as u16]);
+    let names = [
+        "main.rs",
+        "MAIN.RS",
+        "domain.Rs",
+        "main",
+        ".main",
+        "main.",
+        "main.tar.gz",
+        "ma in.rs",
+        "ſkin.rs",
+        "Kit.TXT",
+        "sKin.txt",
+        "İma.md",
+        "ima.md",
+        "É.RS",
+        "é.rs",
+        "Straße.zip",
+        "ＭＡＩＮ.rs",
+        "报告.PDF",
+        "报告 main.docx",
+        "说明书.txt",
+        "S",
+        "k",
+        "0",
+        "..rs",
+        "a.ſh",
+        "picture.JPG",
+        "setup.exe",
+        "report-2024.pdf",
+        "x.Ｒｓ",
+        "index.js",
+    ];
+    // The parents contain needles of their own, and one is not Unicode.
+    let parents = [
+        "",
+        "main",
+        "src",
+        r"main\src",
+        r"报告\main.rs",
+        "KIN",
+        r"src\skin.txt",
+        "z.rs",
+    ];
+    let mut paths = Vec::new();
+    for round in 0..14 {
+        for parent in parents {
+            for name in names {
+                paths.push(Path::new(parent).join(format!("r{round:02}")).join(name));
+            }
+        }
+        let base = PathBuf::from(format!("w{round:02}"));
+        paths.push(base.join(&lone));
+        paths.push(base.join(&lone).join("main.rs"));
+        paths.push(base.join(&lone).join("报告.pdf"));
+    }
+    paths
+}
+
+#[test]
+fn segment_shortcuts_agree_with_the_full_test_on_awkward_names() {
+    const DAY: u64 = 86_400;
+    let clock = UNIX_EPOCH + Duration::from_secs(1_750_200_000);
+    let entry = |i: u64| Entry {
+        number: None,
+        directory: i.is_multiple_of(17),
+        // Zero for folders; rare large ones leave whole blocks out of range.
+        size: match i {
+            i if i.is_multiple_of(17) => 0,
+            i if i.is_multiple_of(1999) => 5 << 30,
+            i => i % 5000,
+        },
+        modified: (!i.is_multiple_of(7)).then(|| clock - Duration::from_secs(i % 40 * DAY / 4)),
+        created: (i > 2000).then(|| UNIX_EPOCH + Duration::from_secs(i * DAY)),
+        attributes: 0,
+    };
+    let dir = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+    std::fs::create_dir(&dir).unwrap();
+    let mut memory = fixture();
+    memory.coverage.truncate(1);
+    let mut entries = crate::Snapshot::new();
+    for (i, path) in awkward_paths().into_iter().enumerate() {
+        entries.insert(path, entry(i as u64));
+    }
+    let mut writer =
+        crate::disk::SegmentWriter::create(dir.join("names.seg"), 64 * 1024 * 1024).unwrap();
+    for (path, entry) in entries.iter() {
+        writer.push_path(&path, &entry).unwrap();
+    }
+    let segment = writer.finish(None).unwrap();
+    assert!(segment.block_count() > 3);
+    memory.coverage[0].entries = Arc::new(entries);
+    let mut disk = memory.clone();
+    disk.coverage[0].entries = Arc::new(crate::Snapshot::from_disk(segment));
+
+    let ticket = Generation::default().begin();
+    for edited in [false, true] {
+        if edited {
+            for view in [&mut memory, &mut disk] {
+                let entries = Arc::make_mut(&mut view.coverage[0].entries);
+                assert!(entries.remove_subtree(Path::new(r"src\r03")) > 0);
+                assert!(entries.remove_subtree(Path::new("w05")) > 0);
+                assert!(entries.remove(Path::new(r"main\r01\ſkin.rs")).is_some());
+                for (i, path) in awkward_paths().into_iter().enumerate().step_by(97) {
+                    entries.insert(path, entry(i as u64 + 1));
+                }
+                entries.insert(r"new\main.rs", entry(3));
+            }
+        }
+        for input in [
+            "",
+            "main",
+            "MAIN",
+            "s",
+            "k",
+            "skin",
+            "Kit",
+            "ima",
+            "İma",
+            "É",
+            "é.rs",
+            "ß",
+            "ＭＡＩＮ",
+            "报告",
+            "报告 main",
+            "报 | skin",
+            "main | kit | 0 | s | k",
+            "!main",
+            "!s",
+            "!报告",
+            "!ext:rs",
+            "ma*n",
+            "m?in.rs",
+            "*.rs",
+            "*s",
+            "ma*rs",
+            "case:main",
+            "case:ſkin",
+            "ww:main",
+            "wfn:s",
+            "wfn:MAIN.rs",
+            "regex:^main",
+            "regex:(?i)SKIN",
+            "regex:SKIN",
+            "regex:ſ",
+            "regex:(?i)k",
+            "regex:S",
+            r"regex:\.rs$",
+            r"regex:(?i)\.RS$",
+            r#"regex:"^ma.*\.(rs|gz)$""#,
+            r#"regex:"(main|报告)\..""#,
+            r"regex:(?i)é\.rs",
+            "regex:[İi]ma",
+            "regex:ＭＡＩＮ",
+            r#"regex:"\d{4}|x""#,
+            r#"regex:"a|b|c|d|e""#,
+            "regex:^.$",
+            "!regex:main",
+            r"regex:main size:<100 !regex:\.rs$",
+            r"regex:^m | regex:pdf$",
+            "ext:rs",
+            "ext:RS;txt",
+            "ext:sh",
+            "ext:ｒｓ",
+            "ext:gz;zip;pdf;js;md",
+            ".rs",
+            "py:baogao",
+            "py:main",
+            "pysx:bg",
+            "py:s",
+            "py:k",
+            "folder:",
+            "file:main",
+            "folder:main",
+            "pic:",
+            "exe: | doc:报告",
+            "size:>1gb",
+            "size:>1gb | kit",
+            "!size:>1gb",
+            "size:0",
+            "size:<100 s",
+            "size:>9gb",
+            "dm:today",
+            "dm:last7days main",
+            "!dm:today",
+            "dc:today",
+            "dc:1975-01-01..1975-12-31",
+            "dc:1960-01-01..1969-12-31",
+            "path:main",
+            r"main\r01",
+            r"main\src\r02\s",
+            "r03 | w05",
+            r"path:kin",
+            "<main | 报告> !rs",
+        ] {
+            for (sort, reverse) in [
+                (Sort::Name, false),
+                (Sort::Path, false),
+                (Sort::Size, true),
+                (Sort::Modified, true),
+                (Sort::Created, false),
+            ] {
+                for (category, min_bytes, modified_days) in [
+                    (Category::All, 0, 0),
+                    (Category::Files, 4000, 0),
+                    (Category::Code, 0, 2),
+                    (Category::All, 6 << 30, 1),
+                ] {
+                    let request = Request {
+                        input: input.into(),
+                        sort,
+                        reverse,
+                        category,
+                        min_bytes,
+                        modified_days,
+                        offset: 3,
+                        limit: 40,
+                        ..Default::default()
+                    };
+                    let what = format!("{input:?} {sort:?} {category:?} {min_bytes} {edited}");
+                    let expected = memory.search(&request, clock, &ticket).unwrap();
+                    let page = disk.search(&request, clock, &ticket).unwrap();
+                    assert_eq!(page.total, expected.total, "{what}");
+                    assert_eq!(page.items, expected.items, "{what}");
+                    // Skipping a block can only hide names that cannot match.
+                    assert!(expected.partial || !page.partial, "{what}");
+                }
+            }
+        }
+        for term in [
+            "main", "s", "k", "skin", "报告", "bg", "baogao", "main rs", "É", "ima", "0",
+        ] {
+            let covered = std::collections::HashSet::new();
+            let expected = memory
+                .suggest(term, &covered, &ticket, Duration::MAX)
+                .unwrap();
+            let page = disk
+                .suggest(term, &covered, &ticket, Duration::MAX)
+                .unwrap();
+            assert_eq!(page.total, expected.total, "suggest {term} {edited}");
+            assert_eq!(page.items, expected.items, "suggest {term} {edited}");
+        }
+    }
+    drop(disk);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_column_scan_teaches_later_ones_which_blocks_to_skip() {
+    let dir = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+    std::fs::create_dir(&dir).unwrap();
+    let day = |n: u64| UNIX_EPOCH + Duration::from_secs(n * 86_400 + 43_200);
+    let mut writer =
+        crate::disk::SegmentWriter::create(dir.join("zones.seg"), 16 * 1024 * 1024).unwrap();
+    for i in 0..BLOCK_SIZE as u64 * 4 {
+        let block = i / BLOCK_SIZE as u64;
+        let entry = Entry {
+            number: None,
+            directory: false,
+            size: block * 1000 + i % 7,
+            // The last block has no dates at all.
+            modified: (block < 3).then(|| day(1000 + block * 100 + i % 5)),
+            created: None,
+            attributes: 0,
+        };
+        writer
+            .push_path(Path::new(&format!("{i:05}-b{block}")), &entry)
+            .unwrap();
+    }
+    let segment = writer.finish(None).unwrap();
+    let mut view = fixture();
+    view.coverage.truncate(1);
+    let root = view.coverage[0].root.path.clone();
+    view.coverage[0].entries = Arc::new(crate::Snapshot::from_disk(segment.clone()));
+    let plan = |input: &str| {
+        let (_, expr) = syntax::parse(input, UNIX_EPOCH).unwrap();
+        expr.plan_blocks(&segment, &root).unwrap()
+    };
+    let total = |input: &str| {
+        let request = Request {
+            input: input.into(),
+            ..Default::default()
+        };
+        view.search(&request, UNIX_EPOCH, &Generation::default().begin())
+            .unwrap()
+            .total
+    };
+    use syntax::BlockFilter::{All, Blocks, Empty};
+    assert_eq!(plan("size:>2500"), All);
+    // The name selects one block, so only that one is learned.
+    assert_eq!(total("size:>0 -b1"), BLOCK_SIZE);
+    assert_eq!(plan("size:>2500"), Blocks(vec![0, 2, 3]));
+    assert_eq!(total("size:>2500"), BLOCK_SIZE);
+    for (input, blocks) in [
+        ("size:>2500", Blocks(vec![3])),
+        ("size:>=3006", Blocks(vec![3])),
+        ("size:>3006", Empty),
+        ("size:<10", All),
+        ("!size:>2500", All),
+        ("size:>2500 | size:>3006", Blocks(vec![3])),
+        // 1100 days after 1970-01-01.
+        ("dm:1973-01-05", Blocks(vec![1])),
+        ("dm:1973-01-05..1973-06-30", Blocks(vec![1, 2])),
+        ("dm:2020-01-01", Empty),
+        ("dc:2020-01-01", Empty),
+        ("size:>1500 dm:1973-01-05", Empty),
+    ] {
+        assert_eq!(plan(input), blocks, "{input}");
+    }
+    assert_eq!(total("dm:1973-01-05"), BLOCK_SIZE.div_ceil(5));
+    assert_eq!(total("dm:2020-01-01"), 0);
+    drop((view, segment));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn sorted_pages_only_count_blocks_that_cannot_enter_them() {
+    const BLOCKS: u64 = 24;
+    let dir = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+    std::fs::create_dir(&dir).unwrap();
+    let day = |n: u64| UNIX_EPOCH + Duration::from_secs(n * 86_400);
+    let path = |i: u64| format!("{i:05}-{}", ["ab", "b", "xa"][i as usize % 3]);
+    let entry = |i: u64| {
+        let block = i / BLOCK_SIZE as u64;
+        // Shuffled blocks, equal values across the bounds, folders in all of
+        // them, and some without any time.
+        let rank = block * 17 % BLOCKS / 2;
+        let directory = i.is_multiple_of(11);
+        Entry {
+            number: None,
+            directory,
+            size: if directory { 0 } else { rank * 10 + i % 21 },
+            modified: (block % 5 != 4).then(|| day(9000 + rank * 10 + i % 21)),
+            created: (!i.is_multiple_of(5)).then(|| day(9000 - rank * 10 - i % 21)),
+            attributes: 0,
+        }
+    };
+    let mut entries = crate::Snapshot::new();
+    let mut writer =
+        crate::disk::SegmentWriter::create(dir.join("sorted.seg"), 64 * 1024 * 1024).unwrap();
+    for i in 0..BLOCK_SIZE as u64 * BLOCKS {
+        writer.push_path(Path::new(&path(i)), &entry(i)).unwrap();
+        entries.insert(path(i), entry(i));
+    }
+    let segment = writer.finish(None).unwrap();
+    let mut memory = fixture();
+    memory.coverage.truncate(1);
+    memory.coverage[0].entries = Arc::new(entries);
+    let mut disk = memory.clone();
+    disk.coverage[0].entries = Arc::new(crate::Snapshot::from_disk(segment.clone()));
+
+    let ticket = Generation::default().begin();
+    let request = |sort, reverse, input: &str| Request {
+        input: input.into(),
+        sort,
+        reverse,
+        limit: 50,
+        ..Default::default()
+    };
+    let learn = request(Sort::Size, false, "");
+    disk.search(&learn, UNIX_EPOCH, &ticket).unwrap();
+    assert!((0..BLOCKS as usize).all(|id| segment.zone(id).is_some()));
+    for edited in [false, true] {
+        if edited {
+            for view in [&mut memory, &mut disk] {
+                let entries = Arc::make_mut(&mut view.coverage[0].entries);
+                for i in (0..BLOCK_SIZE as u64 * BLOCKS).step_by(997) {
+                    if i.is_multiple_of(2) {
+                        assert!(entries.remove(Path::new(&path(i))).is_some());
+                    } else {
+                        entries.insert(path(i), entry(i * 7 % 20_000));
+                    }
+                }
+            }
+        }
+        for (sort, reverse, skips) in [
+            (Sort::Size, true, true),
+            (Sort::Size, false, false),
+            (Sort::Modified, true, true),
+            (Sort::Modified, false, true),
+            (Sort::Created, true, true),
+            (Sort::Created, false, true),
+            (Sort::Name, true, false),
+            (Sort::Path, false, false),
+        ] {
+            for input in ["", "xa", "size:>=100", "dm:1994-11-01..1995-01-01"] {
+                let what = format!("{sort:?} {reverse} {input:?} {edited}");
+                let request = request(sort, reverse, input);
+                let expected = memory.search(&request, UNIX_EPOCH, &ticket).unwrap();
+                assert_eq!(
+                    disk.search(&request, UNIX_EPOCH, &ticket).unwrap().items,
+                    expected.items,
+                    "{what}"
+                );
+                // A single worker sees most blocks after it has filled a page.
+                let roots = vec![OwnedRoot {
+                    root: disk.coverage[0].root.clone(),
+                    entries: disk.coverage[0].entries.clone(),
+                }];
+                let expr = syntax::parse(input, UNIX_EPOCH).unwrap().1;
+                let filters_meta = expr.needs_meta();
+                let criteria = Criteria::new(&request, UNIX_EPOCH, expr);
+                let plan = Plan {
+                    jobs: plan_jobs(&roots, |disk, root| criteria.blocks(&disk.segment, root)),
+                    roots,
+                    next: AtomicUsize::new(0),
+                    with_paths: false,
+                    need_meta: filters_meta || !matches!(sort, Sort::Name | Sort::Path),
+                    filters_meta,
+                    keep_path: false,
+                    keep: Some(request.limit),
+                    ticket: ticket.clone(),
+                    criteria,
+                    request,
+                };
+                let mut found = plan.work().unwrap();
+                found
+                    .items
+                    .sort_by(|a, b| compare_match(&plan.request, &plan.borrow(a), &plan.borrow(b)));
+                assert_eq!(found.total, expected.total, "{what}");
+                let items: Vec<_> = found
+                    .items
+                    .iter()
+                    .map(|m| plan.borrow(m).hit().unwrap())
+                    .collect();
+                assert_eq!(items, expected.items, "{what}");
+                let worker = Collector {
+                    plan: &plan,
+                    cutoff: found.items.len().checked_sub(1),
+                    found,
+                };
+                let last = worker.found.items.last().unwrap().entry;
+                let mut skipped = 0;
+                for id in 0..BLOCKS {
+                    if worker.beyond_block(segment.zone(id as usize).unwrap()) {
+                        skipped += 1;
+                        // Equal rows of another root could still come first.
+                        let rows = id * BLOCK_SIZE as u64..(id + 1) * BLOCK_SIZE as u64;
+                        assert!(
+                            rows.map(entry).all(|entry| {
+                                let key = |entry| (&b""[..], entry);
+                                compare_key(&plan.request, key(Some(&entry)), key(last.as_ref()))
+                                    == Ordering::Greater
+                            }),
+                            "{what} {id}"
+                        );
+                    }
+                }
+                assert_eq!(skipped > 0, skips, "{what}");
+            }
+        }
+    }
+    drop((disk, segment));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn day_ranges_match_the_local_calendar_and_accept_extreme_dates() {
+    use chrono::{DateTime, Local, NaiveDate};
+    let parse = |input: &str| match syntax::parse(input, UNIX_EPOCH) {
+        Ok((_, syntax::Expr::Any(any))) => match &any[..] {
+            [syntax::Expr::All(all)] => match all[..] {
+                [syntax::Expr::Date(days, _)] => days,
+                _ => panic!("{input}"),
+            },
+            _ => panic!("{input}"),
+        },
+        _ => panic!("{input}"),
+    };
+    // A year of half hours, just before and just after each.
+    let (first, last) = ("2023-12-30", "2024-03-31");
+    let days = parse(&format!("dm:{first}..{last}"));
+    let expected = first.parse::<NaiveDate>().unwrap()..=last.parse::<NaiveDate>().unwrap();
+    for i in 0..365 * 48 {
+        let time = UNIX_EPOCH + Duration::from_secs(1_690_000_000 / 1800 * 1800 + i * 1800);
+        for time in [time - Duration::from_nanos(100), time] {
+            let day = DateTime::<Local>::from(time).date_naive();
+            assert_eq!(days.contains(time), expected.contains(&day), "{day}");
+        }
+    }
+    let before_epoch = UNIX_EPOCH - Duration::from_millis(1);
+    let day = DateTime::<Local>::from(before_epoch).date_naive();
+    assert!(parse(&format!("dm:{day}")).contains(before_epoch));
+    assert!(parse("dm:0001-01-01..9999-12-31").contains(UNIX_EPOCH));
+    let (min, max) = (NaiveDate::MIN, NaiveDate::MAX);
+    assert!(parse(&format!("dm:{min}..{max}")).contains(UNIX_EPOCH));
+    assert!(!parse(&format!("dm:{max}")).contains(UNIX_EPOCH));
+    assert!(!parse(&format!("dm:{min}")).contains(UNIX_EPOCH));
+    assert!(syntax::DayRange::recent(u32::MAX, UNIX_EPOCH).contains(UNIX_EPOCH));
+}
+
+#[test]
+fn extensions_are_split_like_the_standard_library() {
+    for name in [
+        "a.rs",
+        "a.",
+        ".a",
+        "a",
+        "a.b.c",
+        "..",
+        "..a",
+        "a..",
+        "...",
+        "....a",
+        "说明.文档",
+        ".",
+        "a.b ",
+    ] {
+        // `Path` gives special names no file name at all.
+        let expected = Path::new(name).extension().map(OsStr::as_encoded_bytes);
+        assert_eq!(syntax::extension(name.as_bytes()), expected, "{name}");
+    }
+}

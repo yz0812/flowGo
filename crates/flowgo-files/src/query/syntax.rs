@@ -1,26 +1,123 @@
-use super::{Category, Error, Properties};
+use super::{Category, Error, Properties, literals};
 use crate::disk::{
     DiskSegment, collect_trigrams,
     format::{PARENT_TAG, collect_index_trigrams},
+    scan::{MAX_NEEDLES, Needles},
+    zones::Zone,
 };
-use chrono::{DateTime, Datelike, Days, Local, NaiveDate};
+use chrono::{DateTime, Datelike, Days, Local, NaiveDate, NaiveTime, TimeDelta, TimeZone};
+use memchr::memmem::Finder;
 use pinyin::ToPinyin;
 use regex::{Regex, RegexBuilder};
-use std::{io, path::Path, time::SystemTime};
+use std::{
+    cmp::Reverse,
+    io,
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 #[derive(Clone)]
 pub(super) enum Expr {
     All(Vec<Expr>),
     Any(Vec<Expr>),
     Not(Box<Expr>),
-    Name(Regex, Vec<String>),
+    Name(Box<NamePattern>),
     Path(Regex, PathKeys),
     Absolute(String, PathKeys),
     Kind(Category),
     Extension(Vec<String>),
     Roman(String, bool),
     Size(u64, u64),
-    Date(NaiveDate, NaiveDate, bool),
+    Date(DayRange, bool),
+}
+
+#[derive(Clone)]
+pub(super) struct NamePattern {
+    regex: Regex,
+    /// Every match contains a text of each list. Select the blocks to read.
+    literals: Vec<Vec<String>>,
+    /// Every match contains one of these, in ASCII lower case.
+    needles: Vec<Finder<'static>>,
+    /// The needle is the whole pattern: a name containing it matches.
+    exact: bool,
+}
+
+/// Local calendar days as Unix seconds. A time zone lookup is a system call,
+/// so only the two bounds are converted instead of the time of every row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct DayRange {
+    start: i64,
+    /// Exclusive.
+    end: i64,
+}
+
+impl DayRange {
+    fn new(first: NaiveDate, last: NaiveDate) -> Self {
+        Self {
+            start: day_start(first),
+            end: last.succ_opt().map_or(i64::MAX, day_start),
+        }
+    }
+
+    /// The given number of days up to and including today.
+    pub(super) fn recent(days: u32, clock: SystemTime) -> Self {
+        let today = DateTime::<Local>::from(clock).date_naive();
+        let before = Days::new(u64::from(days.saturating_sub(1)));
+        Self::new(
+            today.checked_sub_days(before).unwrap_or(NaiveDate::MIN),
+            today,
+        )
+    }
+
+    pub(super) fn contains(self, time: SystemTime) -> bool {
+        self.overlaps(time, time)
+    }
+
+    /// Whether some time between `first` and `last` can be in the range.
+    pub(super) fn overlaps(self, first: SystemTime, last: SystemTime) -> bool {
+        unix_seconds(first) < self.end && unix_seconds(last) >= self.start
+    }
+}
+
+/// Rounded down, also before 1970.
+fn unix_seconds(time: SystemTime) -> i64 {
+    let seconds = |d: Duration| i64::try_from(d.as_secs()).unwrap_or(i64::MAX);
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(after) => seconds(after),
+        Err(e) => -seconds(e.duration()) - i64::from(e.duration().subsec_nanos() != 0),
+    }
+}
+
+fn day_start(day: NaiveDate) -> i64 {
+    let midnight = day.and_time(NaiveTime::MIN);
+    // A daylight saving change can skip midnight itself.
+    (0..96)
+        .find_map(|quarter| {
+            Local
+                .from_local_datetime(&(midnight + TimeDelta::minutes(quarter * 15)))
+                .earliest()
+        })
+        .map_or_else(|| midnight.and_utc().timestamp(), |t| t.timestamp())
+}
+
+/// The longest run whose case folding is plain ASCII lowering, or that has
+/// no case at all. Split the original text: lowering it first can turn one
+/// letter into an ASCII one plus a mark that no matching name contains.
+fn longest_run(text: &str) -> Option<String> {
+    text.split(|c: char| matches!(c, '*' | '?') || !plain_case(c))
+        .max_by_key(|run| run.len())
+        .filter(|run| !run.is_empty())
+        .map(str::to_ascii_lowercase)
+}
+
+fn plain_case(c: char) -> bool {
+    c.is_ascii() || ('\u{4e00}'..='\u{9fff}').contains(&c)
+}
+
+/// The part after the last dot, like `Path::extension`.
+pub(super) fn extension(name: &[u8]) -> Option<&[u8]> {
+    let dot = memchr::memrchr(b'.', name)?;
+    (dot > 0 && name != b"..").then(|| &name[dot + 1..])
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +128,53 @@ pub(super) enum BlockFilter {
 }
 
 impl BlockFilter {
+    /// The blocks whose columns can hold a match. A block no scan has read
+    /// the columns of can.
+    pub(super) fn zoned(segment: &DiskSegment, may_match: impl Fn(&Zone) -> bool) -> Self {
+        let blocks = segment.block_count();
+        let ids: Vec<u32> = (0..blocks)
+            .filter(|&id| segment.zone(id).is_none_or(&may_match))
+            .map(|id| id as u32)
+            .collect();
+        match ids.len() {
+            n if n == blocks => Self::All,
+            0 => Self::Empty,
+            _ => Self::Blocks(ids),
+        }
+    }
+
+    pub(super) fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Empty, _) | (_, Self::Empty) => Self::Empty,
+            (Self::All, other) | (other, Self::All) => other,
+            (Self::Blocks(a), Self::Blocks(b)) => {
+                let both = intersect_sorted(&a, &b);
+                if both.is_empty() {
+                    Self::Empty
+                } else {
+                    Self::Blocks(both)
+                }
+            }
+        }
+    }
+
+    /// The blocks that at least one filter selects.
+    fn any(filters: impl Iterator<Item = io::Result<Self>>) -> io::Result<Self> {
+        let mut any = Vec::new();
+        for filter in filters {
+            match filter? {
+                Self::All => return Ok(Self::All),
+                Self::Empty => (),
+                Self::Blocks(ids) => any = union_sorted(&any, &ids),
+            }
+        }
+        Ok(if any.is_empty() {
+            Self::Empty
+        } else {
+            Self::Blocks(any)
+        })
+    }
+
     /// Bound each worker's read buffer even on volumes with very long names.
     pub(super) fn runs(&self, blocks: usize) -> impl Iterator<Item = std::ops::Range<usize>> {
         const RUN: usize = 4;
@@ -116,9 +260,7 @@ impl PathKeys {
         // Lowercasing and Unicode regex simple folding differ for some
         // scripts. Use only literal runs with predictable folding as hints.
         let collect = |part: &str, out: &mut Vec<u32>| {
-            for run in part.split(|c: char| {
-                matches!(c, '*' | '?') || !(c.is_ascii() || ('\u{4e00}'..='\u{9fff}').contains(&c))
-            }) {
+            for run in part.split(|c: char| matches!(c, '*' | '?') || !plain_case(c)) {
                 collect_trigrams(run, out);
             }
         };
@@ -175,6 +317,14 @@ impl PathKeys {
         }
         Ok(candidates.map_or(BlockFilter::All, BlockFilter::Blocks))
     }
+}
+
+fn blocks_for_text(segment: &DiskSegment, text: &str) -> io::Result<BlockFilter> {
+    let mut trigrams = Vec::new();
+    collect_trigrams(text, &mut trigrams);
+    trigrams.sort_unstable();
+    trigrams.dedup();
+    blocks_for_trigrams(segment, &trigrams)
 }
 
 pub(super) fn blocks_for_trigrams(
@@ -238,95 +388,163 @@ impl Expr {
                 }
                 keys.plan(segment, root)
             }
-            Self::Name(_, literals) => {
-                let mut tgs = Vec::new();
-                for lit in literals {
-                    collect_trigrams(lit, &mut tgs);
-                }
-                tgs.sort_unstable();
-                tgs.dedup();
-                blocks_for_trigrams(segment, &tgs)
-            }
-            Self::Extension(list) => {
-                if list.is_empty() {
-                    return Ok(BlockFilter::Empty);
-                }
-                let mut acc: Option<Vec<u32>> = None;
-                for ext in list {
-                    let dot_ext = format!(".{ext}");
-                    let mut tgs = Vec::new();
-                    collect_trigrams(&dot_ext, &mut tgs);
-                    tgs.sort_unstable();
-                    tgs.dedup();
-                    match blocks_for_trigrams(segment, &tgs)? {
-                        BlockFilter::All => return Ok(BlockFilter::All),
-                        BlockFilter::Empty => {
-                            acc.get_or_insert_with(Vec::new);
-                        }
-                        BlockFilter::Blocks(b) => {
-                            acc = Some(match acc {
-                                None => b,
-                                Some(prev) => union_sorted(&prev, &b),
-                            });
-                        }
+            Self::Name(pattern) => {
+                let mut acc = BlockFilter::All;
+                for texts in &pattern.literals {
+                    let texts = texts.iter().map(|text| blocks_for_text(segment, text));
+                    acc = acc.and(BlockFilter::any(texts)?);
+                    if acc == BlockFilter::Empty {
+                        break;
                     }
                 }
-                Ok(match acc {
-                    Some(v) if v.is_empty() => BlockFilter::Empty,
-                    Some(v) => BlockFilter::Blocks(v),
-                    None => BlockFilter::Empty,
-                })
+                Ok(acc)
             }
+            Self::Extension(list) => BlockFilter::any(
+                list.iter()
+                    .map(|ext| blocks_for_text(segment, &format!(".{ext}"))),
+            ),
             Self::All(parts) => {
                 let mut acc = BlockFilter::All;
                 for part in parts {
-                    match (acc, part.plan_blocks(segment, root)?) {
-                        (BlockFilter::Empty, _) | (_, BlockFilter::Empty) => {
-                            return Ok(BlockFilter::Empty);
-                        }
-                        (BlockFilter::All, other) | (other, BlockFilter::All) => acc = other,
-                        (BlockFilter::Blocks(a), BlockFilter::Blocks(b)) => {
-                            let merged = intersect_sorted(&a, &b);
-                            if merged.is_empty() {
-                                return Ok(BlockFilter::Empty);
-                            }
-                            acc = BlockFilter::Blocks(merged);
-                        }
+                    acc = acc.and(part.plan_blocks(segment, root)?);
+                    if acc == BlockFilter::Empty {
+                        break;
                     }
                 }
                 Ok(acc)
             }
             Self::Any(parts) => {
-                let mut acc: Option<Vec<u32>> = None;
-                for part in parts {
-                    match part.plan_blocks(segment, root)? {
-                        BlockFilter::All => return Ok(BlockFilter::All),
-                        BlockFilter::Empty => {
-                            acc.get_or_insert_with(Vec::new);
-                        }
-                        BlockFilter::Blocks(b) => {
-                            acc = Some(match acc {
-                                None => b,
-                                Some(prev) => union_sorted(&prev, &b),
-                            });
-                        }
-                    }
-                }
-                Ok(match acc {
-                    Some(v) if v.is_empty() => BlockFilter::Empty,
-                    Some(v) => BlockFilter::Blocks(v),
-                    None => BlockFilter::Empty,
-                })
+                BlockFilter::any(parts.iter().map(|part| part.plan_blocks(segment, root)))
             }
-            _ => Ok(BlockFilter::All),
+            Self::Size(least, _) => Ok(BlockFilter::zoned(segment, |zone| zone.largest >= *least)),
+            Self::Date(days, created) => Ok(BlockFilter::zoned(segment, |zone| {
+                zone.dated(*created, |first, last| days.overlaps(first, last))
+            })),
+            Self::Not(_) | Self::Kind(_) | Self::Roman(..) => Ok(BlockFilter::All),
         }
     }
+    /// Text that lets a scan skip names without looking at them.
+    pub(super) fn needles(&self) -> Option<Needles> {
+        let (literals, other_scripts) = self.required()?;
+        Some(Needles::new(&literals, other_scripts))
+    }
+
+    /// Literals of which every match contains at least one, and whether names
+    /// in other scripts can match without one.
+    fn required(&self) -> Option<(Vec<Vec<u8>>, bool)> {
+        match self {
+            Self::Name(p) if !p.needles.is_empty() => {
+                let list = p.needles.iter().map(|n| n.needle().to_vec());
+                Some((list.collect(), false))
+            }
+            Self::Extension(list) if list.len() <= MAX_NEEDLES => list
+                .iter()
+                .map(|ext| {
+                    ext.chars()
+                        .all(plain_case)
+                        .then(|| format!(".{ext}").into_bytes())
+                })
+                .collect::<Option<Vec<_>>>()
+                .filter(|list| !list.is_empty())
+                .map(|list| (list, false)),
+            Self::Roman(term, _) => Some((vec![term.clone().into_bytes()], true)),
+            // The most selective one: fewest exceptions, then longest text.
+            Self::All(parts) => parts
+                .iter()
+                .filter_map(Self::required)
+                .max_by_key(|(list, other)| (!other, list.iter().map(Vec::len).min())),
+            Self::Any(parts) => {
+                let mut all = Vec::new();
+                let mut other_scripts = false;
+                for part in parts {
+                    let (list, other) = part.required()?;
+                    all.extend(list);
+                    other_scripts |= other;
+                }
+                (1..=MAX_NEEDLES)
+                    .contains(&all.len())
+                    .then_some((all, other_scripts))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether containing the only needle proves a match.
+    pub(super) fn is_literal(&self) -> bool {
+        match self {
+            Self::Name(p) => p.exact,
+            Self::All(v) | Self::Any(v) => matches!(v.as_slice(), [e] if e.is_literal()),
+            _ => false,
+        }
+    }
+
+    /// Decide from the columns and the lowered name bytes alone, or without
+    /// the name. `None` if that takes the whole test.
+    pub(super) fn quick(&self, lower: Option<&[u8]>, entry: Properties<'_>) -> Option<bool> {
+        match self {
+            Self::All(parts) => {
+                let mut known = Some(true);
+                for part in parts {
+                    match part.quick(lower, entry) {
+                        Some(true) => (),
+                        Some(false) => return Some(false),
+                        None => known = None,
+                    }
+                }
+                known
+            }
+            Self::Any(parts) => {
+                let mut known = Some(false);
+                for part in parts {
+                    match part.quick(lower, entry) {
+                        Some(false) => (),
+                        Some(true) => return Some(true),
+                        None => known = None,
+                    }
+                }
+                known
+            }
+            Self::Not(expr) => expr.quick(lower, entry).map(|known| !known),
+            Self::Name(p) => {
+                let lower = lower?;
+                if p.needles.is_empty() {
+                    None
+                } else if p.needles.iter().any(|n| n.find(lower).is_some()) {
+                    p.exact.then_some(true)
+                } else {
+                    lower.is_ascii().then_some(false)
+                }
+            }
+            Self::Kind(k) => Some(super::includes(*k, lower?, entry)),
+            Self::Extension(list) => {
+                if entry.directory() {
+                    return Some(false);
+                }
+                let Some(ext) = extension(lower?) else {
+                    return Some(false);
+                };
+                ext.is_ascii()
+                    .then(|| list.iter().any(|x| x.as_bytes() == ext))
+            }
+            Self::Size(..) | Self::Date(..) => Some(self.column(entry)),
+            Self::Path(..) | Self::Absolute(..) | Self::Roman(..) => None,
+        }
+    }
+
+    fn column(&self, entry: Properties<'_>) -> bool {
+        match self {
+            Self::Size(a, b) => !entry.directory() && (*a..=*b).contains(&entry.size()),
+            Self::Date(days, created) => entry.date(*created).is_some_and(|t| days.contains(t)),
+            _ => unreachable!("not a column"),
+        }
+    }
+
     pub(super) fn test(&self, name: &str, path: &Path, entry: Properties<'_>) -> bool {
         match self {
             Self::All(parts) => parts.iter().all(|e| e.test(name, path, entry)),
             Self::Any(parts) => parts.iter().any(|e| e.test(name, path, entry)),
             Self::Not(expr) => !expr.test(name, path, entry),
-            Self::Name(re, _) => re.is_match(name),
+            Self::Name(p) => p.regex.is_match(name),
             Self::Path(re, _) => re.is_match(&path.to_string_lossy()),
             Self::Absolute(prefix, _) => {
                 // A trailing separator always scopes descendants. Without one,
@@ -347,13 +565,12 @@ impl Expr {
                         || bytes.get(prefix.len()) == Some(&b'\\')
                         || (bytes.len() == prefix.len() && !entry.directory()))
             }
-            Self::Kind(k) => super::includes(*k, name, entry),
+            Self::Kind(k) => super::includes(*k, name.as_bytes(), entry),
             Self::Extension(list) => {
                 // The extension of the key is the extension of its name.
                 !entry.directory()
-                    && Path::new(name)
-                        .extension()
-                        .and_then(|s| s.to_str())
+                    && extension(name.as_bytes())
+                        .and_then(|s| std::str::from_utf8(s).ok())
                         .is_some_and(|s| {
                             if s.is_ascii() {
                                 list.iter().any(|ext| ext.eq_ignore_ascii_case(s))
@@ -379,11 +596,7 @@ impl Expr {
                     roman.contains(term.as_str())
                 })
             }
-            Self::Size(a, b) => !entry.directory() && (*a..=*b).contains(&entry.size()),
-            Self::Date(a, b, created) => {
-                let time = entry.date(*created);
-                time.is_some_and(|t| (*a..=*b).contains(&DateTime::<Local>::from(t).date_naive()))
-            }
+            Self::Size(..) | Self::Date(..) => self.column(entry),
         }
     }
 }
@@ -640,7 +853,7 @@ fn predicate(word: &str, today: NaiveDate) -> Result<Expr, &'static str> {
             .map(|(a, b)| Expr::Size(a, b))
             .ok_or("大小条件无效"),
         "dm" | "dc" => dates(&term.to_lowercase(), today)
-            .map(|(a, b)| Expr::Date(a, b, key == "dc"))
+            .map(|(a, b)| Expr::Date(DayRange::new(a, b), key == "dc"))
             .ok_or("日期条件无效"),
         "py" | "pysx" => Ok(Expr::Roman(term.to_lowercase(), key == "pysx")),
         "content" | "ansicontent" | "utf8content" => Err("名称检索不读取正文，请改用受限文本搜索"),
@@ -663,14 +876,6 @@ fn pattern(term: &str, mode: &str) -> Result<Expr, &'static str> {
         }
         return Ok(Expr::Absolute(text.to_lowercase(), PathKeys::new(&text)));
     }
-    let literals = if regex || path {
-        Vec::new()
-    } else {
-        text.split(['*', '?'])
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_lowercase())
-            .collect()
-    };
     let wild = !regex && text.contains(['*', '?']);
     let mut expr = if regex {
         text.clone()
@@ -692,9 +897,33 @@ fn pattern(term: &str, mode: &str) -> Result<Expr, &'static str> {
         .nest_limit(32)
         .build()
         .map_err(|_| "模式错误或正则表达式过于复杂")?;
-    Ok(if path {
-        Expr::Path(re, PathKeys::new(&text))
+    if path {
+        return Ok(Expr::Path(re, PathKeys::new(&text)));
+    }
+    let (literals, needles) = if regex {
+        let literals = literals::required(&text);
+        // The most selective list: longest texts, then fewest searches.
+        let needles = literals
+            .iter()
+            .max_by_key(|list| (list.iter().map(String::len).min(), Reverse(list.len())))
+            .cloned()
+            .unwrap_or_default();
+        (literals, needles)
     } else {
-        Expr::Name(re, literals)
-    })
+        let literals = text
+            .split(['*', '?'])
+            .filter(|s| !s.is_empty())
+            .map(|s| vec![s.to_lowercase()])
+            .collect();
+        (literals, longest_run(&text).into_iter().collect())
+    };
+    Ok(Expr::Name(Box::new(NamePattern {
+        regex: re,
+        literals,
+        exact: mode.is_empty() && needles.first().is_some_and(|n| n.len() == text.len()),
+        needles: needles
+            .iter()
+            .map(|n| Finder::new(n).into_owned())
+            .collect(),
+    })))
 }

@@ -1,7 +1,9 @@
 //! Per-volume immutable disk columnar segment and block-level trigram index.
 pub(crate) mod format;
 pub(crate) mod reader;
+pub(crate) mod scan;
 pub(crate) mod writer;
+pub(crate) mod zones;
 
 pub(crate) use format::{
     BLOCK_SIZE, META_RECORD_SIZE, OrderedPath, cmp_paths, collect_trigrams,

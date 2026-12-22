@@ -25,8 +25,8 @@ pub(crate) const FENCE_STRIDE: usize = 256;
 pub(crate) const ROW_FLAG_DIRECTORY: u8 = 1 << 0;
 pub(crate) const ROW_FLAG_NUMBERED: u8 = 1 << 1;
 
-const COMP_UTF8: u8 = 1;
-const COMP_WIDE: u8 = 0;
+pub(super) const COMP_UTF8: u8 = 1;
+pub(super) const COMP_WIDE: u8 = 0;
 
 /// Relative path ordered component-by-component by `OsStr::as_encoded_bytes()`,
 /// matching the DFS pre-order of `tree::Snapshot`.

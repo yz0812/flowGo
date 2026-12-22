@@ -2,7 +2,11 @@
 //! the live identities of the authorized root and current directory.
 use super::{Entry, FileView, Phase};
 use crate::{
-    disk::{BLOCK_SIZE, META_RECORD_SIZE, cmp_paths, decode_meta},
+    disk::{
+        BLOCK_SIZE, DiskSegment, META_RECORD_SIZE, cmp_paths, decode_meta,
+        scan::{Needles, Row, RowScan},
+        zones::Zone,
+    },
     tree::DiskSnapshot,
 };
 use flowgo_core::{Ticket, index::Root};
@@ -11,13 +15,17 @@ use std::{
     cmp::Ordering,
     collections::VecDeque,
     ffi::{OsStr, OsString},
-    fmt,
+    fmt, io,
     ops::ControlFlow,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, OnceLock},
+    sync::{
+        Arc, Condvar, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering as AtomicOrdering},
+    },
     time::{Instant, SystemTime},
 };
 
+mod literals;
 mod suggest;
 mod syntax;
 
@@ -67,7 +75,7 @@ impl Properties<'_> {
     }
 }
 
-fn includes(category: Category, name: &str, e: Properties<'_>) -> bool {
+fn includes(category: Category, name: &[u8], e: Properties<'_>) -> bool {
     if category == All {
         return true;
     }
@@ -77,24 +85,31 @@ fn includes(category: Category, name: &str, e: Properties<'_>) -> bool {
     if category == Files {
         return true;
     }
-    let ext = Path::new(name)
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
-    let values = match category {
-        Code => "rs toml json yaml yml md ini js ts jsx tsx vue go c cpp h cs java py html css sql",
-        Document => "txt doc docx pdf md xls xlsx ppt pptx odt csv rtf",
-        Archive => "zip rar gz tar 7z bz2 xz",
-        Image => "jpg jpeg gif bmp webp png svg avif ico",
-        Video => "mp4 mov mkv avi webm m4v",
-        Audio => "mp3 wav flac m4a aac ogg",
-        Program => "exe com lnk msi",
+    let Some(ext) = syntax::extension(name) else {
+        return false;
+    };
+    let values: &[&str] = match category {
+        Code => &[
+            "rs", "toml", "json", "yaml", "yml", "md", "ini", "js", "ts", "jsx", "tsx", "vue",
+            "go", "c", "cpp", "h", "cs", "java", "py", "html", "css", "sql",
+        ],
+        Document => &[
+            "txt", "doc", "docx", "pdf", "md", "xls", "xlsx", "ppt", "pptx", "odt", "csv", "rtf",
+        ],
+        Archive => &["zip", "rar", "gz", "tar", "7z", "bz2", "xz"],
+        Image => &[
+            "jpg", "jpeg", "gif", "bmp", "webp", "png", "svg", "avif", "ico",
+        ],
+        Video => &["mp4", "mov", "mkv", "avi", "webm", "m4v"],
+        Audio => &["mp3", "wav", "flac", "m4a", "aac", "ogg"],
+        Program => &["exe", "com", "lnk", "msi"],
         _ => return false,
     };
     values
-        .split_ascii_whitespace()
-        .any(|x| x.eq_ignore_ascii_case(ext))
+        .iter()
+        .any(|x| x.as_bytes().eq_ignore_ascii_case(ext))
 }
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hit {
     pub path: PathBuf,
@@ -307,8 +322,12 @@ impl FileView {
         }
         self.verify_folder(request)?;
         let (alias, expr) = syntax::parse(&request.input, clock)?;
-        let today = chrono::DateTime::<chrono::Local>::from(clock).date_naive();
-        let absolute = expr.needs_path();
+        let filters_meta =
+            request.min_bytes != 0 || request.modified_days != 0 || expr.needs_meta();
+        let need_meta = export.is_some()
+            || filters_meta
+            || matches!(request.sort, Sort::Size | Sort::Modified | Sort::Created);
+        let criteria = Criteria::new(request, clock, expr);
         let mut roots = 0;
         let mut usable = Vec::new();
         let mut partial = false;
@@ -336,17 +355,7 @@ impl FileView {
             return Err(Error::Unavailable);
         }
         let cmp = |a: &Match<'_>, b: &Match<'_>| compare_match(request, a, b);
-        let accept = |expr: &syntax::Expr,
-                      root: &Root,
-                      name: Option<&str>,
-                      path: &Path,
-                      entry: Properties<'_>,
-                      full: &mut PathBuf| {
-            eval_accept(
-                request, today, absolute, expr, root, name, path, entry, full,
-            )
-        };
-        let with_paths = absolute || export.is_some();
+        let with_paths = criteria.absolute || export.is_some();
         let keep = if export.is_some() {
             None
         } else {
@@ -359,11 +368,6 @@ impl FileView {
             total: 0,
             partial: false,
         };
-        let need_meta = export.is_some()
-            || request.min_bytes != 0
-            || request.modified_days != 0
-            || expr.needs_meta()
-            || matches!(request.sort, Sort::Size | Sort::Modified | Sort::Created);
         let keep_path = export.is_some();
         let mut best = new_best();
         let mut full = PathBuf::new();
@@ -377,8 +381,7 @@ impl FileView {
                         return Err(Error::Cancelled);
                     }
                     let path = parent.join(&*name);
-                    match accept(
-                        &expr,
+                    match criteria.accepts(
                         &range.root,
                         name.to_str(),
                         &path,
@@ -409,16 +412,11 @@ impl FileView {
             // Caller policy is FnMut: evaluate it on one thread, in order.
             for range in &usable {
                 if let Some(disk) = range.entries.disk_snapshot() {
-                    let filter = expr
-                        .plan_blocks(&disk.segment, &range.root.path)
-                        .unwrap_or(syntax::BlockFilter::All);
+                    let filter = criteria.blocks(&disk.segment, &range.root);
                     let scan = DiskScan {
                         disk,
                         root: &range.root,
-                        request,
-                        expr: &expr,
-                        today,
-                        absolute,
+                        criteria: &criteria,
                         need_meta: true,
                         ticket,
                     };
@@ -442,8 +440,7 @@ impl FileView {
                     if item.ordinal % CHECK == 0 && !ticket.current() {
                         return std::ops::ControlFlow::Break(Err::<(), _>(Error::Cancelled));
                     }
-                    match accept(
-                        &expr,
+                    match criteria.accepts(
                         &range.root,
                         item.text,
                         item.path,
@@ -473,33 +470,6 @@ impl FileView {
             }
         } else {
             // Unrestricted: scan fixed ordinal chunks or disk block batches using the persistent pool.
-            struct OwnedMatch {
-                range_idx: usize,
-                ordinal: usize,
-                name: OsString,
-                entry: Option<Entry>,
-                path: Option<PathBuf>,
-            }
-            struct OwnedBest {
-                items: Vec<OwnedMatch>,
-                total: usize,
-                partial: bool,
-            }
-            struct Plan {
-                roots: Vec<OwnedRoot>,
-                jobs: Vec<OwnedJob>,
-                next: std::sync::atomic::AtomicUsize,
-                request: Request,
-                expr: syntax::Expr,
-                today: chrono::NaiveDate,
-                absolute: bool,
-                with_paths: bool,
-                need_meta: bool,
-                keep_path: bool,
-                keep: Option<usize>,
-                ticket: Ticket,
-            }
-
             let owned_roots: Vec<OwnedRoot> = usable
                 .iter()
                 .map(|r| OwnedRoot {
@@ -508,8 +478,7 @@ impl FileView {
                 })
                 .collect();
             let jobs = plan_jobs(&owned_roots, |disk, root| {
-                expr.plan_blocks(&disk.segment, &root.path)
-                    .unwrap_or(syntax::BlockFilter::All)
+                criteria.blocks(&disk.segment, root)
             });
             let workers = std::thread::available_parallelism()
                 .map_or(1, |n| n.get().clamp(1, 16))
@@ -517,193 +486,17 @@ impl FileView {
             let plan = Arc::new(Plan {
                 roots: owned_roots,
                 jobs,
-                next: std::sync::atomic::AtomicUsize::new(0),
+                next: AtomicUsize::new(0),
                 request: request.clone(),
-                expr,
-                today,
-                absolute,
+                criteria,
                 with_paths,
                 need_meta,
+                filters_meta,
                 keep_path,
                 keep,
                 ticket: ticket.clone(),
             });
-
-            let run_worker = move |plan: &Plan| -> Result<OwnedBest, Error> {
-                let cmp_owned = |a: &OwnedMatch, b: &OwnedMatch| {
-                    let ra = &plan.roots[a.range_idx];
-                    let rb = &plan.roots[b.range_idx];
-                    let ma = Match {
-                        root: &ra.root,
-                        entries: &ra.entries,
-                        ordinal: a.ordinal,
-                        name: Cow::Borrowed(a.name.as_os_str()),
-                        entry: a.entry,
-                        path: a.path.as_deref().map(Cow::Borrowed),
-                    };
-                    let mb = Match {
-                        root: &rb.root,
-                        entries: &rb.entries,
-                        ordinal: b.ordinal,
-                        name: Cow::Borrowed(b.name.as_os_str()),
-                        entry: b.entry,
-                        path: b.path.as_deref().map(Cow::Borrowed),
-                    };
-                    compare_match(&plan.request, &ma, &mb)
-                };
-                let mut items: Vec<OwnedMatch> = Vec::new();
-                let mut total = 0usize;
-                let mut local_partial = false;
-                let mut full = PathBuf::new();
-                let mut buffers = ScanBuffers::default();
-                let expr = plan.expr.clone();
-
-                // After a trim the k-th item bounds the retained window. Count
-                // every match but skip copying names and paths that cannot enter it.
-                let mut cutoff: Option<usize> = None;
-                let mut record = |range_idx: usize,
-                                  ordinal: usize,
-                                  name: &OsStr,
-                                  entry: Option<Entry>,
-                                  path: Option<&Path>| {
-                    total += 1;
-                    if plan.request.sort == Sort::Name
-                        && let Some(i) = cutoff
-                        && compare(
-                            Some(name),
-                            Some(items[i].name.as_os_str()),
-                            plan.request.reverse,
-                        ) == Ordering::Greater
-                    {
-                        return;
-                    }
-                    items.push(OwnedMatch {
-                        range_idx,
-                        ordinal,
-                        name: name.to_owned(),
-                        entry,
-                        path: path.map(Path::to_owned),
-                    });
-                    if let Some(k) = plan.keep
-                        && items.len() > k.max(64).saturating_mul(2)
-                    {
-                        items.select_nth_unstable_by(k - 1, &cmp_owned);
-                        items.truncate(k);
-                        cutoff = Some(k - 1);
-                    }
-                };
-
-                loop {
-                    let n = plan.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(job) = plan.jobs.get(n) else {
-                        break;
-                    };
-                    let owner = &plan.roots[job.range_idx];
-                    match &job.kind {
-                        JobKind::Mem(rows) => {
-                            let flow = owner.entries.visit_candidates(
-                                rows.clone(),
-                                plan.with_paths,
-                                |item| {
-                                    if item.ordinal % CHECK == 0 && !plan.ticket.current() {
-                                        return ControlFlow::Break(());
-                                    }
-                                    match eval_accept(
-                                        &plan.request,
-                                        plan.today,
-                                        plan.absolute,
-                                        &expr,
-                                        &owner.root,
-                                        item.text(),
-                                        item.path,
-                                        Properties::Indexed(&item),
-                                        &mut full,
-                                    ) {
-                                        None => local_partial = true,
-                                        Some(false) => (),
-                                        Some(true) => record(
-                                            job.range_idx,
-                                            item.ordinal,
-                                            item.name(),
-                                            Some(item.entry()),
-                                            plan.keep_path.then_some(item.path),
-                                        ),
-                                    }
-                                    ControlFlow::Continue(())
-                                },
-                            );
-                            if flow.is_break() {
-                                return Err(Error::Cancelled);
-                            }
-                        }
-                        JobKind::DiskRange(block_ids) => {
-                            let scan = DiskScan {
-                                disk: owner.entries.disk_snapshot().ok_or(Error::Unavailable)?,
-                                root: &owner.root,
-                                request: &plan.request,
-                                expr: &expr,
-                                today: plan.today,
-                                absolute: plan.absolute,
-                                need_meta: plan.need_meta,
-                                ticket: &plan.ticket,
-                            };
-                            scan.run(
-                                block_ids.clone(),
-                                &mut buffers,
-                                &mut local_partial,
-                                |id, name, entry, path| {
-                                    record(job.range_idx, id as usize, name, entry, Some(path));
-                                    Ok(())
-                                },
-                            )?;
-                        }
-                        JobKind::DiskDelta => {
-                            let Some(disk) = owner.entries.disk_snapshot() else {
-                                continue;
-                            };
-                            for (i, (dk, dv)) in disk.delta.changes.iter().enumerate() {
-                                if i % CHECK == 0 && !plan.ticket.current() {
-                                    return Err(Error::Cancelled);
-                                }
-                                let Some(entry) = dv else { continue };
-                                let name = dk.0.file_name().unwrap_or_default();
-                                match eval_accept(
-                                    &plan.request,
-                                    plan.today,
-                                    plan.absolute,
-                                    &expr,
-                                    &owner.root,
-                                    name.to_str(),
-                                    &dk.0,
-                                    Properties::Full(entry),
-                                    &mut full,
-                                ) {
-                                    None => local_partial = true,
-                                    Some(false) => (),
-                                    Some(true) => {
-                                        record(job.range_idx, i, name, Some(*entry), Some(&dk.0))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if let Some(k) = plan.keep
-                    && items.len() > k
-                {
-                    if k > 0 {
-                        items.select_nth_unstable_by(k - 1, &cmp_owned);
-                    }
-                    items.truncate(k);
-                }
-                Ok(OwnedBest {
-                    items,
-                    total,
-                    partial: local_partial,
-                })
-            };
-
-            let parts = QueryPool::run(workers, move || run_worker(&plan))?;
+            let parts = QueryPool::run(workers, move || plan.work())?;
             for part in parts {
                 let part = part?;
                 best.total += part.total;
@@ -791,6 +584,254 @@ struct OwnedJob {
 struct OwnedRoot {
     root: Root,
     entries: Arc<crate::Snapshot>,
+}
+
+/// One unrestricted search, shared by the workers of the pool.
+struct Plan {
+    roots: Vec<OwnedRoot>,
+    jobs: Vec<OwnedJob>,
+    next: AtomicUsize,
+    request: Request,
+    criteria: Criteria,
+    with_paths: bool,
+    need_meta: bool,
+    /// Columns decide what matches, not only the order of the matches.
+    filters_meta: bool,
+    keep_path: bool,
+    keep: Option<usize>,
+    ticket: Ticket,
+}
+
+struct OwnedMatch {
+    range_idx: usize,
+    ordinal: usize,
+    name: OsString,
+    entry: Option<Entry>,
+    path: Option<PathBuf>,
+}
+
+#[derive(Default)]
+struct OwnedBest {
+    items: Vec<OwnedMatch>,
+    total: usize,
+    partial: bool,
+}
+
+/// What one worker found. Counts every match, but copies the names and paths
+/// of those only that can enter the requested window.
+struct Collector<'p> {
+    plan: &'p Plan,
+    found: OwnedBest,
+    /// After a trim this item bounds the retained window.
+    cutoff: Option<usize>,
+}
+
+impl Collector<'_> {
+    /// Count a match and return true if its sort key alone rules it out.
+    fn beyond(&mut self, name: &[u8], entry: Option<&Entry>) -> bool {
+        let Some(last) = self.cutoff.map(|i| &self.found.items[i]) else {
+            return false;
+        };
+        let last = (last.name.as_encoded_bytes(), last.entry.as_ref());
+        let beyond = compare_key(&self.plan.request, (name, entry), last) == Ordering::Greater;
+        self.found.total += usize::from(beyond);
+        beyond
+    }
+
+    /// Whether the column that sorts the page rules out every row of a block,
+    /// so that its matches only have to be counted.
+    fn beyond_block(&self, zone: &Zone) -> bool {
+        let Some(last) = self.cutoff.and_then(|i| self.found.items[i].entry) else {
+            return false;
+        };
+        let rev = self.plan.request.reverse;
+        let dated = |created, last: Option<SystemTime>| {
+            last.is_some()
+                && !zone.dated(created, |first, latest| {
+                    let best = if rev { latest } else { first };
+                    compare(Some(best), last, rev) != Ordering::Greater
+                })
+        };
+        match self.plan.request.sort {
+            // Zones do not know the smallest size.
+            Sort::Size => rev && !last.directory && zone.largest < last.size,
+            Sort::Modified => dated(false, last.modified),
+            Sort::Created => dated(true, last.created),
+            Sort::Name | Sort::Path => false,
+        }
+    }
+
+    fn add(
+        &mut self,
+        range_idx: usize,
+        ordinal: usize,
+        name: &OsStr,
+        entry: Option<Entry>,
+        path: Option<&Path>,
+    ) {
+        self.found.total += 1;
+        if let Some(i) = self.cutoff {
+            let owner = &self.plan.roots[range_idx];
+            let candidate = Match {
+                root: &owner.root,
+                entries: &owner.entries,
+                ordinal,
+                name: Cow::Borrowed(name),
+                entry,
+                path: path.map(Cow::Borrowed),
+            };
+            let last = self.plan.borrow(&self.found.items[i]);
+            if compare_match(&self.plan.request, &candidate, &last) != Ordering::Less {
+                return;
+            }
+        }
+        self.found.items.push(OwnedMatch {
+            range_idx,
+            ordinal,
+            name: name.to_owned(),
+            entry,
+            path: path.map(Path::to_owned),
+        });
+        if let Some(k) = self.plan.keep
+            && self.found.items.len() > k.max(64).saturating_mul(2)
+        {
+            self.trim(k);
+            self.cutoff = Some(k - 1);
+        }
+    }
+
+    fn trim(&mut self, k: usize) {
+        if self.found.items.len() > k {
+            let plan = self.plan;
+            self.found.items.select_nth_unstable_by(k - 1, |a, b| {
+                compare_match(&plan.request, &plan.borrow(a), &plan.borrow(b))
+            });
+            self.found.items.truncate(k);
+        }
+    }
+}
+
+impl Plan {
+    fn borrow<'a>(&'a self, m: &'a OwnedMatch) -> Match<'a> {
+        let owner = &self.roots[m.range_idx];
+        Match {
+            root: &owner.root,
+            entries: &owner.entries,
+            ordinal: m.ordinal,
+            name: Cow::Borrowed(m.name.as_os_str()),
+            entry: m.entry,
+            path: m.path.as_deref().map(Cow::Borrowed),
+        }
+    }
+
+    fn work(&self) -> Result<OwnedBest, Error> {
+        let mut out = Collector {
+            plan: self,
+            found: OwnedBest::default(),
+            cutoff: None,
+        };
+        let mut buffers = ScanBuffers::default();
+        // A regex shares its scratch space between threads. Give each its own.
+        let criteria = self.criteria.clone();
+        while let Some(job) = self
+            .jobs
+            .get(self.next.fetch_add(1, AtomicOrdering::Relaxed))
+        {
+            let owner = &self.roots[job.range_idx];
+            match &job.kind {
+                JobKind::Mem(rows) => {
+                    let visit = |item: crate::tree::Candidate<'_, '_>| {
+                        if item.ordinal.is_multiple_of(CHECK) && !self.ticket.current() {
+                            return ControlFlow::Break(());
+                        }
+                        match criteria.accepts(
+                            &owner.root,
+                            item.text(),
+                            item.path,
+                            Properties::Indexed(&item),
+                            &mut buffers.full,
+                        ) {
+                            None => out.found.partial = true,
+                            Some(false) => (),
+                            Some(true) => out.add(
+                                job.range_idx,
+                                item.ordinal,
+                                item.name(),
+                                Some(item.entry()),
+                                self.keep_path.then_some(item.path),
+                            ),
+                        }
+                        ControlFlow::Continue(())
+                    };
+                    if owner
+                        .entries
+                        .visit_candidates(rows.clone(), self.with_paths, visit)
+                        .is_break()
+                    {
+                        return Err(Error::Cancelled);
+                    }
+                }
+                JobKind::DiskRange(blocks) => {
+                    let disk = owner.entries.disk_snapshot().ok_or(Error::Unavailable)?;
+                    let count_only = self.need_meta
+                        && !self.filters_meta
+                        && blocks.clone().all(|id| {
+                            let zone = disk.segment.zone(id);
+                            zone.is_some_and(|zone| out.beyond_block(zone))
+                        });
+                    let scan = DiskScan {
+                        disk,
+                        root: &owner.root,
+                        criteria: &criteria,
+                        need_meta: self.need_meta && !count_only,
+                        ticket: &self.ticket,
+                    };
+                    let mut partial = false;
+                    scan.run(blocks.clone(), &mut buffers, &mut partial, |row, entry| {
+                        if count_only {
+                            out.found.total += 1;
+                        } else if !out.beyond(row.bytes(), entry.as_ref()) {
+                            let id = row.row_id as usize;
+                            let name = row.name().map_err(unavailable)?;
+                            let path = row.path().map_err(unavailable)?;
+                            out.add(job.range_idx, id, &name, entry, Some(path));
+                        }
+                        Ok(())
+                    })?;
+                    out.found.partial |= partial;
+                }
+                JobKind::DiskDelta => {
+                    let Some(disk) = owner.entries.disk_snapshot() else {
+                        continue;
+                    };
+                    for (i, (key, entry)) in disk.delta.changes.iter().enumerate() {
+                        if i % CHECK == 0 && !self.ticket.current() {
+                            return Err(Error::Cancelled);
+                        }
+                        let Some(entry) = entry else { continue };
+                        let name = key.0.file_name().unwrap_or_default();
+                        match criteria.accepts(
+                            &owner.root,
+                            name.to_str(),
+                            &key.0,
+                            Properties::Full(entry),
+                            &mut buffers.full,
+                        ) {
+                            None => out.found.partial = true,
+                            Some(false) => (),
+                            Some(true) => {
+                                out.add(job.range_idx, i, name, Some(*entry), Some(&key.0));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(k) = self.keep {
+            out.trim(k);
+        }
+        Ok(out.found)
+    }
 }
 
 fn plan_jobs(
@@ -905,20 +946,24 @@ impl QueryPool {
     }
 }
 
-fn compare_match(request: &Request, a: &Match<'_>, b: &Match<'_>) -> std::cmp::Ordering {
+/// Order by the name or one column. Paths are left to break ties.
+fn compare_key(
+    request: &Request,
+    a: (&[u8], Option<&Entry>),
+    b: (&[u8], Option<&Entry>),
+) -> Ordering {
     let rev = request.reverse;
-    let path = || a.cmp_path(b);
     // These fields are always available for a folder view and metadata sorts.
-    let left = || a.entry.as_ref().expect("sort requires metadata");
-    let right = || b.entry.as_ref().expect("sort requires metadata");
+    let left = || a.1.expect("sort requires metadata");
+    let right = || b.1.expect("sort requires metadata");
     if request.folder.is_some()
         && request.sort == Sort::Name
         && left().directory != right().directory
     {
         return right().directory.cmp(&left().directory);
     }
-    let primary = match request.sort {
-        Sort::Name => compare::<&OsStr>(Some(a.name.as_ref()), Some(b.name.as_ref()), rev),
+    match request.sort {
+        Sort::Name => compare(Some(a.0), Some(b.0), rev),
         Sort::Size => compare(
             (!left().directory).then_some(left().size),
             (!right().directory).then_some(right().size),
@@ -926,67 +971,167 @@ fn compare_match(request: &Request, a: &Match<'_>, b: &Match<'_>) -> std::cmp::O
         ),
         Sort::Modified => compare(left().modified, right().modified, rev),
         Sort::Created => compare(left().created, right().created, rev),
-        Sort::Path if rev => path().reverse(),
-        Sort::Path => path(),
-    };
-    primary
-        .then_with(path)
-        .then_with(|| a.root.identity.cmp(&b.root.identity))
+        Sort::Path => Ordering::Equal,
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn eval_accept(
-    request: &Request,
-    today: chrono::NaiveDate,
+fn compare_match(request: &Request, a: &Match<'_>, b: &Match<'_>) -> Ordering {
+    compare_key(
+        request,
+        (a.name.as_encoded_bytes(), a.entry.as_ref()),
+        (b.name.as_encoded_bytes(), b.entry.as_ref()),
+    )
+    .then_with(|| match a.cmp_path(b) {
+        order if request.sort == Sort::Path && request.reverse => order.reverse(),
+        order => order,
+    })
+    .then_with(|| a.root.identity.cmp(&b.root.identity))
+}
+
+/// The filters of one search in the form every row is tested against.
+#[derive(Clone)]
+struct Criteria {
+    category: Category,
+    min_bytes: u64,
+    recent: Option<syntax::DayRange>,
+    expr: syntax::Expr,
+    /// The expression looks at full paths.
     absolute: bool,
-    expr: &syntax::Expr,
-    root: &Root,
-    name: Option<&str>,
-    path: &Path,
-    entry: Properties<'_>,
-    full: &mut PathBuf,
-) -> Option<bool> {
-    if request.min_bytes != 0 && entry.size() < request.min_bytes {
-        return Some(false);
+    needles: Option<Needles>,
+    /// A needle in the name is all the expression asks for.
+    literal: bool,
+}
+
+impl Criteria {
+    fn new(request: &Request, clock: SystemTime, expr: syntax::Expr) -> Self {
+        Self {
+            category: request.category,
+            min_bytes: request.min_bytes,
+            recent: (request.modified_days != 0)
+                .then(|| syntax::DayRange::recent(request.modified_days, clock)),
+            absolute: expr.needs_path(),
+            needles: expr.needles(),
+            literal: expr.is_literal(),
+            expr,
+        }
     }
-    if request.modified_days != 0
-        && !entry.date(false).is_some_and(|t| {
-            let days = (today - chrono::DateTime::<chrono::Local>::from(t).date_naive()).num_days();
-            (0..i64::from(request.modified_days)).contains(&days)
-        })
-    {
-        return Some(false);
+
+    fn in_range(&self, entry: Properties<'_>) -> bool {
+        (self.min_bytes == 0 || entry.size() >= self.min_bytes)
+            && self
+                .recent
+                .is_none_or(|days| entry.date(false).is_some_and(|t| days.contains(t)))
     }
-    // None: a name that cannot be matched, which makes the page partial.
-    let name = name?;
-    if !includes(request.category, name, entry) {
-        return Some(false);
+
+    /// The blocks of a segment that can hold a match.
+    fn blocks(&self, segment: &DiskSegment, root: &Root) -> syntax::BlockFilter {
+        let filter = self
+            .expr
+            .plan_blocks(segment, &root.path)
+            .unwrap_or(syntax::BlockFilter::All);
+        if self.min_bytes == 0 && self.recent.is_none() {
+            return filter;
+        }
+        filter.and(syntax::BlockFilter::zoned(segment, |zone| {
+            zone.largest >= self.min_bytes
+                && self
+                    .recent
+                    .is_none_or(|days| zone.dated(false, |first, last| days.overlaps(first, last)))
+        }))
     }
-    let path = if absolute {
+
+    /// `None`: a name that cannot be matched, which makes the page partial.
+    fn accepts(
+        &self,
+        root: &Root,
+        name: Option<&str>,
+        path: &Path,
+        entry: Properties<'_>,
+        full: &mut PathBuf,
+    ) -> Option<bool> {
+        if !self.in_range(entry) {
+            return Some(false);
+        }
+        let Some(name) = name else {
+            return self.nameless(entry);
+        };
+        if !includes(self.category, name.as_bytes(), entry) {
+            return Some(false);
+        }
+        Some(self.expr.test(name, self.resolve(root, path, full), entry))
+    }
+
+    /// `accepts` for a segment row, decoding as little of it as possible.
+    fn accepts_row(
+        &self,
+        root: &Root,
+        row: &mut Row<'_>,
+        meta: Option<&[u8]>,
+        full: &mut PathBuf,
+    ) -> io::Result<Option<bool>> {
+        let entry = Properties::Disk {
+            directory: row.directory,
+            meta,
+        };
+        if !self.in_range(entry) {
+            return Ok(Some(false));
+        }
+        if row.wide() {
+            return Ok(self.nameless(entry));
+        }
+        if !includes(self.category, row.bytes(), entry) {
+            return Ok(Some(false));
+        }
+        if self.literal && row.hit {
+            return Ok(Some(true));
+        }
+        if let Some(known) = self.expr.quick(Some(row.lower()), entry) {
+            return Ok(Some(known));
+        }
+        let Some(name) = row.text()? else {
+            return Ok(self.nameless(entry));
+        };
+        let path = if self.absolute {
+            self.resolve(root, row.path()?, full)
+        } else {
+            Path::new("")
+        };
+        Ok(Some(self.expr.test(name, path, entry)))
+    }
+
+    /// A name that is not Unicode matches nothing, but its columns can still
+    /// show that nothing was missed.
+    fn nameless(&self, entry: Properties<'_>) -> Option<bool> {
+        self.expr.quick(None, entry).filter(|matches| !matches)
+    }
+
+    fn resolve<'a>(&self, root: &Root, path: &'a Path, full: &'a mut PathBuf) -> &'a Path {
+        if !self.absolute {
+            return path;
+        }
         full.as_mut_os_string().clear();
         full.push(&root.path);
         full.push(path);
-        full.as_path()
-    } else {
-        path
-    };
-    Some(expr.test(name, path, entry))
+        full
+    }
+}
+
+fn unavailable(_: io::Error) -> Error {
+    Error::Unavailable
 }
 
 #[derive(Default)]
 struct ScanBuffers {
     blocks: Vec<u8>,
     metadata: Vec<u8>,
+    rows: RowScan,
     full: PathBuf,
 }
 
 struct DiskScan<'a> {
     disk: &'a DiskSnapshot,
     root: &'a Root,
-    request: &'a Request,
-    expr: &'a syntax::Expr,
-    today: chrono::NaiveDate,
-    absolute: bool,
+    criteria: &'a Criteria,
     need_meta: bool,
     ticket: &'a Ticket,
 }
@@ -997,7 +1142,7 @@ impl DiskScan<'_> {
         run: std::ops::Range<usize>,
         buffers: &mut ScanBuffers,
         partial: &mut bool,
-        mut emit: impl FnMut(u32, &OsStr, Option<Entry>, &Path) -> Result<(), Error>,
+        mut emit: impl FnMut(&mut Row<'_>, Option<Entry>) -> Result<(), Error>,
     ) -> Result<(), Error> {
         if !self.ticket.current() {
             return Err(Error::Cancelled);
@@ -1005,13 +1150,13 @@ impl DiskScan<'_> {
         let segment = &self.disk.segment;
         segment
             .read_block_run(run.start, run.len(), &mut buffers.blocks)
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(unavailable)?;
         let first_row = run.start * BLOCK_SIZE;
         let end = (run.end * BLOCK_SIZE).min(segment.row_count());
         if self.need_meta {
             segment
                 .read_meta_range(first_row as u32, end - first_row, &mut buffers.metadata)
-                .map_err(|_| Error::Unavailable)?;
+                .map_err(unavailable)?;
         }
         for block_id in run.clone() {
             if !self.ticket.current() {
@@ -1024,52 +1169,45 @@ impl DiskScan<'_> {
             if raw.get(..2) != Some(&(count as u16).to_le_bytes()[..]) {
                 return Err(Error::Unavailable);
             }
-            let flow = crate::disk::reader::visit_block_names(block_id, raw, &mut |mut row| {
+            if self.need_meta {
+                let start = (block_id * BLOCK_SIZE - first_row) * META_RECORD_SIZE;
+                let rows = start..start + count * META_RECORD_SIZE;
+                segment.learn_zone(block_id, &buffers.metadata[rows]);
+            }
+            let needles = self.criteria.needles.as_ref();
+            let mut overrides = None;
+            let mut visit = |mut row: Row<'_>| {
                 let meta = self.need_meta.then(|| {
                     let off = (row.row_id as usize - first_row) * META_RECORD_SIZE;
                     &buffers.metadata[off..off + META_RECORD_SIZE]
                 });
-                let path = if self.absolute {
-                    row.path.get()
-                } else {
-                    Path::new("")
-                };
-                let accepted = eval_accept(
-                    self.request,
-                    self.today,
-                    self.absolute,
-                    self.expr,
-                    self.root,
-                    row.text,
-                    path,
-                    Properties::Disk {
-                        directory: row.directory,
-                        meta,
-                    },
-                    &mut buffers.full,
-                );
+                let accepted =
+                    self.criteria
+                        .accepts_row(self.root, &mut row, meta, &mut buffers.full)?;
                 if accepted == Some(false) {
-                    return ControlFlow::Continue(());
+                    return Ok(ControlFlow::Continue(()));
                 }
-                // Overrides are visited separately. Only resolve the path and
-                // consult the delta after the inexpensive name/column tests.
-                let path = row.path.get();
-                if self.disk.delta.override_for(path).is_some() {
-                    return ControlFlow::Continue(());
+                // Overrides are visited separately. Consult the delta only
+                // after the inexpensive name and column tests.
+                if overrides.is_none() {
+                    overrides = Some(self.disk.delta.overrides_in(segment, block_id)?);
+                }
+                if overrides.as_ref().is_some_and(|o| o.may_apply(&row))
+                    && self.disk.delta.override_for(row.path()?).is_some()
+                {
+                    return Ok(ControlFlow::Continue(()));
                 }
                 if accepted.is_none() {
                     *partial = true;
-                } else {
-                    let Ok(entry) = meta.map(decode_meta).transpose() else {
-                        return ControlFlow::Break(Error::Unavailable);
-                    };
-                    if let Err(e) = emit(row.row_id, row.name, entry, path) {
-                        return ControlFlow::Break(e);
-                    }
+                } else if let Err(e) = emit(&mut row, meta.map(decode_meta).transpose()?) {
+                    return Ok(ControlFlow::Break(e));
                 }
-                ControlFlow::Continue(())
-            })
-            .map_err(|_| Error::Unavailable)?;
+                Ok(ControlFlow::Continue(()))
+            };
+            let flow = buffers
+                .rows
+                .search(block_id, raw, needles, &mut visit)
+                .map_err(unavailable)?;
             if let ControlFlow::Break(e) = flow {
                 return Err(e);
             }
@@ -1100,11 +1238,7 @@ impl DiskScan<'_> {
                 let (key, entry) = delta.next().unwrap();
                 if let Some(entry) = entry {
                     let name = key.0.file_name().unwrap_or_default();
-                    match eval_accept(
-                        self.request,
-                        self.today,
-                        self.absolute,
-                        self.expr,
+                    match self.criteria.accepts(
                         self.root,
                         name.to_str(),
                         &key.0,
@@ -1125,8 +1259,10 @@ impl DiskScan<'_> {
         let mut partial = false;
         let mut buffers = ScanBuffers::default();
         for run in filter.runs(self.disk.segment.block_count()) {
-            self.run(run, &mut buffers, &mut partial, |_, name, entry, path| {
-                merge(Some((path, name, entry.ok_or(Error::Unavailable)?)))
+            self.run(run, &mut buffers, &mut partial, |row, entry| {
+                let name = row.name().map_err(unavailable)?;
+                let path = row.path().map_err(unavailable)?;
+                merge(Some((path, &name, entry.ok_or(Error::Unavailable)?)))
             })?;
         }
         merge(None)?;

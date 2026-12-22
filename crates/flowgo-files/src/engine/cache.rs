@@ -315,6 +315,17 @@ mod tests {
             .path()
             .to_owned();
         let mut persisted = persisted_from_view(&old);
+        // A search opens more handles, which must not outlive the reader.
+        let mut live = old.clone();
+        live.coverage[0].verified = true;
+        live.coverage[0].phase = Phase::Ready;
+        let request = crate::query::Request {
+            input: "file".into(),
+            ..Default::default()
+        };
+        let page = live.search(&request, std::time::SystemTime::now(), &ticket);
+        assert_eq!(page.unwrap().total, 8);
+        drop(live);
 
         // Hold the Windows manifest open to fail the final atomic replacement.
         let lock = ScopedFile::open(&dir, &directory_identity(&dir)?, &path)?;
