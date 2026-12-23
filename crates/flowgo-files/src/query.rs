@@ -23,12 +23,14 @@ use std::{
     sync::{
         Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering as AtomicOrdering},
+        mpsc::{TryRecvError, channel},
     },
-    time::{Instant, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 pub(crate) mod columns;
 mod literals;
+mod patterns;
 mod suggest;
 mod syntax;
 
@@ -242,12 +244,25 @@ impl Match<'_> {
 
 /// Read the paths and the records of the rows that do without them so far.
 fn read_rows(page: &mut [Match<'_>]) -> Result<(), Error> {
+    for m in &mut *page {
+        let entries = m.entries;
+        if m.path.is_none()
+            && let Some(disk) = entries.disk_snapshot()
+            && let Some((path, entry)) = disk.segment.shown(m.ordinal)
+        {
+            m.path = Some(Cow::Borrowed(path));
+            m.entry = Some(*entry);
+        }
+    }
     let mut rows: Vec<_> = page
         .iter()
         .enumerate()
         .filter(|(_, m)| m.path.is_none() && m.entries.is_disk())
         .map(|(at, m)| (m.entries.clone(), m.ordinal, at))
         .collect();
+    if rows.is_empty() {
+        return Ok(());
+    }
     rows.sort_by_key(|(entries, row, _)| (Arc::as_ptr(entries).addr(), *row));
     let blocks: Vec<_> = rows
         .chunk_by(|a, b| Arc::ptr_eq(&a.0, &b.0) && a.1 / BLOCK_SIZE == b.1 / BLOCK_SIZE)
@@ -399,6 +414,13 @@ impl FileView {
     ) -> Result<(), Error> {
         self.ordered(request, clock, ticket, None, Some(&mut visit))
             .map(|_| ())
+    }
+
+    /// The first search would have to wait for its code and data to get into
+    /// memory.
+    pub(crate) fn warm_up(&self) {
+        let ticket = flowgo_core::Generation::default().begin();
+        let _ = self.search(&Request::default(), SystemTime::now(), &ticket);
     }
 
     fn ordered(
@@ -579,31 +601,23 @@ impl FileView {
                 .collect();
             // An export has to read all of its rows anyway.
             let filter = keep.and_then(|_| columns::Filter::new(&criteria));
-            let exact = filter.as_ref().is_some_and(|filter| filter.exact);
-            let blocks: Vec<_> = roots
-                .iter()
-                .map(|root| {
-                    let segment = &root.entries.disk_snapshot()?.segment;
-                    // The names in memory do not need this.
-                    Some(if exact && segment.names().is_some() {
-                        syntax::BlockFilter::All
-                    } else {
-                        criteria.blocks(segment, &root.root)
-                    })
-                })
-                .collect();
-            let lookup = match filter {
-                Some(filter) => Some(Lookup::new(&roots, filter, &blocks)?),
-                None => None,
+            let (lookup, blocks) = match filter {
+                Some(filter) => {
+                    let (lookup, blocks) = Lookup::new(&roots, filter, &criteria)?;
+                    (Some(lookup), blocks)
+                }
+                None => {
+                    let blocks = roots.iter().map(|root| {
+                        let segment = &root.entries.disk_snapshot()?.segment;
+                        Some(criteria.blocks(segment, &root.root))
+                    });
+                    (None, blocks.collect())
+                }
             };
-            let selects = exact && selects_page(request);
-            let jobs = plan_jobs(&roots, &blocks, lookup.as_deref(), selects);
-            let workers = workers(jobs.len());
+            let jobs = plan_jobs(&roots, &blocks, lookup.as_deref());
             let plan = Arc::new(Plan {
                 lookup: lookup.clone(),
                 roots,
-                jobs,
-                next: AtomicUsize::new(0),
                 request: request.clone(),
                 criteria,
                 with_paths,
@@ -613,48 +627,65 @@ impl FileView {
                 keep,
                 ticket: ticket.clone(),
             });
-            let parts = QueryPool::run(workers, move || plan.work())?;
-            for part in parts {
-                let part = part?;
-                best.total += part.total;
-                best.partial |= part.partial;
-                for m in part.items {
-                    let owner = usable[m.range_idx];
-                    best.items.push(Match {
-                        root: &owner.root,
-                        entries: &owner.entries,
-                        ordinal: m.ordinal,
-                        name: Cow::Owned(m.name),
-                        entry: m.entry,
-                        path: m.path.map(Cow::Owned),
-                        place: Cow::Owned(m.place),
-                    });
+            let exact = lookup.filter(|lookup| lookup.exact());
+            let mut round = Some((jobs, false));
+            while let Some((jobs, records)) = round.take() {
+                for part in plan.run(jobs, records)? {
+                    let part = part?;
+                    if !records {
+                        best.total += part.total;
+                    }
+                    best.partial |= part.partial;
+                    for m in part.items {
+                        let owner = usable[m.range_idx];
+                        best.items.push(Match {
+                            root: &owner.root,
+                            entries: &owner.entries,
+                            ordinal: m.ordinal,
+                            name: Cow::Owned(m.name),
+                            entry: m.entry,
+                            path: m.path.map(Cow::Owned),
+                            place: Cow::Owned(m.place),
+                        });
+                    }
+                    if let Some(k) = keep {
+                        best.trim(k);
+                    }
                 }
-                if let Some(k) = keep {
-                    best.trim(k);
-                }
-            }
-            if let (true, Some(lookup), Some(keep)) = (selects, &lookup, keep) {
+                let (Some(lookup), Some(keep), false) = (&exact, keep, records) else {
+                    break;
+                };
+                // The roots where the page depends on the records of matches.
+                let mut blocks: Vec<_> = usable.iter().map(|_| None).collect();
                 for (at, owner) in usable.iter().enumerate() {
                     let Some(disk) = owner.entries.disk_snapshot() else {
                         continue;
                     };
                     let page = lookup.page(at, disk, request, keep);
-                    let (total, rows) = page.ok_or(Error::Unavailable)?;
-                    best.total += total;
-                    for row in rows {
-                        let name = disk.segment.names().and_then(|n| n.of_row(row));
+                    let page = page.ok_or(Error::Unavailable)?;
+                    best.total += page.count;
+                    if page.records {
+                        blocks[at] = Some(lookup.matched(at));
+                    }
+                    for (row, entry) in page.rows {
+                        let name = match request.sort {
+                            Sort::Name => disk.segment.names().and_then(|n| n.of_row(row)),
+                            _ => Some(""),
+                        };
                         best.items.push(Match {
                             root: &owner.root,
                             entries: &owner.entries,
                             ordinal: row as usize,
                             name: Cow::Owned(name.ok_or(Error::Unavailable)?.into()),
-                            entry: None,
+                            entry,
                             path: None,
                             place: Cow::default(),
                         });
                     }
                     best.trim(keep);
+                }
+                if blocks.iter().any(Option::is_some) {
+                    round = Some((record_jobs(&blocks), true));
                 }
             }
         }
@@ -714,11 +745,6 @@ impl FileView {
     }
 }
 
-/// Whether the order of the page follows from the names and row numbers.
-fn selects_page(request: &Request) -> bool {
-    matches!(request.sort, Sort::Name | Sort::Path)
-}
-
 enum JobKind {
     Mem(Range<usize>),
     Blocks(Range<usize>),
@@ -738,8 +764,6 @@ struct OwnedRoot {
 struct Plan {
     roots: Arc<[OwnedRoot]>,
     lookup: Option<Arc<Lookup>>,
-    jobs: Vec<OwnedJob>,
-    next: AtomicUsize,
     request: Request,
     criteria: Criteria,
     with_paths: bool,
@@ -904,7 +928,25 @@ impl Plan {
         }
     }
 
-    fn work(&self) -> Result<OwnedBest, Error> {
+    /// `records`: collect the best matches of the blocks that the lookup
+    /// knows. Otherwise find out which rows match, and collect the others.
+    fn run(
+        self: &Arc<Self>,
+        jobs: Vec<OwnedJob>,
+        records: bool,
+    ) -> Result<Vec<Result<OwnedBest, Error>>, Error> {
+        let (plan, next) = (self.clone(), AtomicUsize::new(0));
+        QueryPool::run(workers(jobs.len()), move || {
+            let jobs = || jobs.get(next.fetch_add(1, AtomicOrdering::Relaxed));
+            plan.work(std::iter::from_fn(jobs), records)
+        })
+    }
+
+    fn work<'j>(
+        &self,
+        jobs: impl Iterator<Item = &'j OwnedJob>,
+        records: bool,
+    ) -> Result<OwnedBest, Error> {
         let mut out = Collector {
             plan: self,
             found: OwnedBest::default(),
@@ -913,10 +955,7 @@ impl Plan {
         let mut buffers = ScanBuffers::default();
         // A regex shares its scratch space between threads. Give each its own.
         let criteria = self.criteria.clone();
-        while let Some(job) = self
-            .jobs
-            .get(self.next.fetch_add(1, AtomicOrdering::Relaxed))
-        {
+        for job in jobs {
             let owner = &self.roots[job.range_idx];
             match &job.kind {
                 JobKind::Mem(rows) => {
@@ -957,10 +996,15 @@ impl Plan {
                     }
                     let at = job.range_idx;
                     let disk = owner.entries.disk_snapshot().ok_or(Error::Unavailable)?;
+                    if records {
+                        for id in blocks.clone() {
+                            self.read(at, disk, id, &mut buffers, &mut out)
+                                .map_err(unavailable)?;
+                        }
+                        continue;
+                    }
                     let mut rest = blocks.clone();
-                    while let Some(blocks) =
-                        self.unread(&mut rest, at, disk, &mut buffers, &mut out)?
-                    {
+                    while let Some(blocks) = self.unread(&mut rest, at, disk, &mut buffers)? {
                         let count_only = self.need_meta
                             && !self.filters_meta
                             && blocks.clone().all(|id| {
@@ -1038,9 +1082,8 @@ impl Plan {
         at: usize,
         disk: &DiskSnapshot,
         buffers: &mut ScanBuffers,
-        out: &mut Collector<'_>,
     ) -> Result<Option<Range<usize>>, Error> {
-        let mut settled = |id| self.settle(at, disk, id, buffers, out).map_err(unavailable);
+        let mut settled = |id| self.settle(at, disk, id, buffers).map_err(unavailable);
         while rest.start < rest.end && settled(rest.start)? {
             rest.start += 1;
         }
@@ -1057,44 +1100,53 @@ impl Plan {
         Ok(Some(start..end))
     }
 
-    /// Collect the matches of a block without looking at its names. False if
-    /// that takes a scan.
+    /// Whether the lookup knows the matches of a block. `Lookup::page` then
+    /// takes it from there. False if that takes a scan.
     fn settle(
         &self,
         at: usize,
         disk: &DiskSnapshot,
         id: usize,
         buffers: &mut ScanBuffers,
-        out: &mut Collector<'_>,
     ) -> io::Result<bool> {
         let Some(lookup) = &self.lookup else {
             return Ok(false);
         };
+        let known = lookup.find(at, &disk.segment, id, &mut buffers.metadata)?;
+        Ok(match known {
+            Known::Nothing => false,
+            Known::Empty => true,
+            Known::Rows(_) => lookup.exact(),
+        })
+    }
+
+    /// Collect the matches of a block that the lookup knows, in the order of
+    /// what their records say. Directories have no size.
+    fn read(
+        &self,
+        at: usize,
+        disk: &DiskSnapshot,
+        id: usize,
+        buffers: &mut ScanBuffers,
+        out: &mut Collector<'_>,
+    ) -> io::Result<()> {
         let segment = &disk.segment;
-        let mask = match lookup.find(at, segment, id, &mut buffers.metadata)? {
-            Known::Nothing => return Ok(false),
-            Known::Empty => return Ok(true),
-            Known::Rows(mask) => mask,
+        let known = self.lookup.as_ref().map(|lookup| lookup.known(at, id));
+        let (Some(Known::Rows(mask)), Some(names)) = (known, segment.names()) else {
+            return Ok(());
         };
-        if !lookup.exact() {
-            return Ok(false);
-        }
-        if selects_page(&self.request) {
-            // `Lookup::page` takes it from here.
-            return Ok(true);
+        if segment.zone(id).is_some_and(|zone| out.beyond_block(zone)) {
+            return Ok(());
         }
         let mut rows = mask.without(disk.delta.hidden(id));
-        if segment.zone(id).is_some_and(|zone| out.beyond_block(zone)) {
-            out.found.total += columns::count(&rows);
-            return Ok(true);
-        }
-        if self.request.sort == Sort::Size
-            && let Some(names) = segment.names()
-        {
+        if self.request.sort == Sort::Size {
+            for (word, folders) in rows.iter_mut().zip(names.folders(id)) {
+                *word &= !folders;
+            }
             out.drop_sizes(&mut rows, names.sizes(id));
         }
         if rows.iter().all(|word| *word == 0) {
-            return Ok(true);
+            return Ok(());
         }
         let first = id * BLOCK_SIZE;
         let count = (segment.row_count() - first).min(BLOCK_SIZE);
@@ -1106,7 +1158,7 @@ impl Plan {
                 out.add(at, first + i, OsStr::new(""), Some(entry), None);
             }
         }
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -1114,13 +1166,24 @@ impl Plan {
 /// file at a time. Still bound each worker's buffer.
 const RUN: usize = 8;
 
+/// Work through the matches in these blocks.
+fn record_jobs(blocks: &[Option<syntax::BlockFilter>]) -> Vec<OwnedJob> {
+    let blocks = blocks.iter().enumerate();
+    let runs = blocks.flat_map(|(at, blocks)| {
+        let runs = blocks.iter().flat_map(|b| b.runs(usize::MAX, RUN));
+        runs.map(move |run| OwnedJob {
+            range_idx: at,
+            kind: JobKind::Blocks(run),
+        })
+    });
+    runs.collect()
+}
+
 /// `blocks` are the ones that can hold a match, for roots with a segment.
-/// `selects`: the lookup needs no more than to know the rows.
 fn plan_jobs(
     roots: &[OwnedRoot],
     blocks: &[Option<syntax::BlockFilter>],
     lookup: Option<&Lookup>,
-    selects: bool,
 ) -> Vec<OwnedJob> {
     let mut all = Vec::new();
     for ((range_idx, range), blocks) in roots.iter().enumerate().zip(blocks) {
@@ -1133,7 +1196,7 @@ fn plan_jobs(
             }));
             let settled = |id| match lookup.map(|lookup| lookup.known(range_idx, id)) {
                 Some(Known::Empty) => true,
-                Some(Known::Rows(_)) => selects,
+                Some(Known::Rows(_)) => lookup.is_some_and(Lookup::exact),
                 _ => false,
             };
             for run in blocks.runs(disk.segment.block_count(), RUN) {
@@ -1173,8 +1236,47 @@ fn workers(jobs: usize) -> usize {
 
 type QueryTask = Box<dyn FnOnce() + Send>;
 
+/// How long to look out for more work before going to sleep. The steps of a
+/// search follow each other faster than Windows wakes up a thread.
+const LOOKOUT: Duration = Duration::from_micros(100);
+
+/// Whether there is something to do, before or when the time is up.
+fn look_out(mut ready: impl FnMut() -> bool) -> bool {
+    let start = Instant::now();
+    loop {
+        if ready() {
+            return true;
+        }
+        if start.elapsed() >= LOOKOUT {
+            return false;
+        }
+        std::hint::spin_loop();
+    }
+}
+
+#[derive(Default)]
+struct Queue {
+    tasks: Mutex<VecDeque<QueryTask>>,
+    /// The number of tasks, for a look without the lock.
+    waiting: AtomicUsize,
+    added: Condvar,
+}
+
+impl Queue {
+    fn take(&self) -> QueryTask {
+        let mut tasks = self.tasks.lock().unwrap();
+        loop {
+            if let Some(task) = tasks.pop_front() {
+                self.waiting.store(tasks.len(), AtomicOrdering::Relaxed);
+                return task;
+            }
+            tasks = self.added.wait(tasks).unwrap();
+        }
+    }
+}
+
 struct QueryPool {
-    queue: Arc<(Mutex<VecDeque<QueryTask>>, Condvar)>,
+    queue: Arc<Queue>,
     helpers: usize,
 }
 
@@ -1196,7 +1298,7 @@ impl QueryPool {
         let pool = Self::global();
         let workers = workers.min(pool.helpers + 1);
         let work = Arc::new(work);
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = channel();
         for _ in 1..workers {
             let work = work.clone();
             let tx = tx.clone();
@@ -1208,7 +1310,15 @@ impl QueryPool {
         let mut parts = Vec::with_capacity(workers);
         parts.push(work());
         for _ in 1..workers {
-            parts.push(rx.recv().map_err(|_| Error::Unavailable)?);
+            let mut part = rx.try_recv();
+            look_out(|| {
+                if part.is_err() {
+                    part = rx.try_recv();
+                }
+                !matches!(part, Err(TryRecvError::Empty))
+            });
+            let part = part.or_else(|_| rx.recv());
+            parts.push(part.map_err(|_| Error::Unavailable)?);
         }
         Ok(parts)
     }
@@ -1216,7 +1326,7 @@ impl QueryPool {
     fn global() -> &'static Self {
         static POOL: OnceLock<QueryPool> = OnceLock::new();
         POOL.get_or_init(|| {
-            let queue = Arc::new((Mutex::new(VecDeque::<QueryTask>::new()), Condvar::new()));
+            let queue = Arc::new(Queue::default());
             let count = std::thread::available_parallelism()
                 .map_or(1, |n| n.get().clamp(1, 16))
                 .saturating_sub(1);
@@ -1227,17 +1337,8 @@ impl QueryPool {
                     .name("flowgo-match".into())
                     .spawn(move || {
                         loop {
-                            let task = {
-                                let (lock, cvar) = &*q;
-                                let mut guard = lock.lock().unwrap();
-                                while guard.is_empty() {
-                                    guard = cvar.wait(guard).unwrap();
-                                }
-                                guard.pop_front()
-                            };
-                            if let Some(run) = task {
-                                run();
-                            }
+                            q.take()();
+                            look_out(|| q.waiting.load(AtomicOrdering::Relaxed) != 0);
                         }
                     });
                 if worker.is_ok() {
@@ -1249,9 +1350,13 @@ impl QueryPool {
     }
 
     fn submit(&self, task: QueryTask) {
-        let (lock, cvar) = &*self.queue;
-        lock.lock().unwrap().push_back(task);
-        cvar.notify_one();
+        let mut tasks = self.queue.tasks.lock().unwrap();
+        tasks.push_back(task);
+        self.queue
+            .waiting
+            .store(tasks.len(), AtomicOrdering::Relaxed);
+        drop(tasks);
+        self.queue.added.notify_one();
     }
 }
 
@@ -1394,7 +1499,13 @@ impl Criteria {
         if self.literal && row.hit {
             return Ok(Some(true));
         }
-        if let Some(known) = self.expr.quick(Some(row.lower()), entry) {
+        if let Some(known) = self.expr.quick(
+            Some(patterns::Text {
+                raw: row.bytes(),
+                lower: row.lower(),
+            }),
+            entry,
+        ) {
             return Ok(Some(known));
         }
         let Some(name) = row.text()? else {
@@ -1486,7 +1597,7 @@ impl DiskScan<'_> {
                 segment.learn_zone(block_id, &buffers.metadata[rows]);
             }
             let known = match self.lookup.map(|(lookup, at)| lookup.known(at, block_id)) {
-                Some(Known::Rows(mask)) => Some(&mask.rows),
+                Some(Known::Rows(mask)) => Some(mask.rows()),
                 _ => None,
             };
             // Edits are visited separately.

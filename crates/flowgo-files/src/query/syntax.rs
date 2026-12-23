@@ -1,4 +1,7 @@
-use super::{Category, Error, Properties, literals};
+use super::{
+    Category, Error, Properties,
+    patterns::{NamePattern, PathPattern, Steps, Text, plain_case},
+};
 use crate::disk::{
     DiskSegment, collect_trigrams,
     format::{PARENT_TAG, collect_index_trigrams},
@@ -6,14 +9,12 @@ use crate::disk::{
     zones::Zone,
 };
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, NaiveTime, TimeDelta, TimeZone};
-use memchr::memmem::Finder;
 use pinyin::ToPinyin;
-use regex::{Regex, RegexBuilder};
 use std::{
-    cmp::Reverse,
     fmt::Write,
     io,
     path::Path,
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -23,26 +24,13 @@ pub(super) enum Expr {
     Any(Vec<Expr>),
     Not(Box<Expr>),
     Name(Box<NamePattern>),
-    Path(Regex, PathKeys),
+    Path(PathPattern, PathKeys),
     Absolute(String, PathKeys),
     Kind(Category),
     Extension(Vec<String>),
     Roman(String, bool),
     Size(u64, u64),
     Date(DayRange, bool),
-}
-
-#[derive(Clone)]
-pub(super) struct NamePattern {
-    regex: Regex,
-    /// The regex ignores case.
-    folds: bool,
-    /// Every match contains a text of each list. Select the blocks to read.
-    literals: Vec<Vec<String>>,
-    /// Every match contains one of these, in ASCII lower case.
-    needles: Vec<Finder<'static>>,
-    /// The needle is the whole pattern: a name containing it matches.
-    exact: bool,
 }
 
 /// Local calendar days as Unix seconds. A time zone lookup is a system call,
@@ -64,7 +52,7 @@ impl DayRange {
 
     /// The given number of days up to and including today.
     pub(super) fn recent(days: u32, clock: SystemTime) -> Self {
-        let today = DateTime::<Local>::from(clock).date_naive();
+        let today = today(clock);
         let before = Days::new(u64::from(days.saturating_sub(1)));
         Self::new(
             today.checked_sub_days(before).unwrap_or(NaiveDate::MIN),
@@ -80,6 +68,12 @@ impl DayRange {
     pub(super) fn overlaps(self, first: SystemTime, last: SystemTime) -> bool {
         unix_seconds(first) < self.end && unix_seconds(last) >= self.start
     }
+}
+
+/// The first call in a process loads the time zone, which can take as long as
+/// a whole search. Only ask when a condition needs it.
+fn today(clock: SystemTime) -> NaiveDate {
+    DateTime::<Local>::from(clock).date_naive()
 }
 
 /// Rounded down, also before 1970.
@@ -101,20 +95,6 @@ fn day_start(day: NaiveDate) -> i64 {
                 .earliest()
         })
         .map_or_else(|| midnight.and_utc().timestamp(), |t| t.timestamp())
-}
-
-/// The longest run whose case folding is plain ASCII lowering, or that has
-/// no case at all. Split the original text: lowering it first can turn one
-/// letter into an ASCII one plus a mark that no matching name contains.
-fn longest_run(text: &str) -> Option<String> {
-    text.split(|c: char| matches!(c, '*' | '?') || !plain_case(c))
-        .max_by_key(|run| run.len())
-        .filter(|run| !run.is_empty())
-        .map(str::to_ascii_lowercase)
-}
-
-fn plain_case(c: char) -> bool {
-    c.is_ascii() || ('\u{4e00}'..='\u{9fff}').contains(&c)
 }
 
 /// The part after the last dot, like `Path::extension`.
@@ -369,6 +349,73 @@ impl Expr {
             _ => false,
         }
     }
+    /// The condition on a path as one for each of its names.
+    pub(super) fn steps(&self) -> Option<Arc<Steps>> {
+        match self {
+            Self::Path(pattern, _) => pattern.steps.clone(),
+            Self::Absolute(path, _) => Steps::below(path).map(Arc::new),
+            _ => None,
+        }
+    }
+    /// Whether only the text of a whole path tells if it matches.
+    pub(super) fn needs_text(&self) -> bool {
+        match self {
+            Self::Path(..) | Self::Absolute(..) => self.steps().is_none(),
+            Self::Not(e) => e.needs_text(),
+            Self::All(v) | Self::Any(v) => v.iter().any(Expr::needs_text),
+            _ => false,
+        }
+    }
+    /// Whether a file and a directory with the same name can differ.
+    pub(super) fn needs_kind(&self) -> bool {
+        match self {
+            Self::Kind(_) | Self::Extension(_) => true,
+            Self::Not(e) => e.needs_kind(),
+            Self::All(v) | Self::Any(v) => v.iter().any(Expr::needs_kind),
+            _ => false,
+        }
+    }
+    /// The same condition without needless parts. `All` of nothing matches
+    /// everything, and `Any` of nothing does not match at all.
+    pub(super) fn simplify(self) -> Self {
+        let nothing = |e: &Self| matches!(e, Self::Any(v) if v.is_empty());
+        let everything = |e: &Self| matches!(e, Self::All(v) if v.is_empty());
+        let only = |mut parts: Vec<Self>, join: fn(Vec<Self>) -> Self| match parts.len() {
+            1 => parts.remove(0),
+            _ => join(parts),
+        };
+        match self {
+            Self::All(parts) => {
+                let mut all = Vec::new();
+                for part in parts {
+                    match part.simplify() {
+                        Self::All(parts) => all.extend(parts),
+                        part if nothing(&part) => return part,
+                        part => all.push(part),
+                    }
+                }
+                only(all, Self::All)
+            }
+            Self::Any(parts) => {
+                let mut any = Vec::new();
+                for part in parts {
+                    match part.simplify() {
+                        Self::Any(parts) => any.extend(parts),
+                        part if everything(&part) => return part,
+                        part => any.push(part),
+                    }
+                }
+                only(any, Self::Any)
+            }
+            Self::Not(part) => match part.simplify() {
+                Self::Not(part) => *part,
+                part if nothing(&part) => Self::All(Vec::new()),
+                part if everything(&part) => Self::Any(Vec::new()),
+                part => Self::Not(Box::new(part)),
+            },
+            part => part,
+        }
+    }
     pub(super) fn needs_meta(&self) -> bool {
         match self {
             Self::Size(..) | Self::Date(..) => true,
@@ -438,6 +485,17 @@ impl Expr {
         }
     }
 
+    /// The blocks of the directories that all matches are in.
+    pub(super) fn within(&self, segment: &DiskSegment, root: &Path) -> BlockFilter {
+        match self {
+            Self::Absolute(..) => self.plan_blocks(segment, root).unwrap_or(BlockFilter::All),
+            Self::All(parts) => parts.iter().fold(BlockFilter::All, |all, part| {
+                all.and(part.within(segment, root))
+            }),
+            _ => BlockFilter::All,
+        }
+    }
+
     /// Whether the columns of a block allow a match.
     pub(super) fn in_zone(&self, zone: &Zone) -> bool {
         match self {
@@ -464,8 +522,8 @@ impl Expr {
             Self::All(parts) => return list('&', parts),
             Self::Any(parts) => return list('|', parts),
             Self::Not(part) => return list('!', std::slice::from_ref(part)),
-            Self::Name(p) => write!(key, "name{}{:?}", p.folds, p.regex.as_str()),
-            Self::Path(regex, _) => write!(key, "path{:?}", regex.as_str()),
+            Self::Name(p) => write!(key, "name{:?}", p.key()),
+            Self::Path(p, _) => write!(key, "path{:?}", p.key()),
             Self::Absolute(prefix, _) => write!(key, "absolute{prefix:?}"),
             Self::Kind(kind) => write!(key, "{kind:?};"),
             Self::Extension(list) => write!(key, "extension{list:?}"),
@@ -485,9 +543,9 @@ impl Expr {
     /// in other scripts can match without one.
     fn required(&self) -> Option<(Vec<Vec<u8>>, bool)> {
         match self {
-            Self::Name(p) if !p.needles.is_empty() => {
-                let list = p.needles.iter().map(|n| n.needle().to_vec());
-                Some((list.collect(), false))
+            Self::Name(p) => {
+                let list: Vec<_> = p.needles().map(<[u8]>::to_vec).collect();
+                (!list.is_empty()).then_some((list, false))
             }
             Self::Extension(list) if list.len() <= MAX_NEEDLES => list
                 .iter()
@@ -530,14 +588,14 @@ impl Expr {
         }
     }
 
-    /// Decide from the columns and the lowered name bytes alone, or without
+    /// Decide from the columns and the bytes of the name alone, or without
     /// the name. `None` if that takes the whole test.
-    pub(super) fn quick(&self, lower: Option<&[u8]>, entry: Properties<'_>) -> Option<bool> {
+    pub(super) fn quick(&self, name: Option<Text<'_>>, entry: Properties<'_>) -> Option<bool> {
         match self {
             Self::All(parts) => {
                 let mut known = Some(true);
                 for part in parts {
-                    match part.quick(lower, entry) {
+                    match part.quick(name, entry) {
                         Some(true) => (),
                         Some(false) => return Some(false),
                         None => known = None,
@@ -548,7 +606,7 @@ impl Expr {
             Self::Any(parts) => {
                 let mut known = Some(false);
                 for part in parts {
-                    match part.quick(lower, entry) {
+                    match part.quick(name, entry) {
                         Some(false) => (),
                         Some(true) => return Some(true),
                         None => known = None,
@@ -556,23 +614,14 @@ impl Expr {
                 }
                 known
             }
-            Self::Not(expr) => expr.quick(lower, entry).map(|known| !known),
-            Self::Name(p) => {
-                let lower = lower?;
-                if p.needles.is_empty() {
-                    None
-                } else if p.needles.iter().any(|n| n.find(lower).is_some()) {
-                    p.exact.then_some(true)
-                } else {
-                    lower.is_ascii().then_some(false)
-                }
-            }
-            Self::Kind(k) => Some(super::includes(*k, lower?, entry)),
+            Self::Not(expr) => expr.quick(name, entry).map(|known| !known),
+            Self::Name(p) => p.quick(name?),
+            Self::Kind(k) => Some(super::includes(*k, name?.lower, entry)),
             Self::Extension(list) => {
                 if entry.directory() {
                     return Some(false);
                 }
-                let Some(ext) = extension(lower?) else {
+                let Some(ext) = extension(name?.lower) else {
                     return Some(false);
                 };
                 ext.is_ascii()
@@ -596,8 +645,8 @@ impl Expr {
             Self::All(parts) => parts.iter().all(|e| e.test(name, path, entry)),
             Self::Any(parts) => parts.iter().any(|e| e.test(name, path, entry)),
             Self::Not(expr) => !expr.test(name, path, entry),
-            Self::Name(p) => p.regex.is_match(name),
-            Self::Path(re, _) => re.is_match(&path.to_string_lossy()),
+            Self::Name(p) => p.is_match(name),
+            Self::Path(p, _) => p.is_match(&path.to_string_lossy()),
             Self::Absolute(prefix, _) => {
                 // A trailing separator always scopes descendants. Without one,
                 // a pasted full file path can also identify that file itself.
@@ -734,7 +783,7 @@ pub(super) fn parse(input: &str, clock: SystemTime) -> Result<(Option<String>, E
     let mut parser = Parser {
         parts: &parts,
         cursor: usize::from(alias.is_some()),
-        today: DateTime::<Local>::from(clock).date_naive(),
+        clock,
     };
     if parser.cursor == parts.len() {
         return Ok((alias, Expr::All(vec![])));
@@ -749,7 +798,7 @@ pub(super) fn parse(input: &str, clock: SystemTime) -> Result<(Option<String>, E
 struct Parser<'a> {
     parts: &'a [String],
     cursor: usize,
-    today: NaiveDate,
+    clock: SystemTime,
 }
 impl Parser<'_> {
     fn peek(&self) -> Option<&str> {
@@ -780,7 +829,7 @@ impl Parser<'_> {
                         nested
                     }
                     ">" | "|" | "!" => return Err(Error::Syntax(idx + 1, "缺少条件")),
-                    _ => predicate(word, self.today).map_err(|msg| Error::Syntax(idx + 1, msg))?,
+                    _ => predicate(word, self.clock).map_err(|msg| Error::Syntax(idx + 1, msg))?,
                 };
                 items.push(if negate {
                     Expr::Not(Box::new(expr))
@@ -854,7 +903,7 @@ fn dates(input: &str, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
     }
 }
 
-fn predicate(word: &str, today: NaiveDate) -> Result<Expr, &'static str> {
+fn predicate(word: &str, clock: SystemTime) -> Result<Expr, &'static str> {
     if word.starts_with('@') {
         return Err("目录别名只能用在查询开头");
     }
@@ -904,7 +953,7 @@ fn predicate(word: &str, today: NaiveDate) -> Result<Expr, &'static str> {
         "size" => size(term)
             .map(|(a, b)| Expr::Size(a, b))
             .ok_or("大小条件无效"),
-        "dm" | "dc" => dates(&term.to_lowercase(), today)
+        "dm" | "dc" => dates(&term.to_lowercase(), today(clock))
             .map(|(a, b)| Expr::Date(DayRange::new(a, b), key == "dc"))
             .ok_or("日期条件无效"),
         "py" | "pysx" => Ok(Expr::Roman(term.to_lowercase(), key == "pysx")),
@@ -915,69 +964,41 @@ fn predicate(word: &str, today: NaiveDate) -> Result<Expr, &'static str> {
 }
 
 fn pattern(term: &str, mode: &str) -> Result<Expr, &'static str> {
-    let regex = mode == "regex";
-    let path = mode == "path" || (!regex && term.contains(['\\', '/']));
+    const COMPLEX: &str = "模式错误或正则表达式过于复杂";
+    if mode == "regex" {
+        let pattern = NamePattern::regex(term).ok_or(COMPLEX)?;
+        return Ok(Expr::Name(Box::new(pattern)));
+    }
+    let path = mode == "path" || term.contains(['\\', '/']);
     let text = if path {
         term.replace('/', r"\")
     } else {
         term.to_owned()
     };
-    if path && Path::new(&text).is_absolute() && !text.contains(['*', '?']) {
+    let wild = text.contains(['*', '?']);
+    if path && !wild && Path::new(&text).is_absolute() {
         if text.contains(r"\..\") {
             return Err("目录范围无效");
         }
         return Ok(Expr::Absolute(text.to_lowercase(), PathKeys::new(&text)));
     }
-    let wild = !regex && text.contains(['*', '?']);
-    let mut expr = if regex {
-        text.clone()
-    } else {
-        regex::escape(&text)
-            .replace(r"\*", ".*")
-            .replace(r"\?", ".")
-    };
-    if mode == "wfn" || (wild && !path) {
-        expr = format!("^(?:{expr})$");
+    if mode != "ww" && text.bytes().all(|b| b == b'*') {
+        return Ok(Expr::All(Vec::new()));
     }
-    if mode == "ww" {
-        expr = format!(r"\b(?:{expr})\b");
-    }
-    let folds = !matches!(mode, "case" | "regex");
-    let re = RegexBuilder::new(&expr)
-        .case_insensitive(folds)
-        .size_limit(256 * 1024)
-        .dfa_size_limit(256 * 1024)
-        .nest_limit(32)
-        .build()
-        .map_err(|_| "模式错误或正则表达式过于复杂")?;
+    let folds = mode != "case";
     if path {
-        return Ok(Expr::Path(re, PathKeys::new(&text)));
+        let pattern = match mode {
+            "wfn" => PathPattern::between("^", &text, "$"),
+            "ww" => PathPattern::between(r"\b", &text, r"\b"),
+            _ => PathPattern::new(&text, folds),
+        };
+        return Ok(Expr::Path(pattern.ok_or(COMPLEX)?, PathKeys::new(&text)));
     }
-    let (literals, needles) = if regex {
-        let literals = literals::required(&text);
-        // The most selective list: longest texts, then fewest searches.
-        let needles = literals
-            .iter()
-            .max_by_key(|list| (list.iter().map(String::len).min(), Reverse(list.len())))
-            .cloned()
-            .unwrap_or_default();
-        (literals, needles)
+    let pattern = if mode == "ww" {
+        NamePattern::word(&text)
     } else {
-        let literals = text
-            .split(['*', '?'])
-            .filter(|s| !s.is_empty())
-            .map(|s| vec![s.to_lowercase()])
-            .collect();
-        (literals, longest_run(&text).into_iter().collect())
+        let open = !wild && mode != "wfn";
+        NamePattern::text(&text, (open, open), folds)
     };
-    Ok(Expr::Name(Box::new(NamePattern {
-        regex: re,
-        folds,
-        literals,
-        exact: mode.is_empty() && needles.first().is_some_and(|n| n.len() == text.len()),
-        needles: needles
-            .iter()
-            .map(|n| Finder::new(n).into_owned())
-            .collect(),
-    })))
+    Ok(Expr::Name(Box::new(pattern.ok_or(COMPLEX)?)))
 }

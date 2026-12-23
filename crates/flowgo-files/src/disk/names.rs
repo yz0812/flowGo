@@ -7,6 +7,7 @@
 //! it is stored on disk.
 use super::{
     format::{BLOCK_SIZE, META_RECORD_SIZE},
+    fronts::{Fronts, Kind, Order},
     reader::{DiskSegment, meta_size},
     scan::{Needles, RowScan},
     zones::Zones,
@@ -135,8 +136,26 @@ pub(crate) struct Names {
     depths: Vec<u8>,
     /// One bit per row, set for directories.
     folders: Vec<u64>,
+    /// Once more the codes of the rows that are directories, close together.
+    folder_rows: Vec<u32>,
+    /// Where those of each block end.
+    folder_ends: Vec<u32>,
+    /// The codes in each block.
+    bounds: Vec<Bounds>,
+    /// The first rows in each order.
+    pub fronts: Fronts,
     /// Blocks with a name that is not Unicode, in order.
     wide: Vec<u32>,
+}
+
+/// The first and the last code. Out of order if there is none.
+pub(crate) type Span = (u32, u32);
+pub(crate) const NO_CODES: Span = (u32::MAX, 0);
+
+#[derive(Clone, Copy)]
+pub(crate) struct Bounds {
+    pub files: Span,
+    pub folders: Span,
 }
 
 impl Names {
@@ -160,10 +179,13 @@ impl Names {
                 .enumerate(),
         );
         let locals: Vec<OnceLock<Local>> = (0..runs).map(|_| OnceLock::new()).collect();
+        let fronts = Mutex::new(Fronts::default());
         parallel(threads, || {
             let mut reader = Reader::default();
             loop {
-                let Some((run, ((rows, sizes), depths))) = work.lock().unwrap().next() else {
+                let next = work.lock().unwrap().next();
+                let Some((run, ((rows, sizes), depths))) = next else {
+                    fronts.lock().unwrap().merge(reader.fronts);
                     return Ok(());
                 };
                 let columns = Columns {
@@ -233,18 +255,29 @@ impl Names {
         // ones directories have.
         let mut shared = Vec::new();
         shared.resize_with(first as usize / 64 + 1, AtomicU64::default);
-        let mut folders = vec![0; count.div_ceil(64)];
+        let mut folders = vec![0u64; count.div_ceil(64)];
+        let empty = Bounds {
+            files: NO_CODES,
+            folders: NO_CODES,
+        };
+        let mut bounds = vec![empty; segment.block_count()];
         let work = Mutex::new(
             rows.chunks_mut(RUN * BLOCK_SIZE)
                 .zip(folders.chunks_mut(RUN * BLOCK_SIZE / 64))
+                .zip(bounds.chunks_mut(RUN))
                 .enumerate(),
         );
+        let found: Vec<OnceLock<Vec<u32>>> = (0..runs).map(|_| OnceLock::new()).collect();
         parallel(threads, || {
             let mut map = Vec::new();
+            let mut first_names = Fronts::default();
             loop {
-                let Some((run, (rows, folders))) = work.lock().unwrap().next() else {
+                let next = work.lock().unwrap().next();
+                let Some((run, ((rows, folders), bounds))) = next else {
+                    fronts.lock().unwrap().merge(first_names);
                     return Ok(());
                 };
+                let mut found_here = Vec::new();
                 map.clear();
                 for (part, (ids, spans)) in numbers.iter().zip(cuts[run].windows(2)).enumerate() {
                     // Earlier runs come first in the numbers of a part.
@@ -252,7 +285,9 @@ impl Names {
                     let ids = &ids[skip..skip + spans[1] - spans[0]];
                     map.extend(ids.iter().map(|id| (parts[part].first + id) * KINDS));
                 }
-                for (codes, word) in rows.chunks_mut(64).zip(folders) {
+                for (n, (codes, word)) in rows.chunks_mut(64).zip(folders).enumerate() {
+                    let bounds = &mut bounds[n * 64 / BLOCK_SIZE];
+                    let first_row = (run * RUN * BLOCK_SIZE + n * 64) as u32;
                     for (i, code) in codes.iter_mut().enumerate() {
                         // A wide name has no number. Its block is not searched.
                         let Some(name) = map.get((*code / KINDS) as usize) else {
@@ -260,8 +295,17 @@ impl Names {
                         };
                         let folder = !code.is_multiple_of(KINDS);
                         *code = name + u32::from(folder);
+                        let place = u64::from(Self::place(*code));
+                        first_names.offer(Order::Name, place, first_row + i as u32, folder);
+                        let span = if folder {
+                            &mut bounds.folders
+                        } else {
+                            &mut bounds.files
+                        };
+                        *span = (span.0.min(*code), span.1.max(*code));
                         if folder {
                             *word |= 1 << i;
+                            found_here.push(*code);
                             let place = Self::place(*code) as usize;
                             let (word, bit) = (&shared[place / 64], 1 << (place % 64));
                             if word.load(AtomicOrdering::Relaxed) & bit == 0 {
@@ -270,8 +314,20 @@ impl Names {
                         }
                     }
                 }
+                let _ = found[run].set(found_here);
             }
         })?;
+        let found: Vec<_> = found.into_iter().filter_map(OnceLock::into_inner).collect();
+        let folder_rows = found.concat();
+        drop(found);
+        let mut end = 0;
+        let folder_ends = folders
+            .chunks(BLOCK_SIZE / 64)
+            .map(|words| {
+                end += words.iter().map(|word| word.count_ones()).sum::<u32>();
+                end
+            })
+            .collect();
         let work = Mutex::new(parts.iter_mut());
         parallel(threads, || {
             loop {
@@ -290,6 +346,8 @@ impl Names {
                 part.places.shrink_to_fit();
             }
         })?;
+        let mut fronts = fronts.into_inner().unwrap();
+        fronts.sort();
         Ok((
             Self {
                 parts,
@@ -297,6 +355,10 @@ impl Names {
                 sizes,
                 depths,
                 folders,
+                folder_rows,
+                folder_ends,
+                bounds,
+                fronts,
                 wide,
             },
             zones,
@@ -334,6 +396,30 @@ impl Names {
         code / KINDS
     }
 
+    /// Rows of this kind.
+    pub fn count(&self, kind: Kind) -> usize {
+        match kind {
+            Kind::Files => self.rows.len() - self.folder_rows.len(),
+            Kind::Folders => self.folder_rows.len(),
+            Kind::Both => self.rows.len(),
+        }
+    }
+
+    pub fn blocks(&self) -> usize {
+        self.bounds.len()
+    }
+
+    pub fn bounds(&self, block_id: usize) -> Bounds {
+        self.bounds[block_id]
+    }
+
+    /// The number of components in the path of each row of a block. `None` if
+    /// the names of its rows alone do not lead to their paths.
+    pub fn depths(&self, block_id: usize) -> Option<&[u8]> {
+        let depths = self.depths.chunks(BLOCK_SIZE).nth(block_id)?;
+        (*depths.first()? != 0).then_some(depths)
+    }
+
     /// The size code of each row of a block. No size has that of a directory.
     pub fn sizes(&self, block_id: usize) -> &[u16] {
         self.sizes.chunks(BLOCK_SIZE).nth(block_id).unwrap_or(&[])
@@ -343,6 +429,14 @@ impl Names {
     pub fn folders(&self, block_id: usize) -> &[u64] {
         let words = self.folders.chunks(BLOCK_SIZE / 64).nth(block_id);
         words.unwrap_or(&[])
+    }
+
+    /// The codes of the directories in a block, in the order of their rows.
+    pub fn folder_codes(&self, block_id: usize) -> &[u32] {
+        let start = block_id
+            .checked_sub(1)
+            .map_or(0, |last| self.folder_ends[last]);
+        &self.folder_rows[start as usize..self.folder_ends[block_id] as usize]
     }
 
     /// The name that a code stands for.
@@ -390,11 +484,11 @@ impl Names {
         Some(path.into())
     }
 
-    /// Set the bits of the names in a part that match. Only looks at names
-    /// that contain a needle, if there are any, and with `folders` only at
-    /// those of directories. `test` gets the name, its lowered bytes and
-    /// whether it contains one, and returns a bit for files and one for
-    /// directories.
+    /// Set the bits of the names in a part that match, and clear all others.
+    /// Only looks at names that contain a needle, if there are any, and with
+    /// `folders` only at those of directories. `test` gets the name, its
+    /// lowered bytes and whether it contains one, and returns a bit for files
+    /// and one for directories.
     pub fn select(
         &self,
         part: usize,
@@ -405,6 +499,11 @@ impl Names {
         mut test: impl FnMut(&[u8], &[u8], bool) -> u64,
     ) {
         let part = &self.parts[part];
+        let first = part.first as usize;
+        let words = first / ALIGN as usize..(first + part.texts.len()).div_ceil(ALIGN as usize);
+        for word in &bits[words] {
+            word.store(0, AtomicOrdering::Relaxed);
+        }
         let texts = if folders { &part.folders } else { &part.texts };
         let mut from = 0;
         while from < texts.len() {
@@ -481,7 +580,7 @@ fn seek(ends: &[u32], mut i: usize, pos: u32) -> usize {
 }
 
 /// Run `work` on the calling thread and on up to `threads - 1` others.
-fn parallel(threads: usize, work: impl Fn() -> io::Result<()> + Sync) -> io::Result<()> {
+pub(super) fn parallel(threads: usize, work: impl Fn() -> io::Result<()> + Sync) -> io::Result<()> {
     std::thread::scope(|scope| {
         let others: Vec<_> = (1..threads)
             .map_while(|_| {
@@ -526,6 +625,7 @@ struct Reader {
     /// Hash table of indexes into `hashes`.
     slots: Vec<u32>,
     hashes: Vec<u32>,
+    fronts: Fronts,
 }
 
 impl Reader {
@@ -563,6 +663,7 @@ impl Reader {
         {
             zones.learn(segment.block_count(), start + i, records);
         }
+        self.fronts.learn(first_row, &self.metadata);
 
         segment.read_block_run(start, end - start, &mut self.blocks)?;
         let mask = (rows.len() * 2).next_power_of_two() - 1;
@@ -866,13 +967,13 @@ mod tests {
             .map(|(path, directory, _)| (path.file_name().unwrap().to_str().unwrap(), *directory))
             .collect();
         // `c0`, `js` and `é1` end or start names. `sdo` and `9inde` only
-        // occur across the end of one.
+        // occur across the end of one. A search can get the bits of another.
+        let bits: Vec<_> = (0..names.words()).map(|_| AtomicU64::new(!0)).collect();
         for needle in [
             "src", "c0", "index", "xx", "js", "unique-8", "sdo", "9inde", "é", "目0",
         ] {
             for folders in [false, true] {
                 let needles = Needles::new(&[needle], false);
-                let bits: Vec<_> = (0..names.words()).map(|_| AtomicU64::default()).collect();
                 let mut lower = Vec::new();
                 for part in 0..names.parts() {
                     names.select(
@@ -941,6 +1042,28 @@ mod tests {
     }
 
     #[test]
+    fn first_pages_hold_the_rows_of_the_file() {
+        for rows in [tree(), uneven()] {
+            let fixture = Fixture::new(&rows);
+            let segment = fixture.segment();
+            let mut kinds = [0, 0];
+            for row in 0..rows.len() {
+                let Some((path, entry)) = segment.shown(row) else {
+                    continue;
+                };
+                let (found, read) = segment.nth(row).unwrap().unwrap();
+                assert_eq!(path, found);
+                assert_eq!(*entry, read);
+                kinds[usize::from(entry.directory)] += 1;
+            }
+            // At least the first and the last by name.
+            assert!(kinds.iter().all(|&count| count >= 6), "{kinds:?}");
+            assert!(segment.shown(0).is_some() && segment.shown(rows.len() - 1).is_some());
+            assert!(segment.shown(rows.len()).is_none());
+        }
+    }
+
+    #[test]
     fn edits_find_their_place_between_the_rows() {
         let rows = tree();
         let fixture = Fixture::new(&rows);
@@ -983,8 +1106,8 @@ mod tests {
         let rows = uneven();
         let fixture = Fixture::new(&rows);
         let segment = fixture.segment.as_ref().unwrap();
-        let snapshot = || crate::tree::disk::DiskSnapshot::from_segment(segment.clone());
-        let check = |disk: &crate::tree::disk::DiskSnapshot| -> usize {
+        let snapshot = || crate::tree::DiskSnapshot::from_segment(segment.clone());
+        let check = |disk: &crate::tree::DiskSnapshot| -> usize {
             let mut hidden = 0;
             for (id, (path, ..)) in rows.iter().enumerate() {
                 let (block, at) = (id / BLOCK_SIZE, id % BLOCK_SIZE);

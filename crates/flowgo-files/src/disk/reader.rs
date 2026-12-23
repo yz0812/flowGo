@@ -6,6 +6,7 @@ use super::format::{
 };
 use super::names::Names;
 use super::scan::RowScan;
+use super::shown::Shown;
 use super::zones::{Zone, Zones};
 use crate::{Entry, tree::unpack_time};
 use sha2::{Digest, Sha256};
@@ -189,6 +190,7 @@ pub(crate) struct DiskSegment {
     pub(crate) block_cache: Mutex<BlockCache>,
     pub(super) zones: Zones,
     pub(super) names: OnceLock<Names>,
+    pub(super) shown: OnceLock<Shown>,
     pub(crate) columns: crate::query::columns::Cache,
 }
 
@@ -309,6 +311,7 @@ impl DiskSegment {
             block_cache: Mutex::new(BlockCache::default()),
             zones: Zones::default(),
             names: OnceLock::new(),
+            shown: OnceLock::new(),
             columns: Default::default(),
         }))
     }
@@ -369,13 +372,22 @@ impl DiskSegment {
 
     fn install(&self, (names, zones): (Names, Zones)) {
         self.zones.install(zones);
-        let _ = self.names.set(names);
+        let names = self.names.get_or_init(|| names);
+        self.columns.prepare(names);
         // Opening a file can take longer than a whole search, so the first
         // one should not have to.
         crate::query::prepare();
         for slot in &self.scan_handles.0 {
             slot.get_or_init(|| self.open_scan_file().ok());
         }
+        self.shown
+            .get_or_init(|| Shown::read(self, names).unwrap_or_default());
+    }
+
+    /// The path and the record of a row that is on the first page of many
+    /// searches.
+    pub fn shown(&self, row: usize) -> Option<(&Path, &Entry)> {
+        self.shown.get()?.get(row as u32)
     }
 
     pub fn names(&self) -> Option<&Names> {

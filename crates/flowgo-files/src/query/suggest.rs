@@ -247,7 +247,7 @@ impl FileView {
                 Some(syntax::blocks_for_trigrams(segment, &tgs).unwrap_or(syntax::BlockFilter::All))
             })
             .collect();
-        let jobs = plan_jobs(&roots, &blocks, None, false);
+        let jobs = plan_jobs(&roots, &blocks, None);
         let roots = Arc::new(roots);
         let scopes = roots.clone();
         let wanted = Wanted::new(normalized, covered);

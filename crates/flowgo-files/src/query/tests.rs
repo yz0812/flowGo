@@ -1282,6 +1282,32 @@ fn segment_shortcuts_agree_with_the_full_test_on_awkward_names() {
             "r03 | w05",
             r"path:kin",
             "<main | 报告> !rs",
+            "*",
+            "*.*",
+            "?????",
+            "??",
+            "!*.*",
+            "m*n | *报*",
+            "case:m*n",
+            "case:*S",
+            "path:s",
+            "path:MAIN",
+            "case:path:main",
+            "!path:main",
+            "path:main folder:",
+            r"path:main\ .rs",
+            r"path:r0?\main",
+            r"path:r01\main\",
+            r"path:\main",
+            r"!path:src\r",
+            r"src\ s",
+            "folder: | main",
+            "folder: size:0",
+            "file:",
+            "!folder:",
+            "folder:s",
+            "folder: dm:last7days",
+            r"path:main | r01\ | size:>1gb",
         ] {
             for (sort, reverse) in [
                 (Sort::Name, false),
@@ -1498,18 +1524,21 @@ fn sorted_pages_only_count_blocks_that_cannot_enter_them() {
                 let expr = syntax::parse(input, UNIX_EPOCH).unwrap().1;
                 let filters_meta = expr.needs_meta();
                 let criteria = Criteria::new(&request, UNIX_EPOCH, expr);
-                let blocks = [Some(criteria.blocks(&segment, &roots[0].root))];
                 // Once from the columns, unless these pick the page as well.
-                let lookup = (!selects_page(&request)).then(|| {
+                let lookup = (!matches!(sort, Sort::Name | Sort::Path)).then(|| {
                     let filter = columns::Filter::new(&criteria).unwrap();
-                    Lookup::new(&roots, filter, &blocks).unwrap()
+                    Lookup::new(&roots, filter, &criteria).unwrap()
                 });
-                for lookup in lookup.map(Some).into_iter().chain([None]) {
+                let blocks = vec![Some(criteria.blocks(&segment, &roots[0].root))];
+                for (lookup, blocks) in lookup
+                    .map(|(lookup, blocks)| (Some(lookup), blocks))
+                    .into_iter()
+                    .chain([(None, blocks)])
+                {
+                    let mut jobs = plan_jobs(&roots, &blocks, lookup.as_deref());
                     let plan = Plan {
-                        jobs: plan_jobs(&roots, &blocks, lookup.as_deref(), false),
                         lookup,
                         roots: roots.clone(),
-                        next: AtomicUsize::new(0),
                         with_paths: false,
                         need_meta: filters_meta || !matches!(sort, Sort::Name | Sort::Path),
                         filters_meta,
@@ -1519,11 +1548,22 @@ fn sorted_pages_only_count_blocks_that_cannot_enter_them() {
                         criteria: criteria.clone(),
                         request: request.clone(),
                     };
-                    let mut found = plan.work().unwrap();
+                    let mut total = None;
+                    if let Some(lookup) = &plan.lookup {
+                        let found = plan.work(jobs.iter(), false).unwrap();
+                        let disk = roots[0].entries.disk_snapshot().unwrap();
+                        let page = lookup.page(0, disk, &request, request.limit);
+                        total = Some(found.total + page.unwrap().count);
+                        // The edits are in memory.
+                        jobs = record_jobs(&[Some(lookup.matched(0))]);
+                        let none = [Some(syntax::BlockFilter::Empty)];
+                        jobs.extend(plan_jobs(&roots, &none, None));
+                    }
+                    let mut found = plan.work(jobs.iter(), total.is_some()).unwrap();
                     found.items.sort_by(|a, b| {
                         compare_match(&plan.request, &plan.borrow(a), &plan.borrow(b))
                     });
-                    assert_eq!(found.total, expected.total, "{what}");
+                    assert_eq!(total.unwrap_or(found.total), expected.total, "{what}");
                     let mut page: Vec<_> = found.items.iter().map(|m| plan.borrow(m)).collect();
                     read_rows(&mut page).unwrap();
                     let items: Vec<_> = page.iter().map(|m| m.hit().unwrap()).collect();

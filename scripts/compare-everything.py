@@ -256,7 +256,7 @@ def label(query):
 def report(ev, fg, rows, overhead, options):
     faster = sum(y < x for _, x, _, y in rows.values())
     first = fg["first"]
-    initial_column = " flowGo 首轮 (ms) |" if first else ""
+    initial_column = " flowGo 首次 (ms) |" if first else ""
     close = [label(query) for query, (_, x, _, y) in rows.items() if abs(x - y) < 0.05 * x]
     memory = ["读取失败" if m is None else f"{m[0]:.1f} / {m[1]:.1f} MiB" for m in (ev["memory"], fg["memory"])]
     lines = [
@@ -267,7 +267,8 @@ def report(ev, fg, rows, overhead, options):
         f"| **搜索后内存**（工作集 / 私有提交） | {memory[0]} | {memory[1]}（查询测试程序） |",
         *(f"| **{name}** | {value} | 同左 |" for name, value in hardware().items()), "",
         f"按中位耗时比较，{len(rows)} 条查询中 flowGo 有 {faster} 条快于 Everything。"
-        + (f"{'、'.join(close)} 相差不到 5%，可视为持平。" if close else ""), "",
+        + (f"{'、'.join(close)} 相差不到 5%，可视为持平。" if close else "")
+        + (f"只看首次耗时，有 {sum(first[q] < rows[q][1] for q in rows)} 条快于 Everything 的中位耗时。" if first else ""), "",
         f"| 类型 | 查询 | Everything (ms) | flowGo (ms) |{initial_column} flowGo 速度倍数 | 命中数（Everything / flowGo） |",
         "|---|---|---:|---:|" + ("---:|" if first else "") + "---:|---:|",
     ]
@@ -289,8 +290,8 @@ def report(ev, fg, rows, overhead, options):
         f"- flowGo 的内存不含约 {fg['bytes'] / 1e6:.0f} MB 磁盘索引在 Windows 文件缓存里占用的部分。",
     ]
     if first:
-        lines.append("- 首轮为每组新启动的 flowGo 探针依次执行查询列表的第一轮耗时，取各组中位数。"
-                     "不含打开索引，可能复用前面条件的位图和系统文件缓存。")
+        lines.append("- 首次为每条查询单独启动 flowGo 探针后的第一次耗时，取各组中位数，不含打开索引。"
+                     "flowGo 会保留查过的条件的结果，重复查询因此更快。索引文件此时已在系统文件缓存中。")
     return "\n".join(lines) + "\n"
 
 
@@ -332,9 +333,11 @@ def main():
         size = sum(path.stat().st_size for path in copy.rglob("*") if path.is_file())
         for block in range(options.blocks):
             print(f"block {block + 1}/{options.blocks}", file=sys.stderr, flush=True)
-            results, roots, memory, first = measure_flowgo(probe, copy, queries, options.rounds)
+            results, roots, memory, _ = measure_flowgo(probe, copy, queries, options.rounds)
             ours.append(results)
-            initial.append(first)
+            # Each in a process of its own, so that no query helps a later one.
+            alone = [measure_flowgo(probe, copy, [query], 2)[3] for query in queries]
+            initial.append({query: value for first in alone for query, value in first.items()})
             results, overhead = everything.measure(queries, options.rounds)
             theirs.append(results)
             empty.append(overhead)

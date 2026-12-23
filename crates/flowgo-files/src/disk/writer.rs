@@ -448,6 +448,7 @@ impl SegmentWriter {
             file,
             scan_handles: Default::default(),
             zones: Default::default(),
+            shown: Default::default(),
             names: Default::default(),
             columns: Default::default(),
             cleanup,

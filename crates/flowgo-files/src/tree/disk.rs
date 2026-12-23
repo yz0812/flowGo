@@ -120,6 +120,12 @@ impl Delta {
         self.hidden.get(block_id)?.as_deref()
     }
 
+    /// All blocks with such rows.
+    pub fn hidden_blocks(&self) -> impl Iterator<Item = (usize, &BlockRows)> {
+        let blocks = self.hidden.iter().enumerate();
+        blocks.filter_map(|(id, rows)| Some((id, rows.as_deref()?)))
+    }
+
     fn hide(&mut self, segment: &DiskSegment, block_id: usize, rows: &BlockRows) {
         if self.hidden.is_empty() {
             self.hidden.resize(segment.block_count(), None);

@@ -467,7 +467,7 @@ fn decode_manifest(
         .checkpoints
         .retain(|id, _| scope.roots.iter().any(|root| root.identity == *id));
 
-    Ok(Some(FileView {
+    let view = FileView {
         revision: manifest.revision,
         coverage,
         changes: Arc::new(manifest.changes),
@@ -479,7 +479,9 @@ fn decode_manifest(
         cache_failed: false,
         sequence: manifest.sequence,
         checkpoints: manifest.checkpoints,
-    }))
+    };
+    view.warm_up();
+    Ok(Some(view))
 }
 
 fn relative(path: &Path) -> bool {
