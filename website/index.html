@@ -4,13 +4,13 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>flowGo — Windows 极速搜索 × 本地 AI Agent 工作台</title>
-  <meta name="description" content="flowGo 是一款用 Rust 与 CPUI 构建的 Windows 原生启动器、零依赖 NTFS 增量文件搜索引擎与本机 MCP 2025-11-25 AI Agent 工作台。727 万文件毫秒级响应，内存仅为 Everything 1/6，内置 25 个细粒度 MCP 工具。">
+  <meta name="description" content="flowGo 是一款用 Rust 与 CPUI 构建的 Windows 原生启动器、零依赖 NTFS 增量文件搜索引擎与本机 MCP 2025-11-25 AI Agent 工作台。727 万文件毫秒级响应，内存约为 Everything 1/3，内置 25 个细粒度 MCP 工具。">
   <link rel="canonical" href="https://flowgo.accsunny.com/">
   <link rel="icon" href="./assets/flowgo.ico" type="image/x-icon">
   <link rel="apple-touch-icon" href="./assets/flowgo.png">
   <meta property="og:type" content="website">
   <meta property="og:title" content="flowGo — Windows 极速搜索 × 本地 AI Agent 工作台">
-  <meta property="og:description" content="零依赖原生 NTFS 增量搜索引擎（33 项查询全面领先 Everything 1.5，内存节省 83%），内置 25 个细粒度 MCP 工具，一键接入 6 大本地 AI Agent。">
+  <meta property="og:description" content="零依赖原生 NTFS 增量搜索引擎（33 项查询首次与重复执行均快于 Everything 1.5，内存约为其 1/3），内置 25 个细粒度 MCP 工具，一键接入 6 大本地 AI Agent。">
   <meta property="og:url" content="https://flowgo.accsunny.com/">
   <meta property="og:image" content="https://flowgo.accsunny.com/assets/hero-banner.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -106,7 +106,7 @@
             </h1>
 
             <p class="text-base sm:text-lg leading-relaxed text-light-text-secondary dark:text-dark-text-secondary text-pretty">
-              无需 Everything 的原生 NTFS 增量搜索引擎，727 万文件毫秒级响应，内存仅需 1/6；内置 25 个细粒度 MCP 工具，一键接入 Claude Code、Codex、Cursor 等 6 大 AI Agent。
+              无需 Everything 的原生 NTFS 增量搜索引擎，727 万文件毫秒级响应，内存仅需约 1/3；内置 25 个细粒度 MCP 工具，一键接入 Claude Code、Codex、Cursor 等 6 大 AI Agent。
             </p>
 
             <!-- CTA Buttons -->
@@ -191,12 +191,12 @@
         <!-- 4 Core Metric Cards Strip -->
         <div class="mt-12 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-5 shadow-card flex flex-col gap-1.5">
-            <div class="font-mono font-extrabold text-2xl text-brand-deep dark:text-dark-brand-emerald tabular-nums">2.78 ms</div>
-            <div class="text-sm text-light-text-secondary dark:text-dark-text-secondary">727 万条目查询中位耗时</div>
+            <div class="font-mono font-extrabold text-2xl text-brand-deep dark:text-dark-brand-emerald tabular-nums">2.67 ms</div>
+            <div class="text-sm text-light-text-secondary dark:text-dark-text-secondary">727 万条目首次查询中位耗时</div>
           </div>
           <div class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-5 shadow-card flex flex-col gap-1.5">
-            <div class="font-mono font-extrabold text-2xl text-brand-deep dark:text-dark-brand-emerald tabular-nums">110 MiB</div>
-            <div class="text-sm text-light-text-secondary dark:text-dark-text-secondary">内存仅为 Everything 1/6</div>
+            <div class="font-mono font-extrabold text-2xl text-brand-deep dark:text-dark-brand-emerald tabular-nums">209 MiB</div>
+            <div class="text-sm text-light-text-secondary dark:text-dark-text-secondary">内存约为 Everything 1/3</div>
           </div>
           <div class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-5 shadow-card flex flex-col gap-1.5">
             <div class="font-mono font-extrabold text-2xl text-brand-deep dark:text-dark-brand-emerald tabular-nums">25 工具</div>
@@ -242,7 +242,7 @@
             </div>
             <h3 class="font-headline font-bold text-lg text-light-text-primary dark:text-dark-text-primary">分块压缩段 file-index-v2</h3>
             <p class="text-sm text-light-text-secondary dark:text-dark-text-secondary leading-relaxed">
-              727 万文件常驻工作集仅 110.1 MiB（对比 Everything 1.5 的 677.7 MiB，节省 83% 内存）。
+              727 万文件搜索后工作集 209.2 MiB（对比 Everything 1.5 的 611.8 MiB，节省约 66% 内存）。
             </p>
           </div>
 
@@ -283,21 +283,21 @@
           <div class="lg:col-span-4 min-w-0 flex flex-col gap-5">
             <div class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-6 shadow-ambient flex flex-col gap-4">
               <div class="flex items-center justify-between">
-                <h3 class="font-headline font-bold text-lg text-light-text-primary dark:text-dark-text-primary">常驻内存对比</h3>
-                <span class="px-2.5 py-1 rounded-full bg-brand-tint dark:bg-dark-surface-subtle border border-brand-emerald/30 text-brand-deep dark:text-dark-brand-emerald font-mono text-xs font-bold">节省 83% 内存</span>
+                <h3 class="font-headline font-bold text-lg text-light-text-primary dark:text-dark-text-primary">搜索后内存对比</h3>
+                <span class="px-2.5 py-1 rounded-full bg-brand-tint dark:bg-dark-surface-subtle border border-brand-emerald/30 text-brand-deep dark:text-dark-brand-emerald font-mono text-xs font-bold">节省 66% 内存</span>
               </div>
               <div class="grid grid-cols-2 gap-3">
                 <div class="p-3.5 rounded-xl bg-brand-tint/60 dark:bg-dark-surface-subtle border border-brand-emerald/25">
                   <div class="text-xs font-medium text-brand-deep dark:text-dark-brand-emerald mb-1">flowGo 工作集</div>
-                  <div class="font-mono font-extrabold text-2xl text-brand-deep dark:text-dark-brand-emerald tabular-nums">110.1 <span class="text-xs">MiB</span></div>
+                  <div class="font-mono font-extrabold text-2xl text-brand-deep dark:text-dark-brand-emerald tabular-nums">209.2 <span class="text-xs">MiB</span></div>
                 </div>
                 <div class="p-3.5 rounded-xl bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border">
                   <div class="text-xs font-medium text-light-text-secondary dark:text-dark-text-secondary mb-1">Everything 1.5</div>
-                  <div class="font-mono font-bold text-2xl text-light-text-secondary dark:text-dark-text-secondary tabular-nums">677.7 <span class="text-xs">MiB</span></div>
+                  <div class="font-mono font-bold text-2xl text-light-text-secondary dark:text-dark-text-secondary tabular-nums">611.8 <span class="text-xs">MiB</span></div>
                 </div>
               </div>
               <div class="w-full h-3 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle overflow-hidden border border-light-border dark:border-dark-border">
-                <div class="h-full bg-brand-emerald rounded-full" style="width: 16.2%;"></div>
+                <div class="h-full bg-brand-emerald rounded-full" style="width: 34.2%;"></div>
               </div>
             </div>
 
@@ -307,10 +307,10 @@
                 <li class="flex items-center justify-between border-b border-light-border/60 dark:border-dark-border pb-1.5"><span>真实索引规模</span><span class="font-mono font-semibold text-light-text-primary dark:text-dark-text-primary tabular-nums">7,269,181 条</span></li>
                 <li class="flex items-center justify-between border-b border-light-border/60 dark:border-dark-border pb-1.5"><span>处理器平台</span><span class="font-mono font-semibold text-light-text-primary dark:text-dark-text-primary">Ryzen 9 9900X</span></li>
                 <li class="flex items-center justify-between border-b border-light-border/60 dark:border-dark-border pb-1.5"><span>操作系统</span><span class="font-mono font-semibold text-light-text-primary dark:text-dark-text-primary">Windows 11 23H2</span></li>
-                <li class="flex items-center justify-between"><span>对比方式</span><span class="font-mono font-semibold text-brand-deep dark:text-dark-brand-emerald">33 项查询中位耗时</span></li>
+                <li class="flex items-center justify-between"><span>对比方式</span><span class="font-mono font-semibold text-brand-deep dark:text-dark-brand-emerald">33 项查询首次耗时</span></li>
               </ul>
               <p class="text-[11px] text-light-text-muted dark:text-dark-text-secondary mt-2 leading-relaxed">
-                注：对比对象为 Everything 1.5.0.1423b (x64)，flowGo 数据来自开发分支最新索引优化（尚未并入 v0.3.10 安装包），由 <span class="font-mono">scripts/compare-everything.py</span> 同机复现。
+                注：对比对象为 Everything 1.5.0.1423b (x64)，flowGo 数据来自开发分支最新索引优化（尚未并入 v0.3.10 安装包），由 <span class="font-mono">scripts/compare-everything.py</span> 同机复现。首次指每条查询单独启动进程后的第一次执行；重复执行同一条件时中位耗时为 0.14 ms。
               </p>
             </div>
           </div>
@@ -729,17 +729,18 @@ cd flowGo &amp;&amp; cargo build --release --locked --bin flowgo
       });
 
       // Benchmark Filter
+      // fg：首次查询；rep：重复查询；ev：Everything 1.5（ms，2026-12-23 同机实测，与 README 一致）
       var benchData = [
-        { cat: 'name', label: 'zzqqxx（无命中）', fg: 0.17, ev: 8.67, speed: '51× 更快', fgW: '3%', evW: '70%' },
-        { cat: 'size', label: 'size:>1gb', fg: 0.22, ev: 8.06, speed: '37× 更快', fgW: '4%', evW: '70%' },
-        { cat: 'regex', label: 'regex:^lib.*\\.dll$', fg: 4.44, ev: 108.69, speed: '24× 更快', fgW: '6%', evW: '74%' },
-        { cat: 'name', label: '项目（中文）', fg: 0.63, ev: 14.48, speed: '23× 更快', fgW: '6%', evW: '72%' },
-        { cat: 'name', label: 'e（512万命中）', fg: 1.15, ev: 14.84, speed: '13× 更快', fgW: '8%', evW: '72%' },
-        { cat: 'name', label: 'windows', fg: 0.96, ev: 9.31, speed: '9.7× 更快', fgW: '10%', evW: '68%' },
-        { cat: 'size', label: 'e 按修改时间排序', fg: 3.60, ev: 27.62, speed: '7.7× 更快', fgW: '12%', evW: '74%' },
-        { cat: 'regex', label: '!config rs', fg: 2.78, ev: 18.86, speed: '6.8× 更快', fgW: '14%', evW: '72%' },
-        { cat: 'regex', label: 'path:windows\\system32 dll', fg: 1.84, ev: 11.56, speed: '6.3× 更快', fgW: '14%', evW: '70%' },
-        { cat: 'size', label: 'size:>1mb', fg: 1.05, ev: 8.22, speed: '7.8× 更快', fgW: '11%', evW: '70%' }
+        { cat: 'regex', label: 'regex:^lib.*\\.dll$', fg: 3.08, rep: 0.25, ev: 106.24 },
+        { cat: 'size', label: 'size:>1gb', fg: 0.60, rep: 0.03, ev: 7.08 },
+        { cat: 'size', label: 'e 按修改时间排序', fg: 3.05, rep: 0.04, ev: 27.65 },
+        { cat: 'regex', label: '!config rs', fg: 2.97, rep: 0.14, ev: 18.04 },
+        { cat: 'name', label: '项目（中文）', fg: 2.46, rep: 0.19, ev: 13.38 },
+        { cat: 'name', label: 'e（512万命中）', fg: 3.03, rep: 0.06, ev: 15.59 },
+        { cat: 'name', label: 'windows', fg: 2.54, rep: 0.12, ev: 8.46 },
+        { cat: 'size', label: 'size:>1mb', fg: 0.88, rep: 0.18, ev: 7.36 },
+        { cat: 'name', label: 'zzqqxx（无命中）', fg: 2.24, rep: 0.01, ev: 8.42 },
+        { cat: 'regex', label: 'path:windows\\system32 dll', fg: 3.74, rep: 0.12, ev: 10.88 }
       ];
       var benchRows = document.getElementById('bench-rows');
       var benchTabs = document.querySelectorAll('.bench-tab');
@@ -747,13 +748,17 @@ cd flowGo &amp;&amp; cargo build --release --locked --bin flowgo
       function renderBench(cat) {
         var list = cat === 'all' ? benchData.slice(0, 7) : benchData.filter(function (i) { return i.cat === cat; });
         benchRows.innerHTML = list.map(function (item) {
+          var ratio = item.ev / item.fg;
+          var speed = (ratio >= 10 ? Math.round(ratio) : ratio.toFixed(1)) + '×<span class="hidden sm:inline"> 更快</span>';
+          var evWidth = 70;
+          var fgWidth = evWidth / ratio;
           return '<div class="grid grid-cols-12 items-center gap-3">' +
             '<div class="col-span-4 font-mono text-xs sm:text-sm font-semibold text-light-text-primary dark:text-dark-text-primary truncate" title="' + item.label + '">' + item.label + '</div>' +
             '<div class="col-span-6 flex flex-col gap-1">' +
-              '<div class="flex items-center gap-2"><div class="h-3 rounded-r-md bg-brand-emerald" style="width:' + item.fgW + '; min-width:6px;"></div><span class="font-mono text-xs font-bold text-brand-deep dark:text-dark-brand-emerald tabular-nums whitespace-nowrap shrink-0">' + item.fg.toFixed(2) + ' ms</span></div>' +
-              '<div class="flex items-center gap-2"><div class="h-2.5 rounded-r-md bg-bar-muted dark:bg-dark-border" style="width:' + item.evW + ';"></div><span class="font-mono text-xs text-light-text-secondary dark:text-dark-text-secondary tabular-nums whitespace-nowrap shrink-0">' + item.ev.toFixed(2) + ' ms</span></div>' +
+              '<div class="flex items-center gap-2"><div class="h-3 rounded-r-md bg-brand-emerald" style="width:' + fgWidth.toFixed(1) + '%; min-width:6px;"></div><span class="font-mono text-xs font-bold text-brand-deep dark:text-dark-brand-emerald tabular-nums whitespace-nowrap shrink-0">' + item.fg.toFixed(2) + ' ms</span><span class="hidden sm:inline text-[11px] text-light-text-muted dark:text-dark-text-secondary tabular-nums whitespace-nowrap shrink-0">重复 ' + item.rep.toFixed(2) + ' ms</span></div>' +
+              '<div class="flex items-center gap-2"><div class="h-2.5 rounded-r-md bg-bar-muted dark:bg-dark-border" style="width:' + evWidth + '%;"></div><span class="font-mono text-xs text-light-text-secondary dark:text-dark-text-secondary tabular-nums whitespace-nowrap shrink-0">' + item.ev.toFixed(2) + ' ms</span></div>' +
             '</div>' +
-            '<div class="col-span-2 flex justify-end"><span class="px-2 py-0.5 rounded-md bg-brand-tint dark:bg-dark-surface-subtle border border-brand-emerald/30 text-brand-deep dark:text-dark-brand-emerald font-mono text-xs font-bold tabular-nums whitespace-nowrap">' + item.speed + '</span></div>' +
+            '<div class="col-span-2 flex justify-end"><span class="px-2 py-0.5 rounded-md bg-brand-tint dark:bg-dark-surface-subtle border border-brand-emerald/30 text-brand-deep dark:text-dark-brand-emerald font-mono text-xs font-bold tabular-nums whitespace-nowrap">' + speed + '</span></div>' +
           '</div>';
         }).join('');
       }
