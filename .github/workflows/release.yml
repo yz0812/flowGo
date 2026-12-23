@@ -176,6 +176,15 @@ jobs:
           - ``SHA256SUMS.txt``：校验和
 
           程序未做 Authenticode 签名，首次运行时 Windows SmartScreen 可能提示。
+
+          ## Code signing policy
+
+          Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+          - Committers and reviewers: [@yz0812](https://github.com/yz0812)
+          - Approvers: [@yz0812](https://github.com/yz0812)
+          - Build provenance: release binaries and installers are built automatically from this public repository using GitHub Actions hosted runners.
+          - Privacy policy: flowGo is a local desktop application. It does not collect or upload the user's local file index, clipboard history, configuration, or usage telemetry to third-party servers. Network access occurs only when the user checks for or downloads GitHub Releases updates or explicitly configures an external network service.
           "@
           gh release view $env:TAG *> $null
           if ($LASTEXITCODE -eq 0) {
