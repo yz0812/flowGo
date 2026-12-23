@@ -1,4 +1,4 @@
-@font-face { font-family: "Noto Sans SC Site"; src: url("assets/fonts/noto-sc.woff2?v=9480105d") format("woff2"); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: "Noto Sans SC Site"; src: url("assets/fonts/noto-sc.woff2?v=679c283f") format("woff2"); font-weight: 400 700; font-display: swap; }
 
 :root {
   --body: "Noto Sans SC Site", "Microsoft YaHei UI", "PingFang SC", sans-serif;

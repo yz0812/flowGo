@@ -270,9 +270,9 @@ python scripts/compare-everything.py
 
 前往 **[flowGo 官网](https://flowgo.accsunny.com/#download)** 或 **[GitHub Releases](https://github.com/yz0812/flowGo/releases)** 获取 Windows x64 构建产物：
 
-- **当前用户安装包**：`flowGo-0.4.0-windows-x64-setup.exe`（`~12.0 MiB`）
-- **便携版压缩包**：`flowGo-0.4.0-windows-x64-portable.zip`（`~10.2 MiB`，解压运行 `flowgo-portable.exe`，数据完全独立隔离、不修改开机启动）
-- **单文件程序**：`flowgo-0.4.0-windows-x64.exe`（`~24.8 MiB`，同步提供 `SHA256SUMS.txt` 校验和）
+- **当前用户安装包**：`flowGo-0.4.0-windows-x64-setup.exe`（`~13.4 MiB`）
+- **便携版压缩包**：`flowGo-0.4.0-windows-x64-portable.zip`（`~10.7 MiB`，解压运行 `flowgo-portable.exe`，数据完全独立隔离、不修改开机启动）
+- **单文件程序**：`flowgo-0.4.0-windows-x64.exe`（`~25.8 MiB`，同步提供 `SHA256SUMS.txt` 校验和）
 
 > [!TIP]
 > 开源发行版暂未配置商业 Authenticode 签名，首次运行时 Windows SmartScreen 可能提示，可核对 `SHA256SUMS.txt` 或直接从源码构建。
