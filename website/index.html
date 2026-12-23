@@ -1,880 +1,445 @@
-<!DOCTYPE html>
-<html lang="zh-CN" class="scroll-smooth">
+<!doctype html>
+<html lang="zh-CN">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>flowGo — Windows 极速搜索 × 本地 AI Agent 工作台</title>
-  <meta name="description" content="flowGo 是一款用 Rust 与 CPUI 构建的 Windows 原生启动器、零依赖 NTFS 增量文件搜索引擎与本机 MCP 2025-11-25 AI Agent 工作台。727 万文件毫秒级响应，内存约为 Everything 1/3，内置 25 个细粒度 MCP 工具。">
-  <link rel="canonical" href="https://flowgo.accsunny.com/">
-  <link rel="icon" href="./assets/flowgo.ico" type="image/x-icon">
-  <link rel="apple-touch-icon" href="./assets/flowgo.png">
-  <meta property="og:type" content="website">
-  <meta property="og:title" content="flowGo — Windows 极速搜索 × 本地 AI Agent 工作台">
-  <meta property="og:description" content="零依赖原生 NTFS 增量搜索引擎（33 项查询首次与重复执行均快于 Everything 1.5，内存约为其 1/3），内置 25 个细粒度 MCP 工具，一键接入 6 大本地 AI Agent。">
-  <meta property="og:url" content="https://flowgo.accsunny.com/">
-  <meta property="og:image" content="https://flowgo.accsunny.com/assets/hero-banner.png">
-  <meta name="twitter:card" content="summary_large_image">
-  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-  <script id="tailwind-config" src="./tailwind.config.js"></script>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet">
-  <style>
-    * { box-sizing: border-box; }
-    .tabular-nums { font-variant-numeric: tabular-nums; }
-    [hidden] { display: none !important; }
-  </style>
-  <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem('flowgo-theme');
-        if (saved === 'dark') {
-          document.documentElement.classList.add('dark');
-        }
-      } catch (e) {}
-    })();
-  </script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>flowGo：Windows 启动器和文件搜索</title>
+<meta name="description" content="Windows 上的启动器。找文件、开应用、算数、换时区都在一个框里，也能让 Claude Code、Codex 等 AI Agent 直接查你电脑上的文件。">
+<meta name="theme-color" content="#86bfea">
+<link rel="canonical" href="https://flowgo.accsunny.com/">
+<link rel="icon" href="assets/flowgo.ico">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://flowgo.accsunny.com/">
+<meta property="og:title" content="flowGo：Windows 启动器和文件搜索">
+<meta property="og:description" content="Windows 上的启动器。找文件、开应用、算数都在一个框里，你的 AI Agent 也能用。">
+<meta property="og:image" content="https://flowgo.accsunny.com/assets/share.jpg?v=d10b46dd">
+<meta name="twitter:card" content="summary_large_image">
+<script>
+(function(){var t;try{t=localStorage.getItem("flowgo-theme")}catch(e){}
+if(t!=="dark"&&t!=="light")t=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";
+document.documentElement.dataset.theme=t;
+var l=document.createElement("link");l.rel="preload";l.as="image";l.fetchPriority="high";
+l.href=t==="dark"?"assets/wall/night.webp?v=dd015ba6":"assets/wall/day.webp?v=048059d3";document.head.append(l)})();
+</script>
+<link rel="preload" href="assets/fonts/noto-sc.woff2?v=9480105d" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="styles.css?v=9d8d2010">
 </head>
-<body class="min-h-screen bg-light-background dark:bg-dark-background text-light-text-primary dark:text-dark-text-primary font-body antialiased transition-colors duration-200">
+<body>
+<svg width="0" height="0" class="sprite" aria-hidden="true">
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6zM14 3v5h5M9 13h7M9 17h5"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6h6l2 2.5h10V19H3z"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.2 2.2M16.2 16.2l2.2 2.2M18.4 5.6l-2.2 2.2M7.8 16.2l-2.2 2.2"/></symbol>
+  <symbol id="i-calc" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8.5 7.5h7M8.5 12h.01M12 12h.01M15.5 12h.01M8.5 16.5h.01M12 16.5h.01M15.5 16.5h.01"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="m4 20 1-4L16 5l3 3L8 19z"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c5 5 5 12 0 17M12 3.5c-5 5-5 12 0 17"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3 7 7M17 17l1.7 1.7M18.7 5.3 17 7M7 17l-1.7 1.7"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V4H4v11h5"/></symbol>
+  <symbol id="i-win" viewBox="0 0 66 10"><path d="M0 5h10M28.5.5h9v9h-9zM56 0l10 10M66 0 56 10"/></symbol>
+  <symbol id="c-start" viewBox="0 0 20 20"><path fill="#1b7fd1" d="M1 1h8.3v8.3H1zM10.7 1H19v8.3h-8.3zM1 10.7h8.3V19H1zM10.7 10.7H19V19h-8.3z"/></symbol>
+  <symbol id="c-folder" viewBox="0 0 20 20"><path d="M1 4h7l2 2h9v11H1z" fill="#e9a93a"/><path d="M1 8h18v9H1z" fill="#ffcf62"/></symbol>
+</svg>
 
-  <!-- 1. Sticky Top Navigation Bar -->
-  <header class="sticky top-0 z-50 border-b border-light-border dark:border-dark-border bg-light-background/95 dark:bg-dark-background/95">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
-      <!-- Brand -->
-      <a href="#" class="flex items-center gap-2.5 shrink-0">
-        <div class="w-9 h-9 rounded-xl bg-brand-deep dark:bg-brand-emerald flex items-center justify-center shadow-sm">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path d="M5 6.5H13.5M5 6.5V17.5M5 12H11.5" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-            <path d="M14.5 8.5L19 12L14.5 15.5" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-        </div>
-        <span class="font-headline font-extrabold text-xl tracking-tight text-light-text-primary dark:text-dark-text-primary">flowGo</span>
-      </a>
+<a class="skip" href="#speed">跳到正文</a>
 
-      <!-- Desktop Nav Links -->
-      <nav class="hidden md:flex items-center gap-7 text-sm font-medium text-light-text-secondary dark:text-dark-text-secondary">
-        <a href="#search" class="hover:text-brand-deep dark:hover:text-dark-brand-emerald transition-colors">极速搜索</a>
-        <a href="#agent" class="hover:text-brand-deep dark:hover:text-dark-brand-emerald transition-colors">AI Agent / MCP</a>
-        <a href="#benchmarks" class="hover:text-brand-deep dark:hover:text-dark-brand-emerald transition-colors">性能实测</a>
-        <a href="#productivity" class="hover:text-brand-deep dark:hover:text-dark-brand-emerald transition-colors">桌面效率</a>
-        <a href="#download" class="hover:text-brand-deep dark:hover:text-dark-brand-emerald transition-colors">下载</a>
-      </nav>
-
-      <!-- Actions -->
-      <div class="flex items-center gap-2.5">
-        <!-- Theme Toggle -->
-        <button id="theme-toggle" type="button" aria-label="切换深浅色主题" class="w-9 h-9 rounded-lg border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface text-light-text-secondary dark:text-dark-text-secondary hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle flex items-center justify-center transition-colors">
-          <svg id="icon-moon" class="block dark:hidden" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-          </svg>
-          <svg id="icon-sun" class="hidden dark:block" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
-          </svg>
-        </button>
-
-        <!-- GitHub Link -->
-        <a href="https://github.com/yz0812/flowGo" target="_blank" rel="noopener noreferrer" class="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface text-light-text-primary dark:text-dark-text-primary hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-sm font-medium transition-colors">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/>
-          </svg>
-          <span>GitHub</span>
-        </a>
-
-        <!-- Primary CTA -->
-        <a href="#download" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-brand-deep hover:bg-brand-forest text-white text-sm font-semibold shadow-sm transition-colors">
-          <span>下载 v0.3.10</span>
-        </a>
+<div class="desk" id="top">
+  <header>
+    <nav class="nav wide" aria-label="主导航">
+      <a class="brand" href="#top" aria-label="flowGo 首页"><img src="assets/flowgo.png?v=2091b6f5" width="28" height="28" alt="">flowGo</a>
+      <div class="nav-links">
+        <a href="#speed">搜索速度</a>
+        <a href="#agent">AI Agent</a>
+        <a href="#input">用法</a>
+        <a href="#download">下载</a>
       </div>
-    </div>
+      <div class="nav-end">
+        <a href="https://github.com/yz0812/flowGo">GitHub</a>
+        <button class="theme" type="button" id="theme" aria-label="切换深浅色"><svg class="ic sun" aria-hidden="true"><use href="#i-sun"/></svg><svg class="ic moon" aria-hidden="true"><use href="#i-moon"/></svg></button>
+      </div>
+    </nav>
   </header>
-
-  <main>
-    <!-- 2. Hero Section -->
-    <section class="relative overflow-hidden border-b border-light-border dark:border-dark-border">
-      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-12 pb-16 lg:pt-16 lg:pb-20">
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
-          <!-- Left Hero Copy -->
-          <div class="lg:col-span-6 flex flex-col gap-6 min-w-0">
-            <div class="inline-flex items-center gap-2 self-start px-3 py-1.5 rounded-full bg-brand-tint dark:bg-dark-surface-subtle border border-brand-emerald/30 dark:border-dark-border text-brand-deep dark:text-dark-brand-emerald font-mono text-xs font-semibold">
-              <span class="w-2 h-2 rounded-full bg-brand-emerald"></span>
-              <span>v0.3.10 · Windows x64 · Rust + CPUI · MCP 2025-11-25</span>
-            </div>
-
-            <h1 class="font-headline font-extrabold text-4xl sm:text-5xl tracking-tight leading-tight text-light-text-primary dark:text-dark-text-primary text-balance">
-              Windows 极速搜索 ×<br/>
-              <span class="text-brand-deep dark:text-dark-brand-emerald">本地 AI Agent 工作台</span>
-            </h1>
-
-            <p class="text-base sm:text-lg leading-relaxed text-light-text-secondary dark:text-dark-text-secondary text-pretty">
-              无需 Everything 的原生 NTFS 增量搜索引擎，727 万文件毫秒级响应，内存仅需约 1/3；内置 25 个细粒度 MCP 工具，一键接入 Claude Code、Codex、Cursor 等 6 大 AI Agent。
-            </p>
-
-            <!-- CTA Buttons -->
-            <div class="flex flex-wrap items-center gap-3.5 pt-1">
-              <a href="https://github.com/yz0812/flowGo/releases/download/v0.3.10/flowGo-0.3.10-windows-x64-setup.exe" class="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-brand-deep hover:bg-brand-forest text-white font-semibold text-sm shadow-emerald-glow transition-colors">
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                <span>下载 Windows 安装包</span>
-              </a>
-              <a href="https://github.com/yz0812/flowGo/releases/download/v0.3.10/flowGo-0.3.10-windows-x64-portable.zip" class="inline-flex items-center gap-2 px-5 py-3 rounded-xl border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-text-primary dark:text-dark-text-primary font-semibold text-sm shadow-card transition-colors">
-                <span>获取便携版 ZIP</span>
-              </a>
-              <a href="https://github.com/yz0812/flowGo" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-2 py-2 text-sm font-semibold text-light-text-secondary dark:text-dark-text-secondary hover:text-brand-deep dark:hover:text-dark-brand-emerald transition-colors">
-                <span>查看 GitHub 源码</span>
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
-              </a>
-            </div>
-          </div>
-
-          <!-- Right Interactive flowGo Launcher Demo -->
-          <div class="lg:col-span-6 min-w-0 flex flex-col gap-3">
-            <!-- Scenario Switcher Tabs -->
-            <div class="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="启动器场景演示">
-              <button type="button" data-demo="search" class="demo-tab px-3 py-1.5 rounded-lg font-mono text-xs font-semibold bg-brand-deep text-white transition-colors">全盘搜索 @f ext:rs</button>
-              <button type="button" data-demo="agent" class="demo-tab px-3 py-1.5 rounded-lg font-mono text-xs font-semibold bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-text-secondary dark:text-dark-text-secondary hover:text-light-text-primary dark:hover:text-dark-text-primary transition-colors">AI Agent 协同</button>
-              <button type="button" data-demo="tools" class="demo-tab px-3 py-1.5 rounded-lg font-mono text-xs font-semibold bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-text-secondary dark:text-dark-text-secondary hover:text-light-text-primary dark:hover:text-dark-text-primary transition-colors">内置工具 now</button>
-              <button type="button" data-demo="pinyin" class="demo-tab px-3 py-1.5 rounded-lg font-mono text-xs font-semibold bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-text-secondary dark:text-dark-text-secondary hover:text-light-text-primary dark:hover:text-dark-text-primary transition-colors">拼音启动 wx</button>
-            </div>
-
-            <!-- Launcher Window -->
-            <div class="bg-light-surface dark:bg-dark-surface rounded-2xl border border-light-border dark:border-dark-border shadow-ambient-lg overflow-hidden">
-              <!-- Input Row -->
-              <div class="px-5 py-4 border-b border-light-border dark:border-dark-border flex items-center justify-between gap-3">
-                <div class="flex items-center gap-3 min-w-0 flex-1">
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#07C160" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" class="shrink-0">
-                    <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
-                  </svg>
-                  <div id="demo-query" class="font-mono text-sm sm:text-base font-medium text-light-text-primary dark:text-dark-text-primary truncate flex items-center">
-                    <span class="text-brand-deep dark:text-dark-brand-emerald font-semibold mr-1.5">@f</span>
-                    <span class="text-amber-ink dark:text-amber-tint font-semibold mr-1.5">ext:rs</span>
-                    <span>content:"mcp"</span>
-                    <span class="inline-block w-1 h-5 bg-brand-emerald ml-1 rounded-full"></span>
-                  </div>
-                </div>
-                <kbd id="demo-kbd" class="shrink-0 px-2.5 py-1 rounded-lg bg-amber-tint dark:bg-dark-surface-subtle border border-amber-keycap/40 dark:border-dark-border text-amber-ink dark:text-amber-tint font-mono text-xs font-semibold">Alt + Space</kbd>
-              </div>
-
-              <!-- Results List -->
-              <div id="demo-results" class="p-3 flex flex-col gap-2 bg-light-background/70 dark:bg-dark-background/50">
-                <!-- Populated by JS (initial SSR fallback included) -->
-                <div class="px-3.5 py-3 rounded-xl bg-brand-tint dark:bg-dark-surface-subtle border border-brand-emerald/50 flex items-center justify-between gap-3">
-                  <div class="min-w-0">
-                    <div class="font-mono text-sm font-semibold text-light-text-primary dark:text-dark-text-primary truncate">lib.rs · 3 处匹配</div>
-                    <div class="font-mono text-xs text-light-text-secondary dark:text-dark-text-secondary truncate">F:\work\code\rust\flowGo\crates\flowgo-mcp\src\</div>
-                  </div>
-                  <kbd class="shrink-0 px-2 py-1 rounded-lg bg-light-surface dark:bg-dark-surface border border-brand-emerald/40 text-brand-deep dark:text-dark-brand-emerald font-mono text-xs font-semibold">Enter</kbd>
-                </div>
-                <div class="px-3.5 py-2.5 rounded-xl bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border flex items-center justify-between gap-3">
-                  <div class="min-w-0">
-                    <div class="font-mono text-sm font-medium text-light-text-primary dark:text-dark-text-primary truncate">columns.rs</div>
-                    <div class="font-mono text-xs text-light-text-secondary dark:text-dark-text-secondary truncate">F:\work\code\rust\flowGo\crates\flowgo-files\src\query\ · 列式索引</div>
-                  </div>
-                  <span class="font-mono text-xs text-light-text-secondary dark:text-dark-text-secondary tabular-nums shrink-0">14.2 KB</span>
-                </div>
-                <div class="px-3.5 py-2.5 rounded-xl bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border flex items-center justify-between gap-3">
-                  <div class="min-w-0">
-                    <div class="font-mono text-sm font-medium text-light-text-primary dark:text-dark-text-primary truncate">names.rs</div>
-                    <div class="font-mono text-xs text-light-text-secondary dark:text-dark-text-secondary truncate">F:\work\code\rust\flowGo\crates\flowgo-files\src\disk\ · file-index-v2</div>
-                  </div>
-                  <span class="font-mono text-xs text-light-text-secondary dark:text-dark-text-secondary tabular-nums shrink-0">28.6 KB</span>
-                </div>
-              </div>
-
-              <!-- Footer Status -->
-              <div class="px-5 py-2.5 bg-light-surface dark:bg-dark-surface border-t border-light-border dark:border-dark-border flex items-center justify-between text-xs font-mono text-light-text-secondary dark:text-dark-text-secondary tabular-nums">
-                <span class="flex items-center gap-2"><span class="w-2 h-2 rounded-full bg-brand-emerald"></span><span id="demo-status">NTFS 实时同步 · 7,269,181 索引</span></span>
-                <span id="demo-latency" class="font-semibold text-brand-deep dark:text-dark-brand-emerald">1.4 ms</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- 4 Core Metric Cards Strip -->
-        <div class="mt-12 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-5 shadow-card flex flex-col gap-1.5">
-            <div class="font-mono font-extrabold text-2xl text-brand-deep dark:text-dark-brand-emerald tabular-nums">2.67 ms</div>
-            <div class="text-sm text-light-text-secondary dark:text-dark-text-secondary">727 万条目首次查询中位耗时</div>
-          </div>
-          <div class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-5 shadow-card flex flex-col gap-1.5">
-            <div class="font-mono font-extrabold text-2xl text-brand-deep dark:text-dark-brand-emerald tabular-nums">209 MiB</div>
-            <div class="text-sm text-light-text-secondary dark:text-dark-text-secondary">内存约为 Everything 1/3</div>
-          </div>
-          <div class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-5 shadow-card flex flex-col gap-1.5">
-            <div class="font-mono font-extrabold text-2xl text-brand-deep dark:text-dark-brand-emerald tabular-nums">25 工具</div>
-            <div class="text-sm text-light-text-secondary dark:text-dark-text-secondary">本地 MCP + PDF OCR</div>
-          </div>
-          <div class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-5 shadow-card flex flex-col gap-1.5">
-            <div class="font-mono font-extrabold text-2xl text-brand-deep dark:text-dark-brand-emerald tabular-nums">~8 MB</div>
-            <div class="text-sm text-light-text-secondary dark:text-dark-text-secondary">托盘常驻极轻内存</div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 3. Ultra-Fast Search & Everything 1.5 Benchmark Section -->
-    <section id="search" class="py-16 lg:py-20 border-b border-light-border dark:border-dark-border">
-      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col gap-10">
-        <!-- Section Heading -->
-        <div class="flex flex-col gap-3 max-w-3xl">
-          <span class="font-mono text-xs font-semibold uppercase tracking-wider text-brand-deep dark:text-dark-brand-emerald">Native NTFS Search Engine</span>
-          <h2 class="font-headline font-extrabold text-3xl sm:text-4xl tracking-tight text-light-text-primary dark:text-dark-text-primary">
-            零依赖原生 NTFS 引擎，33 项同机查询全面领先 Everything 1.5
-          </h2>
-          <p class="text-base text-light-text-secondary dark:text-dark-text-secondary leading-relaxed">
-            直接解析磁盘底层结构并持续增量同步，无需安装任何第三方服务即可获得比 Everything 更快、更省内存的检索体验。
-          </p>
-        </div>
-
-        <!-- 3 Technical Pillars -->
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-5">
-          <div class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-6 shadow-card flex flex-col gap-3">
-            <div class="w-10 h-10 rounded-xl bg-brand-tint dark:bg-dark-surface-subtle text-brand-deep dark:text-dark-brand-emerald flex items-center justify-center">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
-            </div>
-            <h3 class="font-headline font-bold text-lg text-light-text-primary dark:text-dark-text-primary">原生 NTFS $MFT + USN 追踪</h3>
-            <p class="text-sm text-light-text-secondary dark:text-dark-text-secondary leading-relaxed">
-              支持非特权用户与管理员双轨增量同步，文件增删改秒级感知，彻底告别全盘扫描卡顿。
-            </p>
-          </div>
-
-          <div class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-6 shadow-card flex flex-col gap-3">
-            <div class="w-10 h-10 rounded-xl bg-brand-tint dark:bg-dark-surface-subtle text-brand-deep dark:text-dark-brand-emerald flex items-center justify-center">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/></svg>
-            </div>
-            <h3 class="font-headline font-bold text-lg text-light-text-primary dark:text-dark-text-primary">分块压缩段 file-index-v2</h3>
-            <p class="text-sm text-light-text-secondary dark:text-dark-text-secondary leading-relaxed">
-              727 万文件搜索后工作集 209.2 MiB（对比 Everything 1.5 的 611.8 MiB，节省约 66% 内存）。
-            </p>
-          </div>
-
-          <div class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-6 shadow-card flex flex-col gap-3">
-            <div class="w-10 h-10 rounded-xl bg-brand-tint dark:bg-dark-surface-subtle text-brand-deep dark:text-dark-brand-emerald flex items-center justify-center">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-            </div>
-            <h3 class="font-headline font-bold text-lg text-light-text-primary dark:text-dark-text-primary">块级 Trigram 倒排索引</h3>
-            <p class="text-sm text-light-text-secondary dark:text-dark-text-secondary leading-relaxed">
-              毫秒级响应复杂正则 <span class="font-mono text-xs">regex:</span>、中文分词、拼音首字母、大小日期过滤与正文搜索。
-            </p>
-          </div>
-        </div>
-
-        <!-- Interactive Benchmark Panel -->
-        <div id="benchmarks" class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-          <!-- Left Chart Card -->
-          <div class="lg:col-span-8 min-w-0 bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-6 shadow-ambient flex flex-col gap-5">
-            <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-light-border dark:border-dark-border">
-              <div class="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="性能实测分类">
-                <button type="button" data-bench="all" class="bench-tab px-3 py-1.5 rounded-lg text-xs font-semibold bg-brand-deep text-white transition-colors">全部核心</button>
-                <button type="button" data-bench="name" class="bench-tab px-3 py-1.5 rounded-lg text-xs font-semibold bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-text-secondary dark:text-dark-text-secondary hover:text-light-text-primary dark:hover:text-dark-text-primary transition-colors">文件名与拼音</button>
-                <button type="button" data-bench="regex" class="bench-tab px-3 py-1.5 rounded-lg text-xs font-semibold bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-text-secondary dark:text-dark-text-secondary hover:text-light-text-primary dark:hover:text-dark-text-primary transition-colors">正则与组合</button>
-                <button type="button" data-bench="size" class="bench-tab px-3 py-1.5 rounded-lg text-xs font-semibold bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-text-secondary dark:text-dark-text-secondary hover:text-light-text-primary dark:hover:text-dark-text-primary transition-colors">大小日期与排序</button>
-              </div>
-              <div class="flex items-center gap-4 text-xs font-medium">
-                <span class="inline-flex items-center gap-1.5 text-brand-deep dark:text-dark-brand-emerald font-semibold"><span class="w-3 h-3 rounded-sm bg-brand-emerald inline-block"></span>flowGo</span>
-                <span class="inline-flex items-center gap-1.5 text-light-text-secondary dark:text-dark-text-secondary"><span class="w-3 h-3 rounded-sm bg-bar-muted dark:bg-dark-border inline-block"></span>Everything 1.5</span>
-              </div>
-            </div>
-
-            <div id="bench-rows" class="flex flex-col gap-3.5">
-              <!-- Initial rows (updated by JS on tab click) -->
-            </div>
-          </div>
-
-          <!-- Right Memory & Test Env Card -->
-          <div class="lg:col-span-4 min-w-0 flex flex-col gap-5">
-            <div class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-6 shadow-ambient flex flex-col gap-4">
-              <div class="flex items-center justify-between">
-                <h3 class="font-headline font-bold text-lg text-light-text-primary dark:text-dark-text-primary">搜索后内存对比</h3>
-                <span class="px-2.5 py-1 rounded-full bg-brand-tint dark:bg-dark-surface-subtle border border-brand-emerald/30 text-brand-deep dark:text-dark-brand-emerald font-mono text-xs font-bold">节省 66% 内存</span>
-              </div>
-              <div class="grid grid-cols-2 gap-3">
-                <div class="p-3.5 rounded-xl bg-brand-tint/60 dark:bg-dark-surface-subtle border border-brand-emerald/25">
-                  <div class="text-xs font-medium text-brand-deep dark:text-dark-brand-emerald mb-1">flowGo 工作集</div>
-                  <div class="font-mono font-extrabold text-2xl text-brand-deep dark:text-dark-brand-emerald tabular-nums">209.2 <span class="text-xs">MiB</span></div>
-                </div>
-                <div class="p-3.5 rounded-xl bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border">
-                  <div class="text-xs font-medium text-light-text-secondary dark:text-dark-text-secondary mb-1">Everything 1.5</div>
-                  <div class="font-mono font-bold text-2xl text-light-text-secondary dark:text-dark-text-secondary tabular-nums">611.8 <span class="text-xs">MiB</span></div>
-                </div>
-              </div>
-              <div class="w-full h-3 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle overflow-hidden border border-light-border dark:border-dark-border">
-                <div class="h-full bg-brand-emerald rounded-full" style="width: 34.2%;"></div>
-              </div>
-            </div>
-
-            <div class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-6 shadow-card flex flex-col gap-2.5 flex-1">
-              <h3 class="font-headline font-bold text-base text-light-text-primary dark:text-dark-text-primary">严谨同机实测环境</h3>
-              <ul class="text-xs sm:text-sm text-light-text-secondary dark:text-dark-text-secondary flex flex-col gap-2 leading-relaxed">
-                <li class="flex items-center justify-between border-b border-light-border/60 dark:border-dark-border pb-1.5"><span>真实索引规模</span><span class="font-mono font-semibold text-light-text-primary dark:text-dark-text-primary tabular-nums">7,269,181 条</span></li>
-                <li class="flex items-center justify-between border-b border-light-border/60 dark:border-dark-border pb-1.5"><span>处理器平台</span><span class="font-mono font-semibold text-light-text-primary dark:text-dark-text-primary">Ryzen 9 9900X</span></li>
-                <li class="flex items-center justify-between border-b border-light-border/60 dark:border-dark-border pb-1.5"><span>操作系统</span><span class="font-mono font-semibold text-light-text-primary dark:text-dark-text-primary">Windows 11 23H2</span></li>
-                <li class="flex items-center justify-between"><span>对比方式</span><span class="font-mono font-semibold text-brand-deep dark:text-dark-brand-emerald">33 项查询首次耗时</span></li>
-              </ul>
-              <p class="text-[11px] text-light-text-muted dark:text-dark-text-secondary mt-2 leading-relaxed">
-                注：对比对象为 Everything 1.5.0.1423b (x64)，flowGo 数据来自开发分支最新索引优化（尚未并入 v0.3.10 安装包），由 <span class="font-mono">scripts/compare-everything.py</span> 同机复现。首次指每条查询单独启动进程后的第一次执行；重复执行同一条件时中位耗时为 0.14 ms。
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 4. AI Agent x MCP Workbench Section -->
-    <section id="agent" class="py-16 lg:py-20 border-b border-light-border dark:border-dark-border">
-      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col gap-10">
-        <div class="flex flex-col gap-3 max-w-3xl">
-          <span class="font-mono text-xs font-semibold uppercase tracking-wider text-brand-deep dark:text-dark-brand-emerald">Local AI Agent × MCP 2025-11-25</span>
-          <h2 class="font-headline font-extrabold text-3xl sm:text-4xl tracking-tight text-light-text-primary dark:text-dark-text-primary">
-            为本地 AI Agent 而生的安全工作台
-          </h2>
-          <p class="text-base text-light-text-secondary dark:text-dark-text-secondary leading-relaxed">
-            一键为 Claude Code、Codex、Cursor、Antigravity、Pi、OpenCode 写入配置并安装 <span class="font-mono text-sm font-semibold text-light-text-primary dark:text-dark-text-primary">flowgo Skill</span>，让大模型优先调用毫秒级本地索引与 OCR，而非盲目遍历磁盘。
-          </p>
-        </div>
-
-        <!-- 6 AI Clients Strip -->
-        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-          <div class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl p-3.5 flex items-center gap-2.5 shadow-card">
-            <span class="w-8 h-8 rounded-lg bg-light-code-bg text-dark-brand-emerald flex items-center justify-center shrink-0 font-mono text-xs font-bold">CC</span>
-            <span class="font-mono text-sm font-semibold text-light-text-primary dark:text-dark-text-primary truncate">Claude Code</span>
-          </div>
-          <div class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl p-3.5 flex items-center gap-2.5 shadow-card">
-            <span class="w-8 h-8 rounded-lg bg-light-code-bg text-dark-brand-emerald flex items-center justify-center shrink-0 font-mono text-xs font-bold">CX</span>
-            <span class="font-mono text-sm font-semibold text-light-text-primary dark:text-dark-text-primary truncate">Codex</span>
-          </div>
-          <div class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl p-3.5 flex items-center gap-2.5 shadow-card">
-            <span class="w-8 h-8 rounded-lg bg-light-code-bg text-dark-brand-emerald flex items-center justify-center shrink-0 font-mono text-xs font-bold">CR</span>
-            <span class="font-mono text-sm font-semibold text-light-text-primary dark:text-dark-text-primary truncate">Cursor</span>
-          </div>
-          <div class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl p-3.5 flex items-center gap-2.5 shadow-card">
-            <span class="w-8 h-8 rounded-lg bg-light-code-bg text-dark-brand-emerald flex items-center justify-center shrink-0 font-mono text-xs font-bold">AG</span>
-            <span class="font-mono text-sm font-semibold text-light-text-primary dark:text-dark-text-primary truncate">Antigravity</span>
-          </div>
-          <div class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl p-3.5 flex items-center gap-2.5 shadow-card">
-            <span class="w-8 h-8 rounded-lg bg-light-code-bg text-dark-brand-emerald flex items-center justify-center shrink-0 font-mono text-xs font-bold">Pi</span>
-            <span class="font-mono text-sm font-semibold text-light-text-primary dark:text-dark-text-primary truncate">Pi</span>
-          </div>
-          <div class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl p-3.5 flex items-center gap-2.5 shadow-card">
-            <span class="w-8 h-8 rounded-lg bg-light-code-bg text-dark-brand-emerald flex items-center justify-center shrink-0 font-mono text-xs font-bold">OC</span>
-            <span class="font-mono text-sm font-semibold text-light-text-primary dark:text-dark-text-primary truncate">OpenCode</span>
-          </div>
-        </div>
-
-        <!-- Interactive MCP Tool Explorer + Security & Terminal -->
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-          <!-- Left: Interactive MCP Tool Explorer -->
-          <div class="lg:col-span-7 min-w-0 bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-6 shadow-ambient flex flex-col gap-5">
-            <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-light-border dark:border-dark-border">
-              <h3 class="font-headline font-bold text-lg text-light-text-primary dark:text-dark-text-primary">交互式 MCP 工具浏览器</h3>
-              <div class="flex items-center gap-2">
-                <button type="button" data-mcp="readonly" class="mcp-tab px-3 py-1.5 rounded-lg text-xs font-semibold bg-brand-deep text-white transition-colors">18 个只读查询工具</button>
-                <button type="button" data-mcp="managed" class="mcp-tab px-3 py-1.5 rounded-lg text-xs font-semibold bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-text-secondary dark:text-dark-text-secondary hover:text-light-text-primary dark:hover:text-dark-text-primary transition-colors">7 个受控管理工具</button>
-              </div>
-            </div>
-
-            <div id="mcp-tools-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <!-- Populated by JS -->
-            </div>
-          </div>
-
-          <!-- Right: 3-Layer Security + Dark JSON-RPC Terminal -->
-          <div class="lg:col-span-5 min-w-0 flex flex-col gap-5">
-            <div class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-6 shadow-card flex flex-col gap-3">
-              <h3 class="font-headline font-bold text-lg text-light-text-primary dark:text-dark-text-primary">三层纵深安全边界</h3>
-              <div class="p-3 rounded-xl bg-brand-tint/60 dark:bg-dark-surface-subtle border border-brand-emerald/25 text-sm">
-                <div class="font-semibold text-brand-deep dark:text-dark-brand-emerald">1. 默认关闭 · 零静默暴露</div>
-                <div class="text-xs text-light-text-secondary dark:text-dark-text-secondary mt-0.5">需手动开启本地 HTTP (127.0.0.1:8286) 或 stdio 通道</div>
-              </div>
-              <div class="p-3 rounded-xl bg-brand-tint/60 dark:bg-dark-surface-subtle border border-brand-emerald/25 text-sm">
-                <div class="font-semibold text-brand-deep dark:text-dark-brand-emerald">2. DPAPI 加密与目录级授权</div>
-                <div class="text-xs text-light-text-secondary dark:text-dark-text-secondary mt-0.5">凭证由 Windows DPAPI 保护，仅允许访问已授权目录</div>
-              </div>
-              <div class="p-3 rounded-xl bg-amber-tint/70 dark:bg-dark-surface-subtle border border-amber-keycap/40 text-sm">
-                <div class="font-semibold text-amber-ink dark:text-amber-tint">3. 高危操作 30 秒桌面逐次确认</div>
-                <div class="text-xs text-light-text-secondary dark:text-dark-text-secondary mt-0.5">支持 dry_run 差异预览，超时自动拒绝</div>
-              </div>
-            </div>
-
-            <div class="bg-light-code-bg text-light-code-text rounded-2xl p-5 border border-dark-border shadow-ambient flex-1 flex flex-col justify-between gap-3 font-mono text-xs leading-relaxed">
-              <div class="flex items-center justify-between text-dark-text-secondary pb-2 border-b border-dark-border">
-                <span>MCP JSON-RPC 2.0 · Agent 实景对话</span>
-                <span class="text-dark-brand-emerald">12 ms</span>
-              </div>
-              <div class="text-dark-text-secondary">
-                用户：“帮我找 F 盘里最近 7 天修改、包含交付日期的 PDF 合同”
-              </div>
-              <div class="text-light-code-text bg-dark-surface-subtle p-3 rounded-xl border border-dark-border overflow-x-auto">
-                <span class="text-dark-brand-emerald">→ tools/call</span> search_documents<br/>
-                {"folder":"F:\\Contracts","query":"交付日期"}
-              </div>
-              <div class="text-dark-brand-emerald font-semibold">
-                ✓ 命中《2026年度技术服务合同.pdf》第 4 页 (source: "ocr")
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 5. Desktop Launcher & Dual-Channel Plugins Bento Section -->
-    <section id="productivity" class="py-16 lg:py-20 border-b border-light-border dark:border-dark-border">
-      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col gap-10">
-        <div class="flex flex-col gap-3 max-w-3xl">
-          <span class="font-mono text-xs font-semibold uppercase tracking-wider text-brand-deep dark:text-dark-brand-emerald">Desktop Launcher & Extensions</span>
-          <h2 class="font-headline font-extrabold text-3xl sm:text-4xl tracking-tight text-light-text-primary dark:text-dark-text-primary">
-            全能桌面启动器与双通道插件生态
-          </h2>
-        </div>
-
-        <div class="grid grid-cols-1 md:grid-cols-12 gap-5">
-          <!-- Bento 1 -->
-          <div class="md:col-span-6 bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-6 shadow-card flex flex-col justify-between gap-4">
-            <div class="flex items-center justify-between gap-2">
-              <h3 class="font-headline font-bold text-lg text-light-text-primary dark:text-dark-text-primary">拼音 / 首字母启动与 Ctrl+K 窗口调度</h3>
-              <span class="px-2.5 py-1 rounded-full bg-brand-tint dark:bg-dark-surface-subtle text-brand-deep dark:text-dark-brand-emerald font-mono text-xs font-bold shrink-0">P50 1.1 ms</span>
-            </div>
-            <p class="text-sm text-light-text-secondary dark:text-dark-text-secondary leading-relaxed">
-              支持全拼、首字母与容错匹配，结合 30 天本地使用频率智能排序；内置多启动配置与 <kbd class="px-1.5 py-0.5 rounded bg-amber-tint dark:bg-dark-surface-subtle border border-amber-keycap/40 text-amber-ink dark:text-amber-tint font-mono text-xs font-semibold">Ctrl+K</kbd> 实时窗口选择器，毫秒级切换任意打开窗口。
-            </p>
-          </div>
-
-          <!-- Bento 2 -->
-          <div class="md:col-span-6 bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-6 shadow-card flex flex-col justify-between gap-4">
-            <h3 class="font-headline font-bold text-lg text-light-text-primary dark:text-dark-text-primary">内置效率工具链（零外部依赖）</h3>
-            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono text-xs">
-              <div class="px-3 py-2 rounded-lg bg-light-code-bg text-light-code-text"><span class="text-dark-brand-emerald font-semibold">1+2*3</span> 计算</div>
-              <div class="px-3 py-2 rounded-lg bg-light-code-bg text-light-code-text"><span class="text-dark-brand-emerald font-semibold">now</span> 时区</div>
-              <div class="px-3 py-2 rounded-lg bg-light-code-bg text-light-code-text"><span class="text-dark-brand-emerald font-semibold">b64/sha256</span> 哈希</div>
-              <div class="px-3 py-2 rounded-lg bg-light-code-bg text-light-code-text"><span class="text-dark-brand-emerald font-semibold">ip/mac/uuid</span> 网络</div>
-              <div class="px-3 py-2 rounded-lg bg-light-code-bg text-light-code-text"><span class="text-dark-brand-emerald font-semibold">sn</span> 文本片段</div>
-              <div class="px-3 py-2 rounded-lg bg-light-code-bg text-light-code-text"><span class="text-dark-brand-emerald font-semibold">ws</span> 工作空间</div>
-            </div>
-          </div>
-
-          <!-- Bento 3 -->
-          <div class="md:col-span-5 bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-6 shadow-card flex flex-col gap-3">
-            <h3 class="font-headline font-bold text-lg text-light-text-primary dark:text-dark-text-primary">双通道插件架构</h3>
-            <div class="p-3.5 rounded-xl bg-brand-tint/60 dark:bg-dark-surface-subtle border border-brand-emerald/25">
-              <div class="font-mono text-sm font-bold text-brand-deep dark:text-dark-brand-emerald">WASM 沙箱组件</div>
-              <div class="text-xs text-light-text-secondary dark:text-dark-text-secondary mt-1">进程内微秒级冷启动，安全隔离文件系统与网络权限</div>
-            </div>
-            <div class="p-3.5 rounded-xl bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border">
-              <div class="font-mono text-sm font-bold text-light-text-primary dark:text-dark-text-primary">JSON-RPC 2.0 常驻进程</div>
-              <div class="text-xs text-light-text-secondary dark:text-dark-text-secondary mt-1">自由使用 Node.js / Python / 原生 Exe 编写扩展</div>
-            </div>
-          </div>
-
-          <!-- Bento 4 -->
-          <div class="md:col-span-7 bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-6 shadow-card flex flex-col justify-between gap-4">
-            <h3 class="font-headline font-bold text-lg text-light-text-primary dark:text-dark-text-primary">100% 本地隐私与高对比度双语体验</h3>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-              <div class="p-3.5 rounded-xl bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border">
-                <div class="font-semibold text-light-text-primary dark:text-dark-text-primary">无云端上传 · 安全模式</div>
-                <div class="text-xs text-light-text-secondary dark:text-dark-text-secondary mt-1">所有索引与配置仅留存本机，支持本地恢复点回滚</div>
-              </div>
-              <div class="p-3.5 rounded-xl bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border">
-                <div class="font-semibold text-light-text-primary dark:text-dark-text-primary">高对比度 & 简体中文/English</div>
-                <div class="text-xs text-light-text-secondary dark:text-dark-text-secondary mt-1">实时双语切换，浅色/深色/自定义 HEX 与 Windows 无障碍适配</div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Real Windows CPUI Screenshots Gallery -->
-        <div class="flex flex-col gap-5 pt-4">
-          <div class="flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <span class="font-mono text-xs font-semibold uppercase tracking-wider text-brand-deep dark:text-dark-brand-emerald">Real Desktop UI · CPUI 0.3.0</span>
-              <h3 class="font-headline font-bold text-2xl text-light-text-primary dark:text-dark-text-primary mt-1">真实 Windows 原生界面预览</h3>
-            </div>
-            <span class="text-xs text-light-text-secondary dark:text-dark-text-secondary">点击任意截图查看大图</span>
-          </div>
-
-          <div class="grid grid-cols-1 md:grid-cols-12 gap-5">
-            <button type="button" data-lightbox="./assets/screenshots/launcher-home.png" data-caption="启动器首页 · 收藏宫格、内置系统工具与默认翠绿强调色" class="gallery-item md:col-span-6 text-left group bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-4 shadow-card hover:border-brand-emerald/60 transition-all flex flex-col gap-3">
-              <div class="rounded-xl overflow-hidden bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border/70 dark:border-dark-border aspect-[16/9] flex items-center justify-center p-3">
-                <img src="./assets/screenshots/launcher-home.png" alt="flowGo 启动器首页" loading="lazy" class="max-h-full max-w-full object-contain rounded-lg group-hover:scale-[1.02] transition-transform duration-200" />
-              </div>
-              <div>
-                <div class="font-headline font-bold text-sm text-light-text-primary dark:text-dark-text-primary">启动器首页 · 收藏宫格</div>
-                <div class="text-xs text-light-text-secondary dark:text-dark-text-secondary mt-0.5">Alt + Space 瞬间唤起，常用应用、系统工具一键直达</div>
-              </div>
-            </button>
-
-            <button type="button" data-lightbox="./assets/screenshots/settings-mcp.png" data-caption="MCP 工作台 · HTTP / stdio 双传输、目录级授权与 6 大 AI Agent 一键安装" class="gallery-item md:col-span-6 text-left group bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-4 shadow-card hover:border-brand-emerald/60 transition-all flex flex-col gap-3">
-              <div class="rounded-xl overflow-hidden bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border/70 dark:border-dark-border aspect-[16/9] flex items-center justify-center p-2">
-                <img src="./assets/screenshots/settings-mcp.png" alt="flowGo MCP 工作台设置" loading="lazy" class="max-h-full max-w-full object-contain rounded-lg group-hover:scale-[1.02] transition-transform duration-200" />
-              </div>
-              <div>
-                <div class="font-headline font-bold text-sm text-light-text-primary dark:text-dark-text-primary">MCP 工作台 · AI Agent 一键接入</div>
-                <div class="text-xs text-light-text-secondary dark:text-dark-text-secondary mt-0.5">HTTP / stdio 双通道、DPAPI 加密权限与实时调用观测</div>
-              </div>
-            </button>
-
-            <button type="button" data-lightbox="./assets/screenshots/launcher-search.png" data-caption="即时搜索与分类筛选 · 中文 / 拼音 / 首字母匹配与标签过滤" class="gallery-item md:col-span-4 text-left group bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-4 shadow-card hover:border-brand-emerald/60 transition-all flex flex-col gap-3">
-              <div class="rounded-xl overflow-hidden bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border/70 dark:border-dark-border aspect-[4/3] flex items-center justify-center p-2">
-                <img src="./assets/screenshots/launcher-search.png" alt="即时搜索与分类筛选" loading="lazy" class="max-h-full max-w-full object-contain rounded-lg group-hover:scale-[1.02] transition-transform duration-200" />
-              </div>
-              <div class="font-headline font-bold text-sm text-light-text-primary dark:text-dark-text-primary">即时搜索与分类筛选</div>
-            </button>
-
-            <button type="button" data-lightbox="./assets/screenshots/launcher-plugin.png" data-caption="内置插件直出 · 表达式计算、时间/时区/时间戳、哈希与本机网络" class="gallery-item md:col-span-4 text-left group bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-4 shadow-card hover:border-brand-emerald/60 transition-all flex flex-col gap-3">
-              <div class="rounded-xl overflow-hidden bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border/70 dark:border-dark-border aspect-[4/3] flex items-center justify-center p-2">
-                <img src="./assets/screenshots/launcher-plugin.png" alt="内置插件直出" loading="lazy" class="max-h-full max-w-full object-contain rounded-lg group-hover:scale-[1.02] transition-transform duration-200" />
-              </div>
-              <div class="font-headline font-bold text-sm text-light-text-primary dark:text-dark-text-primary">内置插件直出 · 时间与计算</div>
-            </button>
-
-            <button type="button" data-lightbox="./assets/screenshots/settings-appearance.png" data-caption="外观与主题色 · 跟随系统 / 浅色 / 深色、预设配色与自定义 HEX 预览" class="gallery-item md:col-span-4 text-left group bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-4 shadow-card hover:border-brand-emerald/60 transition-all flex flex-col gap-3">
-              <div class="rounded-xl overflow-hidden bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border/70 dark:border-dark-border aspect-[4/3] flex items-center justify-center p-2">
-                <img src="./assets/screenshots/settings-appearance.png" alt="外观与主题色设置" loading="lazy" class="max-h-full max-w-full object-contain rounded-lg group-hover:scale-[1.02] transition-transform duration-200" />
-              </div>
-              <div class="font-headline font-bold text-sm text-light-text-primary dark:text-dark-text-primary">外观与自定义主题色</div>
-            </button>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 6. Download & Quick Start Section -->
-    <section id="download" class="py-16 lg:py-20">
-      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col gap-10">
-        <div class="flex flex-col gap-3 max-w-3xl">
-          <span class="font-mono text-xs font-semibold uppercase tracking-wider text-brand-deep dark:text-dark-brand-emerald">Download v0.3.10 · Windows x64</span>
-          <h2 class="font-headline font-extrabold text-3xl sm:text-4xl tracking-tight text-light-text-primary dark:text-dark-text-primary">
-            立即下载或从源码构建
-          </h2>
-        </div>
-
-        <!-- 3 Download Cards -->
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-5">
-          <div class="bg-light-surface dark:bg-dark-surface border-2 border-brand-emerald rounded-2xl p-6 shadow-emerald-glow flex flex-col justify-between gap-4">
-            <div>
-              <div class="flex items-center justify-between mb-2">
-                <span class="font-headline font-bold text-lg text-light-text-primary dark:text-dark-text-primary">当前用户安装包</span>
-                <span class="px-2 py-0.5 rounded bg-brand-tint dark:bg-dark-surface-subtle text-brand-deep dark:text-dark-brand-emerald font-mono text-xs font-bold">推荐</span>
-              </div>
-              <div class="font-mono text-xs text-light-text-secondary dark:text-dark-text-secondary break-all">flowGo-0.3.10-windows-x64-setup.exe</div>
-              <p class="text-sm text-light-text-secondary dark:text-dark-text-secondary mt-3">~10.4 MiB · 自动创建快捷方式与托盘开机自启</p>
-            </div>
-            <a href="https://github.com/yz0812/flowGo/releases/download/v0.3.10/flowGo-0.3.10-windows-x64-setup.exe" class="w-full py-2.5 px-4 rounded-xl bg-brand-deep hover:bg-brand-forest text-white text-sm font-semibold text-center transition-colors">下载安装包 (.exe)</a>
-          </div>
-
-          <div class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-6 shadow-card flex flex-col justify-between gap-4">
-            <div>
-              <div class="font-headline font-bold text-lg text-light-text-primary dark:text-dark-text-primary mb-2">便携版压缩包</div>
-              <div class="font-mono text-xs text-light-text-secondary dark:text-dark-text-secondary break-all">flowGo-0.3.10-windows-x64-portable.zip</div>
-              <p class="text-sm text-light-text-secondary dark:text-dark-text-secondary mt-3">~9.0 MiB · 独立数据目录，解压即用，不修改开机启动</p>
-            </div>
-            <a href="https://github.com/yz0812/flowGo/releases/download/v0.3.10/flowGo-0.3.10-windows-x64-portable.zip" class="w-full py-2.5 px-4 rounded-xl border border-light-border dark:border-dark-border bg-light-surface-subtle dark:bg-dark-surface-subtle hover:bg-light-surface-hover dark:hover:bg-dark-border text-light-text-primary dark:text-dark-text-primary text-sm font-semibold text-center transition-colors">下载便携版 (.zip)</a>
-          </div>
-
-          <div class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-2xl p-6 shadow-card flex flex-col justify-between gap-4">
-            <div>
-              <div class="font-headline font-bold text-lg text-light-text-primary dark:text-dark-text-primary mb-2">单文件程序</div>
-              <div class="font-mono text-xs text-light-text-secondary dark:text-dark-text-secondary break-all">flowgo-0.3.10-windows-x64.exe</div>
-              <p class="text-sm text-light-text-secondary dark:text-dark-text-secondary mt-3">零外部依赖单个可执行文件 · 同步提供 SHA256SUMS 校验清单</p>
-            </div>
-            <a href="https://github.com/yz0812/flowGo/releases/download/v0.3.10/flowgo-0.3.10-windows-x64.exe" class="w-full py-2.5 px-4 rounded-xl border border-light-border dark:border-dark-border bg-light-surface-subtle dark:bg-dark-surface-subtle hover:bg-light-surface-hover dark:hover:bg-dark-border text-light-text-primary dark:text-dark-text-primary text-sm font-semibold text-center transition-colors">下载单文件 (.exe)</a>
-          </div>
-        </div>
-
-        <!-- Source Build Block + SmartScreen Notice -->
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-          <div class="lg:col-span-7 bg-light-code-bg text-light-code-text rounded-2xl p-5 border border-dark-border flex flex-col justify-between gap-3">
-            <div class="flex items-center justify-between">
-              <span class="font-mono text-xs text-dark-text-secondary">从源码构建 (Windows x64 · Rust 2024 Edition)</span>
-              <button id="copy-build-btn" type="button" class="px-2.5 py-1 rounded-lg bg-dark-surface-subtle border border-dark-border text-xs font-mono text-dark-brand-emerald hover:bg-dark-surface transition-colors">复制命令</button>
-            </div>
-            <pre id="build-cmd" class="font-mono text-xs sm:text-sm text-light-code-text overflow-x-auto">git clone https://github.com/yz0812/flowGo.git
-cd flowGo &amp;&amp; cargo build --release --locked --bin flowgo
-.\target\release\flowgo.exe --show</pre>
-          </div>
-
-          <div class="lg:col-span-5 bg-amber-tint/50 dark:bg-dark-surface border border-amber-keycap/40 dark:border-dark-border rounded-2xl p-5 flex flex-col justify-center gap-2">
-            <div class="font-headline font-bold text-base text-amber-ink dark:text-amber-tint">关于 Windows SmartScreen 提示</div>
-            <p class="text-xs sm:text-sm text-light-text-secondary dark:text-dark-text-secondary leading-relaxed">
-              开源版本暂未配置商业 Authenticode 签名，首次运行可能弹出 SmartScreen 提示。可核对 <a href="https://github.com/yz0812/flowGo/releases/download/v0.3.10/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer" class="underline font-mono text-amber-ink dark:text-amber-tint">SHA256SUMS.txt</a> 后运行，或直接从源码编译。
-            </p>
-          </div>
-        </div>
-      </div>
-    </section>
-  </main>
-
-  <!-- 7. Footer -->
-  <footer class="border-t border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface py-10">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
-      <div class="flex flex-col gap-1.5">
-        <div class="flex items-center gap-2 font-headline font-extrabold text-lg text-light-text-primary dark:text-dark-text-primary">
-          <span class="w-6 h-6 rounded-md bg-brand-deep text-white inline-flex items-center justify-center text-xs font-mono">F&gt;</span>
-          <span>flowGo</span>
-        </div>
-        <p class="text-xs text-light-text-secondary dark:text-dark-text-secondary">
-          100% 本地索引与隐私保护 · 无遥测无云端上传 · flowgo.accsunny.com
-        </p>
-      </div>
-      <div class="flex flex-wrap items-center gap-6 text-sm text-light-text-secondary dark:text-dark-text-secondary">
-        <a href="https://github.com/yz0812/flowGo/blob/main/docs/native-ntfs-index.md" target="_blank" rel="noopener noreferrer" class="hover:text-brand-deep dark:hover:text-dark-brand-emerald">NTFS 索引架构</a>
-        <a href="https://github.com/yz0812/flowGo/blob/main/crates/flowgo-mcp/README.md" target="_blank" rel="noopener noreferrer" class="hover:text-brand-deep dark:hover:text-dark-brand-emerald">MCP 接入文档</a>
-        <a href="https://github.com/yz0812/flowGo/blob/main/docs/plugins.md" target="_blank" rel="noopener noreferrer" class="hover:text-brand-deep dark:hover:text-dark-brand-emerald">插件开发指南</a>
-        <a href="https://github.com/yz0812/flowGo/releases" target="_blank" rel="noopener noreferrer" class="hover:text-brand-deep dark:hover:text-dark-brand-emerald">GitHub Releases</a>
-      </div>
+  <div class="lead">
+    <h1>按下 Alt + Space，<wbr>文件就在眼前</h1>
+    <p>Windows 上的启动器。找文件、开应用、算数，也让 AI Agent 帮你找。</p>
+    <div class="cta">
+      <a class="btn solid" href="https://github.com/yz0812/flowGo/releases/download/v0.3.10/flowGo-0.3.10-windows-x64-setup.exe">下载安装包</a>
+      <a class="btn line" href="https://github.com/yz0812/flowGo/releases/download/v0.3.10/flowGo-0.3.10-windows-x64-portable.zip">下载便携版</a>
     </div>
-  </footer>
+  </div>
+  <div class="lx" id="hero-lx" data-rows="5"><noscript><p class="lx-nojs">打开 JavaScript 就能在这里试用启动器。</p></noscript></div>
+  <div class="task" aria-hidden="true">
+    <span><svg class="ic fill" aria-hidden="true"><use href="#c-start"/></svg></span><span><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg></span><span><svg class="ic fill" aria-hidden="true"><use href="#c-folder"/></svg></span><span class="on"><img src="assets/flowgo.png?v=2091b6f5" width="22" height="22" alt=""></span>
+    <time id="clock"></time>
+  </div>
+</div>
 
-  <!-- Lightbox Modal -->
-  <div id="lightbox" hidden class="fixed inset-0 z-[100] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 sm:p-8" role="dialog" aria-modal="true" aria-label="界面截图预览">
-    <div class="max-w-5xl w-full bg-light-surface dark:bg-dark-surface rounded-2xl border border-light-border dark:border-dark-border overflow-hidden shadow-2xl flex flex-col">
-      <div class="px-5 py-3.5 border-b border-light-border dark:border-dark-border flex items-center justify-between gap-4">
-        <span id="lightbox-caption" class="text-sm font-semibold text-light-text-primary dark:text-dark-text-primary"></span>
-        <button id="lightbox-close" type="button" aria-label="关闭预览" class="px-2.5 py-1 rounded-lg bg-light-surface-subtle dark:bg-dark-surface-subtle text-xs font-mono text-light-text-secondary dark:text-dark-text-secondary hover:text-light-text-primary dark:hover:text-dark-text-primary">ESC 关闭</button>
-      </div>
-      <div class="p-4 bg-light-background dark:bg-dark-background flex items-center justify-center max-h-[80vh] overflow-auto">
-        <img id="lightbox-img" src="" alt="" class="max-w-full max-h-[72vh] rounded-xl object-contain" />
-      </div>
+<main>
+<section class="speed wide" id="speed">
+  <div class="split">
+    <div class="head">
+      <h2>727 万个文件，<wbr>输完就出结果</h2>
+      <p>同一台电脑和 Everything 1.5 比了 33 条查询，每条都更快。首次查询的中位数是 2.67 毫秒，Everything 是 9.58 毫秒。</p>
+      <p>图里是其中 7 条，最后一条差距最小。</p>
+    </div>
+    <div class="race">
+      <ul class="legend" aria-label="图例"><li class="k-us">flowGo</li><li class="k-ev">Everything</li></ul>
+      <ol class="lanes">
+          <li style="--a:3.05;--b:27.65"><span class="q"><code>e</code> 按修改时间排序</span><span class="bars"><span class="bar us"><i></i><b>3.05</b></span><span class="bar ev"><i></i><b>27.65</b></span></span></li>
+          <li style="--a:6.01;--b:22.99"><span class="q"><code>windows</code> 按修改时间排序</span><span class="bars"><span class="bar us"><i></i><b>6.01</b></span><span class="bar ev"><i></i><b>22.99</b></span></span></li>
+          <li style="--a:2.57;--b:15.81"><span class="q"><code>report|invoice</code></span><span class="bars"><span class="bar us"><i></i><b>2.57</b></span><span class="bar ev"><i></i><b>15.81</b></span></span></li>
+          <li style="--a:2.46;--b:13.38"><span class="q"><code>项目</code></span><span class="bars"><span class="bar us"><i></i><b>2.46</b></span><span class="bar ev"><i></i><b>13.38</b></span></span></li>
+          <li style="--a:2.46;--b:8.12"><span class="q"><code>kernel32</code></span><span class="bars"><span class="bar us"><i></i><b>2.46</b></span><span class="bar ev"><i></i><b>8.12</b></span></span></li>
+          <li style="--a:3.03;--b:6.46"><span class="q"><code>ext:jpg;png;gif</code></span><span class="bars"><span class="bar us"><i></i><b>3.03</b></span><span class="bar ev"><i></i><b>6.46</b></span></span></li>
+          <li style="--a:0.94;--b:1.11"><span class="q"><code>folder:src</code></span><span class="bars"><span class="bar us"><i></i><b>0.94</b></span><span class="bar ev"><i></i><b>1.11</b></span></span></li>
+      </ol>
+      <p class="note">单位毫秒，越短越好。成绩来自 2026 年 12 月 23 日的开发版，已发布的 v0.3.10 还不包含这次优化。</p>
     </div>
   </div>
 
-  <script>
-    (function () {
-      // Theme toggle
-      var themeBtn = document.getElementById('theme-toggle');
-      if (themeBtn) {
-        themeBtn.addEventListener('click', function () {
-          var isDark = document.documentElement.classList.toggle('dark');
-          try {
-            localStorage.setItem('flowgo-theme', isDark ? 'dark' : 'light');
-          } catch (e) {}
-        });
-      }
+  <div class="three">
+    <div><h3>直接读文件表</h3><p>管理员模式下直接读 NTFS 的文件表建索引，再跟着系统的变更日志更新。新建、改名、删除，大约 0.3 秒后就能搜到。不给管理员权限也能用，只是建索引慢一些。</p></div>
+    <div><h3>重名只比一次</h3><p>一整块硬盘里，大约五分之四的文件和别的文件同名。flowGo 先把名字去重，每个名字只比对一遍，再去找用了它的文件。</p></div>
+    <div><h3>内存占用</h3><p>去重后的名字常驻内存，搜索后占 209&nbsp;MB，比上一版多约 100&nbsp;MB。同样条件下 Everything 占 612&nbsp;MB。</p></div>
+  </div>
 
-      // Hero Demo Switcher
-      var demos = {
-        search: {
-          queryHtml: '<span class="text-brand-deep dark:text-dark-brand-emerald font-semibold mr-1.5">@f</span><span class="text-amber-ink dark:text-amber-tint font-semibold mr-1.5">ext:rs</span><span>content:"mcp"</span><span class="inline-block w-1 h-5 bg-brand-emerald ml-1 rounded-full"></span>',
-          kbd: 'Alt + Space',
-          status: 'NTFS 实时同步 · 7,269,181 索引',
-          latency: '1.4 ms',
-          rows: [
-            { title: 'lib.rs · 3 处匹配', sub: 'F:\\work\\code\\rust\\flowGo\\crates\\flowgo-mcp\\src\\', right: 'Enter', active: true },
-            { title: 'columns.rs', sub: 'F:\\work\\code\\rust\\flowGo\\crates\\flowgo-files\\src\\query\\ · 列式索引', right: '14.2 KB', active: false },
-            { title: 'names.rs', sub: 'F:\\work\\code\\rust\\flowGo\\crates\\flowgo-files\\src\\disk\\ · file-index-v2', right: '28.6 KB', active: false }
-          ]
-        },
-        agent: {
-          queryHtml: '<span class="text-brand-deep dark:text-dark-brand-emerald font-semibold mr-1.5">mcp:</span><span>search_documents "交付日期" @f</span><span class="inline-block w-1 h-5 bg-brand-emerald ml-1 rounded-full"></span>',
-          kbd: 'HTTP :8286',
-          status: 'Claude Code / Cursor 已连接 · 只读授权',
-          latency: '12 ms',
-          rows: [
-            { title: '2026年度技术服务合同.pdf · 第 4 页', sub: '本机 PDF OCR 命中：“项目最终交付日期为 2026 年 12 月 31 日”', right: 'Enter', active: true },
-            { title: '供应链合作协议_v3.pdf · 第 2 页', sub: 'F:\\Contracts\\2026\\ · 7 天内修改', right: '2.1 MB', active: false },
-            { title: '验收节点备忘录.docx', sub: 'F:\\Projects\\Docs\\ · 关联引用', right: '84 KB', active: false }
-          ]
-        },
-        tools: {
-          queryHtml: '<span class="text-brand-deep dark:text-dark-brand-emerald font-semibold mr-1.5">now</span><span>+8h · Tokyo / London / UTC</span><span class="inline-block w-1 h-5 bg-brand-emerald ml-1 rounded-full"></span>',
-          kbd: 'Tab 复制',
-          status: '内置效率工具 · 零外部依赖',
-          latency: '0.2 ms',
-          rows: [
-            { title: '2026-12-22 17:52:47 CST (UTC+8)', sub: '北京时间 · 回车复制到剪贴板', right: 'Enter', active: true },
-            { title: '2026-12-22 09:52:47 UTC', sub: '协调世界时 · ISO-8601 格式', right: 'UTC', active: false },
-            { title: '1797933167', sub: 'Unix Timestamp (秒级时间戳)', right: 'Unix', active: false }
-          ]
-        },
-        pinyin: {
-          queryHtml: '<span class="text-brand-deep dark:text-dark-brand-emerald font-semibold mr-1.5">wx</span><span>· 拼音首字母匹配</span><span class="inline-block w-1 h-5 bg-brand-emerald ml-1 rounded-full"></span>',
-          kbd: 'Ctrl + K',
-          status: '30 天本地高频智能排序',
-          latency: '1.1 ms',
-          rows: [
-            { title: '微信 WeChat', sub: '已置顶 · 30 天内启动 142 次 · Alt+1 快速直达', right: 'Enter', active: true },
-            { title: 'Windows Terminal', sub: 'wt.exe · 管理员 / 默认配置', right: 'Alt+2', active: false },
-            { title: '企业微信 WeCom', sub: 'C:\\Program Files (x86)\\WXWork\\WXWork.exe', right: 'Alt+3', active: false }
-          ]
-        }
-      };
+  <details class="fold">
+      <summary>33 条查询的完整成绩和测试条件</summary>
+      <div class="fold-in">
+        <div class="table-scroll" tabindex="0" role="region" aria-label="33 条查询成绩表">
+          <table>
+            <thead><tr><th scope="col">查询</th><th scope="col">Everything</th><th scope="col">flowGo 首次</th><th scope="col">flowGo 重复</th><th scope="col">命中数（Everything / flowGo）</th></tr></thead>
+            <!-- bench:start -->
+<tbody>
+<tr><th scope="rowgroup" colspan="5">文件名</th></tr>
+<tr><td><code>kernel32</code></td><td>8.12</td><td>2.46</td><td>0.16</td><td>86 / 84</td></tr>
+<tr><td><code>项目</code></td><td>13.38</td><td>2.46</td><td>0.19</td><td>190 / 178</td></tr>
+<tr><td><code>windows</code></td><td>8.46</td><td>2.54</td><td>0.12</td><td>58,975 / 58,688</td></tr>
+<tr><td><code>config</code></td><td>9.91</td><td>2.50</td><td>0.13</td><td>60,743 / 59,904</td></tr>
+<tr><td><code>index.js</code></td><td>8.53</td><td>2.67</td><td>0.21</td><td>66,646 / 66,281</td></tr>
+<tr><td><code>.rs</code></td><td>9.34</td><td>2.65</td><td>0.16</td><td>77,169 / 77,143</td></tr>
+<tr><td><code>case:README</code></td><td>9.58</td><td>2.59</td><td>0.18</td><td>27,001 / 26,761</td></tr>
+<tr><td><code>zzqqxx</code></td><td>8.42</td><td>2.24</td><td>0.01</td><td>0 / 0</td></tr>
+<tr><th scope="rowgroup" colspan="5">一两个字母</th></tr>
+<tr><td><code>e</code></td><td>15.59</td><td>3.03</td><td>0.06</td><td>5,200,634 / 5,124,712</td></tr>
+<tr><td><code>a</code></td><td>13.06</td><td>2.99</td><td>0.05</td><td>4,231,936 / 4,167,412</td></tr>
+<tr><td><code>ab</code></td><td>10.54</td><td>2.75</td><td>0.13</td><td>306,040 / 301,571</td></tr>
+<tr><td><code>go</code></td><td>9.06</td><td>3.51</td><td>0.24</td><td>108,302 / 105,516</td></tr>
+<tr><th scope="rowgroup" colspan="5">组合条件</th></tr>
+<tr><td><code>config json</code></td><td>10.35</td><td>2.58</td><td>0.17</td><td>5,740 / 5,619</td></tr>
+<tr><td><code>report|invoice</code></td><td>15.81</td><td>2.57</td><td>0.16</td><td>6,298 / 6,084</td></tr>
+<tr><td><code>!config rs</code></td><td>18.04</td><td>2.97</td><td>0.14</td><td>300,019 / 296,988</td></tr>
+<tr><td><code>e s t</code></td><td>15.03</td><td>5.89</td><td>0.06</td><td>2,372,832 / 2,344,170</td></tr>
+<tr><th scope="rowgroup" colspan="5">通配符与正则</th></tr>
+<tr><td><code>*.dll</code></td><td>7.39</td><td>2.68</td><td>0.15</td><td>84,504 / 83,682</td></tr>
+<tr><td><code>*.tmp</code></td><td>7.07</td><td>2.44</td><td>0.10</td><td>1,565 / 1,419</td></tr>
+<tr><td><code>regex:\.dll$</code></td><td>7.20</td><td>2.75</td><td>0.17</td><td>84,504 / 82,238</td></tr>
+<tr><td><code>regex:^lib.*\.dll$</code></td><td>106.24</td><td>3.08</td><td>0.25</td><td>1,040 / 968</td></tr>
+<tr><th scope="rowgroup" colspan="5">类型与路径</th></tr>
+<tr><td><code>ext:jpg;png;gif</code></td><td>6.46</td><td>3.03</td><td>0.18</td><td>83,810 / 76,368</td></tr>
+<tr><td><code>path:windows\system32 dll</code></td><td>10.88</td><td>3.74</td><td>0.12</td><td>8,315 / 8,315</td></tr>
+<tr><td><code>folder:src</code></td><td>1.11</td><td>0.94</td><td>0.24</td><td>11,861 / 11,790</td></tr>
+<tr><th scope="rowgroup" colspan="5">大小与日期</th></tr>
+<tr><td><code>size:&gt;1gb</code></td><td>7.08</td><td>0.60</td><td>0.03</td><td>484 / 14</td></tr>
+<tr><td><code>size:&gt;1mb</code></td><td>7.36</td><td>0.88</td><td>0.18</td><td>121,261 / 60,724</td></tr>
+<tr><td><code>size:&lt;1kb js</code></td><td>8.10</td><td>3.05</td><td>0.16</td><td>546,167 / 540,842</td></tr>
+<tr><td><code>dm:today</code></td><td>7.06</td><td>0.26</td><td>0.01</td><td>0 / 0</td></tr>
+<tr><td><code>dm:last7days</code></td><td>7.88</td><td>2.30</td><td>0.12</td><td>493,934 / 357,013</td></tr>
+<tr><th scope="rowgroup" colspan="5">排序</th></tr>
+<tr><td><code>windows</code>，按大小</td><td>21.84</td><td>2.89</td><td>0.10</td><td>58,975 / 58,688</td></tr>
+<tr><td><code>windows</code>，按修改时间</td><td>22.99</td><td>6.01</td><td>3.62</td><td>58,975 / 58,688</td></tr>
+<tr><td><code>dll</code>，按路径</td><td>24.62</td><td>2.55</td><td>0.11</td><td>101,446 / 100,621</td></tr>
+<tr><td><code>e</code>，按大小</td><td>25.89</td><td>3.08</td><td>0.04</td><td>5,200,634 / 5,124,712</td></tr>
+<tr><td><code>e</code>，按修改时间</td><td>27.65</td><td>3.05</td><td>0.04</td><td>5,200,634 / 5,124,712</td></tr>
+</tbody>
+<!-- bench:end -->
+          </table>
+        </div>
+        <div class="terms">
+          <p>耗时单位毫秒。电脑是 Ryzen 9 9900X、32 GB DDR5-6400、NVMe 固态硬盘、Windows 11 Pro 23H2。Everything 版本 1.5.0.1423b，索引 7,384,580 条；flowGo 索引 7,269,181 条。</p>
+          <p>「首次」是每条查询单独启动程序后第一次执行，这时索引文件已在系统文件缓存里。「重复」是同一条件再查一次。两边都取前 50 条结果和命中总数，每条测 3 组，取中位数。</p>
+          <p>Everything 的耗时含约 0.2 毫秒的进程间通信，扣掉后 <code>folder:src</code> 基本持平。flowGo 由测试程序直接调用搜索引擎，不含界面绘制。两边的索引范围和匹配规则略有不同，所以命中数有差别。</p>
+          <p>测试脚本是仓库里的 <a href="https://github.com/yz0812/flowGo/blob/main/scripts/compare-everything.py">compare-everything.py</a>，可以在自己的电脑上重跑。</p>
+        </div>
+      </div>
+    </details>
+</section>
 
-      var demoTabs = document.querySelectorAll('.demo-tab');
-      var demoQuery = document.getElementById('demo-query');
-      var demoKbd = document.getElementById('demo-kbd');
-      var demoResults = document.getElementById('demo-results');
-      var demoStatus = document.getElementById('demo-status');
-      var demoLatency = document.getElementById('demo-latency');
+<section class="agent wide" id="agent">
+  <div class="head">
+    <h2>AI Agent 也用它找文件</h2>
+    <p>接上 MCP 后，Claude Code、Codex 直接查现成的索引，不用从头扫硬盘，还能读文档里的文字。要改 flowGo 的设置，得先在桌面上点头。</p>
+  </div>
 
-      function renderDemo(key) {
-        var d = demos[key];
-        if (!d) return;
-        demoQuery.innerHTML = d.queryHtml;
-        demoKbd.textContent = d.kbd;
-        demoStatus.textContent = d.status;
-        demoLatency.textContent = d.latency;
-        demoResults.innerHTML = d.rows.map(function (r) {
-          if (r.active) {
-            return '<div class="px-3.5 py-3 rounded-xl bg-brand-tint dark:bg-dark-surface-subtle border border-brand-emerald/50 flex items-center justify-between gap-3"><div class="min-w-0"><div class="font-mono text-sm font-semibold text-light-text-primary dark:text-dark-text-primary truncate">' + r.title + '</div><div class="font-mono text-xs text-light-text-secondary dark:text-dark-text-secondary truncate">' + r.sub + '</div></div><kbd class="shrink-0 px-2 py-1 rounded-lg bg-light-surface dark:bg-dark-surface border border-brand-emerald/40 text-brand-deep dark:text-dark-brand-emerald font-mono text-xs font-semibold">' + r.right + '</kbd></div>';
-          }
-          return '<div class="px-3.5 py-2.5 rounded-xl bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border flex items-center justify-between gap-3"><div class="min-w-0"><div class="font-mono text-sm font-medium text-light-text-primary dark:text-dark-text-primary truncate">' + r.title + '</div><div class="font-mono text-xs text-light-text-secondary dark:text-dark-text-secondary truncate">' + r.sub + '</div></div><span class="font-mono text-xs text-light-text-secondary dark:text-dark-text-secondary tabular-nums shrink-0">' + r.right + '</span></div>';
-        }).join('');
-      }
+  <div class="dusk">
+    <div class="stage" id="talk">
+      <div class="term">
+        <div class="term-top"><div class="tabs" role="tablist" aria-label="对 Agent 说的话"><button role="tab" id="ask-1" aria-controls="ans-1" aria-selected="true" type="button">找合同</button><button role="tab" id="ask-2" aria-controls="ans-2" aria-selected="false" tabindex="-1" type="button">清 C 盘</button><button role="tab" id="ask-3" aria-controls="ans-3" aria-selected="false" tabindex="-1" type="button">查重复</button><button role="tab" id="ask-4" aria-controls="ans-4" aria-selected="false" tabindex="-1" type="button">看改名</button><button role="tab" id="ask-5" aria-controls="ans-5" aria-selected="false" tabindex="-1" type="button">设别名</button></div><svg class="ctl" aria-hidden="true"><use href="#i-win"/></svg></div>
+        <div class="term-in">
+          <div class="ans" role="tabpanel" id="ans-1" aria-labelledby="ask-1" tabindex="0">
+            <p class="you">D 盘的采购合同，交付日期写的是哪天？</p>
+            <pre class="did"><b>flowgo</b> <i>search_documents</i>
+folder: "D:\\合同"
+query: "交付日期"</pre>
+            <p class="got">采购合同-终稿.pdf，第 4 页<br>盖章扫描件_0418.pdf，第 1 页，由本机 OCR 识别</p>
+            <p class="say">12 月 28 日前交付，写在《采购合同-终稿.pdf》第 4 页。盖章扫描件上的日期一致。</p>
+          </div>
+          <div class="ans" role="tabpanel" id="ans-2" aria-labelledby="ask-2" tabindex="0" hidden>
+            <p class="you">C 盘快满了，看看是哪些大文件占的</p>
+            <pre class="did"><b>flowgo</b> <i>search_everywhere</i>
+pattern: "@c size:&gt;1gb"
+sort: "size", descending: true, max_results: 3</pre>
+            <p class="got">docker_data.vhdx，41.2 GB<br>录屏_1130.mkv，6.8 GB<br>system.img，4.1 GB</p>
+            <p class="say">最大的是 Docker 的虚拟磁盘，41.2 GB。flowGo 只让我查文件，不能删，要清理得你自己动手。</p>
+          </div>
+          <div class="ans" role="tabpanel" id="ans-3" aria-labelledby="ask-3" tabindex="0" hidden>
+            <p class="you">下载文件夹里有没有重复的文件？</p>
+            <pre class="did"><b>flowgo</b> <i>find_duplicates</i>
+folder: "D:\\Downloads"</pre>
+            <p class="got">setup.exe 等 3 个文件相同<br>壁纸_4K.zip 等 2 个文件相同</p>
+            <p class="say">有两组。先按大小、再按 SHA-256 比过，内容确实一样。每组只留一份，能省下 1.4 GB 左右。</p>
+          </div>
+          <div class="ans" role="tabpanel" id="ans-4" aria-labelledby="ask-4" tabindex="0" hidden>
+            <p class="you">昨天有哪些文件改过名？</p>
+            <pre class="did"><b>flowgo</b> <i>index_changes</i>
+action: "renamed"
+since: "2026-12-22T00:00:00+08:00"</pre>
+            <p class="got">年终总结_最终版.pptx，17:42<br>采购合同-真的终稿.pdf，15:08</p>
+            <p class="say">昨天有两个。flowGo 只告诉我现在的名字，不会给出已经删掉的路径。</p>
+          </div>
+          <div class="ans" role="tabpanel" id="ans-5" aria-labelledby="ask-5" tabindex="0" hidden>
+            <p class="you">以后我输 wx 就打开微信</p>
+            <pre class="did"><b>flowgo</b> <i>set_app_alias</i>
+version: 3, app_id: "3f2a91c07be4…"
+action: "set", alias: "wx"</pre>
+            <p class="say" id="verdict" aria-live="polite">改别名要你在桌面上点头。30 秒没人理，就当拒绝。</p>
+          </div>
+        </div>
+      </div>
+      <div class="sides">
+        <div class="win side" id="side-1" role="group" aria-label="采购合同-终稿.pdf 第 4 页">
+          <div class="win-top"><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg><span>采购合同-终稿.pdf</span><svg class="ctl" aria-hidden="true"><use href="#i-win"/></svg></div>
+          <div class="paper"><b>第六条　交付</b><i></i><i></i><p><mark>交付日期</mark>：2026 年 12 月 28 日前</p><i></i><i></i><i class="s"></i><small>第 4 页</small></div>
+        </div>
+        <div class="win side" id="side-2" role="group" aria-label="C 盘里最大的三个文件" hidden>
+          <div class="win-top"><svg class="ic fill" aria-hidden="true"><use href="#c-folder"/></svg><span>C:</span><svg class="ctl" aria-hidden="true"><use href="#i-win"/></svg></div>
+          <ul class="files">
+            <li><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg><span><b>docker_data.vhdx</b><small>AppData\Local\Docker\wsl\disk</small></span><em>41.2 GB</em></li>
+            <li><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg><span><b>录屏_1130.mkv</b><small>Videos</small></span><em>6.8 GB</em></li>
+            <li><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg><span><b>system.img</b><small>AppData\Local\Android\Sdk</small></span><em>4.1 GB</em></li>
+          </ul>
+        </div>
+        <div class="win side" id="side-3" role="group" aria-label="下载文件夹里重复的文件" hidden>
+          <div class="win-top"><svg class="ic fill" aria-hidden="true"><use href="#c-folder"/></svg><span>D:\Downloads</span><svg class="ctl" aria-hidden="true"><use href="#i-win"/></svg></div>
+          <ul class="files">
+            <li><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg><span><b>setup.exe</b><small>第一组</small></span><em>86.4 MB</em></li>
+            <li><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg><span><b>setup(1).exe</b><small>第一组</small></span><em>86.4 MB</em></li>
+            <li><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg><span><b>setup(2).exe</b><small>第一组</small></span><em>86.4 MB</em></li>
+            <li><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg><span><b>壁纸_4K.zip</b><small>第二组</small></span><em>1.2 GB</em></li>
+            <li><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg><span><b>新建文件夹.zip</b><small>第二组</small></span><em>1.2 GB</em></li>
+          </ul>
+        </div>
+        <div class="win side" id="side-4" role="group" aria-label="昨天改过名的文件" hidden>
+          <div class="win-top"><svg class="ic fill" aria-hidden="true"><use href="#c-folder"/></svg><span>昨天改过名</span><svg class="ctl" aria-hidden="true"><use href="#i-win"/></svg></div>
+          <ul class="files">
+            <li><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg><span><b>年终总结_最终版.pptx</b><small>D:\工作\汇报</small></span><em>17:42</em></li>
+            <li><svg class="ic" aria-hidden="true"><use href="#i-file"/></svg><span><b>采购合同-真的终稿.pdf</b><small>D:\合同\2026</small></span><em>15:08</em></li>
+          </ul>
+        </div>
+        <div class="ask-box side" id="side-5" role="group" aria-label="flowGo 确认窗口" hidden>
+          <p class="ask-title">Claude Code 请求修改设置，<span id="left">30</span> 秒后拒绝</p>
+          <p class="ask-line">微信</p>
+          <p class="ask-line">管理普通别名：[] 改为 ["wx"]</p>
+          <div class="ask-end"><span>仅允许本次变更</span><button type="button" class="btn small line" data-answer="no">拒绝</button><button type="button" class="btn small solid" data-answer="yes">允许本次</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p class="note">文件和结果是示例，工具名与参数和真实接口一致。</p>
 
-      demoTabs.forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          demoTabs.forEach(function (b) {
-            b.className = 'demo-tab px-3 py-1.5 rounded-lg font-mono text-xs font-semibold bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-text-secondary dark:text-dark-text-secondary hover:text-light-text-primary dark:hover:text-dark-text-primary transition-colors';
-          });
-          btn.className = 'demo-tab px-3 py-1.5 rounded-lg font-mono text-xs font-semibold bg-brand-deep text-white transition-colors';
-          renderDemo(btn.getAttribute('data-demo'));
-        });
-      });
+  <div class="split setup">
+    <div>
+      <h3>三步接上</h3>
+      <ol>
+        <li><b>打开服务。</b>在「设置」的 MCP 页点「启动服务」。它默认关着，只在本机监听。</li>
+        <li><b>划定范围。</b>点「编辑权限」，勾选能看的文件夹和能用的工具。默认一个都没勾。</li>
+        <li><b>装到 Agent。</b>点「安装到 AI Agent」，自动写好配置，再附一份教它怎么用的 Skill。</li>
+      </ol>
+      <ul class="clients" aria-label="支持自动配置的 Agent">
+          <li><img src="assets/agents/claude.png" width="28" height="28" alt="">Claude Code</li>
+          <li><img src="assets/agents/codex.png" width="28" height="28" alt="">Codex</li>
+          <li><img src="assets/agents/cursor.png" width="28" height="28" alt="">Cursor</li>
+          <li><img src="assets/agents/antigravity.png" width="28" height="28" alt="">Antigravity</li>
+          <li><img src="assets/agents/pi.png" width="28" height="28" alt="">Pi</li>
+          <li><img src="assets/agents/opencode.png" width="28" height="28" alt="">OpenCode</li>
+        </ul>
+      <p class="also">别的客户端也能接：HTTP 地址是 <code>http://127.0.0.1:8286/mcp</code>，stdio 用 <code>flowgo.exe --mcp-stdio</code>。</p>
+    </div>
+    <figure class="shot"><img src="assets/screenshots/settings-mcp.png?v=38e475e0" width="2000" height="1440" loading="lazy" alt="flowGo 设置里的 MCP 页面：服务开关、权限和安装到 AI Agent"><figcaption>flowGo 的 MCP 设置页</figcaption></figure>
+  </div>
 
-      // Benchmark Filter
-      // fg：首次查询；rep：重复查询；ev：Everything 1.5（ms，2026-12-23 同机实测，与 README 一致）
-      var benchData = [
-        { cat: 'regex', label: 'regex:^lib.*\\.dll$', fg: 3.08, rep: 0.25, ev: 106.24 },
-        { cat: 'size', label: 'size:>1gb', fg: 0.60, rep: 0.03, ev: 7.08 },
-        { cat: 'size', label: 'e 按修改时间排序', fg: 3.05, rep: 0.04, ev: 27.65 },
-        { cat: 'regex', label: '!config rs', fg: 2.97, rep: 0.14, ev: 18.04 },
-        { cat: 'name', label: '项目（中文）', fg: 2.46, rep: 0.19, ev: 13.38 },
-        { cat: 'name', label: 'e（512万命中）', fg: 3.03, rep: 0.06, ev: 15.59 },
-        { cat: 'name', label: 'windows', fg: 2.54, rep: 0.12, ev: 8.46 },
-        { cat: 'size', label: 'size:>1mb', fg: 0.88, rep: 0.18, ev: 7.36 },
-        { cat: 'name', label: 'zzqqxx（无命中）', fg: 2.24, rep: 0.01, ev: 8.42 },
-        { cat: 'regex', label: 'path:windows\\system32 dll', fg: 3.74, rep: 0.12, ev: 10.88 }
-      ];
-      var benchRows = document.getElementById('bench-rows');
-      var benchTabs = document.querySelectorAll('.bench-tab');
+  <div class="three">
+    <div><h3>只查，不动</h3><p>文件类工具不能新建、修改、删除或运行任何文件。</p></div>
+    <div><h3>出不了你划的范围</h3><p>没勾的文件夹查不到。撤掉授权时，正在执行的请求也会立刻停下。</p></div>
+    <div><h3>改设置要你点头</h3><p>别名、快捷键、开机启动这类改动会在桌面弹窗，30 秒没确认就拒绝。</p></div>
+  </div>
 
-      function renderBench(cat) {
-        var list = cat === 'all' ? benchData.slice(0, 7) : benchData.filter(function (i) { return i.cat === cat; });
-        benchRows.innerHTML = list.map(function (item) {
-          var ratio = item.ev / item.fg;
-          var speed = (ratio >= 10 ? Math.round(ratio) : ratio.toFixed(1)) + '×<span class="hidden sm:inline"> 更快</span>';
-          var evWidth = 70;
-          var fgWidth = evWidth / ratio;
-          return '<div class="grid grid-cols-12 items-center gap-3">' +
-            '<div class="col-span-4 font-mono text-xs sm:text-sm font-semibold text-light-text-primary dark:text-dark-text-primary truncate" title="' + item.label + '">' + item.label + '</div>' +
-            '<div class="col-span-6 flex flex-col gap-1">' +
-              '<div class="flex items-center gap-2"><div class="h-3 rounded-r-md bg-brand-emerald" style="width:' + fgWidth.toFixed(1) + '%; min-width:6px;"></div><span class="font-mono text-xs font-bold text-brand-deep dark:text-dark-brand-emerald tabular-nums whitespace-nowrap shrink-0">' + item.fg.toFixed(2) + ' ms</span><span class="hidden sm:inline text-[11px] text-light-text-muted dark:text-dark-text-secondary tabular-nums whitespace-nowrap shrink-0">重复 ' + item.rep.toFixed(2) + ' ms</span></div>' +
-              '<div class="flex items-center gap-2"><div class="h-2.5 rounded-r-md bg-bar-muted dark:bg-dark-border" style="width:' + evWidth + '%;"></div><span class="font-mono text-xs text-light-text-secondary dark:text-dark-text-secondary tabular-nums whitespace-nowrap shrink-0">' + item.ev.toFixed(2) + ' ms</span></div>' +
-            '</div>' +
-            '<div class="col-span-2 flex justify-end"><span class="px-2 py-0.5 rounded-md bg-brand-tint dark:bg-dark-surface-subtle border border-brand-emerald/30 text-brand-deep dark:text-dark-brand-emerald font-mono text-xs font-bold tabular-nums whitespace-nowrap">' + speed + '</span></div>' +
-          '</div>';
-        }).join('');
-      }
-      renderBench('all');
+  <details class="fold">
+      <summary>25 个工具各做什么</summary>
+      <div class="fold-in tools">
+        <div>
+          <h4>查询，18 个，只读</h4>
+          <dl>
+            <div><dt>search_everywhere</dt><dd>在所有授权范围里搜文件名</dd></div>
+            <div><dt>search_in_folder</dt><dd>在一个文件夹里搜文件名</dd></div>
+            <div><dt>search_documents</dt><dd>搜 PDF 和 Office 文档里的文字</dd></div>
+            <div><dt>grep</dt><dd>用正则搜文本文件的内容</dd></div>
+            <div><dt>read_file</dt><dd>读文本文件的指定行</dd></div>
+            <div><dt>search_recent</dt><dd>最近改过的文件</dd></div>
+            <div><dt>index_changes</dt><dd>新建、修改、改名、移动的记录</dd></div>
+            <div><dt>find_duplicates</dt><dd>找内容相同的文件</dd></div>
+            <div><dt>count</dt><dd>只数个数，不列路径</dd></div>
+            <div><dt>list_folder</dt><dd>列出一层文件夹</dd></div>
+            <div><dt>get_folder_tree</dt><dd>列出多层文件夹</dd></div>
+            <div><dt>get_folder_size</dt><dd>算文件夹占多大</dd></div>
+            <div><dt>get_file_info</dt><dd>查一个文件的大小和日期</dd></div>
+            <div><dt>search_apps</dt><dd>找已安装的应用</dd></div>
+            <div><dt>search_bookmarks</dt><dd>找浏览器书签，只给标题</dd></div>
+            <div><dt>list_volumes</dt><dd>列出授权范围所在的磁盘</dd></div>
+            <div><dt>get_index_status</dt><dd>索引建到哪了</dd></div>
+            <div><dt>server_diagnostics</dt><dd>服务状态和错误统计</dd></div>
+          </dl>
+        </div>
+        <div>
+          <h4>管理 flowGo，7 个</h4>
+          <dl>
+            <div><dt>get_settings</dt><dd>读当前设置</dd></div>
+            <div><dt>update_settings</dt><dd>改设置，敏感项要确认</dd></div>
+            <div><dt>list_managed_apps</dt><dd>列出收录的应用</dd></div>
+            <div><dt>set_app_display</dt><dd>改显示名，或隐藏应用</dd></div>
+            <div><dt>set_app_alias</dt><dd>设别名，要确认</dd></div>
+            <div><dt>list_favorites</dt><dd>列出收藏</dd></div>
+            <div><dt>set_favorite</dt><dd>加收藏、取消或调顺序</dd></div>
+          </dl>
+          <p>改动类工具都能先预览，不真正写入。</p>
+        </div>
+      </div>
+    </details>
+</section>
 
-      benchTabs.forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          benchTabs.forEach(function (b) {
-            b.className = 'bench-tab px-3 py-1.5 rounded-lg text-xs font-semibold bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-text-secondary dark:text-dark-text-secondary hover:text-light-text-primary dark:hover:text-dark-text-primary transition-colors';
-          });
-          btn.className = 'bench-tab px-3 py-1.5 rounded-lg text-xs font-semibold bg-brand-deep text-white transition-colors';
-          renderBench(btn.getAttribute('data-bench'));
-        });
-      });
+<section class="input wide" id="input">
+  <div class="head">
+    <h2>不只是文件名</h2>
+    <p>条件、算式、时间、网页搜索都写在同一个框里。点一条就能试，按 <kbd>/</kbd> 也能随时打开启动器。</p>
+  </div>
+  <div class="split try">
+    <div class="menu" id="menu">
+        <div>
+          <h3>找文件</h3>
+          <ul>
+            <li><button type="button">合同 ext:pdf</button><span>名字带「合同」的 PDF</span></li>
+            <li><button type="button">report|invoice</button><span>两个词有一个就行</span></li>
+            <li><button type="button">size:&gt;1gb</button><span>大于 1 GB 的文件</span></li>
+            <li><button type="button">dm:last7days</button><span>最近 7 天改过的</span></li>
+            <li><button type="button">pysx:xm</button><span>按拼音首字母，xm 找「项目」</span></li>
+            <li><button type="button">regex:^lib.*\.dll$</button><span>正则表达式</span></li>
+          </ul>
+        </div>
+        <div>
+          <h3>开应用和设置</h3>
+          <ul>
+            <li><button type="button">wx</button><span>微信，应用直接认拼音首字母</span></li>
+            <li><button type="button">jsb</button><span>记事本</span></li>
+            <li><button type="button">蓝牙</button><span>直达 Windows 的蓝牙设置</span></li>
+          </ul>
+          <h3>上网搜</h3>
+          <ul>
+            <li><button type="button">bd 明天天气</button><span>百度，还有 g、bing、gh、wiki</span></li>
+          </ul>
+        </div>
+        <div>
+          <h3>算一下</h3>
+          <ul>
+            <li><button type="button">sqrt(16)+0x10</button><span>函数和十六进制都认</span></li>
+            <li><button type="button">12 km to m</button><span>换单位</span></li>
+            <li><button type="button">255 to hex</button><span>换进制</span></li>
+          </ul>
+          <h3>看时间</h3>
+          <ul>
+            <li><button type="button">10:00 utc to 上海</button><span>换时区</span></li>
+            <li><button type="button">time in tokyo</button><span>那边现在几点</span></li>
+          </ul>
+        </div>
+        <div>
+          <h3>写代码时顺手用</h3>
+          <ul>
+            <li><button type="button">b64 你好</button><span>Base64 编码和解码</span></li>
+            <li><button type="button">sha256 flowgo</button><span>算摘要，也有 md5 和 sha1</span></li>
+            <li><button type="button">uuid</button><span>生成一个 UUID</span></li>
+            <li><button type="button">#3857c8</button><span>颜色转 RGB 和 HSL</span></li>
+          </ul>
+        </div>
+      </div>
+    <div class="try-desk"><div class="lx" id="try-lx" data-rows="6"></div></div>
+  </div>
 
-      // MCP Tool Explorer (Full 18 Read-Only + 7 Guarded Management Tools)
-      var mcpData = {
-        readonly: [
-          { name: 'search_everywhere', desc: '跨所有授权根毫秒级检索文件与目录，支持排序与分页' },
-          { name: 'search_in_folder', desc: '限定授权目录快速结构化搜索，支持末尾 content: 正文过滤' },
-          { name: 'grep', desc: '高性能多文件正文正则检索，支持行上下文与文件筛选' },
-          { name: 'search_documents', desc: 'PDF（前 512 页文本 + 8 页本机 OCR）与 Office/文本文档检索' },
-          { name: 'find_duplicates', desc: '按文件大小与 SHA-256 精确分组查找重复文件' },
-          { name: 'index_changes', desc: '按时间/路径追踪新建、修改、改名与移动历史（不泄露已删路径）' },
-          { name: 'read_file', desc: '按行区间或末尾行安全读取纯文本，支持行号输出' },
-          { name: 'count', desc: '无需拉取路径列表，瞬间返回条件命中总数' },
-          { name: 'list_folder', desc: '秒级列出授权目录直接子项' },
-          { name: 'get_folder_tree', desc: '按最大深度（1..64）输出已索引目录树' },
-          { name: 'get_folder_size', desc: '基于索引即时汇总目录逻辑体积占用' },
-          { name: 'search_recent', desc: '按修改时间倒序快速定位最近改动文件' },
-          { name: 'get_file_info', desc: '查询单个已索引条目的元数据属性' },
-          { name: 'search_apps', desc: '检索本机可见已安装应用标题（不泄露路径与凭据）' },
-          { name: 'search_bookmarks', desc: '检索已授权浏览器书签标题（不返回私密 URL）' },
-          { name: 'list_volumes', desc: '列出当前客户端获授权的固定磁盘卷' },
-          { name: 'get_index_status', desc: '检查已授权目录的索引覆盖率与就绪状态' },
-          { name: 'server_diagnostics', desc: '查看脱敏 MCP 服务状态、权限范围与工具调用计数' }
-        ],
-        managed: [
-          { name: 'get_settings', desc: '读取当前 flowGo 偏好设置、合法枚举选项与配置 version' },
-          { name: 'update_settings', desc: '原子修改外观、首页布局与搜索行为，支持 dry_run 预览与桌面审批' },
-          { name: 'list_managed_apps', desc: '查找已收录或隐藏应用的会话 app_id、展示名与普通别名' },
-          { name: 'set_app_display', desc: '重命名应用显示名称，或隐藏/恢复受管应用' },
-          { name: 'set_app_alias', desc: '新增、重命名或移除普通单目标别名（每次均需桌面逐次确认）' },
-          { name: 'list_favorites', desc: '按首页顺序查看固定收藏项与位置编号' },
-          { name: 'set_favorite', desc: '添加、移动顺序或移除首页固定收藏项' }
-        ]
-      };
-      var mcpGrid = document.getElementById('mcp-tools-grid');
-      var mcpTabs = document.querySelectorAll('.mcp-tab');
+  <div class="split extend">
+    <figure class="shot"><img src="assets/screenshots/launcher-plugin.png?v=897cf2d1" width="1144" height="868" loading="lazy" alt="flowGo 启动器里输入 now，列出本地时间、UTC 和时间戳"><figcaption>输入 <code>now</code> 时的真实界面</figcaption></figure>
+    <div>
+      <h3>插件</h3>
+      <p>写成 WASM 组件，它在沙箱里运行，碰不到文件和网络。需要更多权限，就用 Node、Python 或任何可执行文件，由 flowGo 启动并保持运行。</p>
+      <p><a href="https://github.com/yz0812/flowGo/blob/main/docs/plugins.md">插件开发文档</a></p>
+    </div>
+  </div>
+</section>
 
-      function renderMcp(kind) {
-        var isManaged = kind === 'managed';
-        mcpGrid.innerHTML = mcpData[kind].map(function (t) {
-          var badgeCls = isManaged
-            ? 'bg-amber-tint dark:bg-dark-surface-subtle border-amber-keycap/40 text-amber-ink dark:text-amber-tint'
-            : 'bg-brand-tint dark:bg-dark-surface-subtle border-brand-emerald/30 text-brand-deep dark:text-dark-brand-emerald';
-          return '<div class="p-3 rounded-xl bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border flex flex-col gap-1">' +
-            '<span class="self-start px-2 py-0.5 rounded border font-mono text-xs font-semibold ' + badgeCls + '">' + t.name + '</span>' +
-            '<span class="text-xs text-light-text-secondary dark:text-dark-text-secondary leading-relaxed">' + t.desc + '</span>' +
-          '</div>';
-        }).join('');
-      }
-      renderMcp('readonly');
+<section class="get" id="download">
+  <div class="wide get-in">
+    <div class="get-t">
+      <h2>下载 flowGo</h2>
+      <p>v0.3.10，在 Windows 11 x64 上验证过，Windows 10 还没测。</p>
+      <p>程序没有代码签名，Windows 可能会弹 SmartScreen 提醒。可以先用 <a href="https://github.com/yz0812/flowGo/releases/download/v0.3.10/SHA256SUMS.txt">SHA256SUMS.txt</a> 核对文件，再点「更多信息」里的「仍要运行」。</p>
+      <p>便携版的数据存在自己的文件夹里，不改开机启动。</p>
+    </div>
+    <div class="get-w">
+      <div class="win">
+        <div class="win-top"><svg class="ic fill" aria-hidden="true"><use href="#c-folder"/></svg><span>flowGo v0.3.10</span><svg class="ctl" aria-hidden="true"><use href="#i-win"/></svg></div>
+        <ul class="files">
+          <li><a href="https://github.com/yz0812/flowGo/releases/download/v0.3.10/flowGo-0.3.10-windows-x64-setup.exe"><img src="assets/flowgo.png?v=2091b6f5" width="28" height="28" alt=""><span><b>安装包</b><small>flowGo-0.3.10-windows-x64-setup.exe</small></span><em>12 MB</em></a></li>
+          <li><a href="https://github.com/yz0812/flowGo/releases/download/v0.3.10/flowGo-0.3.10-windows-x64-portable.zip"><svg class="ic fill" aria-hidden="true"><use href="#c-folder"/></svg><span><b>便携版</b><small>flowGo-0.3.10-windows-x64-portable.zip</small></span><em>10.2 MB</em></a></li>
+          <li><a href="https://github.com/yz0812/flowGo/releases/download/v0.3.10/flowgo-0.3.10-windows-x64.exe"><img src="assets/flowgo.png?v=2091b6f5" width="28" height="28" alt=""><span><b>单文件程序</b><small>flowgo-0.3.10-windows-x64.exe</small></span><em>24.8 MB</em></a></li>
+        </ul>
+      </div>
+      <div class="term src">
+        <div class="term-top"><h3>从源码构建</h3><button type="button" class="copy" data-copy="build"><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg><span>复制</span></button><svg class="ctl" aria-hidden="true"><use href="#i-win"/></svg></div>
+        <pre id="build">git clone https://github.com/yz0812/flowGo.git
+cd flowGo
+cargo build --release --locked --bin flowgo
+.\target\release\flowgo.exe --show</pre>
+        <p>需要 Rust 的 MSVC 工具链和 Windows SDK。</p>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
 
-      mcpTabs.forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          mcpTabs.forEach(function (b) {
-            b.className = 'mcp-tab px-3 py-1.5 rounded-lg text-xs font-semibold bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-text-secondary dark:text-dark-text-secondary hover:text-light-text-primary dark:hover:text-dark-text-primary transition-colors';
-          });
-          btn.className = 'mcp-tab px-3 py-1.5 rounded-lg text-xs font-semibold bg-brand-deep text-white transition-colors';
-          renderMcp(btn.getAttribute('data-mcp'));
-        });
-      });
+<footer class="foot"><div class="wide">
+    <ul>
+      <li><a href="https://github.com/yz0812/flowGo">GitHub</a></li>
+      <li><a href="https://github.com/yz0812/flowGo/releases">更新记录</a></li>
+      <li><a href="https://github.com/yz0812/flowGo/blob/main/crates/flowgo-mcp/README.md">MCP 接入说明</a></li>
+      <li><a href="https://github.com/yz0812/flowGo/blob/main/docs/plugins.md">插件开发</a></li>
+      <li><a href="https://github.com/yz0812/flowGo/blob/main/docs/native-ntfs-index.md">索引原理</a></li>
+    </ul>
+    <p>字体是思源黑体（SIL OFL）。Agent 图标来自 Lobe Icons（MIT）。Everything 是 voidtools 的软件，与 flowGo 无关。</p>
+</div></footer>
 
-      // Lightbox Modal for Real Screenshots
-      var lightbox = document.getElementById('lightbox');
-      var lightboxImg = document.getElementById('lightbox-img');
-      var lightboxCaption = document.getElementById('lightbox-caption');
-      var lightboxClose = document.getElementById('lightbox-close');
-      function closeLightbox() {
-        if (lightbox) lightbox.hidden = true;
-      }
-      document.querySelectorAll('.gallery-item').forEach(function (item) {
-        item.addEventListener('click', function () {
-          if (!lightbox || !lightboxImg) return;
-          lightboxImg.src = item.getAttribute('data-lightbox') || '';
-          lightboxImg.alt = item.getAttribute('data-caption') || '';
-          if (lightboxCaption) lightboxCaption.textContent = item.getAttribute('data-caption') || '';
-          lightbox.hidden = false;
-        });
-      });
-      if (lightboxClose) lightboxClose.addEventListener('click', closeLightbox);
-      if (lightbox) {
-        lightbox.addEventListener('click', function (e) {
-          if (e.target === lightbox) closeLightbox();
-        });
-      }
-      document.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape') closeLightbox();
-      });
+<dialog class="float" id="float" aria-label="试用 flowGo 启动器"><div class="lx" id="float-lx" data-rows="7"></div></dialog>
 
-      // Copy Build Command
-      var copyBtn = document.getElementById('copy-build-btn');
-      var buildCmd = document.getElementById('build-cmd');
-      if (copyBtn && buildCmd) {
-        copyBtn.addEventListener('click', function () {
-          var text = buildCmd.textContent;
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).then(function () {
-              copyBtn.textContent = '已复制 ✓';
-              setTimeout(function () { copyBtn.textContent = '复制命令'; }, 1800);
-            }).catch(function () {});
-          }
-        });
-      }
-    })();
-  </script>
+<script src="files.js?v=7e0c0db3" defer></script>
+<script src="pinyin.js?v=863cdce5" defer></script>
+<script src="app.js?v=326f0feb" defer></script>
 </body>
 </html>
