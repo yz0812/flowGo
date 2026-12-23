@@ -2,6 +2,7 @@
 name = "flowgo-plugin-wasm"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 description = "flowGo WASM 组件插件宿主（仅运行时，加载预编译 .cwasm）"
 

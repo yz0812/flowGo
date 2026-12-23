@@ -12,6 +12,7 @@
 [![Rust](https://img.shields.io/badge/Rust-2024%20Edition-DEA584?style=for-the-badge&logo=rust&logoColor=white)](Cargo.toml)
 [![UI](https://img.shields.io/badge/UI-CPUI%200.3.0-42B883?style=for-the-badge)](Cargo.toml)
 [![MCP](https://img.shields.io/badge/MCP-2025--11--25-6E56CF?style=for-the-badge)](crates/flowgo-mcp/README.md)
+[![License: MIT](https://img.shields.io/badge/License-MIT-087A50?style=for-the-badge)](LICENSE)
 
 <p>
   <a href="https://flowgo.accsunny.com">🌐 官方网站</a> ·
@@ -394,3 +395,21 @@ python scripts/measure-build-size.py size-z --build --queries 1000000
 ```
 
 </details>
+
+---
+
+## 📄 开源协议与代码签名政策
+
+### 开源协议（License）
+
+本项目基于 [MIT License](LICENSE) 开源发布。第三方依赖、字体与安装组件声明详见 `packaging/third-party/` 及发行版附带的 `THIRD-PARTY.txt`。
+
+### 代码签名政策（Code Signing Policy）
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **团队角色（Roles）**：
+  - 提交者与代码审查者（Committers and Reviewers）：[@yz0812](https://github.com/yz0812)
+  - 签名审批者（Approvers）：[@yz0812](https://github.com/yz0812)
+- **构建来源（Build Provenance）**：所有正式发行版二进制文件与安装包均由本公开仓库通过 GitHub Actions 托管构建环境自动编译生成。
+- **隐私政策（Privacy Policy）**：flowGo 是一款纯本地桌面程序，**不收集、不统计、不向任何第三方服务器上传**用户的本机文件索引、剪贴板历史、配置或使用遥测数据；联网行为仅发生在用户主动检查/下载 GitHub Releases 更新或显式配置外部网络服务时。

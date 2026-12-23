@@ -2,6 +2,7 @@
 name = "flowgo-wasmc"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 description = "把 flowGo WASM 组件插件预编译为 .cwasm（安装时调用）"
 
