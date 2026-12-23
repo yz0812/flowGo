@@ -7,7 +7,7 @@
 <br />
 
 [![Website](https://img.shields.io/badge/官方网站-flowgo.accsunny.com-07C160?style=for-the-badge&logo=googlechrome&logoColor=white)](https://flowgo.accsunny.com)
-[![Release](https://img.shields.io/badge/Release-v0.3.10-15803D?style=for-the-badge&logo=github&logoColor=white)](https://github.com/yz0812/flowGo/releases/tag/v0.3.10)
+[![Release](https://img.shields.io/badge/Release-v0.4.0-15803D?style=for-the-badge&logo=github&logoColor=white)](https://github.com/yz0812/flowGo/releases/tag/v0.4.0)
 [![Platform](https://img.shields.io/badge/Windows-x64-0078D6?style=for-the-badge&logo=windows&logoColor=white)](packaging/windows/READINESS.md)
 [![Rust](https://img.shields.io/badge/Rust-2024%20Edition-DEA584?style=for-the-badge&logo=rust&logoColor=white)](Cargo.toml)
 [![UI](https://img.shields.io/badge/UI-CPUI%200.3.0-42B883?style=for-the-badge)](Cargo.toml)
@@ -36,7 +36,7 @@
 | **🚀 轻量原生桌面体验** | 告别高内存 Electron，启动应用、切换窗口、计算换算与插件扩展一站直达 | 托盘常驻峰值仅 **~8 MB**，托盘唤醒 **15.8 ms**，安装包仅 **~10.4 MiB**，支持 WASM + JSON-RPC 2.0 双通道插件 |
 
 > [!NOTE]
-> **隐私与安全默认边界**：新安装配置默认索引本机可读固定磁盘，**MCP 服务默认关闭且不启用任何工具**；所有索引、记录与加密授权均仅保存于本机。项目当前处于活跃开发阶段（最新发行版 `v0.3.10`），1.0 放行核查矩阵见 [Windows x64 放行表](packaging/windows/READINESS.md)。
+> **隐私与安全默认边界**：新安装配置默认索引本机可读固定磁盘，**MCP 服务默认关闭且不启用任何工具**；所有索引、记录与加密授权均仅保存于本机。项目当前处于活跃开发阶段（最新发行版 `v0.4.0`），1.0 放行核查矩阵见 [Windows x64 放行表](packaging/windows/READINESS.md)。
 
 ---
 
@@ -75,7 +75,7 @@ flowGo 不依赖 Everything 或 Windows Search，直接在进程内构建并维�
 - 同一份索引经 0 / 1,000 / 5,000 条模拟增量修改验证，每组 143 条查询的命中总数、完整性标记与有序首页结果与优化前全部一致。
 
 > [!IMPORTANT]
-> 已发布的 `v0.3.10` 安装包尚未包含本分支最新列式索引优化；两边数据均测于 2026-12-23，完整口径与 33 项明细见下方折叠区。
+> `v0.4.0` 安装包已包含本次列式索引优化；两边数据均测于 2026-12-23，完整口径与 33 项明细见下方折叠区。
 
 <details>
 <summary>📊 展开完整性能实测明细（Everything 1.5 同机 33 项对照表 + 离线基准 + 托盘/唤醒/MCP 观测 + 复现命令）</summary>
@@ -84,7 +84,7 @@ flowGo 不依赖 Everything 或 Windows Search，直接在进程内构建并维�
 
 | 项目 | Everything | flowGo |
 |---|---|---|
-| **版本** | 1.5.0.1423b (x64) | v0.3.10 开发版（最新索引优化） |
+| **版本** | 1.5.0.1423b (x64) | v0.4.0（最新索引优化） |
 | **索引条目** | 7,384,580 | 7,269,181（4 个索引范围） |
 | **搜索后内存**（工作集 / 私有提交） | 611.8 / 629.2 MiB | **209.2 / 201.7 MiB**（查询测试程序） |
 | **硬件与系统** | AMD Ryzen 9 9900X (12C/24T) · 32 GB DDR5-6400 · NVMe SSD 1 TB + 512 GB · Windows 11 Pro 23H2 (`22631.6199`) | 同左 |
@@ -270,9 +270,9 @@ python scripts/compare-everything.py
 
 前往 **[flowGo 官网](https://flowgo.accsunny.com/#download)** 或 **[GitHub Releases](https://github.com/yz0812/flowGo/releases)** 获取 Windows x64 构建产物：
 
-- **当前用户安装包**：`flowGo-0.3.10-windows-x64-setup.exe`（`~10.4 MiB`）
-- **便携版压缩包**：`flowGo-0.3.10-windows-x64-portable.zip`（`~9.0 MiB`，解压运行 `flowgo-portable.exe`，数据完全独立隔离、不修改开机启动）
-- **单文件程序**：`flowgo-0.3.10-windows-x64.exe`（同步提供 `SHA256SUMS.txt` 校验和）
+- **当前用户安装包**：`flowGo-0.4.0-windows-x64-setup.exe`（`~12.0 MiB`）
+- **便携版压缩包**：`flowGo-0.4.0-windows-x64-portable.zip`（`~10.2 MiB`，解压运行 `flowgo-portable.exe`，数据完全独立隔离、不修改开机启动）
+- **单文件程序**：`flowgo-0.4.0-windows-x64.exe`（`~24.8 MiB`，同步提供 `SHA256SUMS.txt` 校验和）
 
 > [!TIP]
 > 开源发行版暂未配置商业 Authenticode 签名，首次运行时 Windows SmartScreen 可能提示，可核对 `SHA256SUMS.txt` 或直接从源码构建。
