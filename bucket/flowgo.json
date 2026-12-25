@@ -1,0 +1,42 @@
+{
+  "version": "0.4.2",
+  "description": "Keyboard launcher with fast local file search and an MCP server for AI agents",
+  "homepage": "https://github.com/yz0812/flowGo",
+  "license": "MIT",
+  "notes": [
+    "Settings and the index are kept in %LOCALAPPDATA%\\flowGo, shared with the installer edition, and survive updates and uninstall.",
+    "Quit flowGo from the tray before running: scoop update flowgo"
+  ],
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/yz0812/flowGo/releases/download/v0.4.2/flowGo-0.4.2-windows-x64-portable.zip",
+      "hash": "1bfd857d4293b5a65db9f7927ec03acf031887b5819ed2dc35f9535b4f1db1de"
+    }
+  },
+  "pre_install": "Rename-Item -LiteralPath \"$dir\\flowgo-portable.exe\" -NewName 'flowgo.exe'",
+  "post_uninstall": [
+    "if ($cmd -eq 'uninstall') {",
+    "    $run = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'",
+    "    $value = (Get-ItemProperty -LiteralPath $run -Name 'flowGo' -ErrorAction SilentlyContinue).flowGo",
+    "    if ($value -like '*\\apps\\flowgo\\current\\flowgo.exe\"*') { Remove-ItemProperty -LiteralPath $run -Name 'flowGo' }",
+    "}"
+  ],
+  "bin": "flowgo.exe",
+  "shortcuts": [
+    [
+      "flowgo.exe",
+      "flowGo"
+    ]
+  ],
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/yz0812/flowGo/releases/download/v$version/flowGo-$version-windows-x64-portable.zip"
+      }
+    },
+    "hash": {
+      "url": "$baseurl/SHA256SUMS.txt"
+    }
+  }
+}
