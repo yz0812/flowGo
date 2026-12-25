@@ -482,8 +482,9 @@ impl Launcher {
         self.height_for(p, p.layout.width)
     }
     fn split_header(&self, parameters: bool) -> bool {
+        // Independent of the action menu: hiding this row would move the results
+        // under the pointer as the menu opens.
         self.location.is_none()
-            && self.menu.is_none()
             && ((!self.home() && !parameters)
                 || self.results.require_choice
                 || self.results.source.is_some()
@@ -985,12 +986,16 @@ impl Launcher {
                                         .muted()
                                         .text_size(12);
                                 } else if let Some(source) = self.results.source {
-                                    ui.spacer();
-                                    ui.text(source)
-                                        .text_color(crate::accent_text(theme))
-                                        .text_size(12)
-                                        .truncate()
-                                        .tooltip(source);
+                                    // Fill the remainder so long hints stay inside the padding.
+                                    ui.row().w_fill().pl(16).justify_end().overflow_hidden().children(
+                                        |ui| {
+                                            ui.text(source)
+                                                .text_color(crate::accent_text(theme))
+                                                .text_size(12)
+                                                .truncate()
+                                                .tooltip(source);
+                                        },
+                                    );
                                 }
                             });
                     }
@@ -1175,7 +1180,8 @@ impl Launcher {
                     } else if let Some(directory) = &self.results.directory {
                         directory.hint(ui);
                     }
-                    ui.column()
+                    // A fixed identity keeps the scroll offset when rows above come and go.
+                    ui.key("launcher-results", |ui| ui.column()
                         .fill()
                         .px(16)
                         .py(if compact_header {
@@ -1488,7 +1494,7 @@ impl Launcher {
                                     self.first_row = ui.top_row(&list).0;
                                 });
                             }
-                        });
+                        }));
                     if let Some(i) = hover {
                         self.user_selected = true;
                         self.selected = i;

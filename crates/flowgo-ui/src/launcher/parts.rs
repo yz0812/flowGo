@@ -487,7 +487,8 @@ pub(super) fn result_row(
                     }
                     return;
                 }
-                if item.id.starts_with("temporary:file:") {
+                if item.id.starts_with("temporary:file:") || item.id.starts_with("temporary:path:")
+                {
                     ui.column().w_fill().gap(2).children(|ui| {
                         ui.text(&item.title)
                             .text_size(skin.style.title_size - 1)

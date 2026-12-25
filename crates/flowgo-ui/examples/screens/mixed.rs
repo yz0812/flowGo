@@ -160,6 +160,23 @@ pub(super) fn render(dark: bool, scale: f32) -> Result<(), Box<dyn std::error::E
     let mut app = Screens::new("term");
     app.prefs.search.windows = true;
     app.launcher.replace(results(), false);
+    let file = r"C:\Users\demo\AppData\Local\workspace\sample-workstation.json";
+    let mut path = Screens::new(file);
+    path.launcher.replace(
+        Results {
+            items: vec![Target::new(
+                "temporary:path:demo",
+                "sample-workstation.json",
+                G::File,
+                D::Document(file.into()),
+                "",
+            )],
+            source: Some("Tab 补全 · Ctrl+Enter 定位"),
+            ..Default::default()
+        },
+        false,
+    );
+    let height = path.launcher.height(&path.prefs) as f32;
     let mut prefs = PreferencesScreen {
         guide: Guide::new(&Preferences::default()),
         settings: Settings::default(),
@@ -173,6 +190,7 @@ pub(super) fn render(dark: bool, scale: f32) -> Result<(), Box<dyn std::error::E
     prefs.settings.draft.search.windows = true;
     for (name, w, h) in [
         ("mixed-results", flowgo_ui::WIDTH as f32, 552.),
+        ("path-result", flowgo_ui::WIDTH as f32, height),
         ("mixed-settings", 1020., 700.),
         ("mixed-settings-small", 780., 520.),
     ] {
@@ -181,6 +199,8 @@ pub(super) fn render(dark: bool, scale: f32) -> Result<(), Box<dyn std::error::E
         for _ in 0..6 {
             if name == "mixed-results" {
                 ctx.frame(&mut surface, &mut app);
+            } else if name == "path-result" {
+                ctx.frame(&mut surface, &mut path);
             } else {
                 ctx.frame(&mut surface, &mut prefs);
             }
@@ -252,6 +272,85 @@ mod tests {
         ctx.input.push_key(Key::Enter);
         ctx.frame(&mut surface, &mut app);
         assert!(app.intent.is_none());
+    }
+
+    #[test]
+    fn right_clicking_a_scrolled_result_keeps_it_in_place() {
+        let page = |count: usize| Results {
+            items: (0..count)
+                .map(|i| {
+                    Target::new(
+                        format!("temporary:file:{i}"),
+                        format!("sample-{i:02}.txt"),
+                        G::File,
+                        D::Document(format!(r"D:\Samples\sample-{i:02}.txt").into()),
+                        "",
+                    )
+                })
+                .collect(),
+            groups: vec![
+                Group {
+                    start: 0,
+                    count: 1,
+                    label: "最佳匹配",
+                },
+                Group {
+                    start: 1,
+                    count: count - 1,
+                    label: "文件",
+                },
+            ],
+            source: Some("普通搜索就绪"),
+            ..Default::default()
+        };
+        let mut app = Screens::new("sample");
+        app.launcher.replace(page(24), false);
+        let height = app.launcher.height(&app.prefs) as f32;
+        let mut surface = Offscreen::new(flowgo_ui::WIDTH as f32, height, 1.).unwrap();
+        let mut ctx = Context::new(palette(false));
+        for _ in 0..4 {
+            ctx.frame(&mut surface, &mut app);
+        }
+        let row = |ctx: &mut Context, name: &str| {
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .find_map(|(_, node)| (node.value() == Some(name)).then(|| node.bounds())?)
+                .unwrap_or_else(|| panic!("{name} is not laid out"))
+        };
+        ctx.input.pointer = Some((200., 300.));
+        ctx.input.scroll = 420.;
+        for _ in 0..30 {
+            ctx.frame(&mut surface, &mut app);
+        }
+        ctx.input.pointer = Some((201., 300.));
+        for _ in 0..4 {
+            ctx.frame(&mut surface, &mut app);
+        }
+        let index = app.launcher.selected;
+        let name = format!("sample-{index:02}.txt");
+        assert!(index > 8, "the list did not scroll: {index}");
+        let before = row(&mut ctx, &name);
+        ctx.input.secondary = true;
+        for _ in 0..4 {
+            ctx.frame(&mut surface, &mut app);
+        }
+        assert!(app.launcher.menu_open());
+        assert_eq!(app.launcher.selected, index);
+        assert_eq!(app.launcher.height(&app.prefs) as f32, height);
+        assert_eq!(row(&mut ctx, &name), before);
+        // Late results grow the list without moving the chosen row.
+        app.launcher.supplement(page(27), None);
+        for _ in 0..4 {
+            ctx.frame(&mut surface, &mut app);
+        }
+        assert_eq!(row(&mut ctx, &name), before);
+        ctx.input.push_key(Key::Escape);
+        for _ in 0..4 {
+            ctx.frame(&mut surface, &mut app);
+        }
+        assert!(!app.launcher.menu_open());
+        assert_eq!(row(&mut ctx, &name), before);
     }
 
     #[test]
