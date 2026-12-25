@@ -86,7 +86,7 @@ UninstPage custom un.Maintenance un.Confirm
   ${ElseIf} $Status == 13
     !insertmacro StopWith 13 "请用普通用户运行，检查目录权限、链接及文件占用。"
   ${ElseIf} $Status == 15
-    !insertmacro StopWith 15 "更新清单、签名或安装文件校验未通过，已阻止更换版本。"
+    !insertmacro StopWith 15 "更新清单、签名或安装文件校验未通过，已阻止更换版本。升级时请在 flowGo 的「设置 → 查看版本」中检查更新，或将同一版本的 .json 和 .sig 文件与安装包放在同一文件夹后重试。"
   ${ElseIf} $Status == 16
     IfSilent +2
       MessageBox MB_OK|MB_ICONEXCLAMATION "程序文件已处理，但部分快捷方式未能创建或移除。已有的同名快捷方式不会被覆盖。"

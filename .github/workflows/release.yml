@@ -162,7 +162,7 @@ jobs:
         shell: pwsh
         run: |
           $update = if ($env:SIGNED -eq '1') {
-              "- ``flowGo-$env:VERSION-windows-x64-setup.exe.json`` / ``.sig``：签名清单。离线校验时，将安装包与这两个文件下载到同一目录，在「设置 → 查看版本 → 选择更新包」中选择安装包`n- ``flowgo-stable.json`` / ``.sig``：程序版本通知读取的更新源"
+              "- ``flowGo-$env:VERSION-windows-x64-setup.exe.json`` / ``.sig``：签名清单。**已安装旧版时，请将安装包与这两个文件下载到同一目录再运行安装包**，或在「设置 → 查看版本」中检查更新。首次安装只需要安装包`n- ``flowgo-stable.json`` / ``.sig``：程序版本通知读取的更新源"
           } else {
               "- 本次构建未配置发布者签名，桌面版可下载并校验安装包，需手动确认来源并安装。便携版可在「查看版本」中备份并更新。"
           }
