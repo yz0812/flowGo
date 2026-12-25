@@ -275,6 +275,85 @@ mod tests {
     }
 
     #[test]
+    fn right_clicking_a_scrolled_result_keeps_it_in_place() {
+        let page = |count: usize| Results {
+            items: (0..count)
+                .map(|i| {
+                    Target::new(
+                        format!("temporary:file:{i}"),
+                        format!("sample-{i:02}.txt"),
+                        G::File,
+                        D::Document(format!(r"D:\Samples\sample-{i:02}.txt").into()),
+                        "",
+                    )
+                })
+                .collect(),
+            groups: vec![
+                Group {
+                    start: 0,
+                    count: 1,
+                    label: "最佳匹配",
+                },
+                Group {
+                    start: 1,
+                    count: count - 1,
+                    label: "文件",
+                },
+            ],
+            source: Some("普通搜索就绪"),
+            ..Default::default()
+        };
+        let mut app = Screens::new("sample");
+        app.launcher.replace(page(24), false);
+        let height = app.launcher.height(&app.prefs) as f32;
+        let mut surface = Offscreen::new(flowgo_ui::WIDTH as f32, height, 1.).unwrap();
+        let mut ctx = Context::new(palette(false));
+        for _ in 0..4 {
+            ctx.frame(&mut surface, &mut app);
+        }
+        let row = |ctx: &mut Context, name: &str| {
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .find_map(|(_, node)| (node.value() == Some(name)).then(|| node.bounds())?)
+                .unwrap_or_else(|| panic!("{name} is not laid out"))
+        };
+        ctx.input.pointer = Some((200., 300.));
+        ctx.input.scroll = 420.;
+        for _ in 0..30 {
+            ctx.frame(&mut surface, &mut app);
+        }
+        ctx.input.pointer = Some((201., 300.));
+        for _ in 0..4 {
+            ctx.frame(&mut surface, &mut app);
+        }
+        let index = app.launcher.selected;
+        let name = format!("sample-{index:02}.txt");
+        assert!(index > 8, "the list did not scroll: {index}");
+        let before = row(&mut ctx, &name);
+        ctx.input.secondary = true;
+        for _ in 0..4 {
+            ctx.frame(&mut surface, &mut app);
+        }
+        assert!(app.launcher.menu_open());
+        assert_eq!(app.launcher.selected, index);
+        assert_eq!(app.launcher.height(&app.prefs) as f32, height);
+        assert_eq!(row(&mut ctx, &name), before);
+        // Late results grow the list without moving the chosen row.
+        app.launcher.supplement(page(27), None);
+        for _ in 0..4 {
+            ctx.frame(&mut surface, &mut app);
+        }
+        assert_eq!(row(&mut ctx, &name), before);
+        ctx.input.push_key(Key::Escape);
+        for _ in 0..4 {
+            ctx.frame(&mut surface, &mut app);
+        }
+        assert!(!app.launcher.menu_open());
+        assert_eq!(row(&mut ctx, &name), before);
+    }
+
+    #[test]
     fn a_catalog_refresh_cannot_replace_the_previewed_file_with_another_target() {
         let mut app = Screens::new("term");
         app.launcher.replace(results(), false);
