@@ -1,6 +1,5 @@
 //! Local byte pipes for the desktop's stdio forwarder. Both ends verify their peer.
 use std::{
-    env,
     ffi::OsString,
     fs::File,
     io,
@@ -37,6 +36,14 @@ fn denial() -> io::Error {
     io::ErrorKind::PermissionDenied.into()
 }
 
+/// Compare the images the kernel mapped for both processes. `current_exe` keeps
+/// the path used at launch, which differs when a package manager such as Scoop
+/// starts the program through its `current` junction.
+pub(super) fn own_image(peer: &[u16]) -> bool {
+    super::running::image(std::process::id())
+        .is_some_and(|own| own.as_os_str() == OsString::from_wide(peer))
+}
+
 fn identity(pid: u32) -> io::Result<(OwnedHandle, OwnedHandle)> {
     let mut path = vec![0u16; 32768];
     let mut len = path.len() as u32;
@@ -50,7 +57,7 @@ fn identity(pid: u32) -> io::Result<(OwnedHandle, OwnedHandle)> {
         }
         let process = OwnedHandle::from_raw_handle(process);
         if QueryFullProcessImageNameW(process.as_raw_handle(), 0, path.as_mut_ptr(), &mut len) == 0
-            || env::current_exe()? != OsString::from_wide(&path[..len as usize])
+            || !own_image(&path[..len as usize])
             || OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut token) == 0
         {
             return Err(denial());
@@ -422,4 +429,51 @@ fn only_one_desktop_owns_the_local_name_and_can_release_it() {
     drop((relay, listener));
     assert!(connect_local(&tag).is_err());
     assert!(LocalListener::bind(&tag).is_ok());
+}
+
+#[test]
+fn a_copy_started_through_a_junction_is_the_same_program() {
+    use std::{env, path::Path, process::Command};
+    const PARENT: &str = "FLOWGO_TEST_JUNCTION_PARENT";
+    let exe = env::current_exe().unwrap();
+    if let Some(parent) = env::var_os(PARENT) {
+        let own = super::running::image(std::process::id()).unwrap();
+        assert_ne!(own, exe, "expected to be started through the junction");
+        identity(std::process::id()).unwrap();
+        identity(parent.to_str().unwrap().parse().unwrap()).unwrap();
+        return;
+    }
+    let link = env::temp_dir().join(format!("flowgo-junction-{}", std::process::id()));
+    let made = Command::new("cmd")
+        .args(["/d", "/c", "mklink", "/J"])
+        .args([link.as_path(), exe.parent().unwrap()])
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    let child = Command::new(link.join(Path::new(exe.file_name().unwrap())))
+        .args([
+            "--exact",
+            "windows::pipe::a_copy_started_through_a_junction_is_the_same_program",
+        ])
+        .env(PARENT, std::process::id().to_string())
+        .output();
+    // Removes only the junction, never its target.
+    std::fs::remove_dir(&link).unwrap();
+    let child = child.unwrap();
+    let text = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && text.contains("1 passed"),
+        "{text}"
+    );
+    // A different program is still refused.
+    let mut other = Command::new("cmd")
+        .args(["/d", "/c", "pause"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let refused = identity(other.id()).is_err();
+    let _ = other.kill();
+    let _ = other.wait();
+    assert!(refused);
 }

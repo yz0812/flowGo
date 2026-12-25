@@ -363,7 +363,7 @@ pub fn forward(endpoint: usize, key: &str, event: &DesktopEvent) -> bool {
 }
 
 fn verified_receiver(hwnd: HWND) -> Option<(u32, std::os::windows::io::OwnedHandle)> {
-    use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
+    use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::System::Threading::QueryFullProcessImageNameW;
     let mut pid = 0;
     let mut name = vec![0u16; 32768];
@@ -383,7 +383,7 @@ fn verified_receiver(hwnd: HWND) -> Option<(u32, std::os::windows::io::OwnedHand
                 .copied()
                 .eq("flowGo.Desktop.1".encode_utf16())
             || QueryFullProcessImageNameW(peer.as_raw_handle(), 0, name.as_mut_ptr(), &mut len) == 0
-            || std::env::current_exe().ok()? != std::ffi::OsString::from_wide(&name[..len as usize])
+            || !super::pipe::own_image(&name[..len as usize])
             || GetWindowThreadProcessId(hwnd, &mut owner) == 0
             || owner != pid
         {
