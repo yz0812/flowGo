@@ -248,9 +248,9 @@ impl Desktop {
         }
         let source = match (language::english(), reply.partial) {
             (true, true) => "Partial results · Tab to complete",
-            (true, false) => "Tab complete · Ctrl+Enter locate · Ctrl+Shift+C copy path",
+            (true, false) => "Tab complete · Ctrl+Enter locate",
             (false, true) => "仅显示部分结果 · Tab 补全",
-            (false, false) => "Tab 补全 · Ctrl+Enter 定位 · Ctrl+Shift+C 复制路径",
+            (false, false) => "Tab 补全 · Ctrl+Enter 定位",
         };
         let completed = self.launcher.accept_path_results(Results {
             source: Some(source),

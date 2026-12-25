@@ -160,6 +160,23 @@ pub(super) fn render(dark: bool, scale: f32) -> Result<(), Box<dyn std::error::E
     let mut app = Screens::new("term");
     app.prefs.search.windows = true;
     app.launcher.replace(results(), false);
+    let file = r"C:\Users\demo\AppData\Local\workspace\sample-workstation.json";
+    let mut path = Screens::new(file);
+    path.launcher.replace(
+        Results {
+            items: vec![Target::new(
+                "temporary:path:demo",
+                "sample-workstation.json",
+                G::File,
+                D::Document(file.into()),
+                "",
+            )],
+            source: Some("Tab 补全 · Ctrl+Enter 定位"),
+            ..Default::default()
+        },
+        false,
+    );
+    let height = path.launcher.height(&path.prefs) as f32;
     let mut prefs = PreferencesScreen {
         guide: Guide::new(&Preferences::default()),
         settings: Settings::default(),
@@ -173,6 +190,7 @@ pub(super) fn render(dark: bool, scale: f32) -> Result<(), Box<dyn std::error::E
     prefs.settings.draft.search.windows = true;
     for (name, w, h) in [
         ("mixed-results", flowgo_ui::WIDTH as f32, 552.),
+        ("path-result", flowgo_ui::WIDTH as f32, height),
         ("mixed-settings", 1020., 700.),
         ("mixed-settings-small", 780., 520.),
     ] {
@@ -181,6 +199,8 @@ pub(super) fn render(dark: bool, scale: f32) -> Result<(), Box<dyn std::error::E
         for _ in 0..6 {
             if name == "mixed-results" {
                 ctx.frame(&mut surface, &mut app);
+            } else if name == "path-result" {
+                ctx.frame(&mut surface, &mut path);
             } else {
                 ctx.frame(&mut surface, &mut prefs);
             }

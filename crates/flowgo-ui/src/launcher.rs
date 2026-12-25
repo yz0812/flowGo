@@ -985,12 +985,16 @@ impl Launcher {
                                         .muted()
                                         .text_size(12);
                                 } else if let Some(source) = self.results.source {
-                                    ui.spacer();
-                                    ui.text(source)
-                                        .text_color(crate::accent_text(theme))
-                                        .text_size(12)
-                                        .truncate()
-                                        .tooltip(source);
+                                    // Fill the remainder so long hints stay inside the padding.
+                                    ui.row().w_fill().pl(16).justify_end().overflow_hidden().children(
+                                        |ui| {
+                                            ui.text(source)
+                                                .text_color(crate::accent_text(theme))
+                                                .text_size(12)
+                                                .truncate()
+                                                .tooltip(source);
+                                        },
+                                    );
                                 }
                             });
                     }
