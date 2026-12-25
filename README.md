@@ -278,7 +278,15 @@ python scripts/compare-everything.py
 > [!TIP]
 > 开源发行版暂未配置商业 Authenticode 签名，首次运行时 Windows SmartScreen 可能提示，可核对 `SHA256SUMS.txt` 或直接从源码构建。
 
-### 方式二：从源码构建运行
+### 方式二：Scoop 安装（v0.4.2 起）
+
+```powershell
+scoop install https://raw.githubusercontent.com/yz0812/flowGo/main/bucket/flowgo.json
+```
+
+更新前先从托盘彻底退出 flowGo，再运行 `scoop update flowgo`。配置与索引保存在 `%LOCALAPPDATA%\flowGo`，和安装包版共用，更新或卸载都不会删除。
+
+### 方式三：从源码构建运行
 
 **环境要求**：Windows x64、Rust MSVC 工具链（Edition 2024）、Windows SDK。
 

@@ -195,3 +195,26 @@ jobs:
               gh release create $env:TAG (Get-ChildItem dist).FullName --title "flowGo $env:TAG" --notes $notes --latest
           }
           if ($LASTEXITCODE) { throw 'release publish failed' }
+
+      # Runs last, so the manifest never points to an archive that is not public.
+      - name: Update Scoop manifest
+        shell: pwsh
+        run: |
+          $archive = (Resolve-Path "dist/flowGo-$env:VERSION-windows-x64-portable.zip").Path
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          foreach ($attempt in 1..3) {
+              git fetch --depth=1 origin main
+              if ($LASTEXITCODE) { throw 'fetch failed' }
+              git switch --force -C scoop-manifest FETCH_HEAD
+              if ($LASTEXITCODE) { throw 'switch failed' }
+              ./scripts/update-scoop.ps1 -Version $env:VERSION -Archive $archive
+              git add bucket/flowgo.json
+              git diff --cached --quiet
+              if (-not $LASTEXITCODE) { exit 0 }
+              git commit -m "chore(scoop): 更新清单至 v$env:VERSION"
+              git push origin HEAD:main
+              if (-not $LASTEXITCODE) { exit 0 }
+              Start-Sleep -Seconds 3
+          }
+          throw 'Scoop manifest push failed'

@@ -115,6 +115,12 @@
 
 `releases/latest` 不包含预发布版本，所以工作流以正式版发布并标记为最新。预览渠道需要另行配置 `FLOWGO_RELEASE_BASE` 指向固定的发布地址。
 
+### Scoop 清单
+
+发布完成后，工作流运行 `./scripts/update-scoop.ps1`，按便携 ZIP 的版本和 SHA-256 生成 `bucket/flowgo.json` 并提交到 `main`。重新构建旧版本时不会降级清单。v0.4.2 之前的程序经 Scoop 的 `current` 目录联接启动时无法识别自身进程，脚本拒绝为其生成清单。
+
+清单把 `flowgo-portable.exe` 改名为 `flowgo.exe`，因此使用固定的 `%LOCALAPPDATA%\flowGo`，不随版本目录变化，也不会触发便携版自更新。这份程序不是由安装包写入的，「空闲时自动静默更新」不会替换它，请使用 `scoop update flowgo`。更新前需退出程序。卸载时仅移除指向 Scoop 目录的开机启动项，保留用户数据。
+
 ## 两类本地包的内容核对
 
 在仓库根目录用同一次 Release 构建生成两类本地未签名包，保留各自的输出目录。使用下列命令可以直接检查压缩内容，无需启动安装程序。
