@@ -7,7 +7,7 @@
 <br />
 
 [![Website](https://img.shields.io/badge/官方网站-flowgo.accsunny.com-07C160?style=for-the-badge&logo=googlechrome&logoColor=white)](https://flowgo.accsunny.com)
-[![Release](https://img.shields.io/badge/Release-v0.4.0-15803D?style=for-the-badge&logo=github&logoColor=white)](https://github.com/yz0812/flowGo/releases/tag/v0.4.0)
+[![Release](https://img.shields.io/badge/Release-v0.4.1-15803D?style=for-the-badge&logo=github&logoColor=white)](https://github.com/yz0812/flowGo/releases/tag/v0.4.1)
 [![Platform](https://img.shields.io/badge/Windows-x64-0078D6?style=for-the-badge&logo=windows&logoColor=white)](packaging/windows/READINESS.md)
 [![Rust](https://img.shields.io/badge/Rust-2024%20Edition-DEA584?style=for-the-badge&logo=rust&logoColor=white)](Cargo.toml)
 [![UI](https://img.shields.io/badge/UI-CPUI%200.3.0-42B883?style=for-the-badge)](Cargo.toml)
@@ -37,7 +37,7 @@
 | **🚀 轻量原生桌面体验** | 告别高内存 Electron，启动应用、切换窗口、计算换算与插件扩展一站直达 | 托盘常驻峰值仅 **~8 MB**，托盘唤醒 **15.8 ms**，安装包仅 **~10.4 MiB**，支持 WASM + JSON-RPC 2.0 双通道插件 |
 
 > [!NOTE]
-> **隐私与安全默认边界**：新安装配置默认索引本机可读固定磁盘，**MCP 服务默认关闭且不启用任何工具**；所有索引、记录与加密授权均仅保存于本机。项目当前处于活跃开发阶段（最新发行版 `v0.4.0`），1.0 放行核查矩阵见 [Windows x64 放行表](packaging/windows/READINESS.md)。
+> **隐私与安全默认边界**：新安装配置默认索引本机可读固定磁盘，**MCP 服务默认关闭且不启用任何工具**；所有索引、记录与加密授权均仅保存于本机。项目当前处于活跃开发阶段（最新发行版 `v0.4.1`），1.0 放行核查矩阵见 [Windows x64 放行表](packaging/windows/READINESS.md)。
 
 ---
 
