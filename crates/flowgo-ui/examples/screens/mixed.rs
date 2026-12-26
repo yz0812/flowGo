@@ -354,6 +354,42 @@ mod tests {
     }
 
     #[test]
+    fn right_clicking_the_search_box_opens_no_edit_menu_and_keeps_typing() {
+        // Empty minimal home, ordinary search and parameter input. The recalled
+        // query stays selected under the click, so typing replaces it.
+        for (query, typed) in [("", "x"), ("sample", "x"), ("gh ", "gh x")] {
+            let mut app = Screens::new(query);
+            app.prefs.home = flowgo_core::Home::Minimal;
+            let height = app.launcher.height(&app.prefs) as f32;
+            let mut surface = Offscreen::new(flowgo_ui::WIDTH as f32, height, 1.).unwrap();
+            let mut ctx = Context::new(palette(false));
+            ctx.input.pointer = Some((300., 33.));
+            for _ in 0..4 {
+                ctx.frame(&mut surface, &mut app);
+            }
+            // A second press must not bring the menu back either.
+            for _ in 0..2 {
+                ctx.input.secondary = true;
+                for _ in 0..12 {
+                    ctx.frame(&mut surface, &mut app);
+                    let tree = ctx.accessibility();
+                    assert!(
+                        !tree
+                            .nodes
+                            .iter()
+                            .any(|(_, node)| format!("{:?}", node.role()).starts_with("Menu")),
+                        "an edit menu opened for {query:?}"
+                    );
+                }
+            }
+            assert!(!app.launcher.menu_open());
+            ctx.input.text = "x".into();
+            ctx.frame(&mut surface, &mut app);
+            assert_eq!(app.launcher.query, typed);
+        }
+    }
+
+    #[test]
     fn a_catalog_refresh_cannot_replace_the_previewed_file_with_another_target() {
         let mut app = Screens::new("term");
         app.launcher.replace(results(), false);

@@ -146,6 +146,15 @@ impl Launcher {
                     })
             })
         });
+        // An input without a context menu of its own gets the built-in edit menu,
+        // which the launcher is too short to show. Claim it with a response that
+        // never carries the right click, so that no empty panel opens instead.
+        if !input.secondary_clicked() {
+            self.search_box = Some(input);
+        }
+        if let Some(target) = &self.search_box {
+            ui.context_menu(target).children(|_| ());
+        }
         if self.focus && self.menu.is_none() {
             ui.focus(&input);
             if self.select_all {

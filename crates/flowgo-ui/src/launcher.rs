@@ -107,6 +107,8 @@ pub struct Launcher {
     pub tool_size: tools::ToolSize,
     clip_suggestion: Option<clipboard::Suggestion>,
     selection: Option<std::ops::Range<usize>>,
+    /// The search box as of its last frame without a right click.
+    search_box: Option<Response>,
     menu: Option<Menu>,
     picker: Option<windows::Picker>,
     user_selected: bool,
