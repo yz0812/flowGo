@@ -134,7 +134,6 @@ impl Launcher {
                     })
                     .children(|ui| {
                         ui.text_input(value)
-                            .placeholder(label)
                             .aria_label(label)
                             .w_fill()
                             .large()
