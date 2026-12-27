@@ -2,6 +2,26 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn embedded_footer_bounds_are_checked_before_reading_the_manifest() -> io::Result<()> {
+    let root = std::env::temp_dir().join(format!("flowgo-footer-{}", Uuid::new_v4().simple()));
+    fs::create_dir(&root)?;
+    let exe = root.join("setup.exe");
+    let id = directory_identity(&root)?;
+    // Empty, no room for the NSIS image, oversized despite fitting, and overflow.
+    for (length, available) in [(0u32, 2), (1, 1), (8193, 8194), (u32::MAX, 2)] {
+        let mut bytes = vec![0u8; available + 384];
+        bytes.extend(length.to_le_bytes());
+        bytes.extend(MAGIC);
+        fs::write(&exe, &bytes)?;
+        let mut pin = ScopedFile::open(&root, &id, &exe)?;
+        let result = embedded(&mut pin, bytes.len() as u64);
+        assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::InvalidData));
+    }
+    fs::remove_file(exe)?;
+    fs::remove_dir(root)
+}
+
+#[test]
 fn verification_treats_local_metadata_as_untrusted_without_a_pinned_publisher() -> io::Result<()> {
     let root = std::env::temp_dir().join(format!("flowgo-sign-{}", Uuid::new_v4().simple()));
     fs::create_dir(&root)?;

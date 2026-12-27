@@ -43,12 +43,6 @@ pub(crate) struct Offer {
     files: Vec<Asset>,
 }
 
-impl Offer {
-    pub(super) fn signed(&self) -> bool {
-        !self.portable && self.files.len() == 3
-    }
-}
-
 pub(crate) enum ResultPage {
     Current(String),
     Available(Offer),
@@ -221,7 +215,11 @@ pub(super) fn prepare(offer: &Offer, ticket: &Ticket) -> io::Result<ResultPage> 
     prepare_to(offer, None, ticket)
 }
 
-pub(super) fn prepare_in(offer: &Offer, dest_root: &Path, ticket: &Ticket) -> io::Result<ResultPage> {
+pub(super) fn prepare_in(
+    offer: &Offer,
+    dest_root: &Path,
+    ticket: &Ticket,
+) -> io::Result<ResultPage> {
     prepare_to(offer, Some(dest_root), ticket)
 }
 
@@ -250,14 +248,28 @@ fn prepare_to(offer: &Offer, dest_root: Option<&Path>, ticket: &Ticket) -> io::R
     let stage = tempfile::Builder::new()
         .prefix(&format!("flowGo-{}-", offer.version))
         .tempdir_in(folder)?;
-    for file in &offer.files {
-        write(
-            &stage.path().join(&file.name),
-            &download(offer, file, ticket)?,
-        )?;
+    stage_installer(stage, &offer.files, |file| download(offer, file, ticket))
+}
+
+fn stage_installer(
+    stage: TempDir,
+    files: &[Asset],
+    mut fetch_asset: impl FnMut(&Asset) -> io::Result<Vec<u8>>,
+) -> io::Result<ResultPage> {
+    let (installer, companions) = files.split_first().ok_or_else(invalid)?;
+    let path = stage.path().join(&installer.name);
+    let bytes = fetch_asset(installer)?;
+    write(&path, &bytes)?;
+    // Only old installers need companion downloads. Both formats still go
+    // through update::check before confirmation and again before launch.
+    let embedded = update::has_embedded_marker(&bytes);
+    if !embedded {
+        for file in companions {
+            write(&stage.path().join(&file.name), &fetch_asset(file)?)?;
+        }
     }
-    let path = stage.path().join(&offer.files[0].name);
-    Ok(ResultPage::Installer(stage, path, offer.files.len() == 3))
+    let has_manifest = embedded || companions.len() == 2;
+    Ok(ResultPage::Installer(stage, path, has_manifest))
 }
 
 fn stage(dir: &Path, data: &[u8]) -> io::Result<TempDir> {
@@ -338,6 +350,40 @@ pub(super) fn replace(stage: TempDir) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn companion_downloads_are_only_needed_for_legacy_installers() -> io::Result<()> {
+        let files = ["setup.exe", "setup.exe.json", "setup.exe.sig"].map(|name| Asset {
+            name: name.into(),
+            size: 16,
+            digest: None,
+        });
+        for (embedded, offered, expected, has_manifest) in [
+            (true, 3, 1, true),
+            (true, 1, 1, true),
+            (false, 3, 3, true),
+            (false, 1, 1, false),
+        ] {
+            let mut requests = 0;
+            let result = stage_installer(tempfile::tempdir()?, &files[..offered], |_| {
+                requests += 1;
+                Ok(if embedded {
+                    b"MZFGOSIG01".to_vec()
+                } else {
+                    b"MZ".to_vec()
+                })
+            })?;
+            let ResultPage::Installer(_stage, path, found) = result else {
+                panic!()
+            };
+            assert_eq!(requests, expected);
+            assert_eq!(found, has_manifest);
+            assert!(path.is_file());
+            assert_eq!(path.with_added_extension("json").exists(), expected == 3);
+            assert_eq!(path.with_added_extension("sig").exists(), expected == 3);
+        }
+        Ok(())
+    }
 
     #[test]
     fn stable_release_selects_only_the_matching_asset() {

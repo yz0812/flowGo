@@ -1,10 +1,11 @@
-//! Local, detached release notes. An untrusted directory supplies neither a
+//! Embedded and legacy detached manifests. An untrusted directory supplies neither a
 //! publisher key nor the executable path. Keep the checked file open through
 //! the decision to start the installer.
 use super::*;
 use flowgo_core::update::Verification;
 use flowgo_platform::windows::{ScopedFile, directory_identity, verify_manifest_signature};
 use sha2::{Digest, Sha256};
+use std::io::{Seek, SeekFrom};
 
 // A release build must explicitly pin its publisher here. The isolated
 // installer test supplies an ephemeral key to its own helper instead.
@@ -36,7 +37,15 @@ const KEY: Option<[u8; 384]> = match option_env!("FLOWGO_RELEASE_MODULUS") {
 };
 pub const PUBLISHER: Option<&[u8; 384]> = KEY.as_ref();
 const MAX_INSTALLER: u64 = 40_000_000;
+const MAX_MANIFEST: u64 = 8192;
 const PREFIX: &[u8] = b"flowGo.windows.installer.v1\0";
+const EMBEDDED_PREFIX: &[u8] = b"flowGo.windows.embedded.v1\0";
+const MAGIC: &[u8; 8] = b"FGOSIG01";
+
+/// Download hint only. The marker does not authenticate the image or manifest.
+pub fn has_embedded_marker(image: &[u8]) -> bool {
+    image.ends_with(MAGIC)
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -122,7 +131,7 @@ pub fn signed_notice(
     channel: Channel,
     publisher: &[u8; 384],
 ) -> io::Result<Verification> {
-    if bytes.is_empty() || bytes.len() > 8192 {
+    if bytes.is_empty() || bytes.len() as u64 > MAX_MANIFEST {
         return Err(invalid());
     }
     let sig: &[u8; 384] = signature.try_into().map_err(|_| invalid())?;
@@ -179,7 +188,48 @@ impl Checked {
     }
 }
 
-/// The companion files are named after the explicitly selected installer.
+struct Proof {
+    bytes: Vec<u8>,
+    signature: Option<[u8; 384]>,
+    prefix: &'static [u8],
+    covered: u64,
+}
+
+// NSIS image | manifest | RSA signature | manifest length (u32 LE) | magic.
+// Derive the exact signed image boundary from EOF, never from the manifest.
+fn embedded(file: &mut ScopedFile, size: u64) -> io::Result<Option<Proof>> {
+    const FOOTER: u64 = 4 + MAGIC.len() as u64;
+    if size < FOOTER {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(size - FOOTER))?;
+    let mut length = [0; 4];
+    let mut magic = [0; MAGIC.len()];
+    file.read_exact(&mut length)?;
+    file.read_exact(&mut magic)?;
+    if !has_embedded_marker(&magic) {
+        return Ok(None);
+    }
+    let length = u64::from(u32::from_le_bytes(length));
+    let mut signature = [0; 384];
+    let trailer = FOOTER + signature.len() as u64 + length;
+    if !(1..=MAX_MANIFEST).contains(&length) || size <= trailer {
+        return Err(invalid());
+    }
+    let covered = size - trailer;
+    file.seek(SeekFrom::Start(covered))?;
+    let mut bytes = vec![0; length as usize];
+    file.read_exact(&mut bytes)?;
+    file.read_exact(&mut signature)?;
+    Ok(Some(Proof {
+        bytes,
+        signature: Some(signature),
+        prefix: EMBEDDED_PREFIX,
+        covered,
+    }))
+}
+
+/// The app also accepts older releases with adjacent full-file signatures.
 /// No URL, key, relative path, executable or arguments come from the manifest.
 pub fn check(
     installer: &Path,
@@ -191,7 +241,7 @@ pub fn check(
     check_version(installer, current, channel, publisher, active, false)
 }
 
-/// A manually opened signed installer can also replace the current version.
+/// The new installer always requires its own embedded proof, even for reinstallation.
 pub fn check_install(
     installer: &Path,
     current: [u32; 3],
@@ -207,7 +257,7 @@ fn check_version(
     channel: Channel,
     publisher: Option<&[u8; 384]>,
     active: impl Fn() -> bool,
-    allow_same: bool,
+    installing: bool,
 ) -> io::Result<Checked> {
     if installer
         .extension()
@@ -222,23 +272,36 @@ fn check_version(
     if size == 0 || size > MAX_INSTALLER {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
-    let bytes = small(parent, &id, &installer.with_added_extension("json"), 8192)?;
-    let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let proof = match embedded(&mut file, size)? {
+        Some(proof) => proof,
+        None if installing => return Err(invalid()),
+        None => Proof {
+            bytes: small(
+                parent,
+                &id,
+                &installer.with_added_extension("json"),
+                MAX_MANIFEST,
+            )?,
+            signature: small(parent, &id, &installer.with_added_extension("sig"), 384)
+                .ok()
+                .and_then(|s| s.try_into().ok()),
+            prefix: PREFIX,
+            covered: size,
+        },
+    };
+    let manifest: Manifest = serde_json::from_slice(&proof.bytes).map_err(|_| invalid())?;
     if !manifest.valid() {
         return Err(invalid());
     }
     let stamp: [u8; 32] = Sha256::new()
-        .chain_update(PREFIX)
-        .chain_update(&bytes)
+        .chain_update(proof.prefix)
+        .chain_update(&proof.bytes)
         .finalize()
         .into();
-    let trusted = publisher.is_some_and(|key| {
-        small(parent, &id, &installer.with_added_extension("sig"), 384)
-            .ok()
-            .and_then(|s| <[u8; 384]>::try_from(s).ok())
-            .is_some_and(|sig| verify_manifest_signature(key, &stamp, &sig))
-    });
-    let compatible = (manifest.version > current || allow_same && manifest.version == current)
+    let trusted = publisher
+        .zip(proof.signature.as_ref())
+        .is_some_and(|(key, sig)| verify_manifest_signature(key, &stamp, sig));
+    let compatible = (manifest.version > current || installing && manifest.version == current)
         && manifest.platform == "x86_64-pc-windows-msvc"
         && match channel {
             Channel::Stable => manifest.channel == "stable",
@@ -246,19 +309,22 @@ fn check_version(
         };
     let mut buffer = vec![0; 64 * 1024];
     let mut hash = Sha256::new();
-    let mut remaining = size;
+    file.rewind()?;
+    let mut remaining = proof.covered;
     while remaining > 0 {
         if !active() {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        let n = file.read(&mut buffer)?;
-        if n == 0 || n as u64 > remaining {
+        let limit = remaining.min(buffer.len() as u64) as usize;
+        let n = file.read(&mut buffer[..limit])?;
+        if n == 0 {
             return Err(invalid());
         }
         remaining -= n as u64;
         hash.update(&buffer[..n]);
     }
-    let intact = size == manifest.bytes && format!("{:x}", hash.finalize()) == manifest.sha256;
+    let intact =
+        proof.covered == manifest.bytes && format!("{:x}", hash.finalize()) == manifest.sha256;
     let report = Verification {
         version: manifest.version,
         size,

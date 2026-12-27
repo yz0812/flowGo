@@ -19,6 +19,28 @@ fn main() -> io::Result<()> {
     assert!(local.report().accepted());
     assert_eq!(local.report().version, notice.version);
     assert_eq!(local.report().notes, notice.notes);
+    assert_eq!(local.report().size, notice.size);
+    if env::args_os().nth(2).as_deref() == Some("--embedded".as_ref()) {
+        let dir = env::temp_dir().join(format!("flowgo-notice-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir)?;
+        let copy = dir.join("renamed.exe");
+        fs::copy(&exe, &copy)?;
+        let check = || update::check(&copy, [0; 3], Channel::Preview, Some(&key), || true);
+        let install = || update::check_install(&copy, notice.version, Channel::Preview, Some(&key));
+        assert!(install()?.report().accepted());
+        assert!(check()?.report().accepted());
+        assert_eq!(check()?.stamp(), local.stamp());
+        let mut bytes = fs::read(&copy)?;
+        bytes[0] ^= 1;
+        fs::write(&copy, &bytes)?;
+        assert!(!install()?.report().intact);
+        assert!(!check()?.report().accepted());
+        fs::remove_file(&copy)?;
+        fs::remove_dir(dir)?;
+        println!("standalone installer verified, modified image rejected");
+    } else {
+        assert!(update::check_install(&exe, [0; 3], Channel::Preview, Some(&key)).is_err());
+    }
     println!(
         "signed notice and local payload verified, foreign channel and modified signature rejected"
     );

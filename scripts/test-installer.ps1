@@ -63,6 +63,33 @@ function Assert-InstalledProgram([string]$label,[string]$expectedProgram="$folde
         }
     }
 }
+# A renamed installer without either companion must work. Only mutate copies
+# of its trailer, leaving the NSIS image and its own CRC untouched.
+$standalone=Join-Path $folder 'standalone.exe'
+Copy-Item -LiteralPath "$folder/setup-b.exe" -Destination $standalone
+function New-InvalidInstaller([string]$kind){
+    $bytes=[IO.File]::ReadAllBytes($standalone)
+    if([Text.Encoding]::ASCII.GetString($bytes,$bytes.Length-8,8) -cne 'FGOSIG01'){throw 'missing embedded manifest'}
+    $length=[BitConverter]::ToUInt32($bytes,$bytes.Length-12)
+    $offset=$bytes.Length-12-384-$length
+    switch($kind){
+        'foreign' {
+            $prefix=[Text.Encoding]::ASCII.GetBytes("flowGo.windows.embedded.v1`0")
+            $inputBytes=[byte[]]($prefix+$bytes[$offset..($offset+$length-1)])
+            $other=[Security.Cryptography.RSA]::Create(3072)
+            try{
+                $signature=$other.SignData($inputBytes,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pss)
+                $signature.CopyTo($bytes,$offset+$length)
+            }finally{$other.Dispose()}
+        }
+        'modified' { $bytes[$offset+$length-3]=$bytes[$offset+$length-3] -bxor 1 }
+        'truncated' { [Array]::Resize([ref]$bytes,$bytes.Length-1) }
+        'stripped' { [Array]::Resize([ref]$bytes,$offset) }
+        default { throw 'unknown fixture' }
+    }
+    [IO.File]::WriteAllBytes("$folder/$kind.exe",$bytes)
+}
+New-InvalidInstaller foreign
 if($Silent){
     # flowGo quits before a silent update, so every outcome must bring it back.
     # The program runs hidden in the background with all user folders redirected.
@@ -96,12 +123,8 @@ if($Silent){
             [Environment]::SetEnvironmentVariable($key,$redirect[$key])
         }
         Assert-Relaunched damaged 11 $version
-        $package=Join-Path $folder 'setup-b.exe'
-        $signature=[IO.File]::ReadAllBytes("$package.sig")
-        Copy-Item -LiteralPath "$package.foreign" -Destination "$package.sig" -Force
-        Assert-Relaunched setup-b 15 $version
-        [IO.File]::WriteAllBytes("$package.sig",$signature)
-        Assert-Relaunched setup-b 0 $next
+        Assert-Relaunched foreign 15 $version
+        Assert-Relaunched standalone 0 $next
         Assert-Relaunched setup-a 17 $next
         # A run that flowGo did not start leaves it closed.
         Invoke-IsolatedMaintenance setup-b
@@ -195,26 +218,17 @@ if((Get-FileHash -LiteralPath $settings).Hash -ne $original){throw 'overwrite ch
 Invoke-IsolatedMaintenance setup-a
 Assert-InstalledProgram $version
 Invoke-IsolatedMaintenance damaged 11
-$package=Join-Path $folder 'setup-b.exe'
-$signature=[IO.File]::ReadAllBytes("$package.sig")
-$manifest=[IO.File]::ReadAllBytes("$package.json")
-try{
-    Copy-Item -LiteralPath "$package.foreign" -Destination "$package.sig" -Force
-    Invoke-IsolatedMaintenance setup-b 15
-    [IO.File]::WriteAllBytes("$package.sig",$signature)
-    [IO.File]::AppendAllText("$package.json",' ')
-    Invoke-IsolatedMaintenance setup-b 15
-    [IO.File]::WriteAllBytes("$package.json",$manifest)
-    [IO.File]::WriteAllBytes("$package.sig",[byte[]]::new(383))
-    Invoke-IsolatedMaintenance setup-b 15
-}finally{
-    [IO.File]::WriteAllBytes("$package.sig",$signature)
-    [IO.File]::WriteAllBytes("$package.json",$manifest)
+Invoke-IsolatedMaintenance foreign 15
+foreach($kind in 'modified','truncated','stripped'){
+    New-InvalidInstaller $kind
+    Invoke-IsolatedMaintenance $kind 15
 }
 if((Get-FileHash -LiteralPath $marker).Hash -ne $initial -or (Get-FileHash -LiteralPath $settings).Hash -ne $original){
     throw 'invalid update replaced a live file'
 }
-Invoke-IsolatedMaintenance setup-b 0 '/FROMFLOWGO'
+Invoke-IsolatedMaintenance standalone
+Assert-InstalledProgram $next
+Invoke-IsolatedMaintenance standalone 0 '/FROMFLOWGO'
 Invoke-IsolatedMaintenance setup-a 17
 Assert-InstalledProgram $next
 if((Get-FileHash -LiteralPath $settings).Hash -ne $original -or !(Test-Path "$archive/program/flowgo.exe")){

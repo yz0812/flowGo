@@ -254,6 +254,11 @@ impl io::Read for ScopedFile {
         io::Read::read(&mut self.data, buf)
     }
 }
+impl io::Seek for ScopedFile {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        io::Seek::seek(&mut self.data, pos)
+    }
+}
 impl ScopedFile {
     pub fn into_file(self) -> File {
         self.data

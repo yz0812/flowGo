@@ -625,7 +625,7 @@ catalog! {
     "当前设置已变化，请返回保存后重新选择。" => "Settings changed. Go back, save and select the installer again.",
     "无法打开已验证的安装向导，当前程序仍在运行。" => "Could not open the verified installer. flowGo is still running.",
     "确认后安装文件或清单发生变化，请重新选择。" => "Installer or manifest changed after confirmation. Select it again.",
-    "缺少安装文件或同目录的 .exe.json 清单，未运行任何文件。" => "Missing installer or adjacent .exe.json manifest. No files were run.",
+    "找不到安装包或签名清单，请重新下载安装包。未运行任何文件。" => "Installer or signed manifest missing. Download the installer again. No files were run.",
     "安装文件为空或超过 40 MB，已停止校验。" => "Verification stopped. The installer is empty or exceeds 40 MB.",
     "请使用本机固定盘上的普通文件，不能选择链接或映射目录。" => "Select a regular file on a local fixed drive. Links and mapped folders are unsupported.",
     "安装文件或离线清单无效，已停止校验。" => "Verification stopped. Invalid installer or offline manifest.",

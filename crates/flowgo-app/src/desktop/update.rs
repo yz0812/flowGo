@@ -283,13 +283,14 @@ impl Desktop {
                     if failed_version.as_deref() == Some(checked.version.as_str()) {
                         return SilentOutcome::UpToDate;
                     }
-                    if !portable
-                        && (!checked.signed() || update::PUBLISHER.is_none() || !installed_desktop())
-                    {
+                    if !portable && (update::PUBLISHER.is_none() || !installed_desktop()) {
                         return SilentOutcome::Skipped(checked.version);
                     }
                     let version = checked.version.clone();
                     match release::prepare_in(&checked, &updates_dir, &ticket) {
+                        Ok(release::ResultPage::Installer(_, _, false)) => {
+                            SilentOutcome::Skipped(version)
+                        }
                         Ok(release::ResultPage::Installer(folder, path, true)) if !portable => {
                             let Ok(verified) = update::check(
                                 &path,
@@ -628,9 +629,9 @@ impl Desktop {
             Ok(_) if self.settings.draft != self.prefs => {
                 OnlineUpdate::Failed("请先保存当前设置再更新。")
             }
-            Ok(ResultPage::Installer(folder, path, signed)) if !self.settings.portable => {
+            Ok(ResultPage::Installer(folder, path, has_manifest)) if !self.settings.portable => {
                 let folder = folder.keep();
-                if signed && update::PUBLISHER.is_some() {
+                if has_manifest && update::PUBLISHER.is_some() {
                     self.request_update(UpdateAction::Select(path));
                     return;
                 }
@@ -711,7 +712,7 @@ impl Desktop {
             Ok(_) => Err("确认后安装文件或清单发生变化，请重新选择。"),
             Err(e) => Err(match e.kind() {
                 io::ErrorKind::NotFound => {
-                    "缺少安装文件或同目录的 .exe.json 清单，未运行任何文件。"
+                    "找不到安装包或签名清单，请重新下载安装包。未运行任何文件。"
                 }
                 io::ErrorKind::FileTooLarge => "安装文件为空或超过 40 MB，已停止校验。",
                 io::ErrorKind::PermissionDenied => {
@@ -877,7 +878,8 @@ mod tests {
             app.settings.draft.onboarded = true;
             app.settings.portable = true;
             app.settings.page = 10;
-            app.settings.set_online_update(OnlineUpdate::Latest("0.3.7".into()));
+            app.settings
+                .set_online_update(OnlineUpdate::Latest("0.3.7".into()));
             let silent_ticket = app.updates.silent_worker.begin();
             app.updates.silent_busy = true;
             let staged_dir = tempfile::tempdir_in(&root)?;

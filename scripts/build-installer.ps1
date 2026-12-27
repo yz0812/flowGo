@@ -9,6 +9,9 @@ if($BaselineProgram -or $BaselineSha256){
 if($NoticeKey -and ($Fixture -or !$Changes -or !$Permissions -or !$env:FLOWGO_RELEASE_MODULUS)){
     throw 'Supply release notes, permission changes and a pinned public modulus for local signing only'
 }
+if(!$Fixture -and $env:FLOWGO_RELEASE_MODULUS -and !$NoticeKey){
+    throw 'A pinned installer requires -NoticeKey to embed the signed manifest'
+}
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path "$PSScriptRoot/..").Path
 if((Get-Location).Path -ne $root){throw 'run at workspace root'}
@@ -67,46 +70,22 @@ try {
     }finally{
         foreach($key in $envBackup.Keys){[Environment]::SetEnvironmentVariable($key,$envBackup[$key])}
     }
-    function New-LocalInstaller([string]$name,[string]$release,[string]$materials,[string]$payload=$program,[string]$maintenance=$helper){
-        $out=Join-Path $folder "$name.exe"
+    function New-LocalInstaller([string]$name,[string]$release,[string]$materials,[string]$payload=$program,[string]$maintenance=$helper,[string]$destination=$folder){
+        $out=Join-Path $destination "$name.exe"
         $options=@('-V2','-WX','-NOCD','-INPUTCHARSET','UTF8',"-DOUTPUT=$out","-DHELPER=$maintenance",
                    "-DPROGRAM=$payload","-DNOTICES=$materials","-DVERSION=$release")
         if($Fixture){$options+="-DTESTROOT=$folder"}
-        if($name -eq 'setup-local' -or (!$Fixture -and !$NoticeKey -and !$env:FLOWGO_RELEASE_MODULUS)){
+        $unsigned=$name -eq 'setup-local' -or (!$Fixture -and !$NoticeKey)
+        if($unsigned){
             $options+='-DLOCAL_OVERWRITE'
         }
         & $compiler @options (Join-Path $root 'packaging/windows/flowgo.nsi') | Out-Host
         if($LASTEXITCODE -or !(Test-Path -LiteralPath $out -PathType Leaf)){throw 'installer compilation failed'}
+        if(!$unsigned){
+            ./scripts/new-release-notice.ps1 -Embed -Key $NoticeKey -Installer $out -Program $payload -Notices $notices -Version $release -Changes $Changes -Permissions $Permissions
+        }
         $size=(Get-Item -LiteralPath $out).Length
         if($size -gt 40000000){throw 'installer size exceeds 40 MB'}
-        if($Fixture){
-            # Sign only synthetic releases. The ephemeral private key never leaves this process.
-            $manifest=[ordered]@{
-                schema=1
-                product='flowGo'
-                platform='x86_64-pc-windows-msvc'
-                channel='preview'
-                version=[int[]]($release.Split('.'))
-                bytes=$size
-                sha256=(Get-FileHash -LiteralPath $out).Hash.ToLowerInvariant()
-                program=(Get-FileHash -LiteralPath $payload).Hash.ToLowerInvariant()
-                notices=(Get-FileHash -LiteralPath $notices).Hash.ToLowerInvariant()
-                changes='隔离验证安装、离线更新和回退'
-                permissions='不增加访问权限'
-            }
-            $manifest | ConvertTo-Json -Compress | Set-Content -LiteralPath "$out.json" -Encoding utf8NoBOM -NoNewline
-            $prefix=[Text.Encoding]::ASCII.GetBytes("flowGo.windows.installer.v1`0")
-            $inputBytes=[byte[]]($prefix+[IO.File]::ReadAllBytes("$out.json"))
-            $sha256=[Security.Cryptography.HashAlgorithmName]::SHA256
-            $pss=[Security.Cryptography.RSASignaturePadding]::Pss
-            [IO.File]::WriteAllBytes("$out.sig",$keyPair.SignData($inputBytes,$sha256,$pss))
-            if($name -eq 'setup-b'){
-                $other=[Security.Cryptography.RSA]::Create(3072)
-                try{
-                    [IO.File]::WriteAllBytes("$out.foreign",$other.SignData($inputBytes,$sha256,$pss))
-                }finally{$other.Dispose()}
-            }
-        }
         Write-Host "$name $size bytes $((Get-FileHash -LiteralPath $out).Hash)"
     }
     if($Fixture){
@@ -114,24 +93,34 @@ try {
         $next="$($v.Major).$($v.Minor).$($v.Build+1)"
         $bad=Join-Path $folder 'damaged.txt'
         Set-Content -LiteralPath $bad -Value 'fixture' -Encoding ascii
-        if($BaselineProgram){
-            New-LocalInstaller 'setup-prior' '0.0.99' $notices $prior $priorHelper
+        # Use the production signing path with a per-run preview key.
+        $NoticeKey=$keyPair
+        $Changes='隔离验证安装、离线更新和回退'
+        $Permissions='不增加访问权限'
+        $savedModulus=$env:FLOWGO_RELEASE_MODULUS
+        $savedChannel=$env:FLOWGO_RELEASE_CHANNEL
+        try{
+            $env:FLOWGO_RELEASE_MODULUS=[Convert]::ToHexString($publicKey.Modulus)
+            $env:FLOWGO_RELEASE_CHANNEL='preview'
+            if($BaselineProgram){
+                New-LocalInstaller 'setup-prior' '0.0.99' $notices $prior $priorHelper
+            }
+            New-LocalInstaller 'setup-a' $version $notices
+            New-LocalInstaller 'setup-local' $version $notices
+            New-LocalInstaller 'setup-b' $next $notices
+            New-LocalInstaller 'damaged' $next $bad
+        }finally{
+            $env:FLOWGO_RELEASE_MODULUS=$savedModulus
+            $env:FLOWGO_RELEASE_CHANNEL=$savedChannel
         }
-        New-LocalInstaller 'setup-a' $version $notices
-        New-LocalInstaller 'setup-local' $version $notices
-        New-LocalInstaller 'setup-b' $next $notices
-        New-LocalInstaller 'damaged' $next $bad
     }elseif($NoticeKey){
         $channel=if(!$env:FLOWGO_RELEASE_CHANNEL){'stable'}else{$env:FLOWGO_RELEASE_CHANNEL}
         if($channel -cnotin 'stable','preview'){throw 'Invalid release channel'}
-        # GitHub release assets are flat. The installer keeps its own sidecars for
-        # offline verification; flowgo-<channel>.json/.sig is the fixed notice feed.
+        # Keep detached full-file signatures for earlier clients and the notice feed.
         $name="flowGo-$version-windows-x64-setup"
-        New-LocalInstaller $name $version $notices
         $release=(New-Item -ItemType Directory -Path (Join-Path $folder 'release')).FullName
+        New-LocalInstaller $name $version $notices -destination $release
         $installer=Join-Path $release "$name.exe"
-        Move-Item -LiteralPath "$folder/$name.exe" -Destination $installer
-        ./scripts/new-release-notice.ps1 -Key $NoticeKey -Installer $installer -Program $program -Notices $notices -Version $version -Changes $Changes -Permissions $Permissions
         foreach($ext in 'json','sig'){
             Copy-Item -LiteralPath "$installer.$ext" -Destination (Join-Path $release "flowgo-$channel.$ext")
         }

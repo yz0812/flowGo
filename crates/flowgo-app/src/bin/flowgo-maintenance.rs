@@ -327,13 +327,14 @@ fn run() -> io::Result<u8> {
             };
             let program = option_env!("FLOWGO_PACKAGE_PROGRAM").ok_or_else(invalid)?;
             let notices = option_env!("FLOWGO_PACKAGE_NOTICES").ok_or_else(invalid)?;
+            let key = publisher();
             let verified = if op == "overwrite" {
                 // Local manual installs still verify the pinned payload below.
-                if current.is_none() || (!FIXTURE && publisher().is_some()) {
+                if current.is_none() || (!FIXTURE && key.is_some()) {
                     return Ok(15);
                 }
                 None
-            } else if let Some(prior) = &current {
+            } else if current.is_some() || key.is_some() {
                 use flowgo_storage::update::{self, Channel};
                 let channel = if FIXTURE {
                     Channel::Preview
@@ -342,9 +343,9 @@ fn run() -> io::Result<u8> {
                 };
                 let Ok(review) = update::check_install(
                     Path::new(package),
-                    prior.version,
+                    current.as_ref().map_or([0; 3], |prior| prior.version),
                     channel,
-                    publisher().as_ref(),
+                    key.as_ref(),
                 ) else {
                     return Ok(15);
                 };

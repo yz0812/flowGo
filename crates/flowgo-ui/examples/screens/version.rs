@@ -49,7 +49,7 @@ pub(super) fn update_fixture(settings: &mut Settings, case: &str) {
     let result = match case {
         "pending" => None,
         "missing" => Some(Err(
-            "缺少安装文件或同目录的 .exe.json 清单，未运行任何文件。",
+            "找不到安装包或签名清单，请重新下载安装包。未运行任何文件。",
         )),
         _ => Some(Ok(flowgo_core::update::Verification {
             trusted: !matches!(case, "blocked" | "untrusted"),

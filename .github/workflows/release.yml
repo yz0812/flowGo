@@ -162,7 +162,7 @@ jobs:
         shell: pwsh
         run: |
           $update = if ($env:SIGNED -eq '1') {
-              "- ``flowGo-$env:VERSION-windows-x64-setup.exe.json`` / ``.sig``：签名清单。**已安装旧版时，请将安装包与这两个文件下载到同一目录再运行安装包**，或在「设置 → 查看版本」中检查更新。首次安装只需要安装包`n- ``flowgo-stable.json`` / ``.sig``：程序版本通知读取的更新源"
+              "- **首次安装和升级都只需下载并运行上面的安装包**，安装包已内嵌签名清单。升级前请从托盘退出 flowGo。`n- ``flowGo-$env:VERSION-windows-x64-setup.exe.json`` / ``.sig`` 供旧版客户端校验完整安装包，``flowgo-stable.json`` / ``.sig`` 供版本通知使用。"
           } else {
               "- 本次构建未配置发布者签名，桌面版可下载并校验安装包，需手动确认来源并安装。便携版可在「查看版本」中备份并更新。"
           }
@@ -190,7 +190,7 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
               gh release upload $env:TAG (Get-ChildItem dist).FullName --clobber
               if ($LASTEXITCODE) { throw 'upload failed' }
-              gh release edit $env:TAG --prerelease=false --latest
+              gh release edit $env:TAG --prerelease=false --latest --notes $notes
           } else {
               gh release create $env:TAG (Get-ChildItem dist).FullName --title "flowGo $env:TAG" --notes $notes --latest
           }

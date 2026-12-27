@@ -19,6 +19,17 @@ try {
     $refused=$false
     try { ./scripts/new-release-notice.ps1 @argsForNotice } catch { $refused=$_.Exception.Message -eq 'Refusing to replace a sidecar' }
     if(!$refused){throw 'Existing files were not protected'}
+    $package=Join-Path $dir 'embedded.exe'
+    Copy-Item -LiteralPath $exe -Destination $package
+    $argsForNotice.Installer=$package
+    ./scripts/new-release-notice.ps1 @argsForNotice -Embed
+    $notice=Get-Content -LiteralPath "$package.json" -Raw | ConvertFrom-Json
+    if($notice.bytes -ne (Get-Item -LiteralPath $package).Length -or
+       $notice.sha256 -ne (Get-FileHash -LiteralPath $package).Hash){
+        throw 'Detached manifest does not cover final installer'
+    }
+    & target/debug/examples/notice.exe $package --embedded
+    if($LASTEXITCODE){throw 'Embedded signature cross-check failed'}
 }finally{
     $key.Dispose()
     $env:FLOWGO_RELEASE_MODULUS=$prior
