@@ -10,7 +10,7 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/yz0812/flowGo/releases/download/v0.4.3/flowGo-0.4.3-windows-x64-portable.zip",
-      "hash": "0808aabf9d106ea175d3a782e25e3f01e352d1248b6a1743be61473cf3552370"
+      "hash": "7122c659b4b21f3863d1689c20316f0c3bd9d9b937e08febf122402b97a56c9a"
     }
   },
   "pre_install": "Rename-Item -LiteralPath \"$dir\\flowgo-portable.exe\" -NewName 'flowgo.exe'",
