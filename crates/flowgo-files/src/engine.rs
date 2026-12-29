@@ -45,6 +45,14 @@ const CACHE_INTERVAL_MAX: Duration = Duration::from_secs(60 * 60);
 const DELTA_COMPACT_THRESHOLD: usize = 50_000;
 const TIMED_COMPACT_MIN_DELTA: usize = 5_000;
 const FALLBACK_SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const JOURNAL_RECOVERY_BASE: Duration = Duration::from_secs(30);
+const JOURNAL_RECOVERY_MAX: Duration = Duration::from_secs(10 * 60);
+
+fn journal_recovery_interval(attempts: u32) -> Duration {
+    JOURNAL_RECOVERY_BASE
+        .saturating_mul(1u32 << attempts.min(10))
+        .min(JOURNAL_RECOVERY_MAX)
+}
 
 /// Serializing the whole view costs time proportional to its rows, so large
 /// indexes coalesce busy volume writes for longer.
@@ -1063,6 +1071,7 @@ fn run_messages<M: IntoWorkerMsg>(
         let has_volumes = config.roots.iter().any(|r| r.path.parent().is_none());
         let mut last_check = Instant::now();
         let mut last_scan = vec![Instant::now(); signals.len()];
+        let mut recovery_attempts: Vec<Option<u32>> = vec![None; signals.len()];
         while ticket.current() {
             pending.mark(&config, &mut dirty, &mut force);
             let mut changed = false;
@@ -1194,10 +1203,17 @@ fn run_messages<M: IntoWorkerMsg>(
                     committed = true;
                     if let Some(cp) = checkpoint {
                         view.checkpoints.insert(root.identity.clone(), cp);
+                        recovery_attempts[i] = None;
                     } else {
                         // No replay will rebind this cache to the rebuilt baseline.
                         *parents[i].get_mut() = Default::default();
                         view.checkpoints.remove(&root.identity);
+                        recovery_attempts[i] = if config.use_journal && root.path.parent().is_none()
+                        {
+                            Some(recovery_attempts[i].map_or(0, |n| n.saturating_add(1)))
+                        } else {
+                            None
+                        };
                     }
                     let row = &mut view.coverage[i];
                     row.phase = Phase::Ready;
@@ -1352,8 +1368,27 @@ fn run_messages<M: IntoWorkerMsg>(
                             !w.contains(cp.journal_id, cp.next_usn) || w.end != cp.next_usn
                         });
                     }
-                    let sweep = checkpoint.is_none()
+                    let mut sweep = checkpoint.is_none()
                         && last_scan[i].elapsed() >= FALLBACK_SWEEP_INTERVAL;
+                    if !sweep
+                        && checkpoint.is_none()
+                        && config.use_journal
+                        && row.phase == Phase::Ready
+                        && row.root.path.parent().is_none()
+                        && let Some(attempts) = recovery_attempts[i]
+                        && last_scan[i].elapsed() >= journal_recovery_interval(attempts)
+                    {
+                        if row
+                            .root
+                            .drive()
+                            .is_some_and(|drive| journal_window(char::from(drive)).is_ok())
+                        {
+                            sweep = true;
+                        } else {
+                            // Volume has no accessible USN journal; fall back to the 60-minute sweep.
+                            recovery_attempts[i] = None;
+                        }
+                    }
                     force[i] |= sweep;
                     if row.phase == Phase::Offline {
                         // A still-absent root must not invalidate a ready sibling's

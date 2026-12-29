@@ -196,7 +196,7 @@ fn skippable(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-    ) || matches!(error.raw_os_error(), Some(32 | 33 | 123 | 206))
+    ) || matches!(error.raw_os_error(), Some(32 | 33 | 123 | 206 | 303 | 1920))
 }
 
 pub struct DirectoryIndex {
@@ -249,6 +249,8 @@ mod tests {
         assert!(!system_folder("Users".as_ref()));
         assert!(skippable(&io::ErrorKind::PermissionDenied.into()));
         assert!(skippable(&io::ErrorKind::NotFound.into()));
+        assert!(skippable(&io::Error::from_raw_os_error(303)));
+        assert!(skippable(&io::Error::from_raw_os_error(1920)));
         assert!(!skippable(&io::ErrorKind::Interrupted.into()));
         assert!(!skippable(&io::ErrorKind::Other.into()));
     }

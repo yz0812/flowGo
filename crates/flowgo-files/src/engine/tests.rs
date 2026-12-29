@@ -618,3 +618,14 @@ fn cache_interval_scales_with_rows() {
     assert!(!too_large::<()>(&Err(io::ErrorKind::Interrupted.into())));
     assert!(!too_large::<()>(&Ok(())));
 }
+
+#[test]
+fn journal_recovery_interval_backs_off_and_caps() {
+    assert_eq!(journal_recovery_interval(0), Duration::from_secs(30));
+    assert_eq!(journal_recovery_interval(1), Duration::from_secs(60));
+    assert_eq!(journal_recovery_interval(2), Duration::from_secs(120));
+    assert_eq!(journal_recovery_interval(3), Duration::from_secs(240));
+    assert_eq!(journal_recovery_interval(4), Duration::from_secs(480));
+    assert_eq!(journal_recovery_interval(5), Duration::from_secs(600));
+    assert_eq!(journal_recovery_interval(u32::MAX), Duration::from_secs(600));
+}

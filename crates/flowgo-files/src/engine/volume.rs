@@ -263,8 +263,7 @@ impl Parents {
             }
         }
         let end = recheck()?;
-        if !end.contains(start.journal_id, start.next_usn)
-            || !end.contains(start.journal_id, cursor)
+        if !end.contains(start.journal_id, cursor)
             || !current(scan.root)
             || !scan.ticket.current()
         {
@@ -456,7 +455,7 @@ fn apply_named_events(
                 if matches!(
                     e.kind(),
                     io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
+                ) || e.raw_os_error() == Some(303) =>
             {
                 next.remove(&rel);
             }
@@ -1061,6 +1060,99 @@ mod tests {
         assert!(split.entries.contains_key(Path::new("sub/new/doc.txt")));
         assert!(!split.entries.contains_key(Path::new("sub/old/doc.txt")));
 
+        fs::remove_dir_all(dir)
+    }
+
+    #[test]
+    fn replay_accepts_trimmed_start_when_cursor_stays_in_window() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+        let private = dir.join("private");
+        fs::create_dir_all(&private)?;
+        let mut scope = IndexSettings {
+            enabled: true,
+            use_journal: true,
+            ..Default::default()
+        };
+        let root = authorize(&dir, "sample", &scope, &private)?;
+        scope.roots.push(root.clone());
+        let ticket = Generation::default().begin();
+        let parents = RefCell::new(Parents::default());
+        let scan = incremental::Scan {
+            root: &root,
+            scope: &scope,
+            private: &private,
+            seg_dir: None,
+            ticket: &ticket,
+            volume: Some(&parents),
+        };
+        let before = walk(&dir, true, |p| scan.excluded(p), |_| true)?;
+        let rid = history_number(&dir).unwrap().get();
+        let created_file = dir.join("new.txt");
+        fs::write(&created_file, "ok")?;
+        let fid = history_number(&created_file).unwrap().get();
+        let start = JournalCheckpoint {
+            journal_id: 9,
+            next_usn: 100,
+        };
+        let window = JournalWindow {
+            id: 9,
+            first: 50,
+            end: 101,
+        };
+        let make_batch = |_: i64| {
+            Ok(JournalBatch {
+                next_usn: 101,
+                records: vec![JournalRecord {
+                    usn: 100,
+                    parent_ref: rid,
+                    file_ref: fid,
+                    reason: USN_REASON_FILE_CREATE,
+                    attributes: 0x20,
+                    file_name: "new.txt".into(),
+                }],
+            })
+        };
+        let updated = parents.borrow_mut().replay(
+            &scan,
+            &before,
+            start,
+            window,
+            make_batch,
+            || {
+                Ok(JournalWindow {
+                    id: 9,
+                    first: 101,
+                    end: 120,
+                })
+            },
+        )?;
+        assert_eq!(
+            updated.checkpoint,
+            Some(JournalCheckpoint {
+                journal_id: 9,
+                next_usn: 101,
+            })
+        );
+        assert!(updated.entries.contains_key(Path::new("new.txt")));
+        for bad_end in [
+            JournalWindow {
+                id: 9,
+                first: 102,
+                end: 120,
+            },
+            JournalWindow {
+                id: 10,
+                first: 50,
+                end: 120,
+            },
+        ] {
+            let err = parents
+                .borrow_mut()
+                .replay(&scan, &before, start, window, make_batch, || Ok(bad_end))
+                .err()
+                .unwrap();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        }
         fs::remove_dir_all(dir)
     }
 

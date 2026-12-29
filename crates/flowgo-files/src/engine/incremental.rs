@@ -229,18 +229,36 @@ impl Scan<'_> {
                 report,
             )?
         };
-        if let Some(before) = first
-            && let Ok(after) = query()
-            && after.contains(before.id, before.end)
-        {
+        if let Some(before) = first {
             let start = JournalCheckpoint {
                 journal_id: before.id,
                 next_usn: before.end,
             };
-            if let Ok(mut update) = catch_up(&entries, start, after, &mut progress) {
-                update.gap = gap;
-                update.base_checkpoint = Some(start);
-                return Ok(update);
+            for attempt in 0..2 {
+                let Ok(after) = query() else {
+                    break;
+                };
+                if !after.contains(before.id, before.end) {
+                    break;
+                }
+                match catch_up(&entries, start, after, &mut progress) {
+                    Ok(mut update) => {
+                        update.gap = gap;
+                        update.base_checkpoint = Some(start);
+                        return Ok(update);
+                    }
+                    Err(e)
+                        if attempt == 0
+                            && self.ticket.current()
+                            && matches!(
+                                e.kind(),
+                                io::ErrorKind::InvalidData | io::ErrorKind::TimedOut
+                            ) =>
+                    {
+                        continue;
+                    }
+                    Err(_) => break,
+                }
             }
         }
         if !self.ticket.current() {

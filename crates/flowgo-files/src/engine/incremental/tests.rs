@@ -750,3 +750,104 @@ fn replay_matches_a_walk_after_move_rename_exclusion_and_delete() -> io::Result<
     fs::remove_dir(dir.join("dest"))?;
     fs::remove_dir(dir)
 }
+
+#[test]
+fn walk_catch_up_retries_transient_invalid_data_to_keep_checkpoint() -> io::Result<()> {
+    let dir = std::env::temp_dir().join(flowgo_core::diagnostics::Operation::begin().id());
+    fs::create_dir(&dir)?;
+    let private = dir.join("private");
+    let scope = IndexSettings {
+        enabled: true,
+        use_journal: true,
+        ..Default::default()
+    };
+    let root = authorize(&dir, "fixture", &scope, &private)?;
+    let ticket = Generation::default().begin();
+    let scan = Scan {
+        root: &root,
+        scope: &scope,
+        private: &private,
+        seg_dir: None,
+        ticket: &ticket,
+        volume: None,
+    };
+    let initial = JournalWindow {
+        id: 7,
+        first: 1,
+        end: 100,
+    };
+    let old = dir.join("old.txt");
+    let renamed = dir.join("new.txt");
+    let calls = std::cell::Cell::new(0);
+    let file_ref = std::cell::Cell::new(0u64);
+    let parent_ref = history_number(&dir).unwrap().get();
+    let update = scan.refresh_from(
+        &Snapshot::new(),
+        None,
+        false,
+        |_, _| {},
+        || {
+            let n = calls.get();
+            calls.set(n + 1);
+            match n {
+                0 => Ok(initial),
+                1 => {
+                    fs::write(&old, "data")?;
+                    file_ref.set(history_number(&old).unwrap().get());
+                    fs::rename(&old, &renamed)?;
+                    Ok(JournalWindow {
+                        end: 101,
+                        ..initial
+                    })
+                }
+                _ => Ok(JournalWindow {
+                    end: 102,
+                    ..initial
+                }),
+            }
+        },
+        |_, cursor| {
+            let records = match cursor {
+                100 if calls.get() == 2 => vec![JournalRecord {
+                    usn: 100,
+                    file_ref: file_ref.get(),
+                    parent_ref,
+                    reason: USN_REASON_RENAME_OLD_NAME,
+                    attributes: 0,
+                    file_name: "old.txt".into(),
+                }],
+                100 => vec![
+                    JournalRecord {
+                        usn: 100,
+                        file_ref: file_ref.get(),
+                        parent_ref,
+                        reason: USN_REASON_RENAME_OLD_NAME,
+                        attributes: 0,
+                        file_name: "old.txt".into(),
+                    },
+                    JournalRecord {
+                        usn: 101,
+                        file_ref: file_ref.get(),
+                        parent_ref,
+                        reason: USN_REASON_RENAME_NEW_NAME,
+                        attributes: 0,
+                        file_name: "new.txt".into(),
+                    },
+                ],
+                _ => vec![],
+            };
+            let next_usn = if calls.get() == 2 { 101 } else { 102 };
+            Ok(JournalBatch { next_usn, records })
+        },
+    )?;
+    assert_eq!(
+        update.checkpoint,
+        Some(JournalCheckpoint {
+            journal_id: 7,
+            next_usn: 102,
+        })
+    );
+    assert!(update.entries.contains_key(Path::new("new.txt")));
+    assert!(!update.entries.contains_key(Path::new("old.txt")));
+    fs::remove_dir_all(dir)
+}
