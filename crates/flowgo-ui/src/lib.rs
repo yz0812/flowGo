@@ -211,6 +211,29 @@ pub fn fit_launcher(
     logical_width: i32,
     logical_height: i32,
 ) -> Option<Placement> {
+    fit_launcher_anchored(
+        area,
+        base_width,
+        logical_width,
+        logical_height,
+        flowgo_core::WindowAnchor::TopCenter,
+        0,
+        0,
+    )
+}
+
+/// Fit the launcher to a work area according to the requested anchor mode.
+/// `custom_x` and `custom_y` are logical pixel offsets from the work area's top-left corner.
+pub fn fit_launcher_anchored(
+    area: flowgo_platform::windows::WorkArea,
+    base_width: i32,
+    logical_width: i32,
+    logical_height: i32,
+    anchor: flowgo_core::WindowAnchor,
+    custom_x: i32,
+    custom_y: i32,
+) -> Option<Placement> {
+    use flowgo_core::WindowAnchor;
     let flowgo_platform::windows::WorkArea {
         left,
         top,
@@ -228,18 +251,47 @@ pub fn fit_launcher(
         return None;
     }
     let px = |v: i32| ((i64::from(v) * i64::from(dpi) + 48) / 96).clamp(1, i32::MAX as i64) as i32;
+    let px_signed = |v: i32| {
+        let bias = if v >= 0 { 48 } else { -48 };
+        ((i64::from(v) * i64::from(dpi) + bias) / 96).clamp(i32::MIN as i64, i32::MAX as i64) as i32
+    };
     let w = px(logical_width).min(width);
-    let anchor = ((i64::from(height) * 22 + 50) / 100) as i32;
+    let base_w = px(base_width).min(width);
+    let h = px(logical_height).min(height);
     let minimum = px(HEADER + FOOTER + ROW);
-    let dy = anchor.min((height - minimum).max(0));
-    // Keep the input in place as the preview grows to the right, moving it
-    // left only as far as the edge of the work area requires.
-    let dx = ((width - px(base_width)) / 2).clamp(0, width - w);
+    let margin = px(24).min(width / 8).min(height / 8);
+    let (dx, dy, final_h) = match anchor {
+        WindowAnchor::TopCenter => {
+            let dx = ((width - base_w) / 2).clamp(0, width - w);
+            let dy = (((i64::from(height) * 22 + 50) / 100) as i32).min((height - minimum).max(0));
+            (dx, dy, px(logical_height).min(height - dy))
+        }
+        WindowAnchor::Center => {
+            let dx = ((width - base_w) / 2).clamp(0, width - w);
+            let dy = ((height - h) / 2).max(0);
+            (dx, dy, h)
+        }
+        WindowAnchor::TopLeft => {
+            let dx = margin.clamp(0, width - w);
+            let dy = margin.min((height - minimum).max(0));
+            (dx, dy, px(logical_height).min(height - dy))
+        }
+        WindowAnchor::TopRight => {
+            let dx = (width - base_w - margin).clamp(0, width - w);
+            let dy = margin.min((height - minimum).max(0));
+            (dx, dy, px(logical_height).min(height - dy))
+        }
+        WindowAnchor::Custom => {
+            let dx = px_signed(custom_x).clamp(0, width - w);
+            let dy = px_signed(custom_y).clamp(0, (height - minimum).max(0));
+            (dx, dy, px(logical_height).min(height - dy))
+        }
+    };
     let out = Placement {
         x: left.checked_add(dx)?,
         y: top.checked_add(dy)?,
         width: w,
-        height: px(logical_height).min(height - dy),
+        height: final_h,
     };
     out.x.checked_add(out.width)?;
     out.y.checked_add(out.height)?;
@@ -394,5 +446,50 @@ mod tests {
             assert!(p.x >= -w && p.x + p.width <= 0 && p.y >= 40 && p.y + p.height <= h + 40);
         }
         assert!(placement(0, 0, 0, 1200, 96).is_none());
+    }
+
+    #[test]
+    fn anchored_launcher_supports_all_positions_and_clamps_custom_offsets() {
+        use flowgo_core::WindowAnchor;
+        use flowgo_platform::windows::WorkArea;
+        let area = WorkArea {
+            left: -1920,
+            top: 40,
+            width: 1920,
+            height: 1040,
+            dpi: 144,
+        };
+        let top_center = fit_launcher_anchored(area, 560, 560, 400, WindowAnchor::TopCenter, 0, 0)
+            .unwrap();
+        assert_eq!(top_center, fit_launcher(area, 560, 560, 400).unwrap());
+
+        let center =
+            fit_launcher_anchored(area, 560, 560, 400, WindowAnchor::Center, 0, 0).unwrap();
+        assert_eq!(center.width, 840);
+        assert_eq!(center.height, 600);
+        assert_eq!(center.x, -1920 + (1920 - 840) / 2);
+        assert_eq!(center.y, 40 + (1040 - 600) / 2);
+
+        let top_left =
+            fit_launcher_anchored(area, 560, 560, 400, WindowAnchor::TopLeft, 0, 0).unwrap();
+        assert_eq!((top_left.x, top_left.y), (-1920 + 36, 40 + 36));
+
+        let top_right =
+            fit_launcher_anchored(area, 560, 560, 400, WindowAnchor::TopRight, 0, 0).unwrap();
+        assert_eq!(top_right.x, -1920 + 1920 - 840 - 36);
+        assert_eq!(top_right.y, 40 + 36);
+
+        let custom =
+            fit_launcher_anchored(area, 560, 560, 400, WindowAnchor::Custom, 100, 200).unwrap();
+        assert_eq!((custom.x, custom.y), (-1920 + 150, 40 + 300));
+
+        let clamped_low =
+            fit_launcher_anchored(area, 560, 560, 400, WindowAnchor::Custom, -500, -100).unwrap();
+        assert_eq!((clamped_low.x, clamped_low.y), (-1920, 40));
+
+        let clamped_high =
+            fit_launcher_anchored(area, 560, 560, 400, WindowAnchor::Custom, 9000, 9000).unwrap();
+        assert_eq!(clamped_high.x, -1920 + 1920 - 840);
+        assert!(clamped_high.y + clamped_high.height <= 40 + 1040);
     }
 }

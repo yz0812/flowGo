@@ -75,6 +75,7 @@ fn parse(bytes: &[u8]) -> io::Result<Document> {
     let p = &doc.preferences;
     if !p.layout.valid()
         || !p.hotkeys.valid(p.shortcut)
+        || !p.window_position.valid()
         || !p.files.valid()
         || !p.bookmarks.valid()
         || !p.clipboard.valid()
@@ -411,6 +412,7 @@ impl Store {
             accent: old.accent,
             home: old.home,
             hide_on_blur: old.hide_on_blur,
+            window_position: old.window_position,
             shortcut: old.shortcut,
             hotkeys: old.hotkeys,
             favorites: old.favorites,

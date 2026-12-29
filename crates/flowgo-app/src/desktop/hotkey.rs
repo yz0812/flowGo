@@ -2,7 +2,10 @@
 use super::*;
 use flowgo_core::hotkeys::{HotkeyChord, HotkeySlot};
 use flowgo_ui::{language, settings::HotkeyStatus};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 pub(super) struct Binding {
     _listener: Hotkey,
@@ -20,22 +23,29 @@ impl Binding {
     pub(super) fn register_override(
         chord: HotkeyChord,
         slot: HotkeySlot,
+        ignore_fullscreen: Arc<AtomicBool>,
         port: Port,
     ) -> io::Result<Self> {
-        Self::listen_override(chord.win32_modifiers(), u32::from(chord.key), move |id| {
-            port.send(Message::Hotkey(slot, id))
-        })
+        Self::listen_override(
+            chord.win32_modifiers(),
+            u32::from(chord.key),
+            ignore_fullscreen,
+            move |id| port.send(Message::Hotkey(slot, id)),
+        )
     }
 
     pub(super) fn register_with_policy(
         chord: HotkeyChord,
         allow_override: bool,
         slot: HotkeySlot,
+        ignore_fullscreen: Arc<AtomicBool>,
         port: Port,
     ) -> io::Result<Self> {
         match Self::register(chord, slot, port.clone()) {
             Ok(binding) => Ok(binding),
-            Err(_error) if allow_override => Self::register_override(chord, slot, port),
+            Err(_error) if allow_override => {
+                Self::register_override(chord, slot, ignore_fullscreen, port)
+            }
             Err(error) => Err(error),
         }
     }
@@ -62,11 +72,17 @@ impl Binding {
     fn listen_override(
         modifiers: u32,
         key: u32,
+        ignore_fullscreen: Arc<AtomicBool>,
         wake: impl Fn(Arc<()>) + Send + 'static,
     ) -> io::Result<Self> {
         let id = Arc::new(());
         let source = id.clone();
-        let listener = Hotkey::register_override(modifiers, key, move || wake(source.clone()))?;
+        let listener = Hotkey::register_override_with_fullscreen(
+            modifiers,
+            key,
+            ignore_fullscreen,
+            move || wake(source.clone()),
+        )?;
         Ok(Self {
             _listener: listener,
             id,
@@ -105,6 +121,7 @@ impl SlotState {
 pub(super) struct Session {
     slots: [SlotState; 3],
     paused: bool,
+    ignore_fullscreen: Arc<AtomicBool>,
 }
 
 impl Default for Session {
@@ -116,11 +133,19 @@ impl Default for Session {
                 SlotState::Unbound,
             ],
             paused: false,
+            ignore_fullscreen: Arc::new(AtomicBool::new(false)),
         }
     }
 }
 
 impl Session {
+    pub(super) fn ignore_fullscreen(&self) -> Arc<AtomicBool> {
+        self.ignore_fullscreen.clone()
+    }
+
+    pub(super) fn set_ignore_fullscreen(&self, ignore: bool) {
+        self.ignore_fullscreen.store(ignore, Ordering::Relaxed);
+    }
     pub(super) fn status(&self) -> HotkeyStatus {
         self.slot_status(HotkeySlot::Launcher)
     }
@@ -225,6 +250,7 @@ impl Session {
                     chord,
                     prefs.hotkeys.override_enabled(slot),
                     slot,
+                    self.ignore_fullscreen.clone(),
                     port.clone(),
                 ) {
                     Ok(binding) => self.slots[slot.index()] = SlotState::Active(binding),
@@ -249,6 +275,7 @@ impl Session {
             launcher_chord,
             prefs.hotkeys.launcher_override,
             HotkeySlot::Launcher,
+            self.ignore_fullscreen.clone(),
             port.clone(),
         ) {
             Ok(binding) => {
@@ -267,6 +294,7 @@ impl Session {
                     chord,
                     prefs.hotkeys.override_enabled(slot),
                     slot,
+                    self.ignore_fullscreen.clone(),
                     port.clone(),
                 ) {
                     Ok(binding) => self.slots[slot.index()] = SlotState::Active(binding),
@@ -290,6 +318,8 @@ impl Session {
 
 impl Desktop {
     pub(super) fn start_hotkeys(&mut self, port: &Port) {
+        self.hotkey
+            .set_ignore_fullscreen(self.prefs.hotkeys.ignore_in_fullscreen);
         if self.prefs.hotkeys_paused {
             self.hotkey.pause_all(&self.prefs);
             if let Some(tray) = &self.tray {
@@ -302,6 +332,7 @@ impl Desktop {
             self.prefs.launcher_hotkey(),
             self.prefs.hotkeys.launcher_override,
             HotkeySlot::Launcher,
+            self.hotkey.ignore_fullscreen(),
             port.clone(),
         ) {
             Ok(h) => self.hotkey.install_slot(HotkeySlot::Launcher, h),
@@ -319,6 +350,7 @@ impl Desktop {
                     chord,
                     self.prefs.hotkeys.override_enabled(slot),
                     slot,
+                    self.hotkey.ignore_fullscreen(),
                     port.clone(),
                 ) {
                     Ok(h) => self.hotkey.install_slot(slot, h),
@@ -557,7 +589,7 @@ impl Desktop {
             );
             return;
         }
-        match Binding::register_override(chord, slot, port) {
+        match Binding::register_override(chord, slot, self.hotkey.ignore_fullscreen(), port) {
             Ok(binding) => {
                 next.hotkeys.set_override(slot, true);
                 self.commit_single_hotkey(
@@ -711,11 +743,22 @@ mod tests {
         };
 
         assert!(
-            Binding::register_with_policy(chord, false, HotkeySlot::Launcher, port.clone())
-                .is_err()
+            Binding::register_with_policy(
+                chord,
+                false,
+                HotkeySlot::Launcher,
+                Arc::new(AtomicBool::new(false)),
+                port.clone()
+            )
+            .is_err()
         );
-        let overridden =
-            Binding::register_with_policy(chord, true, HotkeySlot::Launcher, port.clone())?;
+        let overridden = Binding::register_with_policy(
+            chord,
+            true,
+            HotkeySlot::Launcher,
+            Arc::new(AtomicBool::new(false)),
+            port.clone(),
+        )?;
         assert!(overridden.is_override());
         let mut session = Session::default();
         session.activate_slot(HotkeySlot::Launcher, overridden);
@@ -723,7 +766,13 @@ mod tests {
 
         // Once the external app exits, standard registration succeeds again.
         drop(occupied);
-        let upgraded = Binding::register_with_policy(chord, true, HotkeySlot::Launcher, port)?;
+        let upgraded = Binding::register_with_policy(
+            chord,
+            true,
+            HotkeySlot::Launcher,
+            Arc::new(AtomicBool::new(false)),
+            port,
+        )?;
         assert!(!upgraded.is_override());
         session.activate_slot(HotkeySlot::Launcher, upgraded);
         assert!(session.status() == HotkeyStatus::Active);

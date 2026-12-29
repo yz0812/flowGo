@@ -55,7 +55,7 @@ const PAGES: [(&str, &str, &str); 12] = [
     (
         "常规",
         "管理语言、开机启动与窗口行为",
-        "kjqd 开机自启动 启动与唤醒 隐藏 失去焦点 引导 恢复默认 界面语言 简体中文 英文 英语 language english chinese yuyan 管理员 权限 admin elevated uac ntfs mft 任务栏图标 托盘图标 隐藏托盘 tray taskbar icon",
+        "kjqd 开机自启动 启动与唤醒 隐藏 失去焦点 引导 恢复默认 界面语言 简体中文 英文 英语 language english chinese yuyan 管理员 权限 admin elevated uac ntfs mft 任务栏图标 托盘图标 隐藏托盘 tray taskbar icon 位置 显示器 居中 左上 右上 自定义 全屏 游戏 忽略热键 monitor position fullscreen",
     ),
     (
         "外观",
@@ -110,7 +110,7 @@ const PAGES: [(&str, &str, &str); 12] = [
     (
         "快捷键",
         "统一管理全局唤醒热键、冲突覆盖与常用快捷键",
-        "快捷键 热键 唤醒 冲突 覆盖 全局快捷键 录键 hotkey shortcut keybinding override",
+        "快捷键 热键 唤醒 冲突 覆盖 全局快捷键 录键 hotkey shortcut keybinding override 全屏 游戏 忽略热键 fullscreen",
     ),
 ];
 
@@ -246,6 +246,7 @@ pub struct Status<'a> {
     pub indexed_busy: bool,
     pub plugins: &'a [PluginInfo],
     pub plugin_problems: &'a [(PathBuf, String)],
+    pub monitors: &'a [(String, String)],
 }
 
 #[derive(Default)]
@@ -1138,6 +1139,137 @@ impl Settings {
                 |ui| {
                     crate::toggle::switch(ui, &mut self.draft.hide_tray_icon)
                         .aria_label(tray_label);
+                },
+            );
+            divider(ui);
+            let monitor_options = [
+                (
+                    flowgo_core::WindowMonitor::RememberLast,
+                    tr("记住上次的位置"),
+                ),
+                (
+                    flowgo_core::WindowMonitor::Cursor,
+                    tr("鼠标光标所在显示器"),
+                ),
+                (
+                    flowgo_core::WindowMonitor::Focused,
+                    tr("聚焦窗口所在显示器"),
+                ),
+                (flowgo_core::WindowMonitor::Primary, tr("主显示器")),
+                (flowgo_core::WindowMonitor::Custom, tr("自定义显示器")),
+            ];
+            let pos_label = tr("搜索窗口位置");
+            settings_row(ui, pos_label, "", height, |ui| {
+                ui.select(&mut self.draft.window_position.monitor, &monitor_options)
+                    .w(210)
+                    .disabled(status.read_only)
+                    .aria_label(pos_label);
+            });
+            if self.draft.window_position.monitor == flowgo_core::WindowMonitor::Custom {
+                divider(ui);
+                let mut custom_options: Vec<(String, String)> = status.monitors.to_vec();
+                let saved_device = self.draft.window_position.custom_monitor.clone();
+                if !saved_device.is_empty()
+                    && !custom_options.iter().any(|(id, _)| id == &saved_device)
+                {
+                    custom_options.push((
+                        saved_device,
+                        tr("已断开的显示器（将回退主显示器）").to_owned(),
+                    ));
+                }
+                if self.draft.window_position.custom_monitor.is_empty()
+                    && let Some((first, _)) = custom_options.first()
+                {
+                    self.draft.window_position.custom_monitor = first.clone();
+                }
+                let pick_label = tr("选择自定义显示器");
+                settings_row(
+                    ui,
+                    pick_label,
+                    tr("当前显示器已断开时将自动回退至主显示器"),
+                    height,
+                    |ui| {
+                        ui.select(
+                            &mut self.draft.window_position.custom_monitor,
+                            &custom_options,
+                        )
+                        .w(240)
+                        .disabled(status.read_only || custom_options.is_empty())
+                        .aria_label(pick_label);
+                    },
+                );
+            }
+            divider(ui);
+            let anchor_options = [
+                (flowgo_core::WindowAnchor::Center, tr("中央")),
+                (flowgo_core::WindowAnchor::TopCenter, tr("顶部居中")),
+                (flowgo_core::WindowAnchor::TopLeft, tr("左上")),
+                (flowgo_core::WindowAnchor::TopRight, tr("右上")),
+                (flowgo_core::WindowAnchor::Custom, tr("自定义位置")),
+            ];
+            let anchor_label = tr("搜索窗口在显示器上的位置");
+            let anchor_desc =
+                if self.draft.window_position.monitor == flowgo_core::WindowMonitor::RememberLast {
+                    tr("尚无上次位置记录或原显示器断开时的默认位置")
+                } else {
+                    ""
+                };
+            settings_row(ui, anchor_label, anchor_desc, height, |ui| {
+                ui.select(&mut self.draft.window_position.anchor, &anchor_options)
+                    .w(180)
+                    .disabled(status.read_only)
+                    .aria_label(anchor_label);
+            });
+            if self.draft.window_position.anchor == flowgo_core::WindowAnchor::Custom {
+                divider(ui);
+                let offset_label = tr("自定义坐标偏移");
+                settings_row(
+                    ui,
+                    offset_label,
+                    tr("相对目标显示器工作区左上角的逻辑像素偏移"),
+                    height,
+                    |ui| {
+                        ui.row().gap(8).items_center().children(|ui| {
+                            ui.text("X").text_size(12).muted();
+                            ui.number_input(&mut self.draft.window_position.custom_x, 0..=10000)
+                                .step(10)
+                                .small()
+                                .w(60)
+                                .disabled(status.read_only)
+                                .aria_label("X");
+                            ui.text("px").text_size(12).muted();
+                            ui.text("Y").text_size(12).muted();
+                            ui.number_input(&mut self.draft.window_position.custom_y, 0..=10000)
+                                .step(10)
+                                .small()
+                                .w(60)
+                                .disabled(status.read_only)
+                                .aria_label("Y");
+                            ui.text("px").text_size(12).muted();
+                        });
+                    },
+                );
+            }
+            divider(ui);
+            let fs_label = tr("全屏模式下忽略热键");
+            settings_row(
+                ui,
+                fs_label,
+                tr("当全屏应用程序激活时禁用快捷键（建议游戏时打开）。"),
+                height,
+                |ui| {
+                    ui.row().gap(10).items_center().children(|ui| {
+                        ui.text(if self.draft.hotkeys.ignore_in_fullscreen {
+                            tr("启用")
+                        } else {
+                            tr("禁用")
+                        })
+                        .text_size(13)
+                        .muted();
+                        crate::toggle::switch(ui, &mut self.draft.hotkeys.ignore_in_fullscreen)
+                            .aria_label(fs_label)
+                            .disabled(status.read_only);
+                    });
                 },
             );
         };

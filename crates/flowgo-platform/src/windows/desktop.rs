@@ -2,14 +2,29 @@
 //! `RegisterHotKey` by default and only install a targeted `WH_KEYBOARD_LL` override hook
 //! when explicitly enabled for a conflicting hotkey; no keystrokes are retained or logged.
 use std::{
-    cell::RefCell, io, mem::size_of, num::NonZeroIsize, ptr::null, ptr::null_mut, rc::Rc,
-    sync::mpsc, thread, time::Duration,
+    cell::RefCell,
+    io,
+    mem::size_of,
+    num::NonZeroIsize,
+    ptr::{null, null_mut},
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-    Graphics::Gdi::{
-        GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
-        MonitorFromWindow,
+    Graphics::{
+        Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
+        Gdi::{
+            EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
+            MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW, MonitorFromPoint,
+            MonitorFromWindow,
+        },
     },
     System::{
         LibraryLoader::GetModuleHandleW,
@@ -25,12 +40,16 @@ use windows_sys::Win32::{
             VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN,
             VK_SHIFT, VK_SPACE,
         },
+        Shell::{
+            QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
+        },
         WindowsAndMessaging::{
-            CallNextHookEx, GetCursorPos, GetMessageW, GetWindowRect, GetWindowThreadProcessId,
-            HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, LLKHF_INJECTED, MSG, PM_NOREMOVE,
-            PeekMessageW, PostThreadMessageW, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
-            SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYDOWN,
-            WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+            CallNextHookEx, GetClassNameW, GetCursorPos, GetDesktopWindow, GetForegroundWindow,
+            GetMessageW, GetShellWindow, GetWindowRect, GetWindowThreadProcessId, HC_ACTION, HHOOK,
+            IsIconic, IsWindowVisible, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, LLKHF_INJECTED,
+            MONITORINFOF_PRIMARY, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
+            SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, SetWindowsHookExW, UnhookWindowsHookEx,
+            WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
         },
     },
 };
@@ -40,6 +59,7 @@ struct OverrideHook {
     modifiers: u32,
     key: u32,
     pressed: bool,
+    ignore_fullscreen: Arc<AtomicBool>,
     wake: Rc<dyn Fn()>,
 }
 
@@ -116,6 +136,12 @@ unsafe extern "system" fn override_hook_proc(
         let hook = state.hook;
         if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
             if kb.vkCode == state.key && mods == state.modifiers {
+                if !state.pressed
+                    && state.ignore_fullscreen.load(Ordering::Relaxed)
+                    && is_foreground_fullscreen()
+                {
+                    return (hook, false, None);
+                }
                 let fire = !state.pressed;
                 state.pressed = true;
                 return (hook, true, fire.then(|| state.wake.clone()));
@@ -196,6 +222,21 @@ impl Hotkey {
         key: u32,
         wake: impl Fn() + Send + 'static,
     ) -> io::Result<Self> {
+        Self::register_override_with_fullscreen(
+            modifiers,
+            key,
+            Arc::new(AtomicBool::new(false)),
+            wake,
+        )
+    }
+
+    /// Override hook that passes the chord through when a fullscreen app is foreground.
+    pub fn register_override_with_fullscreen(
+        modifiers: u32,
+        key: u32,
+        ignore_fullscreen: Arc<AtomicBool>,
+        wake: impl Fn() + Send + 'static,
+    ) -> io::Result<Self> {
         let (tx, rx) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("launcher-hotkey-override".into())
@@ -219,6 +260,7 @@ impl Hotkey {
                         modifiers,
                         key,
                         pressed: false,
+                        ignore_fullscreen,
                         wake: Rc::new(wake),
                     }));
                     if tx.send(Ok(GetCurrentThreadId())).is_ok() {
@@ -255,7 +297,7 @@ impl Drop for Hotkey {
 }
 
 /// Physical coordinates; origin may be negative. Work area already excludes the taskbar.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkArea {
     pub left: i32,
     pub top: i32,
@@ -264,12 +306,142 @@ pub struct WorkArea {
     pub dpi: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonitorInfo {
+    pub device_name: String,
+    pub primary: bool,
+    pub work_area: WorkArea,
+    pub width: i32,
+    pub height: i32,
+}
+
+unsafe extern "system" fn enum_monitor_proc(
+    monitor: HMONITOR,
+    _hdc: HDC,
+    _rect: *mut RECT,
+    data: LPARAM,
+) -> i32 {
+    let mut info = MONITORINFOEXW {
+        monitorInfo: MONITORINFO {
+            cbSize: size_of::<MONITORINFOEXW>() as u32,
+            ..Default::default()
+        },
+        szDevice: [0; 32],
+    };
+    let (mut dpi_x, mut dpi_y) = (96u32, 96u32);
+    // SAFETY: `EnumDisplayMonitors` is synchronous and `data` uniquely borrows the caller's Vec.
+    unsafe {
+        if GetMonitorInfoW(monitor, (&raw mut info.monitorInfo)) != 0 {
+            if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) < 0
+                || dpi_x == 0
+                || dpi_y == 0
+            {
+                dpi_x = 96;
+            }
+            let len = info
+                .szDevice
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(info.szDevice.len());
+            let device_name = String::from_utf16_lossy(&info.szDevice[..len]);
+            let r = info.monitorInfo.rcWork;
+            let full = info.monitorInfo.rcMonitor;
+            let list = &mut *(data as *mut Vec<MonitorInfo>);
+            list.push(MonitorInfo {
+                device_name,
+                primary: (info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY) != 0,
+                work_area: WorkArea {
+                    left: r.left,
+                    top: r.top,
+                    width: r.right - r.left,
+                    height: r.bottom - r.top,
+                    dpi: dpi_x,
+                },
+                width: full.right - full.left,
+                height: full.bottom - full.top,
+            });
+        }
+    }
+    1
+}
+
+/// Enumerate connected displays sorted with the primary display first, then left-to-right.
+pub fn monitors() -> Vec<MonitorInfo> {
+    let mut list: Vec<MonitorInfo> = Vec::new();
+    // SAFETY: `list` stays pinned on the stack for the synchronous enumeration.
+    unsafe {
+        EnumDisplayMonitors(
+            null_mut(),
+            null(),
+            Some(enum_monitor_proc),
+            (&raw mut list) as LPARAM,
+        );
+    }
+    list.sort_by(|a, b| {
+        (!a.primary, a.work_area.left, a.work_area.top, &a.device_name).cmp(&(
+            !b.primary,
+            b.work_area.left,
+            b.work_area.top,
+            &b.device_name,
+        ))
+    });
+    list
+}
+
 impl WorkArea {
     /// Query from the per-monitor-aware UI thread, not the key listener.
     pub fn at_cursor() -> io::Result<Self> {
         let (x, y) = cursor_position()?;
         // SAFETY: passes a plain value; the returned handle is borrowed.
         Self::of(unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) })
+    }
+
+    /// Primary display work area.
+    pub fn primary() -> io::Result<Self> {
+        if let Some(m) = monitors().into_iter().find(|m| m.primary) {
+            return Ok(m.work_area);
+        }
+        // SAFETY: passes a plain value; the returned handle is borrowed.
+        Self::of(unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) })
+    }
+
+    /// Display containing the current foreground window, excluding flowGo itself.
+    pub fn at_foreground() -> io::Result<Self> {
+        // SAFETY: read-only foreground window query.
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.is_null() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let mut pid = 0u32;
+        // SAFETY: `pid` is valid stack storage; `hwnd` is validated by Win32.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, &mut pid);
+        }
+        if pid == 0 || pid == std::process::id() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        // SAFETY: Win32 validates the opaque window handle.
+        Self::of(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) })
+    }
+
+    /// Display matching a Windows device name (e.g. `\\.\DISPLAY1`).
+    pub fn by_device(device_name: &str) -> Option<Self> {
+        if device_name.is_empty() {
+            return None;
+        }
+        monitors()
+            .into_iter()
+            .find(|m| m.device_name.eq_ignore_ascii_case(device_name))
+            .map(|m| m.work_area)
+    }
+
+    /// Display whose work area contains the given physical point.
+    pub fn at_point(x: i32, y: i32) -> Option<Self> {
+        monitors().into_iter().find_map(|m| {
+            let a = m.work_area;
+            (x >= a.left && x < a.left + a.width && y >= a.top && y < a.top + a.height)
+                .then_some(a)
+        })
     }
 
     /// The display showing most of the window.
@@ -302,6 +474,78 @@ impl WorkArea {
             height: r.bottom - r.top,
             dpi: x,
         })
+    }
+}
+
+/// Returns true when a third-party foreground window is running in fullscreen or
+/// presentation mode. Never treats the desktop shell or flowGo itself as fullscreen.
+pub fn is_foreground_fullscreen() -> bool {
+    // SAFETY: read-only Win32 queries on the current session's foreground window.
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() || hwnd == GetDesktopWindow() || hwnd == GetShellWindow() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 || pid == std::process::id() {
+            return false;
+        }
+        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+            return false;
+        }
+        let mut class = [0u16; 64];
+        let n = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+        if n > 0 {
+            let name = String::from_utf16_lossy(&class[..n as usize]);
+            if matches!(
+                name.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            ) {
+                return false;
+            }
+        }
+        let mut cloaked = 0u32;
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED as u32,
+            (&raw mut cloaked).cast(),
+            size_of::<u32>() as u32,
+        ) == 0
+            && cloaked != 0
+        {
+            return false;
+        }
+        let mut state = 0i32;
+        if SHQueryUserNotificationState(&mut state) == 0
+            && matches!(state, QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE)
+        {
+            return true;
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if monitor.is_null() || GetMonitorInfoW(monitor, &mut mi) == 0 {
+            return false;
+        }
+        let mut rect = RECT::default();
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            (&raw mut rect).cast(),
+            size_of::<RECT>() as u32,
+        ) != 0
+            && GetWindowRect(hwnd, &mut rect) == 0
+        {
+            return false;
+        }
+        let full = mi.rcMonitor;
+        rect.left <= full.left
+            && rect.top <= full.top
+            && rect.right >= full.right
+            && rect.bottom >= full.bottom
     }
 }
 

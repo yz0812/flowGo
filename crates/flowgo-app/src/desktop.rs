@@ -9,6 +9,7 @@ mod display_profile;
 mod favorites;
 mod files;
 mod hotkey;
+mod launcher_position;
 mod management;
 mod migrate;
 mod plugins;
@@ -304,6 +305,8 @@ pub struct Desktop {
     launcher: Launcher,
     sessions: task_windows::Sessions,
     settings: Settings,
+    launcher_position: launcher_position::LauncherPosition,
+    wake_monitor: Option<WorkArea>,
     settings_position: settings_position::SettingsPosition,
     tool_window: tool_window::ToolWindow,
     reports_io: diagnostics::Reports,
@@ -470,6 +473,8 @@ impl Desktop {
             launcher: Launcher::default(),
             sessions: Default::default(),
             settings,
+            launcher_position: Default::default(),
+            wake_monitor: None,
             settings_position: Default::default(),
             tool_window: Default::default(),
             reports_io: Default::default(),
@@ -483,6 +488,9 @@ impl Desktop {
             history_saver: Default::default(),
         };
         app.launcher.tool_size = tool_window::load(&app.root);
+        if !app.read_only {
+            app.launcher_position.load(&app.root);
+        }
         app.sync_language();
         app.rebuild();
         app.mcp.set_diagnostics(app.log.writer());
@@ -807,7 +815,7 @@ impl Desktop {
     fn attach(&mut self, app: &mut AppControl<'_>) {
         // Queue the first page before tray registration and application scanning.
         if self.launcher.results.tiles > 0
-            && let Ok(area) = WorkArea::at_cursor()
+            && let Ok(area) = WorkArea::at_cursor().or_else(|_| WorkArea::primary())
         {
             self.launcher.prefetch_home_icons(
                 &self.prefs,
@@ -949,6 +957,8 @@ impl Desktop {
     }
     fn show(&mut self, app: &mut AppControl<'_>, input: String, user_wake: bool) {
         self.runtime.begin_wake(self.prefs.private);
+        // Capture the active external window's display before showing flowGo itself.
+        self.wake_monitor = WorkArea::at_foreground().ok();
         self.clips.paste = if user_wake
             && !self.active
             && (self.prefs.clipboard.history || !self.prefs.plugins.snippets.is_empty())
@@ -982,6 +992,8 @@ impl Desktop {
         app.show_window(Window::MAIN);
     }
     fn hide(&mut self, restore: bool) {
+        self.launcher_position
+            .save(&self.root, self.read_only, self.prefs.private);
         if self.activation.is_some_and(|(key, _)| key == Window::MAIN) {
             self.activation = None;
         }
@@ -1240,6 +1252,7 @@ impl Desktop {
                         rel_chord,
                         was_override,
                         rel_slot,
+                        hotkey.ignore_fullscreen(),
                         port.clone(),
                     ) {
                         hotkey.install_slot(rel_slot, restored);
@@ -1255,6 +1268,7 @@ impl Desktop {
                     chord,
                     next.hotkeys.override_enabled(slot),
                     slot,
+                    self.hotkey.ignore_fullscreen(),
                     port,
                 ) {
                     Ok(b) => new_bindings.push((slot, b)),
@@ -1279,6 +1293,7 @@ impl Desktop {
                 chord,
                 next.hotkeys.launcher_override,
                 HotkeySlot::Launcher,
+                self.hotkey.ignore_fullscreen(),
                 port.clone(),
             ) {
                 Ok(b) => new_bindings.push((HotkeySlot::Launcher, b)),
@@ -1476,7 +1491,13 @@ impl Desktop {
             self.mcp_version = self.mcp_version.wrapping_add(1);
         }
         let tray_visibility_changed = self.prefs.hide_tray_icon != next.hide_tray_icon;
+        let window_position_changed = self.prefs.window_position != next.window_position;
         self.prefs = next;
+        self.hotkey
+            .set_ignore_fullscreen(self.prefs.hotkeys.ignore_in_fullscreen);
+        if window_position_changed && self.active {
+            self.position = true;
+        }
         if tray_visibility_changed && let Some(tray) = &self.tray {
             tray.set_visible(!self.prefs.hide_tray_icon);
         }
@@ -2203,31 +2224,83 @@ impl Desktop {
         self.sync_preview(ui, true);
         self.place(ui);
     }
+    fn resolve_target_area(&self) -> Option<WorkArea> {
+        use flowgo_core::WindowMonitor;
+        match self.prefs.window_position.monitor {
+            WindowMonitor::Cursor | WindowMonitor::RememberLast => {
+                WorkArea::at_cursor().or_else(|_| WorkArea::primary()).ok()
+            }
+            WindowMonitor::Focused => self
+                .wake_monitor
+                .or_else(|| WorkArea::at_cursor().ok())
+                .or_else(|| WorkArea::primary().ok()),
+            WindowMonitor::Primary => WorkArea::primary().or_else(|_| WorkArea::at_cursor()).ok(),
+            WindowMonitor::Custom => WorkArea::by_device(&self.prefs.window_position.custom_monitor)
+                .or_else(|| WorkArea::primary().ok())
+                .or_else(|| WorkArea::at_cursor().ok()),
+        }
+    }
     fn place(&mut self, ui: &mut Ui<'_>) {
+        use flowgo_core::WindowMonitor;
         let mut position = std::mem::take(&mut self.position);
         if self.launcher.tools_open() {
             self.place_tools(ui, position);
             return;
         }
         let left_tools = self.tool_window.leave();
+        let pos_cfg = &self.prefs.window_position;
         if let Some(id) = handle(ui) {
             if self.pin_applied != self.launcher.pinned
                 && windows::set_pinned(id, self.launcher.pinned).is_ok()
             {
                 self.pin_applied = self.launcher.pinned;
             }
-            if position && let Ok(area) = WorkArea::at_cursor() {
-                let logical = self
-                    .launcher
-                    .width(&self.prefs, area.width as f32 * 96. / area.dpi as f32);
-                if let Some(p) = flowgo_ui::fit_launcher(
-                    area,
-                    self.prefs.layout.width,
-                    logical,
-                    self.launcher.height_for(&self.prefs, logical),
-                ) && windows::place_window(id, p.x, p.y, p.width, p.height).is_ok()
+            if !position
+                && !left_tools
+                && let Ok((x, y, _, _)) = windows::window_bounds(id)
+            {
+                self.launcher_position
+                    .observe_drag((x, y), WorkArea::at_point(x, y).is_some());
+            }
+            if position {
+                if pos_cfg.monitor == WindowMonitor::RememberLast
+                    && let Some((sx, sy)) = self.launcher_position.saved()
+                    && let Some(area) = WorkArea::at_point(sx, sy)
                 {
-                    return;
+                    let logical = self
+                        .launcher
+                        .width(&self.prefs, area.width as f32 * 96. / area.dpi as f32);
+                    let logical_h = self.launcher.height_for(&self.prefs, logical);
+                    let px = |v: i32| {
+                        ((i64::from(v) * i64::from(area.dpi) + 48) / 96).clamp(1, i32::MAX as i64)
+                            as i32
+                    };
+                    let w = px(logical).min(area.width);
+                    let h = px(logical_h).min(area.height);
+                    let x = sx.clamp(area.left, (area.left + area.width - w).max(area.left));
+                    let y = sy.clamp(area.top, (area.top + area.height - h).max(area.top));
+                    if windows::place_window(id, x, y, w, h).is_ok() {
+                        self.launcher_position.set_placed((x, y));
+                        return;
+                    }
+                }
+                if let Some(area) = self.resolve_target_area() {
+                    let logical = self
+                        .launcher
+                        .width(&self.prefs, area.width as f32 * 96. / area.dpi as f32);
+                    if let Some(p) = flowgo_ui::fit_launcher_anchored(
+                        area,
+                        self.prefs.layout.width,
+                        logical,
+                        self.launcher.height_for(&self.prefs, logical),
+                        pos_cfg.anchor,
+                        pos_cfg.custom_x,
+                        pos_cfg.custom_y,
+                    ) && windows::place_window(id, p.x, p.y, p.width, p.height).is_ok()
+                    {
+                        self.launcher_position.set_placed((p.x, p.y));
+                        return;
+                    }
                 }
             }
         }
@@ -2247,11 +2320,14 @@ impl Desktop {
                 dpi: 96,
             };
             let logical = self.launcher.width(&self.prefs, work.w);
-            let Some(p) = flowgo_ui::fit_launcher(
+            let Some(p) = flowgo_ui::fit_launcher_anchored(
                 area,
                 self.prefs.layout.width,
                 logical,
                 self.launcher.height_for(&self.prefs, logical),
+                pos_cfg.anchor,
+                pos_cfg.custom_x,
+                pos_cfg.custom_y,
             ) else {
                 return;
             };
@@ -2264,14 +2340,16 @@ impl Desktop {
                 || x + w > work.x + work.w + 1.
                 || y + h > work.y + work.h + 1.;
             if position || (current_w - w).abs() >= 1. || outside {
+                let preserve_x = pos_cfg.monitor == WindowMonitor::RememberLast
+                    || (current_w - w).abs() < 1.;
                 let next = if position {
                     anchor
                 } else {
                     (
-                        if (current_w - w).abs() >= 1. {
-                            anchor.0
-                        } else {
+                        if preserve_x {
                             x.clamp(work.x, work.x + (work.w - w).max(0.))
+                        } else {
+                            anchor.0
                         },
                         y.clamp(work.y, work.y + (work.h - h).max(0.)),
                     )
@@ -2290,6 +2368,11 @@ impl Desktop {
 
         if (current_w - width).abs() >= 1. || (current_h - height).abs() >= 1. {
             ui.set_window_size(width, height);
+        }
+        if let Some(id) = handle(ui)
+            && let Ok((x, y, _, _)) = windows::window_bounds(id)
+        {
+            self.launcher_position.set_placed((x, y));
         }
     }
     fn measure_app(&mut self, id: &str) {
@@ -2433,6 +2516,20 @@ impl Desktop {
         } else {
             vec![]
         };
+        let monitor_items: Vec<(String, String)> = if self.settings.page == 0 {
+            windows::monitors()
+                .into_iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    (
+                        m.device_name,
+                        flowgo_ui::language::monitor_label(i + 1, m.primary, m.width, m.height),
+                    )
+                })
+                .collect()
+        } else {
+            vec![]
+        };
         let status = Status {
             bookmarks: &self.bookmarks.states,
             clipboard: self.clips.status(self.launcher.has_clip_suggestion()),
@@ -2458,6 +2555,7 @@ impl Desktop {
             indexed_busy: self.indexed.busy,
             plugins: &plugin_infos,
             plugin_problems: &self.plugins.problems,
+            monitors: &monitor_items,
             scanning: self.scanning || self.rescanning.is_some(),
             rescanning: self.rescanning.as_ref(),
         };
@@ -3002,17 +3100,25 @@ impl App for Desktop {
                     self.tick_workspace();
                 }
                 Message::BrowserTabs(id, event) => self.tab_event(app, id, event),
-                Message::Hotkey(slot, id) if self.hotkey.accepts(slot, &id) => match slot {
-                    HotkeySlot::Launcher => self.event(app, DesktopEvent::Toggle),
-                    HotkeySlot::Files => self.event(app, DesktopEvent::Files(String::new())),
-                    HotkeySlot::Clipboard => {
-                        if !self.prefs.onboarded {
-                            self.open_guide(app);
-                        } else {
-                            self.show(app, "clip ".into(), true);
+                Message::Hotkey(slot, id) if self.hotkey.accepts(slot, &id) => {
+                    if self.prefs.hotkeys.ignore_in_fullscreen
+                        && !self.active
+                        && windows::is_foreground_fullscreen()
+                    {
+                        continue;
+                    }
+                    match slot {
+                        HotkeySlot::Launcher => self.event(app, DesktopEvent::Toggle),
+                        HotkeySlot::Files => self.event(app, DesktopEvent::Files(String::new())),
+                        HotkeySlot::Clipboard => {
+                            if !self.prefs.onboarded {
+                                self.open_guide(app);
+                            } else {
+                                self.show(app, "clip ".into(), true);
+                            }
                         }
                     }
-                },
+                }
                 Message::Hide => {
                     self.hide(false);
                     app.hide_window(Window::MAIN);
@@ -3169,6 +3275,8 @@ impl App for Desktop {
 impl Drop for Desktop {
     fn drop(&mut self) {
         self.history_saver.flush_and_join();
+        self.launcher_position
+            .save(&self.root, self.read_only, self.prefs.private);
         self.save_settings_position();
         self.server = None;
         self.mcp.suspend();

@@ -59,6 +59,28 @@ pub fn builtin_translation(title: &str) -> Option<&'static str> {
     if english() { translation(title) } else { None }
 }
 catalog! {
+    "搜索窗口位置" => "Search window location",
+    "记住上次的位置" => "Remember last location",
+    "鼠标光标所在显示器" => "Monitor where cursor is",
+    "聚焦窗口所在显示器" => "Monitor with focused window",
+    "主显示器" => "Primary monitor",
+    "自定义显示器" => "Custom monitor",
+    "选择自定义显示器" => "Target monitor",
+    "当前显示器已断开时将自动回退至主显示器" => "Falls back to the primary monitor if disconnected",
+    "已断开的显示器（将回退主显示器）" => "Disconnected monitor (falls back to primary)",
+    "搜索窗口在显示器上的位置" => "Search window position on monitor",
+    "尚无上次位置记录或原显示器断开时的默认位置" => "Fallback position when no last location is saved or its monitor is disconnected",
+    "中央" => "Center",
+    "顶部居中" => "Top center",
+    "左上" => "Top left",
+    "右上" => "Top right",
+    "自定义位置" => "Custom position",
+    "自定义坐标偏移" => "Custom position offset",
+    "相对目标显示器工作区左上角的逻辑像素偏移" => "Logical pixel offset from the top-left of the target monitor work area",
+    "全屏模式下忽略热键" => "Ignore hotkeys in fullscreen mode",
+    "当全屏应用程序激活时禁用快捷键（建议游戏时打开）。" => "Disable hotkeys when a fullscreen application is active (recommended while gaming).",
+    "启用" => "Enabled",
+    "禁用" => "Disabled",
     "锁定电脑" => "Lock computer",
     "睡眠" => "Sleep",
     "休眠" => "Hibernate",
@@ -2610,6 +2632,19 @@ message!(restored(err:&str) "已恢复原外观。{err}","Appearance restored. {
 
 message!(window_count(n:usize) "{n} 个窗口", "{n} windows");
 message!(screen(n:u32) "显示器 {n}", "Display {n}");
+pub fn monitor_label(index: usize, primary: bool, width: i32, height: i32) -> String {
+    if english() {
+        if primary {
+            format!("Display {index} (Primary · {width}×{height})")
+        } else {
+            format!("Display {index} ({width}×{height})")
+        }
+    } else if primary {
+        format!("显示器 {index}（主显示器 · {width}×{height}）")
+    } else {
+        format!("显示器 {index}（{width}×{height}）")
+    }
+}
 message!(args(n:usize) "{n} 个参数", "{n} arguments");
 message!(profile_args(aliases:&str,n:usize) "别名 {aliases} · {n} 个参数", "Aliases {aliases} · {n} arguments");
 message!(quick_delay(ms:u128) "将在 {ms} 毫秒后启动", "Launching in {ms} ms");

@@ -49,6 +49,7 @@ pub fn projection(p: &Preferences) -> Preferences {
         language: p.language,
         accent: p.accent,
         hide_on_blur: p.hide_on_blur,
+        window_position: p.window_position.clone(),
         shortcut: p.shortcut,
         collection: p.collection.clone(),
         favorites: p.favorites.clone(),

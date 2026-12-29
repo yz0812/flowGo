@@ -38,7 +38,8 @@ mod version;
 pub use appearance::{SystemColors, VisualSettings, english_ui, set_system_backdrop};
 pub use credential::set_profile_credential;
 pub use desktop::{
-    Hotkey, WorkArea, cursor_position, idle_duration, place_window, process_memory, window_bounds,
+    Hotkey, MonitorInfo, WorkArea, cursor_position, idle_duration, is_foreground_fullscreen,
+    monitors, place_window, process_memory, window_bounds,
 };
 pub use directory::{
     ChangeSignal, JournalBatch, JournalRecord, JournalWindow, VolumeJournal, journal_window,

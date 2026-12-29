@@ -138,6 +138,62 @@ impl Shortcut {
     }
 }
 
+#[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum WindowMonitor {
+    RememberLast,
+    #[default]
+    Cursor,
+    Focused,
+    Primary,
+    Custom,
+}
+
+#[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum WindowAnchor {
+    Center,
+    #[default]
+    TopCenter,
+    TopLeft,
+    TopRight,
+    Custom,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct WindowPosition {
+    pub monitor: WindowMonitor,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub custom_monitor: String,
+    pub anchor: WindowAnchor,
+    pub custom_x: i32,
+    pub custom_y: i32,
+}
+
+impl Default for WindowPosition {
+    fn default() -> Self {
+        Self {
+            monitor: WindowMonitor::Cursor,
+            custom_monitor: String::new(),
+            anchor: WindowAnchor::TopCenter,
+            custom_x: 0,
+            custom_y: 0,
+        }
+    }
+}
+
+impl WindowPosition {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn valid(&self) -> bool {
+        self.custom_monitor.len() <= 128
+            && !self.custom_monitor.chars().any(char::is_control)
+            && (-100_000..=100_000).contains(&self.custom_x)
+            && (-100_000..=100_000).contains(&self.custom_y)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Usage {
     pub id: String,
@@ -269,6 +325,8 @@ pub struct Preferences {
     pub hide_on_blur: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub hide_tray_icon: bool,
+    #[serde(skip_serializing_if = "WindowPosition::is_default")]
+    pub window_position: WindowPosition,
     pub private: bool,
     pub errors: bool,
     pub shortcuts: bool,
@@ -341,6 +399,7 @@ impl Default for Preferences {
             auto_silent_update: false,
             hide_on_blur: true,
             hide_tray_icon: false,
+            window_position: Default::default(),
             private: false,
             errors: true,
             shortcuts: true,
@@ -764,5 +823,44 @@ mod tests {
                 .unwrap()
                 .hide_tray_icon
         );
+    }
+
+    #[test]
+    fn window_position_defaults_omits_default_and_validates_bounds() {
+        let mut p = Preferences::default();
+        assert_eq!(p.window_position.monitor, WindowMonitor::Cursor);
+        assert_eq!(p.window_position.anchor, WindowAnchor::TopCenter);
+        assert!(p.window_position.valid());
+        let serialized = serde_json::to_string(&p).unwrap();
+        assert!(!serialized.contains("window_position"));
+
+        p.window_position = WindowPosition {
+            monitor: WindowMonitor::Custom,
+            custom_monitor: r"\\.\DISPLAY2".into(),
+            anchor: WindowAnchor::Custom,
+            custom_x: 120,
+            custom_y: 80,
+        };
+        assert!(p.window_position.valid());
+        let saved = serde_json::to_string(&p).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Preferences>(&saved)
+                .unwrap()
+                .window_position,
+            p.window_position
+        );
+
+        let mut bad = p.window_position.clone();
+        bad.custom_x = 100_001;
+        assert!(!bad.valid());
+        let mut bad = p.window_position.clone();
+        bad.custom_y = -100_001;
+        assert!(!bad.valid());
+        let mut bad = p.window_position.clone();
+        bad.custom_monitor = "bad\nname".into();
+        assert!(!bad.valid());
+        let mut bad = p.window_position;
+        bad.custom_monitor = "x".repeat(129);
+        assert!(!bad.valid());
     }
 }

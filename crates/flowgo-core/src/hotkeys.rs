@@ -149,6 +149,8 @@ pub struct HotkeySettings {
     pub clipboard: Option<HotkeyChord>,
     #[serde(skip_serializing_if = "is_false")]
     pub clipboard_override: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub ignore_in_fullscreen: bool,
     /// Retired with the productivity hub. Accepted when reading old settings, never written.
     #[serde(default, skip_serializing)]
     pub studio: Option<HotkeyChord>,
@@ -259,5 +261,20 @@ mod tests {
         assert!(settings.valid(Shortcut::AltSpace));
         settings.clipboard_override = true;
         assert!(!settings.valid(Shortcut::AltSpace));
+    }
+
+    #[test]
+    fn ignore_in_fullscreen_defaults_off_and_round_trips() {
+        let mut settings = HotkeySettings::default();
+        assert!(!settings.ignore_in_fullscreen);
+        let serialized = serde_json::to_string(&settings).unwrap();
+        assert!(!serialized.contains("ignore_in_fullscreen"));
+        settings.ignore_in_fullscreen = true;
+        let saved = serde_json::to_string(&settings).unwrap();
+        assert!(
+            serde_json::from_str::<HotkeySettings>(&saved)
+                .unwrap()
+                .ignore_in_fullscreen
+        );
     }
 }
