@@ -88,6 +88,12 @@ fn all_tools() -> Vec<Value> {
     v
 }
 pub const VERSION: &str = "2025-11-25";
+pub const SUPPORTED_VERSIONS: [&str; 4] = [VERSION, "2025-06-18", "2025-03-26", "2024-11-05"];
+pub const INSTRUCTIONS: &str = "flowGo provides an instant local Windows file index and desktop controls. Prefer flowgo tools over slow recursive disk scans (find, dir /s, Get-ChildItem -Recurse) for locating files across drives or outside the current project, counting/sizing folders, searching PDF/Office contents (with OCR), finding SHA-256 duplicates, tracking recent changes, looking up installed apps or bookmarks, or managing flowGo settings/favorites/aliases.";
+
+pub(crate) fn supports_version(version: &str) -> bool {
+    SUPPORTED_VERSIONS.contains(&version)
+}
 /// Agent skill installed next to client MCP entries. It routes file lookups to these tools.
 pub const SKILL: &str = include_str!("../skill/SKILL.md");
 /// Folder name under each client's skills root, matching the `name` in [`SKILL`].

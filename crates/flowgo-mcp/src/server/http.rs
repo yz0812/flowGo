@@ -1,5 +1,5 @@
 use super::{Host, MAX_REQUEST};
-use crate::{VERSION, wire};
+use crate::wire;
 use serde_json::Value;
 use std::{
     io::{self, Read, Write},
@@ -13,7 +13,7 @@ fn inspect(
     req: &httparse::Request<'_, '_>,
     host: &Host,
     port: u16,
-) -> Result<(usize, bool, String), Failure> {
+) -> Result<(usize, String), Failure> {
     let header = |name: &str| -> Result<Option<&str>, Failure> {
         let mut fields = req
             .headers
@@ -58,7 +58,7 @@ fn inspect(
         return Err(401);
     }
     let version = header("MCP-Protocol-Version")?;
-    if version.is_some_and(|v| v != VERSION) {
+    if version.is_some_and(|v| !crate::supports_version(v)) {
         return Err(400);
     }
     let size = header("Content-Length")?
@@ -79,10 +79,10 @@ fn inspect(
         Some(_) => return Err(400),
         None => "http:".to_owned(),
     };
-    Ok((size, version.is_some(), prefix))
+    Ok((size, prefix))
 }
 
-fn receive(host: &Host, stream: &mut TcpStream) -> Result<(Vec<u8>, bool, String), Failure> {
+fn receive(host: &Host, stream: &mut TcpStream) -> Result<(Vec<u8>, String), Failure> {
     let port = stream.local_addr().map_err(|_| 400u16)?.port();
     let start = Instant::now();
     let mut data = Vec::new();
@@ -112,18 +112,18 @@ fn receive(host: &Host, stream: &mut TcpStream) -> Result<(Vec<u8>, bool, String
             match req.parse(&data).map_err(|_| 400u16)? {
                 httparse::Status::Partial if data.len() < MAX_HEADER => continue,
                 httparse::Status::Complete(n) if n <= MAX_HEADER => {
-                    let (len, version, prefix) = inspect(&req, host, port)?;
-                    checked = Some((n, len, version, prefix));
+                    let (len, prefix) = inspect(&req, host, port)?;
+                    checked = Some((n, len, prefix));
                 }
                 _ => return Err(413),
             }
         }
-        if let Some((offset, len, version, ref prefix)) = checked {
+        if let Some((offset, len, ref prefix)) = checked {
             if data.len() > offset + len {
                 return Err(400);
             }
             if data.len() == offset + len {
-                return Ok((data.split_off(offset), version, prefix.clone()));
+                return Ok((data.split_off(offset), prefix.clone()));
             }
         }
     }
@@ -155,7 +155,7 @@ pub(super) fn serve(host: &Host, mut stream: TcpStream) -> io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_millis(100)))?;
     stream.set_write_timeout(Some(Duration::from_millis(400)))?;
-    let (data, version, prefix) = match receive(host, &mut stream) {
+    let (data, prefix) = match receive(host, &mut stream) {
         Ok(v) => v,
         Err(code) => return respond(&mut stream, code, None),
     };
@@ -163,9 +163,6 @@ pub(super) fn serve(host: &Host, mut stream: TcpStream) -> io::Result<()> {
         Ok(v) => v,
         Err(e) => return respond(&mut stream, 400, Some(e)),
     };
-    if !version && value["method"] != "initialize" {
-        return respond(&mut stream, 400, None);
-    }
     let reply = host.registry.dispatch(&prefix, &value);
     if !host.active() || host.registry.is_stopped() {
         return respond(&mut stream, 401, None);

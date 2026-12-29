@@ -86,14 +86,25 @@ impl Registry {
         }
         let grant = self.grant();
         Some(match method {
-            "initialize" if params["protocolVersion"] != VERSION => {
-                error(id, -32602, "UNSUPPORTED_PROTOCOL_VERSION")
-            }
-            "initialize" => result(
-                id,
-                json!({"protocolVersion":VERSION,"capabilities":{"tools":{"listChanged":false}},
-                "serverInfo":{"name":"flowGo","version":env!("CARGO_PKG_VERSION")}}),
-            ),
+            "initialize" => match params.get("protocolVersion").and_then(Value::as_str) {
+                Some(requested) => {
+                    let negotiated = if crate::supports_version(requested) {
+                        requested
+                    } else {
+                        VERSION
+                    };
+                    result(
+                        id,
+                        json!({
+                            "protocolVersion": negotiated,
+                            "capabilities": {"tools": {"listChanged": false}},
+                            "serverInfo": {"name": "flowGo", "version": env!("CARGO_PKG_VERSION")},
+                            "instructions": crate::INSTRUCTIONS
+                        }),
+                    )
+                }
+                None => error(id, -32602, "INVALID_PARAMS"),
+            },
             "ping" => result(id, json!({})),
             "tools/list" => result(
                 id,

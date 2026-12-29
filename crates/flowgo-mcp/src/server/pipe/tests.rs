@@ -35,7 +35,16 @@ fn exchange(channel: &mut Channel, value: &Value) -> Value {
 fn contract(dir: &Path, mut send: impl FnMut(&Value) -> Value) {
     let init = json!({"id":0,"jsonrpc":"2.0","method":"initialize",
         "params":{"protocolVersion":VERSION,"capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}});
-    assert_eq!(send(&init)["result"]["protocolVersion"], VERSION);
+    let init_reply = send(&init);
+    assert_eq!(init_reply["result"]["protocolVersion"], VERSION);
+    assert!(
+        init_reply["result"]["instructions"]
+            .as_str()
+            .is_some_and(|s| s.contains("flowGo"))
+    );
+    let mut legacy = init.clone();
+    legacy["params"]["protocolVersion"] = json!("2025-06-18");
+    assert_eq!(send(&legacy)["result"]["protocolVersion"], "2025-06-18");
     let list = send(&json!({"id":11,"jsonrpc":"2.0","method":"tools/list"}));
     assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
     let fixtures: Value = serde_json::from_str(include_str!("../../../contract.json")).unwrap();
@@ -75,12 +84,11 @@ fn contract(dir: &Path, mut send: impl FnMut(&Value) -> Value) {
     }
     let unknown = json!({"id":12,"jsonrpc":"2.0","method":"tools/call","params":{"name":"launch"}});
     assert_eq!(send(&unknown)["error"]["code"], -32602);
-    let mut wrong = init;
-    wrong["params"]["protocolVersion"] = json!("unknown");
-    assert_eq!(
-        send(&wrong)["error"]["message"],
-        "UNSUPPORTED_PROTOCOL_VERSION"
-    );
+    let mut future = init.clone();
+    future["params"]["protocolVersion"] = json!("2099-01-01");
+    assert_eq!(send(&future)["result"]["protocolVersion"], VERSION);
+    let missing = json!({"id":13,"jsonrpc":"2.0","method":"initialize","params":{}});
+    assert_eq!(send(&missing)["error"]["code"], -32602);
 }
 
 #[test]
@@ -98,8 +106,9 @@ fn both_transports_share_the_ten_cases_and_shutdown_releases_endpoints() {
     let headers = format!("MCP-Protocol-Version: {VERSION}\r\n");
     assert!(Server::start(registry, Some(port), None).is_err());
     let ping = json!({"jsonrpc":"2.0","method":"ping","id":1});
-    assert_eq!(post(port, "", &ping).0, 400);
+    assert_eq!(post(port, "", &ping).0, 200);
     assert_eq!(post(port, &headers, &ping).0, 200);
+    assert_eq!(post(port, "MCP-Protocol-Version: 2025-06-18\r\n", &ping).0, 200);
     assert_eq!(
         post(
             port,
