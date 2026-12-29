@@ -8,6 +8,8 @@ use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 const WINDOW_FILTER: usize = 4;
+const HOME_VISIBLE_ROWS: usize = 8;
+const DEFAULT_CANDIDATE_ROWS: usize = 5;
 const FILTERS: [(&str, &str); 6] = [
     ("全部", ""),
     ("应用", "app "),
@@ -239,7 +241,47 @@ impl Launcher {
     fn home(&self) -> bool {
         self.location.is_none() && self.filter == 0 && self.query.is_empty()
     }
-    fn visible_index(&self, slot: usize) -> Option<usize> {
+    fn recommended_rows(&self, p: &Preferences) -> usize {
+        if self.home() || self.batch.active() {
+            return 0;
+        }
+        if !self.results.groups.is_empty() {
+            return self
+                .results
+                .groups
+                .first()
+                .filter(|g| g.start == 0 && g.label == "最佳匹配")
+                .map_or(0, |g| g.count);
+        }
+        if self.results.require_choice
+            || self.location.is_some()
+            || self.results.directory.is_some()
+            || self.parameter_input(p).is_some()
+        {
+            return 0;
+        }
+        let Some(first) = self.results.items.first() else {
+            return 0;
+        };
+        if first.id.starts_with("temporary:suggest:") {
+            return 1;
+        }
+        let is_plain_best = first.id != "temporary:web"
+            && first.destination != Destination::Window
+            && !first.id.starts_with("temporary:file:")
+            && !first.id.starts_with("temporary:path:")
+            && !first.destination.is_clip()
+            && first.destination != Destination::Bookmark;
+        usize::from(is_plain_best)
+    }
+    fn visible_row_limit(&self, p: &Preferences) -> usize {
+        if self.home() {
+            HOME_VISIBLE_ROWS
+        } else {
+            self.recommended_rows(p) + DEFAULT_CANDIDATE_ROWS
+        }
+    }
+    fn visible_index(&self, p: &Preferences, slot: usize) -> Option<usize> {
         let tiles = self.results.tiles;
         let start = self.page * self.columns.unwrap_or(6);
         let shown = tiles.saturating_sub(start).min(self.columns.unwrap_or(6));
@@ -248,7 +290,7 @@ impl Launcher {
         } else {
             tiles + self.first_row + slot - shown
         };
-        (i < self.results.items.len() && slot < shown + 8).then_some(i)
+        (i < self.results.items.len() && slot < shown + self.visible_row_limit(p)).then_some(i)
     }
     pub fn replace(&mut self, results: Results, preserve: bool) {
         self.interrupt_quick();
@@ -502,7 +544,7 @@ impl Launcher {
         }
         let n = self.results.items.len();
         let tiles = self.results.tiles.min(n);
-        let rows = (n - tiles).min(8) as i32;
+        let rows = (n - tiles).min(self.visible_row_limit(p)) as i32;
         let home = self.home();
         if home && p.home == Home::Minimal && self.notice.is_none() {
             return 66;
@@ -1052,11 +1094,12 @@ impl Launcher {
                                 self.move_by(1)
                             }
                         }
+                        let page_step = self.visible_row_limit(p) as isize;
                         if ui.take_key(Key::PageDown) {
-                            self.move_by(8)
+                            self.move_by(page_step)
                         }
                         if ui.take_key(Key::PageUp) {
-                            self.move_by(-8)
+                            self.move_by(-page_step)
                         }
                         if can_select && ui.input().shift && (keys.up || keys.down) {
                             self.batch.extend(previous, self.selected);
@@ -1076,7 +1119,7 @@ impl Launcher {
                         for i in 1..=9 {
                             if !self.batch.active()
                                 && ui.shortcut_pressed(Shortcut::new(char::from(b'0' + i)).alt())
-                                && let Some(index) = self.visible_index((i - 1) as usize)
+                                && let Some(index) = self.visible_index(p, (i - 1) as usize)
                             {
                                 if self.waiting_for_choice() {
                                     self.selected = index;
@@ -1733,5 +1776,139 @@ mod path_tests {
         assert_eq!(launcher.effective_query(), "app 普通搜索");
         assert!(launcher.tab(true, false));
         assert_eq!(launcher.effective_query(), "普通搜索");
+    }
+}
+
+#[cfg(test)]
+mod row_limit_tests {
+    use super::*;
+    use flowgo_core::search::Group;
+
+    fn app(id: &str) -> Target {
+        Target::new(
+            id,
+            id,
+            Glyph::Application,
+            Destination::Program(format!(r"C:\Apps\{id}.exe").into()),
+            "",
+        )
+    }
+
+    fn grouped_results(best_count: usize, total: usize) -> Results {
+        let items = (0..total).map(|i| app(&format!("app-{i}"))).collect();
+        let groups = vec![
+            Group {
+                start: 0,
+                count: best_count,
+                label: "最佳匹配",
+            },
+            Group {
+                start: best_count,
+                count: total - best_count,
+                label: "应用",
+            },
+        ];
+        Results {
+            items,
+            groups,
+            source: Some("普通搜索就绪"),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn grouped_search_limits_default_rows_to_best_plus_five() {
+        let prefs = Preferences::default();
+        for best in 1..=3 {
+            let mut launcher = Launcher::default();
+            launcher.prefill("xt".into());
+            launcher.replace(grouped_results(best, best + 24), false);
+            assert_eq!(launcher.visible_row_limit(&prefs), best + 5);
+            for slot in 0..(best + 5) {
+                assert_eq!(launcher.visible_index(&prefs, slot), Some(slot));
+            }
+            assert_eq!(launcher.visible_index(&prefs, best + 5), None);
+
+            let mut exact = Launcher::default();
+            exact.prefill("xt".into());
+            exact.replace(grouped_results(best, best + 5), false);
+            assert_eq!(launcher.height(&prefs), exact.height(&prefs));
+
+            let mut taller = Launcher::default();
+            taller.prefill("xt".into());
+            taller.replace(grouped_results(best, best + 7), false);
+            assert_eq!(launcher.height(&prefs), taller.height(&prefs));
+            assert!(launcher.height(&prefs) < 66 + 32 + 16 + 2 * 26 + 52 * (best as i32 + 7) - 4);
+        }
+    }
+
+    #[test]
+    fn ungrouped_search_and_home_use_matching_row_limits() {
+        let prefs = Preferences::default();
+        let mut launcher = Launcher::default();
+        assert_eq!(launcher.visible_row_limit(&prefs), 8);
+
+        launcher.prefill("xt".into());
+        launcher.replace(
+            Results {
+                items: (0..10).map(|i| app(&format!("app-{i}"))).collect(),
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(launcher.visible_row_limit(&prefs), 6);
+
+        let mut suggest_items: Vec<_> = (0..10).map(|i| app(&format!("app-{i}"))).collect();
+        suggest_items[0].id = "temporary:suggest:tool".into();
+        launcher.replace(
+            Results {
+                items: suggest_items,
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(launcher.visible_row_limit(&prefs), 6);
+
+        let non_best = [
+            Target::new(
+                "temporary:file:1",
+                "a.txt",
+                Glyph::File,
+                Destination::Document("a.txt".into()),
+                "",
+            ),
+            Target::new("w1", "win", Glyph::Application, Destination::Window, ""),
+            Target::new("b1", "bm", Glyph::Globe, Destination::Bookmark, ""),
+            Target::new(
+                "c1",
+                "clip",
+                Glyph::File,
+                Destination::Clip { favorite: false },
+                "",
+            ),
+        ];
+        for item in non_best {
+            let items: Vec<_> = std::iter::once(item)
+                .chain((0..10).map(|i| app(&format!("app-{i}"))))
+                .collect();
+            launcher.replace(
+                Results {
+                    items,
+                    ..Default::default()
+                },
+                false,
+            );
+            assert_eq!(launcher.visible_row_limit(&prefs), 5);
+        }
+
+        launcher.replace(
+            Results {
+                items: (0..10).map(|i| app(&format!("app-{i}"))).collect(),
+                require_choice: true,
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(launcher.visible_row_limit(&prefs), 5);
     }
 }
