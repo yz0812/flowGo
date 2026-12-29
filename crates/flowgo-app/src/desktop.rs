@@ -1016,6 +1016,10 @@ impl Desktop {
             DesktopEvent::Pause(paused) => self.set_hotkey_paused(paused, app),
             DesktopEvent::Settings => self.open_settings(app),
             _ if !self.prefs.onboarded => self.open_guide(app),
+            DesktopEvent::Version => {
+                self.settings.open_version();
+                self.open_settings(app);
+            }
             DesktopEvent::Toggle if self.active => {
                 self.hide(true);
                 app.hide_window(Window::MAIN);

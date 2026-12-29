@@ -5,7 +5,7 @@ use std::{
     mem::size_of,
     ptr::{null, null_mut},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -20,8 +20,8 @@ use windows_sys::{
         },
         UI::{
             Shell::{
-                NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
-                Shell_NotifyIconW,
+                NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
+                NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW, Shell_NotifyIconW,
             },
             WindowsAndMessaging::*,
         },
@@ -30,6 +30,7 @@ use windows_sys::{
 };
 
 const CALLBACK: u32 = WM_APP + 50;
+const BALLOON: u32 = WM_APP + 51;
 const CLASS: *const u16 = w!("flowGo.Desktop.1");
 const LIMIT: usize = 4096;
 #[derive(Debug, PartialEq, Eq)]
@@ -40,6 +41,7 @@ pub enum DesktopEvent {
     VisualSettings,
     WorkArea,
     Settings,
+    Version,
     Show(String),
     Files(String),
     Pause(bool),
@@ -52,6 +54,7 @@ struct Handler {
     wake: Box<dyn Fn(DesktopEvent)>,
     restore: u32,
     paused: Arc<AtomicBool>,
+    balloon: Arc<Mutex<Option<(String, String)>>>,
 }
 thread_local! {static HANDLER:RefCell<Option<Handler>>=const{RefCell::new(None)};}
 
@@ -62,6 +65,40 @@ pub struct Tray {
     pub endpoint: usize,
     listening: bool,
     paused: Arc<AtomicBool>,
+    balloon: Arc<Mutex<Option<(String, String)>>>,
+}
+
+fn write_utf16_trunc(dst: &mut [u16], text: &str) {
+    if dst.is_empty() {
+        return;
+    }
+    let limit = dst.len() - 1;
+    let mut written = 0;
+    let mut buf = [0u16; 2];
+    for ch in text.chars() {
+        let encoded = ch.encode_utf16(&mut buf);
+        if written + encoded.len() > limit {
+            break;
+        }
+        dst[written..written + encoded.len()].copy_from_slice(encoded);
+        written += encoded.len();
+    }
+    dst[written] = 0;
+}
+
+fn show_info_balloon(hwnd: HWND, title: &str, body: &str) -> bool {
+    let mut data = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_INFO,
+        dwInfoFlags: NIIF_INFO,
+        ..Default::default()
+    };
+    write_utf16_trunc(&mut data.szInfoTitle, title);
+    write_utf16_trunc(&mut data.szInfo, body);
+    // SAFETY: the non-owning window handle and initialized struct stay live for the call.
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) != 0 }
 }
 fn notify(hwnd: HWND, op: u32) -> bool {
     // SAFETY: the non-owning window handle and shared icon remain alive for the whole call.
@@ -166,10 +203,18 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         post(DesktopEvent::Clipboard);
         return 0;
     }
+    if msg == BALLOON {
+        let payload = HANDLER.with_borrow(|s| s.as_ref().and_then(|h| h.balloon.lock().unwrap().take()));
+        if let Some((title, body)) = payload {
+            show_info_balloon(hwnd, &title, &body);
+        }
+        return 0;
+    }
     if msg == CALLBACK && w == 1 {
         match l as u32 {
             WM_LBUTTONUP => post(DesktopEvent::Toggle),
             WM_RBUTTONUP => menu(hwnd),
+            NIN_BALLOONUSERCLICK => post(DesktopEvent::Version),
             _ => (),
         }
         return 0;
@@ -204,6 +249,15 @@ impl Tray {
         self.paused.store(paused, Ordering::Relaxed);
     }
 
+    pub fn show_balloon(&self, title: &str, body: &str) -> bool {
+        if !self.available || self.endpoint == 0 {
+            return false;
+        }
+        *self.balloon.lock().unwrap() = Some((title.to_owned(), body.to_owned()));
+        // SAFETY: endpoint is the live hidden tray HWND owned until Drop.
+        unsafe { PostMessageW(self.endpoint as HWND, BALLOON, 0, 0) != 0 }
+    }
+
     pub fn create(
         request_key: String,
         labels: fn(bool) -> [&'static str; 5],
@@ -212,6 +266,8 @@ impl Tray {
         let (tx, rx) = mpsc::sync_channel(1);
         let paused = Arc::new(AtomicBool::new(false));
         let menu_paused = paused.clone();
+        let balloon = Arc::new(Mutex::new(None));
+        let thread_balloon = balloon.clone();
         let worker = thread::Builder::new()
             .name("flowgo-tray".into())
             .spawn(move || {
@@ -254,6 +310,7 @@ impl Tray {
                         wake: Box::new(wake),
                         restore,
                         paused: menu_paused,
+                        balloon: thread_balloon,
                     }));
                     let available = notify(hwnd, NIM_ADD);
                     if tx
@@ -278,6 +335,7 @@ impl Tray {
             endpoint,
             listening: false,
             paused,
+            balloon,
             available,
             worker: Some(worker),
         })
@@ -434,5 +492,18 @@ mod tests {
             decode(format!("{key}show 中文").as_bytes(), &key),
             Some(DesktopEvent::Show("中文".into()))
         );
+    }
+    #[test]
+    fn utf16_truncation_preserves_char_boundaries_and_nul() {
+        let mut buf = [9u16; 4];
+        write_utf16_trunc(&mut buf, "a😀b");
+        assert_eq!(buf, [b'a' as u16, 0xD83D, 0xDE00, 0]);
+        let mut tight = [9u16; 3];
+        write_utf16_trunc(&mut tight, "a😀b");
+        assert_eq!(tight, [b'a' as u16, 0, 9]);
+        let mut zh = [9u16; 4];
+        write_utf16_trunc(&mut zh, "新版本更新");
+        assert_eq!(String::from_utf16(&zh[..3]).unwrap(), "新版本");
+        assert_eq!(zh[3], 0);
     }
 }

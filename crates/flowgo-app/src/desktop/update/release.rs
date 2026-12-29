@@ -43,6 +43,17 @@ pub(crate) struct Offer {
     files: Vec<Asset>,
 }
 
+#[cfg(test)]
+impl Offer {
+    pub(super) fn sample(version: &str, portable: bool) -> Self {
+        Self {
+            version: version.into(),
+            portable,
+            files: Vec::new(),
+        }
+    }
+}
+
 pub(crate) enum ResultPage {
     Current(String),
     Available(Offer),

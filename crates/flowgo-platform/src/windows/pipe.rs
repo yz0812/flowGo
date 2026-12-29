@@ -16,8 +16,10 @@ use windows_sys::Win32::{
         ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING, HANDLE, INVALID_HANDLE_VALUE,
     },
     Security::{
-        EqualSid, GetTokenInformation, TOKEN_LINKED_TOKEN, TOKEN_QUERY, TOKEN_STATISTICS,
-        TOKEN_USER, TokenElevation, TokenLinkedToken, TokenStatistics, TokenUser,
+        DuplicateTokenEx, EqualSid, GetTokenInformation, SecurityImpersonation,
+        TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
+        TOKEN_LINKED_TOKEN, TOKEN_QUERY, TOKEN_STATISTICS, TOKEN_USER, TokenElevation,
+        TokenLinkedToken, TokenPrimary, TokenStatistics, TokenUser,
     },
     Storage::FileSystem::{
         FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
@@ -162,6 +164,55 @@ impl WindowLogon {
         let (process, peer) = process_token(pid)?;
         check_identity(&self.token, &peer, Policy::Launcher(self.linked))?;
         Ok(process)
+    }
+}
+
+/// Duplicate the interactive desktop shell's non-elevated token as a primary
+/// token belonging to the same user (supporting split UAC linked tokens).
+pub(super) fn unelevated_shell_token() -> io::Result<OwnedHandle> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+    // SAFETY: read-only queries; adopted handles are owned and closed on drop.
+    unsafe {
+        let hwnd = GetShellWindow();
+        if hwnd.is_null() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let mut pid = 0u32;
+        if GetWindowThreadProcessId(hwnd, &mut pid) == 0 || pid == 0 {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let _verified = WindowLogon::current()?.check(pid)?;
+        let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if proc.is_null() {
+            return Err(denial());
+        }
+        let proc = OwnedHandle::from_raw_handle(proc);
+        let mut raw = null_mut();
+        if OpenProcessToken(proc.as_raw_handle(), TOKEN_DUPLICATE | TOKEN_QUERY, &mut raw) == 0 {
+            return Err(denial());
+        }
+        let raw = OwnedHandle::from_raw_handle(raw);
+        if token_info(raw.as_raw_handle(), &mut [0; 64])?.2 != 0 {
+            return Err(denial());
+        }
+        let mut primary = null_mut();
+        let access = TOKEN_ASSIGN_PRIMARY
+            | TOKEN_DUPLICATE
+            | TOKEN_QUERY
+            | TOKEN_ADJUST_DEFAULT
+            | TOKEN_ADJUST_SESSIONID;
+        if DuplicateTokenEx(
+            raw.as_raw_handle(),
+            access,
+            null(),
+            SecurityImpersonation,
+            TokenPrimary,
+            &mut primary,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(OwnedHandle::from_raw_handle(primary))
     }
 }
 

@@ -4,7 +4,7 @@ mod paste;
 mod selection;
 pub use selection::selected_text;
 mod search;
-pub use admin::{elevate_program, relaunch_elevated};
+pub use admin::{elevate_program, relaunch_elevated, spawn_unelevated};
 pub use paste::PasteTarget;
 pub use search::{SearchWindow, WindowResults, launcher_windows};
 

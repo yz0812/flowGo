@@ -1,10 +1,11 @@
 //! One explicit request, with no fallback on cancellation or rejection.
 use super::super::{shell::wide, shortcut::apartment};
 use super::{ProcessStamp, Program, ShowState, directory_identity};
-use std::{io, path::Path, ptr::null};
+use std::{io, os::windows::io::AsRawHandle, path::Path, ptr::null};
 use windows_sys::{
     Win32::{
         Foundation::CloseHandle,
+        System::Threading::{CreateProcessWithTokenW, PROCESS_INFORMATION, STARTUPINFOW},
         UI::Shell::{
             SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
             ShellExecuteExW,
@@ -59,6 +60,66 @@ pub fn relaunch_elevated(arguments: &str) -> io::Result<()> {
             Ok(None)
         }
     })?;
+    Ok(())
+}
+
+/// Build a NUL-terminated UTF-16 command line with strict token validation.
+fn build_command_line(program: &Path, args: &[&str]) -> io::Result<Vec<u16>> {
+    if !program.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let prog = program.to_string_lossy();
+    if prog.is_empty() || prog.contains(['\0', '"']) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut cmd = format!("\"{prog}\"");
+    for arg in args {
+        if arg.is_empty() || arg.chars().any(|c| c == '\0' || c == '"' || c.is_whitespace()) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        cmd.push(' ');
+        cmd.push_str(arg);
+    }
+    cmd.push('\0');
+    Ok(cmd.encode_utf16().collect())
+}
+
+/// Launch an executable using the interactive desktop shell's non-elevated token.
+pub fn spawn_unelevated(program: &Path, args: &[&str], cwd: &Path) -> io::Result<()> {
+    directory_identity(cwd)?;
+    let app_w = wide(program.as_os_str())?;
+    let dir_w = wide(cwd.as_os_str())?;
+    let mut cmd_w = build_command_line(program, args)?;
+    let token = super::super::pipe::unelevated_shell_token()?;
+    let startup = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut pi = PROCESS_INFORMATION::default();
+    // SAFETY: all wide string buffers and structs remain live for the synchronous call.
+    // On success, Windows transfers ownership of both process and thread handles.
+    unsafe {
+        if CreateProcessWithTokenW(
+            token.as_raw_handle(),
+            0,
+            app_w.as_ptr(),
+            cmd_w.as_mut_ptr(),
+            0,
+            null(),
+            dir_w.as_ptr(),
+            &startup,
+            &mut pi,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if !pi.hThread.is_null() {
+            CloseHandle(pi.hThread);
+        }
+        if !pi.hProcess.is_null() {
+            CloseHandle(pi.hProcess);
+        }
+    }
     Ok(())
 }
 
@@ -118,4 +179,20 @@ fn cancelled_elevation_stops_without_running_a_program() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn command_line_builder_formats_and_rejects_unsafe_inputs() {
+    let program = Path::new(r"C:\Demo\setup.exe");
+    let cmd = build_command_line(program, &["/S", "/FROMFLOWGO"]).unwrap();
+    assert_eq!(
+        String::from_utf16(&cmd).unwrap(),
+        "\"C:\\Demo\\setup.exe\" /S /FROMFLOWGO\0"
+    );
+    assert!(build_command_line(Path::new("setup.exe"), &[]).is_err());
+    assert!(build_command_line(Path::new("C:\\Demo\\a\"b.exe"), &[]).is_err());
+    assert!(build_command_line(Path::new("C:\\Demo\\a\0b.exe"), &[]).is_err());
+    for bad in ["", "a b", "a\tb", "a\"b", "a\0b"] {
+        assert!(build_command_line(program, &[bad]).is_err(), "{bad:?}");
+    }
 }

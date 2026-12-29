@@ -24,13 +24,15 @@ pub(super) fn clear(root: &Path) {
     let _ = fs::remove_file(root.join(FILE));
 }
 
-/// The version whose installation did not take effect and the time left before
-/// it may be tried again. Finished, expired and unreadable records are removed.
-pub(super) fn failed(
-    root: &Path,
-    current: [u32; 3],
-    now: SystemTime,
-) -> Option<(String, Duration)> {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Resume {
+    Succeeded(String),
+    Failed(String, Duration),
+}
+
+/// Reports whether the recorded silent installation succeeded or failed.
+/// Completed, expired, invalid, and downgraded records are removed.
+pub(super) fn resume(root: &Path, current: [u32; 3], now: SystemTime) -> Option<Resume> {
     let data = match read_local_file(&root.join(FILE)) {
         Ok(data) => data,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
@@ -39,20 +41,40 @@ pub(super) fn failed(
             return None;
         }
     };
-    let pending = Some(data)
+    let outcome = Some(data)
         .filter(|data| data.len() <= 128)
         .and_then(|data| serde_json::from_slice::<(String, u64)>(&data).ok())
-        .filter(|(version, _)| numbers(version).is_some_and(|v| v > current))
         .and_then(|(version, at)| {
-            // A clock moved backwards must not extend the wait.
-            let age = unix(now).checked_sub(at)?;
-            let left = RETRY_AFTER.checked_sub(age).filter(|left| *left > 0)?;
-            Some((version, Duration::from_secs(left)))
+            let parsed = numbers(&version)?;
+            if parsed == current {
+                return Some(Resume::Succeeded(version));
+            }
+            if parsed > current {
+                // A clock moved backwards must not extend the wait.
+                let age = unix(now).checked_sub(at)?;
+                let left = RETRY_AFTER.checked_sub(age).filter(|left| *left > 0)?;
+                return Some(Resume::Failed(version, Duration::from_secs(left)));
+            }
+            None
         });
-    if pending.is_none() {
+    if !matches!(outcome, Some(Resume::Failed(..))) {
         clear(root);
     }
-    pending
+    outcome
+}
+
+/// The version whose installation did not take effect and the time left before
+/// it may be tried again. Finished, expired and unreadable records are removed.
+#[cfg(test)]
+pub(super) fn failed(
+    root: &Path,
+    current: [u32; 3],
+    now: SystemTime,
+) -> Option<(String, Duration)> {
+    match resume(root, current, now) {
+        Some(Resume::Failed(version, left)) => Some((version, left)),
+        _ => None,
+    }
 }
 
 fn numbers(version: &str) -> Option<[u32; 3]> {
@@ -86,6 +108,13 @@ mod tests {
         }
         assert!(file.exists());
         assert_eq!(failed(root, [0, 3, 10], start + hour), None);
+        assert!(!file.exists());
+
+        begin(root, "0.3.10", start)?;
+        assert_eq!(
+            resume(root, [0, 3, 10], start + hour),
+            Some(Resume::Succeeded("0.3.10".into()))
+        );
         assert!(!file.exists());
 
         begin(root, "0.3.10", start)?;

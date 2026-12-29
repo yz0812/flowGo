@@ -28,6 +28,7 @@ pub(super) enum SilentPrepared {
 
 pub(super) enum SilentOutcome {
     UpToDate,
+    Available(release::Offer),
     Prepared(SilentPrepared),
     Skipped(String),
     Failed,
@@ -37,6 +38,8 @@ pub(super) struct Session {
     jobs: Generation,
     manual_busy: bool,
     offer: Option<release::Offer>,
+    available: Option<release::Offer>,
+    notified_version: Option<String>,
     backup: Option<PathBuf>,
     reviewed: Option<(PathBuf, [u8; 32])>,
     silent_ticker: Generation,
@@ -56,6 +59,8 @@ impl Default for Session {
             jobs: Generation::default(),
             manual_busy: false,
             offer: None,
+            available: None,
+            notified_version: None,
             backup: None,
             reviewed: None,
             silent_ticker: Generation::default(),
@@ -129,12 +134,39 @@ fn confirmed(
     expected == Some(stamp) && report.accepted()
 }
 
+fn spawn_installer(path: &Path, args: &[&str], cwd: &Path) -> io::Result<()> {
+    if windows::is_elevated() {
+        windows::spawn_unelevated(path, args, cwd)
+    } else {
+        std::process::Command::new(path)
+            .args(args)
+            .current_dir(cwd)
+            .spawn()
+            .map(|_| ())
+    }
+}
+
 impl Desktop {
+    fn background_check_supported(&self) -> bool {
+        !self.read_only && self.prefs.onboarded
+    }
+
     fn silent_update_supported(&self) -> bool {
         self.prefs.auto_silent_update
-            && !self.read_only
-            && self.prefs.onboarded
-            && (self.settings.portable || (update::PUBLISHER.is_some() && !windows::is_elevated()))
+            && self.background_check_supported()
+            && (self.settings.portable || update::PUBLISHER.is_some())
+    }
+
+    fn notify_update_available(&self, version: &str) {
+        let Some(tray) = &self.tray else {
+            return;
+        };
+        let body = if self.silent_update_supported() {
+            format!("v{version} {}", tr("已发布，系统空闲时将自动更新，点击立即查看。"))
+        } else {
+            format!("v{version} {}", tr("已发布，点击查看并更新。"))
+        };
+        tray.show_balloon(tr("发现 flowGo 新版本"), &body);
     }
 
     fn app_idle_for_silent_update(&self, app: &AppControl<'_>) -> bool {
@@ -150,25 +182,38 @@ impl Desktop {
         windows::idle_duration().is_some_and(|d| d >= SILENT_IDLE_THRESHOLD)
     }
 
-    /// Holds back a version whose silent installation ended without updating.
+    /// Reports the outcome of a silent installation across the restart it caused.
     pub(super) fn resume_silent_update(&mut self) {
         if self.read_only {
             return;
         }
-        if let Some((version, left)) = attempt::failed(&self.root, current(), SystemTime::now()) {
-            self.log.writer().record(Event::failure(
-                Module::Settings,
-                Stage::Finish,
-                Code::SaveFailed,
-                None,
-            ));
-            self.updates.failed_version = Some(version);
-            self.updates.failed_until = Some(Instant::now() + left);
+        match attempt::resume(&self.root, current(), SystemTime::now()) {
+            Some(attempt::Resume::Succeeded(version)) => {
+                if let Some(tray) = &self.tray {
+                    let body = format!("{} v{version}", tr("已更新至"));
+                    tray.show_balloon(tr("flowGo 已自动更新"), &body);
+                }
+            }
+            Some(attempt::Resume::Failed(version, left)) => {
+                self.log.writer().record(Event::failure(
+                    Module::Settings,
+                    Stage::Finish,
+                    Code::SaveFailed,
+                    None,
+                ));
+                if let Some(tray) = &self.tray {
+                    let body = format!("v{version} {}", tr("未能自动安装，点击前往设置手动更新。"));
+                    tray.show_balloon(tr("flowGo 自动更新未完成"), &body);
+                }
+                self.updates.failed_version = Some(version);
+                self.updates.failed_until = Some(Instant::now() + left);
+            }
+            None => {}
         }
     }
 
     pub(super) fn sync_silent_updater(&mut self) {
-        if !self.silent_update_supported() {
+        if !self.background_check_supported() {
             self.updates.cancel_silent();
             return;
         }
@@ -229,65 +274,23 @@ impl Desktop {
         self.sync_silent_updater();
     }
 
-    pub(super) fn tick_silent_update(&mut self, app: &mut AppControl<'_>) {
-        if !self.silent_update_supported() {
-            self.sync_silent_updater();
-            return;
-        }
-        if !self.app_idle_for_silent_update(app) || !self.system_idle_for_silent_update() {
-            return;
-        }
-        if self.updates.staged.is_some() {
-            self.apply_staged_silent_update(app);
-            return;
-        }
-        if self.updates.silent_busy || self.updates.backup.is_some() {
-            return;
-        }
-        let now_instant = Instant::now();
-        if now_instant.duration_since(self.updates.started_at) < SILENT_STARTUP_GRACE {
-            return;
-        }
-        if self
-            .updates
-            .next_silent_check
-            .is_some_and(|next| now_instant < next)
-        {
-            return;
-        }
+    fn start_silent_prepare(&mut self, offer: release::Offer) {
         let Some(port) = self.port.clone() else {
             return;
         };
         let portable = self.settings.portable;
         let updates_dir = self.root.join("updates");
-        if self
-            .updates
-            .failed_until
-            .is_some_and(|until| now_instant >= until)
-        {
-            self.updates.failed_until = None;
-            self.updates.failed_version = None;
-        }
-        let failed_version = self.updates.failed_version.clone();
         let ticket = self.updates.silent_worker.begin();
         self.updates.silent_busy = true;
         if thread::Builder::new()
             .name("flowgo-silent-update".into())
             .spawn(move || {
                 let outcome = (|| -> SilentOutcome {
-                    let checked = match release::check(portable, &ticket) {
-                        Ok(release::ResultPage::Current(_)) => return SilentOutcome::UpToDate,
-                        Ok(release::ResultPage::Available(offer)) => offer,
-                        _ => return SilentOutcome::Failed,
-                    };
-                    if failed_version.as_deref() == Some(checked.version.as_str()) {
-                        return SilentOutcome::UpToDate;
-                    }
                     if !portable && (update::PUBLISHER.is_none() || !installed_desktop()) {
-                        return SilentOutcome::Skipped(checked.version);
+                        return SilentOutcome::Skipped(offer.version);
                     }
-                    let version = checked.version.clone();
-                    match release::prepare_in(&checked, &updates_dir, &ticket) {
+                    let version = offer.version.clone();
+                    match release::prepare_in(&offer, &updates_dir, &ticket) {
                         Ok(release::ResultPage::Installer(_, _, false)) => {
                             SilentOutcome::Skipped(version)
                         }
@@ -326,6 +329,75 @@ impl Desktop {
             .is_err()
         {
             self.updates.silent_busy = false;
+            self.updates.next_silent_check = Some(Instant::now() + SILENT_RETRY_INTERVAL);
+        }
+    }
+
+    pub(super) fn tick_silent_update(&mut self, app: &mut AppControl<'_>) {
+        if !self.background_check_supported() {
+            self.sync_silent_updater();
+            return;
+        }
+        let can_install_now = self.silent_update_supported()
+            && self.app_idle_for_silent_update(app)
+            && self.system_idle_for_silent_update();
+        if self.updates.staged.is_some() {
+            if can_install_now {
+                self.apply_staged_silent_update(app);
+            }
+            return;
+        }
+        if self.updates.silent_busy || self.updates.backup.is_some() || self.updates.manual_busy {
+            return;
+        }
+        let now_instant = Instant::now();
+        if self
+            .updates
+            .failed_until
+            .is_some_and(|until| now_instant >= until)
+        {
+            self.updates.failed_until = None;
+            self.updates.failed_version = None;
+        }
+        if can_install_now
+            && let Some(offer) = self.updates.available.clone()
+            && offer.portable == self.settings.portable
+            && self.updates.failed_version.as_deref() != Some(offer.version.as_str())
+        {
+            self.start_silent_prepare(offer);
+            return;
+        }
+        if now_instant.duration_since(self.updates.started_at) < SILENT_STARTUP_GRACE {
+            return;
+        }
+        if self
+            .updates
+            .next_silent_check
+            .is_some_and(|next| now_instant < next)
+        {
+            return;
+        }
+        let Some(port) = self.port.clone() else {
+            return;
+        };
+        let portable = self.settings.portable;
+        let ticket = self.updates.silent_worker.begin();
+        self.updates.silent_busy = true;
+        if thread::Builder::new()
+            .name("flowgo-silent-update".into())
+            .spawn(move || {
+                let outcome = match release::check(portable, &ticket) {
+                    Ok(release::ResultPage::Current(_)) => SilentOutcome::UpToDate,
+                    Ok(release::ResultPage::Available(offer)) => SilentOutcome::Available(offer),
+                    _ => SilentOutcome::Failed,
+                };
+                if ticket.current() {
+                    port.send(Message::SilentUpdate(ticket, Box::new(outcome)));
+                }
+            })
+            .is_err()
+        {
+            self.updates.silent_busy = false;
             self.updates.next_silent_check = Some(now_instant + SILENT_RETRY_INTERVAL);
         }
     }
@@ -339,7 +411,32 @@ impl Desktop {
         let now_instant = Instant::now();
         match outcome {
             SilentOutcome::UpToDate => {
+                self.updates.available = None;
                 self.updates.next_silent_check = Some(now_instant + SILENT_CHECK_INTERVAL);
+            }
+            SilentOutcome::Available(offer) => {
+                let version = offer.version.clone();
+                self.updates.available = Some(offer.clone());
+                self.updates.next_silent_check = Some(now_instant + SILENT_CHECK_INTERVAL);
+                if !self.updates.manual_busy
+                    && !self.settings.has_update()
+                    && self.updates.backup.is_none()
+                {
+                    self.updates.offer = Some(offer.clone());
+                    self.settings
+                        .set_online_update(OnlineUpdate::Available(version.clone()));
+                }
+                if self.updates.notified_version.as_deref() != Some(version.as_str()) {
+                    self.updates.notified_version = Some(version.clone());
+                    self.notify_update_available(&version);
+                }
+                if self.silent_update_supported()
+                    && self.app_idle_for_silent_update(app)
+                    && self.system_idle_for_silent_update()
+                    && self.updates.failed_version.as_deref() != Some(version.as_str())
+                {
+                    self.start_silent_prepare(offer);
+                }
             }
             SilentOutcome::Skipped(version) => {
                 self.updates.failed_version = Some(version);
@@ -372,7 +469,7 @@ impl Desktop {
                 path,
                 stamp,
             } => {
-                if self.settings.portable || !installed_desktop() || windows::is_elevated() {
+                if self.settings.portable || !installed_desktop() {
                     self.updates.failed_version = Some(version);
                     self.updates.next_silent_check = Some(now_instant + SILENT_CHECK_INTERVAL);
                     return;
@@ -395,13 +492,8 @@ impl Desktop {
                 }
                 let keep_dir = folder.keep();
                 // An attempt that cannot be remembered could repeat forever.
-                let started =
-                    attempt::begin(&self.root, &version, SystemTime::now()).and_then(|()| {
-                        std::process::Command::new(&path)
-                            .args(["/S", "/FROMFLOWGO"])
-                            .current_dir(&self.root)
-                            .spawn()
-                    });
+                let started = attempt::begin(&self.root, &version, SystemTime::now())
+                    .and_then(|()| spawn_installer(&path, &["/S", "/FROMFLOWGO"], &self.root));
                 drop(verified);
                 match started {
                     Ok(_) => {
@@ -483,13 +575,18 @@ impl Desktop {
         self.updates.jobs.cancel();
         self.updates.manual_busy = false;
         self.updates.reviewed = None;
-        self.updates.offer = None;
-        self.settings.set_online_update(
-            self.updates
-                .backup
-                .clone()
-                .map_or(OnlineUpdate::Idle, OnlineUpdate::Replaced),
-        );
+        if let Some(path) = self.updates.backup.clone() {
+            self.updates.offer = None;
+            self.settings.set_online_update(OnlineUpdate::Replaced(path));
+        } else if let Some(offer) = self.updates.available.clone() {
+            let version = offer.version.clone();
+            self.updates.offer = Some(offer);
+            self.settings
+                .set_online_update(OnlineUpdate::Available(version));
+        } else {
+            self.updates.offer = None;
+            self.settings.set_online_update(OnlineUpdate::Idle);
+        }
         self.settings.close_update();
     }
 
@@ -620,9 +717,13 @@ impl Desktop {
             return;
         }
         let state = match result {
-            Ok(ResultPage::Current(version)) => OnlineUpdate::Latest(version),
+            Ok(ResultPage::Current(version)) => {
+                self.updates.available = None;
+                OnlineUpdate::Latest(version)
+            }
             Ok(ResultPage::Available(offer)) => {
                 let version = offer.version.clone();
+                self.updates.available = Some(offer.clone());
                 self.updates.offer = Some(offer);
                 OnlineUpdate::Available(version)
             }
@@ -690,10 +791,7 @@ impl Desktop {
             {
                 // ScopedFile keeps the same verified image open without write
                 // or delete sharing until Windows creates the process.
-                let started = std::process::Command::new(&path)
-                    .arg("/FROMFLOWGO")
-                    .current_dir(&self.root)
-                    .spawn();
+                let started = spawn_installer(&path, &["/FROMFLOWGO"], &self.root);
                 drop(verified);
                 if let Err(e) = &started {
                     self.log.writer().record(Event::failure(
@@ -859,8 +957,40 @@ mod tests {
             app.settings.portable = false;
             assert_eq!(
                 app.silent_update_supported(),
-                update::PUBLISHER.is_some() && !windows::is_elevated()
+                update::PUBLISHER.is_some()
             );
+        }
+        std::fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn background_available_offer_persists_across_leave_and_deduplicates_notification()
+    -> io::Result<()> {
+        let root = std::env::temp_dir().join(Operation::begin().id());
+        std::fs::create_dir(&root)?;
+        {
+            let store = Store::new(&root);
+            let log = Log::open(root.join("logs"));
+            let mut app =
+                Desktop::new(root.clone(), log, store, Preferences::default(), None, None);
+            app.prefs.onboarded = true;
+            assert!(app.background_check_supported());
+            let offer = release::Offer::sample("9.9.9", false);
+            app.updates.available = Some(offer.clone());
+            app.updates.offer = Some(offer.clone());
+            app.updates.notified_version = Some("9.9.9".into());
+            app.settings
+                .set_online_update(OnlineUpdate::Available("9.9.9".into()));
+            assert!(app.settings.has_available_update());
+            app.leave_update();
+            assert!(app.settings.has_available_update());
+            assert_eq!(
+                app.updates.offer.as_ref().map(|o| o.version.as_str()),
+                Some("9.9.9")
+            );
+            assert_eq!(app.updates.notified_version.as_deref(), Some("9.9.9"));
+            app.read_only = true;
+            assert!(!app.background_check_supported());
         }
         std::fs::remove_dir_all(root)
     }

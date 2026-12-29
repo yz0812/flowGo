@@ -62,6 +62,6 @@ pub use startup::{
     current_startup_registered, enable_installed_startup, remove_installed_startup,
     set_elevated_startup, set_startup, set_startup_mode, set_tab_host,
 };
-pub use tasks::relaunch_elevated;
+pub use tasks::{relaunch_elevated, spawn_unelevated};
 pub use tray::{DesktopEvent, Tray, forward};
 pub use version::{VersionInfo, version_info};

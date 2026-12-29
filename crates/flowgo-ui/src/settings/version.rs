@@ -100,6 +100,21 @@ impl Settings {
         matches!(self.version.online, OnlineUpdate::Checking)
     }
 
+    pub fn has_available_update(&self) -> bool {
+        matches!(self.version.online, OnlineUpdate::Available(_))
+    }
+
+    pub fn open_version(&mut self) {
+        self.leave_subpage();
+        self.hotkeys.clear_transient();
+        self.close_overview();
+        self.close_recovery();
+        self.page = 10;
+        self.mcp.reset();
+        self.filter.clear();
+        self.confirm = None;
+    }
+
     pub fn set_online_update(&mut self, state: OnlineUpdate) {
         self.version.online = state;
     }

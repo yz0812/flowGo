@@ -614,10 +614,21 @@ impl Settings {
                                                 ..t
                                             },
                                             |ui| {
-                                                ui.button(tr(name))
+                                                let clicked = ui
+                                                    .button(tr(name))
                                                     .ghost()
                                                     .icon(PAGE_ICONS[i % PAGE_ICONS.len()])
-                                                    .clicked()
+                                                    .clicked();
+                                                if i == 10 && self.has_available_update() {
+                                                    ui.spacer();
+                                                    ui.column()
+                                                        .size(6, 6)
+                                                        .rounded(3)
+                                                        .bg(t.accent)
+                                                        .mr(8)
+                                                        .children(|_| {});
+                                                }
+                                                clicked
                                             },
                                         )
                                     });
