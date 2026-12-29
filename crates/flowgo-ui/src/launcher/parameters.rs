@@ -99,7 +99,7 @@ impl Launcher {
         ui: &mut Ui<'_>,
         scope: Option<&Header>,
         input_size: i32,
-    ) -> (bool, bool) {
+    ) -> (bool, bool, bool) {
         let mut changed = false;
         let mut offset = 0;
         if let Some(header) = scope {
@@ -148,7 +148,8 @@ impl Launcher {
         // An input without a context menu of its own gets the built-in edit menu,
         // which the launcher is too short to show. Claim it with a response that
         // never carries the right click, so that no empty panel opens instead.
-        if !input.secondary_clicked() {
+        let secondary_clicked = input.secondary_clicked();
+        if !secondary_clicked {
             self.search_box = Some(input);
         }
         if let Some(target) = &self.search_box {
@@ -172,6 +173,6 @@ impl Launcher {
             let range = s.range();
             (range.start + offset)..(range.end + offset)
         });
-        (input.focused(), changed || input.changed())
+        (input.focused(), changed || input.changed(), secondary_clicked)
     }
 }

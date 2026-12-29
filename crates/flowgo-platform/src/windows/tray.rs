@@ -31,6 +31,8 @@ use windows_sys::{
 
 const CALLBACK: u32 = WM_APP + 50;
 const BALLOON: u32 = WM_APP + 51;
+const SET_VISIBLE: u32 = WM_APP + 52;
+const SHOW_MENU: u32 = WM_APP + 53;
 const CLASS: *const u16 = w!("flowGo.Desktop.1");
 const LIMIT: usize = 4096;
 #[derive(Debug, PartialEq, Eq)]
@@ -54,9 +56,19 @@ struct Handler {
     wake: Box<dyn Fn(DesktopEvent)>,
     restore: u32,
     paused: Arc<AtomicBool>,
+    visible: Arc<AtomicBool>,
+    menu_open: Arc<AtomicBool>,
+    icon_added: bool,
     balloon: Arc<Mutex<Option<(String, String)>>>,
 }
 thread_local! {static HANDLER:RefCell<Option<Handler>>=const{RefCell::new(None)};}
+
+struct MenuGuard(Arc<AtomicBool>);
+impl Drop for MenuGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 
 pub struct Tray {
     thread_id: u32,
@@ -65,6 +77,8 @@ pub struct Tray {
     pub endpoint: usize,
     listening: bool,
     paused: Arc<AtomicBool>,
+    visible: Arc<AtomicBool>,
+    menu_open: Arc<AtomicBool>,
     balloon: Arc<Mutex<Option<(String, String)>>>,
 }
 
@@ -126,14 +140,16 @@ fn post(event: DesktopEvent) {
     });
 }
 fn menu(hwnd: HWND) {
-    let Some((labels, paused)) = HANDLER.with_borrow(|s| {
+    let Some((labels, paused, menu_open)) = HANDLER.with_borrow(|s| {
         s.as_ref().map(|h| {
             let paused = h.paused.load(Ordering::Relaxed);
-            ((h.labels)(paused), paused)
+            ((h.labels)(paused), paused, h.menu_open.clone())
         })
     }) else {
         return;
     };
+    menu_open.store(true, Ordering::Release);
+    let _guard = MenuGuard(menu_open);
     // SAFETY: HWND belongs to this thread. TrackPopupMenu finishes before the owned menu is freed.
     let result = unsafe {
         let menu = CreatePopupMenu();
@@ -210,6 +226,24 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         }
         return 0;
     }
+    if msg == SET_VISIBLE {
+        HANDLER.with_borrow_mut(|s| {
+            if let Some(h) = s.as_mut() {
+                let desired = h.visible.load(Ordering::Relaxed);
+                if desired && !h.icon_added {
+                    h.icon_added = notify(hwnd, NIM_ADD);
+                } else if !desired && h.icon_added {
+                    notify(hwnd, NIM_DELETE);
+                    h.icon_added = false;
+                }
+            }
+        });
+        return 0;
+    }
+    if msg == SHOW_MENU {
+        menu(hwnd);
+        return 0;
+    }
     if msg == CALLBACK && w == 1 {
         match l as u32 {
             WM_LBUTTONUP => post(DesktopEvent::Toggle),
@@ -234,7 +268,15 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         return 0;
     }
     if msg != 0 && HANDLER.with_borrow(|s| s.as_ref().is_some_and(|h| msg == h.restore)) {
-        notify(hwnd, NIM_ADD);
+        HANDLER.with_borrow_mut(|s| {
+            if let Some(h) = s.as_mut() {
+                h.icon_added = if h.visible.load(Ordering::Relaxed) {
+                    notify(hwnd, NIM_ADD)
+                } else {
+                    false
+                };
+            }
+        });
         return 0;
     }
     if msg == WM_CLOSE {
@@ -249,8 +291,36 @@ impl Tray {
         self.paused.store(paused, Ordering::Relaxed);
     }
 
+    pub fn set_visible(&self, visible: bool) {
+        if self.visible.swap(visible, Ordering::Relaxed) != visible && self.endpoint != 0 {
+            // SAFETY: endpoint is the live hidden tray HWND owned until Drop.
+            unsafe {
+                PostMessageW(self.endpoint as HWND, SET_VISIBLE, 0, 0);
+            }
+        }
+    }
+
+    pub fn show_menu(&self) -> bool {
+        if self.endpoint == 0 {
+            return false;
+        }
+        if self.menu_open.swap(true, Ordering::AcqRel) {
+            return true;
+        }
+        // SAFETY: endpoint is the live hidden tray HWND owned until Drop.
+        let posted = unsafe { PostMessageW(self.endpoint as HWND, SHOW_MENU, 0, 0) != 0 };
+        if !posted {
+            self.menu_open.store(false, Ordering::Release);
+        }
+        posted
+    }
+
+    pub fn menu_open(&self) -> bool {
+        self.menu_open.load(Ordering::Acquire)
+    }
+
     pub fn show_balloon(&self, title: &str, body: &str) -> bool {
-        if !self.available || self.endpoint == 0 {
+        if !self.available || !self.visible.load(Ordering::Relaxed) || self.endpoint == 0 {
             return false;
         }
         *self.balloon.lock().unwrap() = Some((title.to_owned(), body.to_owned()));
@@ -260,12 +330,17 @@ impl Tray {
 
     pub fn create(
         request_key: String,
+        visible: bool,
         labels: fn(bool) -> [&'static str; 5],
         wake: impl Fn(DesktopEvent) + Send + 'static,
     ) -> io::Result<Self> {
         let (tx, rx) = mpsc::sync_channel(1);
         let paused = Arc::new(AtomicBool::new(false));
         let menu_paused = paused.clone();
+        let tray_visible = Arc::new(AtomicBool::new(visible));
+        let thread_visible = tray_visible.clone();
+        let menu_open = Arc::new(AtomicBool::new(false));
+        let thread_menu_open = menu_open.clone();
         let balloon = Arc::new(Mutex::new(None));
         let thread_balloon = balloon.clone();
         let worker = thread::Builder::new()
@@ -304,15 +379,23 @@ impl Tray {
                         return;
                     }
                     let restore = RegisterWindowMessageW(w!("TaskbarCreated"));
+                    let (icon_added, available) = if visible {
+                        let added = notify(hwnd, NIM_ADD);
+                        (added, added)
+                    } else {
+                        (false, true)
+                    };
                     HANDLER.replace(Some(Handler {
                         labels,
                         request_key,
                         wake: Box::new(wake),
                         restore,
                         paused: menu_paused,
+                        visible: thread_visible,
+                        menu_open: thread_menu_open,
+                        icon_added,
                         balloon: thread_balloon,
                     }));
-                    let available = notify(hwnd, NIM_ADD);
                     if tx
                         .send(Ok((GetCurrentThreadId(), hwnd as usize, available)))
                         .is_ok()
@@ -323,7 +406,11 @@ impl Tray {
                             DispatchMessageW(&msg);
                         }
                     }
-                    notify(hwnd, NIM_DELETE);
+                    let should_delete =
+                        HANDLER.with_borrow(|s| s.as_ref().is_some_and(|h| h.icon_added));
+                    if should_delete {
+                        notify(hwnd, NIM_DELETE);
+                    }
                     HANDLER.replace(None);
                     DestroyWindow(hwnd);
                     UnregisterClassW(CLASS, module);
@@ -335,6 +422,8 @@ impl Tray {
             endpoint,
             listening: false,
             paused,
+            visible: tray_visible,
+            menu_open,
             balloon,
             available,
             worker: Some(worker),
@@ -459,6 +548,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let tray = Tray::create(
             key.clone(),
+            true,
             |_| ["test"; 5],
             move |e| {
                 let _ = tx.send(e);
@@ -475,6 +565,32 @@ mod tests {
         );
         drop(tray);
         assert!(!forward(id, &key, &event));
+
+        let hidden_key = "d".repeat(32);
+        let (tx, rx) = mpsc::channel();
+        let tray = Tray::create(
+            hidden_key.clone(),
+            false,
+            |_| ["test"; 5],
+            move |e| {
+                let _ = tx.send(e);
+            },
+        )
+        .unwrap();
+        assert!(tray.available);
+        assert!(!tray.menu_open());
+        assert!(!tray.show_balloon("title", "body"));
+        let hidden_id = tray.endpoint;
+        let settings_event = DesktopEvent::Settings;
+        assert!(forward(hidden_id, &hidden_key, &settings_event));
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap(),
+            settings_event
+        );
+        tray.set_visible(true);
+        tray.set_visible(false);
+        drop(tray);
+        assert!(!forward(hidden_id, &hidden_key, &settings_event));
     }
     #[test]
     fn only_a_bounded_prefill_or_settings_is_accepted() {

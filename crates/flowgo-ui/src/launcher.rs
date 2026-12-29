@@ -58,6 +58,7 @@ pub enum Intent {
     Hide,
     Pin,
     Settings,
+    TrayMenu,
     Act(Action, usize),
     Quick(Box<QuickRequest>),
     Window(WindowAction),
@@ -908,7 +909,9 @@ impl Launcher {
                     .is_some_and(|v| v.configurable));
         let pointer_moved = self.pointer.is_some() && self.pointer != ui.input().pointer;
         self.pointer = ui.input().pointer;
-        ui.row()
+        let mut input_secondary = false;
+        let mut item_secondary = false;
+        let (_, root_response) = ui.row()
             .fill()
             .bg(if self.system_backdrop && !p.private && !crate::contrast::active(theme) {
                 theme.background.alpha(0.78)
@@ -917,7 +920,7 @@ impl Launcher {
             .border(1, theme.border)
             .p(1)
             .overflow_hidden()
-            .children(|ui| {
+            .children_with_response(|ui| {
                 ui.column().fill().overflow_hidden().children(|ui| {
                     ui.row()
                         .w_fill()
@@ -940,12 +943,13 @@ impl Launcher {
                             if let Some(loc) = &self.location {
                                 loc.chip(ui);
                             }
-                            let (focused, edited) = self.search_input(
+                            let (focused, edited, right_clicked) = self.search_input(
                                 ui,
                                 parameters.as_ref(),
                                 p.layout.style.input_size,
                             );
                             search_focused = focused;
+                            input_secondary = right_clicked;
                             selected_text = self.selected_text().is_some();
                             changed |= edited;
                             ui.row().gap(6).items_center().children(|ui| {
@@ -1170,6 +1174,7 @@ impl Launcher {
                             return;
                         }
                         if r.secondary_clicked() {
+                            item_secondary = true;
                             pick = Some((index, true));
                         } else if r.clicked() {
                             pick = Some((index, false));
@@ -1647,6 +1652,18 @@ impl Launcher {
                         });
                 }
             });
+        if p.hide_tray_icon
+            && !gated
+            && !menu_at_start
+            && self.menu.is_none()
+            && self.picker.is_none()
+            && self.tools.is_none()
+            && intent.is_none()
+            && !item_secondary
+            && (input_secondary || root_response.secondary_clicked())
+        {
+            intent = Some(Intent::TrayMenu);
+        }
         if let Some(m) = &mut self.menu
             && let Some(item) = self.results.items.get(self.selected)
             && let Some(output) = action_menu(ui, m, item, self.selected, p, &keys)

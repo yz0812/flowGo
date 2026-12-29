@@ -55,7 +55,7 @@ const PAGES: [(&str, &str, &str); 12] = [
     (
         "常规",
         "管理语言、开机启动与窗口行为",
-        "kjqd 开机自启动 启动与唤醒 隐藏 失去焦点 引导 恢复默认 界面语言 简体中文 英文 英语 language english chinese yuyan 管理员 权限 admin elevated uac ntfs mft",
+        "kjqd 开机自启动 启动与唤醒 隐藏 失去焦点 引导 恢复默认 界面语言 简体中文 英文 英语 language english chinese yuyan 管理员 权限 admin elevated uac ntfs mft 任务栏图标 托盘图标 隐藏托盘 tray taskbar icon",
     ),
     (
         "外观",
@@ -1126,6 +1126,18 @@ impl Settings {
                 height,
                 |ui| {
                     crate::toggle::switch(ui, &mut self.draft.hide_on_blur).aria_label(label);
+                },
+            );
+            divider(ui);
+            let tray_label = tr("隐藏任务栏图标");
+            settings_row(
+                ui,
+                tray_label,
+                tr("任务栏图标被隐藏时，右键点击搜索窗口即可打开设置菜单。"),
+                height,
+                |ui| {
+                    crate::toggle::switch(ui, &mut self.draft.hide_tray_icon)
+                        .aria_label(tray_label);
                 },
             );
         };

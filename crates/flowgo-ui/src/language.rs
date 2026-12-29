@@ -2199,6 +2199,8 @@ catalog! {
     "快捷键不可用，请更换或使用托盘" => "Hotkey unavailable. Change it or use the tray.",
     "失去焦点时自动隐藏" => "Hide when unfocused",
     "点击桌面其他窗口时自动收起启动器" => "Hide the launcher when switching windows",
+    "隐藏任务栏图标" => "Hide taskbar icon",
+    "任务栏图标被隐藏时，右键点击搜索窗口即可打开设置菜单。" => "When the taskbar icon is hidden, right-click the search window to open the settings menu.",
     "引导与重置" => "Welcome guide & reset",
     "重新进入首次引导" => "First-run guide",
     "重新配置热键与发现范围" => "Review your hotkey and discovery sources",

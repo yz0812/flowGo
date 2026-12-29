@@ -267,6 +267,8 @@ pub struct Preferences {
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto_silent_update: bool,
     pub hide_on_blur: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hide_tray_icon: bool,
     pub private: bool,
     pub errors: bool,
     pub shortcuts: bool,
@@ -338,6 +340,7 @@ impl Default for Preferences {
             run_as_admin: false,
             auto_silent_update: false,
             hide_on_blur: true,
+            hide_tray_icon: false,
             private: false,
             errors: true,
             shortcuts: true,
@@ -743,6 +746,23 @@ mod tests {
             serde_json::from_str::<Preferences>(&saved)
                 .unwrap()
                 .auto_silent_update
+        );
+    }
+
+    #[test]
+    fn hide_tray_icon_defaults_off_and_roundtrips() {
+        let mut p = Preferences::default();
+        assert!(!p.hide_tray_icon);
+        let serialized = serde_json::to_string(&p).unwrap();
+        assert!(!serialized.contains("hide_tray_icon"));
+        let decoded: Preferences = serde_json::from_str(&serialized).unwrap();
+        assert!(!decoded.hide_tray_icon);
+        p.hide_tray_icon = true;
+        let saved = serde_json::to_string(&p).unwrap();
+        assert!(
+            serde_json::from_str::<Preferences>(&saved)
+                .unwrap()
+                .hide_tray_icon
         );
     }
 }

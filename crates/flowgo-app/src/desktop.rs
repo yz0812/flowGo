@@ -829,9 +829,12 @@ impl Desktop {
         self.inbox = Some(rx);
         let key = Operation::begin().id();
         let events = port.clone();
-        match Tray::create(key.clone(), flowgo_ui::language::tray_labels, move |e| {
-            events.send(Message::Event(e))
-        }) {
+        match Tray::create(
+            key.clone(),
+            !self.prefs.hide_tray_icon,
+            flowgo_ui::language::tray_labels,
+            move |e| events.send(Message::Event(e)),
+        ) {
             Ok(tray) => {
                 let info = format!("{} {key}", tray.endpoint);
                 if atomic_write(&self.root.join("desktop.endpoint"), info.as_bytes()).is_err() {
@@ -1472,7 +1475,11 @@ impl Desktop {
         if self.prefs != next {
             self.mcp_version = self.mcp_version.wrapping_add(1);
         }
+        let tray_visibility_changed = self.prefs.hide_tray_icon != next.hide_tray_icon;
         self.prefs = next;
+        if tray_visibility_changed && let Some(tray) = &self.tray {
+            tray.set_visible(!self.prefs.hide_tray_icon);
+        }
         if mode_changed {
             self.restore_tab_pairings();
         }
@@ -2025,6 +2032,7 @@ impl Desktop {
         } else if self.was_focused
             && self.prefs.hide_on_blur
             && !self.launcher.pinned
+            && !self.tray.as_ref().is_some_and(Tray::menu_open)
             && self.launcher.batch.plan.is_none()
             && !self.launcher.tool_dialog()
             && !self.launcher.composing()
@@ -2130,6 +2138,11 @@ impl Desktop {
                 .as_ref()
                 .unwrap()
                 .send(Message::Event(DesktopEvent::Settings)),
+            Some(Intent::TrayMenu) => {
+                if let Some(tray) = &self.tray {
+                    tray.show_menu();
+                }
+            }
             Some(Intent::Pin) => self.launcher.pinned = !self.launcher.pinned,
             Some(Intent::Quick(request)) => {
                 if let Err(error) = self.quick_launch(ui, &request) {
