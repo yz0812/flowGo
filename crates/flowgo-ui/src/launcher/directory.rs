@@ -65,7 +65,13 @@ impl Directory {
             });
     }
 
-    pub(super) fn row(&self, ui: &mut Ui<'_>, item: &Target, active: bool) -> Response {
+    pub(super) fn row(
+        &self,
+        ui: &mut Ui<'_>,
+        item: &Target,
+        active: bool,
+        hover_preview: bool,
+    ) -> Response {
         let t = crate::contrast::selected(ui.theme(), active);
         let path = item.destination.path();
         let folder = matches!(&item.destination, Destination::Folder(_));
@@ -90,8 +96,8 @@ impl Directory {
             .px(12)
             .gap(11)
             .when(active, |r| r.bg(t.secondary).border(1, t.accent))
-            .when(!active, |r| r.hover(|s| s.bg(t.muted)))
-            .when(!active && crate::contrast::active(t), |r| {
+            .when(!active && hover_preview, |r| r.hover(|s| s.bg(t.muted)))
+            .when(!active && hover_preview && crate::contrast::active(t), |r| {
                 r.hover(|s| s.border(1, t.border))
             })
             .children_with_response(|ui| {

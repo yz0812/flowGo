@@ -222,6 +222,7 @@ pub(super) fn tile(
     ui: &mut Ui<'_>,
     item: &Target,
     active: bool,
+    hover_preview: bool,
     icon: Option<char>,
     skin: Skin<'_>,
 ) -> Response {
@@ -236,9 +237,9 @@ pub(super) fn tile(
         .when(!active && layered(t), |c| {
             c.bg(card_bg(t).alpha(0.92))
                 .border(1, t.border)
-                .hover(|s| s.bg(card_hover(t)))
+                .when(hover_preview, |c| c.hover(|s| s.bg(card_hover(t))))
         })
-        .when(!active && !layered(t), |c| {
+        .when(!active && hover_preview && !layered(t), |c| {
             c.hover(|s| s.bg(t.muted).border(1, t.border))
         })
         .children_with_response(|ui| {
@@ -265,6 +266,7 @@ pub(super) fn bookmark_row(
     ui: &mut Ui<'_>,
     item: &Target,
     active: bool,
+    hover_preview: bool,
     blocked: bool,
     index: usize,
     skin: Skin<'_>,
@@ -281,7 +283,9 @@ pub(super) fn bookmark_row(
         .rounded(skin.style.radius.min(10))
         .when(active, |c| c.bg(t.secondary).border(1, t.accent))
         .when(!active, |c| {
-            c.bg(t.surface).border(1, t.border).hover(|s| s.bg(t.muted))
+            c.bg(t.surface)
+                .border(1, t.border)
+                .when(hover_preview, |c| c.hover(|s| s.bg(t.muted)))
         })
         .children_with_response(|ui| {
             ui.with_theme(t, |ui| {
@@ -337,6 +341,7 @@ pub(super) struct RowState<'a> {
     pub search: bool,
     pub best: bool,
     pub choosing: bool,
+    pub hover_preview: bool,
     pub quick: Option<&'a str>,
 }
 
@@ -402,6 +407,7 @@ pub(super) fn result_row(
         search,
         best,
         choosing,
+        hover_preview,
         quick,
     } = row;
     let t = crate::contrast::selected(ui.theme(), active);
@@ -419,12 +425,12 @@ pub(super) fn result_row(
         .when(!active && !search && layered(t), |c| {
             c.bg(card_bg(t))
                 .border(1, t.border)
-                .hover(|s| s.bg(card_hover(t)))
+                .when(hover_preview, |c| c.hover(|s| s.bg(card_hover(t))))
         })
-        .when(!active && (search || !layered(t)), |c| {
+        .when(!active && hover_preview && (search || !layered(t)), |c| {
             c.hover(|s| s.bg(t.muted))
         })
-        .when(!active && crate::contrast::active(t), |c| {
+        .when(!active && hover_preview && crate::contrast::active(t), |c| {
             c.hover(|s| s.border(1, t.border))
         })
         .children_with_response(|ui| {
@@ -495,9 +501,7 @@ pub(super) fn result_row(
                             .font_weight(cpui::FontWeight(skin.style.weight))
                             .truncate()
                             .w_fill();
-                        if active
-                            && let Some(parent) = item.destination.path().and_then(|p| p.parent())
-                        {
+                        if let Some(parent) = item.destination.path().and_then(|p| p.parent()) {
                             path_line(ui, parent, skin.path());
                         }
                     });

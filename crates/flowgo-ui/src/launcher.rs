@@ -123,6 +123,11 @@ pub struct Launcher {
     hidden: Option<Instant>,
     scroll: bool,
     pointer: Option<(f32, f32)>,
+    tile_rects: Vec<(usize, cpui::Rect)>,
+    row_rects: Vec<(usize, cpui::Rect)>,
+    list_rect: Option<cpui::Rect>,
+    list_scroll: f32,
+    row_rects_scroll: f32,
     columns: Option<usize>,
     filter: usize,
     page: usize,
@@ -225,6 +230,13 @@ impl Launcher {
         self.replace(results, false);
         complete && self.complete_path()
     }
+    fn clear_hit_cache(&mut self) {
+        self.tile_rects.clear();
+        self.row_rects.clear();
+        self.list_rect = None;
+        self.list_scroll = 0.0;
+        self.row_rects_scroll = 0.0;
+    }
     pub fn prefill(&mut self, q: String) {
         self.pending_path_tab = false;
         self.tools = None;
@@ -238,6 +250,7 @@ impl Launcher {
         self.focus = true;
         self.select_all = true;
         self.close_menu();
+        self.clear_hit_cache();
     }
     fn home(&self) -> bool {
         self.location.is_none() && self.filter == 0 && self.query.is_empty()
@@ -348,6 +361,7 @@ impl Launcher {
         if invalidated {
             self.require_reselection();
         }
+        self.clear_hit_cache();
         self.scroll = true;
     }
     /// Late sources share the current query. Preserve explicit choices,
@@ -390,6 +404,7 @@ impl Launcher {
         self.scroll |= self.selected != index || self.results.groups != results.groups;
         self.selected = index;
         self.results = results;
+        self.clear_hit_cache();
     }
     pub fn require_reselection(&mut self) {
         self.close_menu();
@@ -489,6 +504,7 @@ impl Launcher {
         self.results = Results::default();
         self.user_selected = false;
         self.selection = None;
+        self.clear_hit_cache();
         self.hidden = Some(at);
         if !restore
             || path_input(&self.query)
@@ -716,6 +732,9 @@ impl Launcher {
         let ime = self.composing || preedit;
         let gated = ime || !ui.input().text.is_empty();
         self.composing = preedit;
+        if self.tools.is_some() {
+            self.clear_hit_cache();
+        }
         if let Some(panel) = &mut self.tools {
             let result = if p.modules.tools {
                 panel.render(ui, gated)
@@ -738,10 +757,14 @@ impl Launcher {
         if matches!(edit, Edit::Interrupt) || self.menu.is_some() || self.picker.is_some() {
             self.interrupt_quick();
         }
+        if self.picker.is_some() {
+            self.clear_hit_cache();
+        }
         if let Some(picker) = &mut self.picker {
             return picker.show(ui, keys, gated, p.private, self.notice.as_deref());
         }
         if self.batch.plan.is_some() {
+            self.clear_hit_cache();
             if keys.escape && ui.input().shift {
                 return Some(Intent::Hide);
             }
@@ -938,6 +961,7 @@ impl Launcher {
                         .bg(theme.surface)
                         .rounded_t(19)
                         .items_center()
+                        .drag_window()
                         .children(|ui| {
                             ui.icon(Icon::Search).size(22).text_color(theme.accent);
                             if let Some(loc) = &self.location {
@@ -1167,8 +1191,39 @@ impl Launcher {
                     let scroll = std::mem::take(&mut self.scroll);
                     let mut hover = None;
                     let suggestion = self.has_suggestion();
-                    let hoverable =
-                        !self.batch.active() && !self.results.exact_alias && pointer_moved;
+                    let hover_selects = !blocked && !self.batch.active() && !self.results.exact_alias;
+                    let hoverable = hover_selects && pointer_moved;
+                    let hover_preview =
+                        !blocked && (self.batch.active() || self.results.exact_alias);
+                    if hoverable
+                        && !favorites::dragging(ui)
+                        && let Some((px, py)) = ui.input().pointer
+                    {
+                        let hit_tile = self
+                            .tile_rects
+                            .iter()
+                            .find(|&&(index, rect)| index < tiles && rect.contains(px, py))
+                            .map(|&(index, _)| index);
+                        let hit_row = if hit_tile.is_none()
+                            && (self.row_rects_scroll - self.list_scroll).abs() <= 0.5
+                            && self.list_rect.is_some_and(|clip| clip.contains(px, py))
+                        {
+                            self.row_rects
+                                .iter()
+                                .find(|&&(index, rect)| {
+                                    index >= tiles && index < n && rect.contains(px, py)
+                                })
+                                .map(|&(index, _)| index)
+                        } else {
+                            None
+                        };
+                        if let Some(index) = hit_tile.or(hit_row) {
+                            self.user_selected = true;
+                            self.selected = index;
+                        }
+                    }
+                    let mut next_tile_rects = Vec::new();
+                    let mut next_row_rects = Vec::new();
                     let mut respond = |index: usize, r: Response| {
                         if blocked {
                             return;
@@ -1272,6 +1327,7 @@ impl Launcher {
                                 intent = Some(action);
                             }
                             if n == 0 {
+                                self.clear_hit_cache();
                                 ui.column().fill().center().gap(8).children(|ui| {
                                     ui.icon(if home { Icon::Star } else { Icon::Search })
                                         .size(24)
@@ -1346,9 +1402,14 @@ impl Launcher {
                                                             ui,
                                                             item,
                                                             self.selected == i,
+                                                            hover_preview,
                                                             icon,
                                                             Skin::new(p, &self.icons, &self.results.window_icons),
                                                         );
+                                                        let rect = r.rect();
+                                                        if rect.w > 0.0 && rect.h > 0.0 {
+                                                            next_tile_rects.push((i, rect));
+                                                        }
                                                         if let Some(action) = favorites::tile_drag(
                                                             ui, &r, item, blocked,
                                                         ) {
@@ -1361,6 +1422,7 @@ impl Launcher {
                                         });
                                 });
                             }
+                            self.tile_rects = next_tile_rects;
                             if tiles < n {
                                 ui.column()
                                     .fill()
@@ -1392,8 +1454,10 @@ impl Launcher {
                                         .fill()
                                         .scrollbar(cpui::Scrollbar::Scroll)
                                         .scrollbar_gutter();
-                                    let list = if grouped || suggestion {
+                                    let list = if suggestion {
                                         list.estimated_row_height(60)
+                                    } else if grouped {
+                                        list.estimated_row_height(52)
                                     } else if home {
                                         // Bookmark rows keep their full height.
                                         list.estimated_row_height(HOME_ROW + 4)
@@ -1455,6 +1519,10 @@ impl Launcher {
                                                             self.selected == index,
                                                             self.batch.rows.contains(&index),
                                                         );
+                                                        let rect = r.rect();
+                                                        if rect.w > 0.0 && rect.h > 0.0 {
+                                                            next_row_rects.push((index, rect));
+                                                        }
                                                         respond(index, r);
                                                         return;
                                                     }
@@ -1468,6 +1536,10 @@ impl Launcher {
                                                                 || ui.input().shift,
                                                             index,
                                                         );
+                                                        let rect = r.rect();
+                                                        if rect.w > 0.0 && rect.h > 0.0 {
+                                                            next_row_rects.push((index, rect));
+                                                        }
                                                         if action.is_some() {
                                                             intent = action;
                                                         } else {
@@ -1480,6 +1552,7 @@ impl Launcher {
                                                             ui,
                                                             item,
                                                             !pending && self.selected == index,
+                                                            hover_preview,
                                                             blocked
                                                                 || ui.input().command
                                                                 || ui.input().shift
@@ -1487,6 +1560,10 @@ impl Launcher {
                                                             index,
                                                             Skin::new(p, &self.icons, &self.results.window_icons),
                                                         );
+                                                        let rect = r.rect();
+                                                        if rect.w > 0.0 && rect.h > 0.0 {
+                                                            next_row_rects.push((index, rect));
+                                                        }
                                                         if action.is_some() {
                                                             intent = action;
                                                         } else {
@@ -1504,6 +1581,10 @@ impl Launcher {
                                                                 || ui.input().shift,
                                                             index,
                                                         );
+                                                        let rect = r.rect();
+                                                        if rect.w > 0.0 && rect.h > 0.0 {
+                                                            next_row_rects.push((index, rect));
+                                                        }
                                                         if action.is_some() {
                                                             intent = action;
                                                         } else {
@@ -1516,16 +1597,25 @@ impl Launcher {
                                                             ui,
                                                             item,
                                                             self.selected == index,
+                                                            hover_preview,
                                                         );
+                                                        let rect = r.rect();
+                                                        if rect.w > 0.0 && rect.h > 0.0 {
+                                                            next_row_rects.push((index, rect));
+                                                        }
                                                         respond(index, r);
                                                         return;
                                                     }
                                                     let r = result_row(
                                                         ui,
                                                         item,
-                                                        RowState {active:!pending && self.selected==index, search:!home,best:i==0 && !self.results.require_choice && parameters.is_none(), choosing, quick:self.quick.name()},
+                                                        RowState {active:!pending && self.selected==index, search:!home,best:i==0 && !self.results.require_choice && parameters.is_none(), choosing, hover_preview, quick:self.quick.name()},
                                                         Skin::new(p, &self.icons, &self.results.window_icons),
                                                     );
+                                                    let rect = r.rect();
+                                                    if rect.w > 0.0 && rect.h > 0.0 {
+                                                        next_row_rects.push((index, rect));
+                                                    }
                                                     if home
                                                         && p.favorite(&item.id)
                                                         && let Some(action) = favorites::tile_drag(
@@ -1538,17 +1628,29 @@ impl Launcher {
                                                     }
                                                 });
                                         });
+                                    let rect = list.rect();
+                                    self.list_rect = (rect.w > 0.0 && rect.h > 0.0).then_some(rect);
+                                    self.row_rects_scroll = self.list_scroll;
+                                    self.list_scroll = ui.scroll_offset(&list);
+                                    self.row_rects = next_row_rects;
                                     if scroll && self.selected >= tiles {
                                         ui.scroll_to_row(&list, self.selected - tiles);
                                     }
                                     self.first_row = ui.top_row(&list).0;
                                 });
+                            } else {
+                                self.row_rects.clear();
+                                self.list_rect = None;
+                                self.list_scroll = 0.0;
+                                self.row_rects_scroll = 0.0;
                             }
                         }));
                     if let Some(i) = hover {
                         self.user_selected = true;
-                        self.selected = i;
-                        ui.request_repaint();
+                        if self.selected != i {
+                            self.selected = i;
+                            ui.request_repaint();
+                        }
                     }
                     if let Some((i, menu)) = pick
                         && !matches!(

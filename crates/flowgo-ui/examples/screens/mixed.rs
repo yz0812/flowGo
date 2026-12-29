@@ -439,4 +439,103 @@ mod tests {
         app.launcher.suspend(Instant::now(), true);
         assert!(app.launcher.results.items.is_empty() && app.launcher.query.is_empty());
     }
+
+    #[test]
+    fn hover_selects_in_one_frame_and_folder_rows_keep_constant_layout() {
+        let mut items = vec![Target::new(
+            "app:wechat",
+            "微信",
+            G::Application,
+            D::Link(r"C:\ProgramData\Microsoft\Windows\Start Menu\WeChat.lnk".into()),
+            "",
+        )];
+        let parents: Vec<String> = (0..8).map(|i| format!(r"C:\Samples\dir-{i}")).collect();
+        for (i, parent) in parents.iter().enumerate() {
+            items.push(Target::new(
+                format!("temporary:file:{i}"),
+                "wx",
+                G::Folder,
+                D::Folder(format!(r"{parent}\wx").into()),
+                "",
+            ));
+        }
+        let mut app = Screens::new("wx");
+        app.launcher.replace(
+            Results {
+                items,
+                groups: vec![
+                    Group {
+                        start: 0,
+                        count: 1,
+                        label: "最佳匹配",
+                    },
+                    Group {
+                        start: 1,
+                        count: 8,
+                        label: "文件夹",
+                    },
+                ],
+                source: Some("普通搜索就绪"),
+                ..Default::default()
+            },
+            false,
+        );
+        let height = app.launcher.height(&app.prefs) as f32;
+        let mut surface = Offscreen::new(flowgo_ui::WIDTH as f32, height, 1.).unwrap();
+        let mut ctx = Context::new(palette(false));
+        let start = Instant::now();
+        ctx.input.pointer = Some((5., 5.));
+        for frame in 0..4 {
+            ctx.input.time = Some(start + std::time::Duration::from_millis(frame * 100));
+            ctx.frame(&mut surface, &mut app);
+        }
+        let node_bounds = |ctx: &mut Context, text: &str| {
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .find_map(|(_, node)| (node.value() == Some(text)).then(|| node.bounds())?)
+        };
+        let title_ys = |ctx: &mut Context| {
+            let mut ys: Vec<_> = ctx
+                .accessibility()
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| {
+                    (node.value() == Some("wx"))
+                        .then(|| node.bounds())
+                        .flatten()
+                        .map(|r| r.y0)
+                })
+                .collect();
+            ys.sort_by(f64::total_cmp);
+            ys
+        };
+        // Every visible folder row renders its parent path even when unselected.
+        let mut path_rects = Vec::new();
+        for parent in &parents[..5] {
+            let rect = node_bounds(&mut ctx, parent)
+                .unwrap_or_else(|| panic!("missing parent path {parent}"));
+            path_rects.push(rect);
+        }
+        let before_ys = title_ys(&mut ctx);
+        assert!(before_ys.len() >= 5);
+
+        // Move pointer to the first folder row and verify single-frame switch.
+        let row1 = path_rects[0];
+        ctx.input.time = Some(start + std::time::Duration::from_millis(416));
+        ctx.input.pointer = Some(((row1.x0 + row1.x1) as f32 / 2., row1.y0 as f32));
+        let out1 = ctx.frame(&mut surface, &mut app);
+        assert_eq!(app.launcher.selected, 1);
+        assert!(!out1.repaint);
+        assert_eq!(title_ys(&mut ctx), before_ys);
+
+        // Move pointer to the second folder row and verify single-frame switch.
+        let row2 = path_rects[1];
+        ctx.input.time = Some(start + std::time::Duration::from_millis(432));
+        ctx.input.pointer = Some(((row2.x0 + row2.x1) as f32 / 2., row2.y0 as f32));
+        let out2 = ctx.frame(&mut surface, &mut app);
+        assert_eq!(app.launcher.selected, 2);
+        assert!(!out2.repaint);
+        assert_eq!(title_ys(&mut ctx), before_ys);
+    }
 }
