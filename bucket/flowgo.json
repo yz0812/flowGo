@@ -1,5 +1,5 @@
 {
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Keyboard launcher with fast local file search and an MCP server for AI agents",
   "homepage": "https://github.com/yz0812/flowGo",
   "license": "MIT",
@@ -9,8 +9,8 @@
   ],
   "architecture": {
     "64bit": {
-      "url": "https://github.com/yz0812/flowGo/releases/download/v0.4.3/flowGo-0.4.3-windows-x64-portable.zip",
-      "hash": "7122c659b4b21f3863d1689c20316f0c3bd9d9b937e08febf122402b97a56c9a"
+      "url": "https://github.com/yz0812/flowGo/releases/download/v0.4.4/flowGo-0.4.4-windows-x64-portable.zip",
+      "hash": "b471ef6974f2d139265e88d474ca41e5624912370b65ca5f5854c753f6afecfb"
     }
   },
   "pre_install": "Rename-Item -LiteralPath \"$dir\\flowgo-portable.exe\" -NewName 'flowgo.exe'",
