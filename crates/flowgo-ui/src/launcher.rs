@@ -27,7 +27,7 @@ pub use flowgo_actions::Action;
 type WindowIcons = std::collections::HashMap<String, Destination>;
 mod skin;
 use skin::Skin;
-pub use skin::{ICON_SLOTS, IconPack, theme_preview};
+pub use skin::{ICON_SLOTS, IconPack, PreviewScene, StylePatch, StylePreset, theme_preview, theme_preview_stage};
 mod clipboard;
 pub use clipboard::{ClipAction, clip_targets};
 mod directory;
@@ -93,6 +93,7 @@ struct Menu {
 #[derive(Default)]
 pub struct Launcher {
     pub system_backdrop: bool,
+    pub preview_look: Option<(StylePatch, u8)>,
     pub wallpaper: Option<cpui::Bitmap>,
     pub icons: IconPack,
     pub category: flowgo_core::favorites::Filter,
@@ -141,6 +142,13 @@ fn same_result(a: &Target, b: &Target) -> bool {
 }
 
 impl Launcher {
+    pub(crate) fn effective_style(&self, p: &Preferences) -> StylePatch {
+        self.preview_look
+            .map_or_else(|| StylePatch::from_style(&p.layout.style), |(s, _)| s)
+    }
+    pub(crate) fn effective_backdrop(&self, p: &Preferences) -> u8 {
+        self.preview_look.map_or(p.layout.backdrop, |(_, b)| b)
+    }
     pub fn effective_query(&self) -> Cow<'_, str> {
         if self.location.is_some() {
             Cow::Owned(format!("es {}", self.query))
@@ -934,12 +942,20 @@ impl Launcher {
         self.pointer = ui.input().pointer;
         let mut input_secondary = false;
         let mut item_secondary = false;
+        let style = self.effective_style(p);
+        let backdrop_choice = self.effective_backdrop(p);
         let (_, root_response) = ui.row()
             .fill()
-            .bg(if self.system_backdrop && !p.private && !crate::contrast::active(theme) {
+            .bg(if self.system_backdrop
+                && backdrop_choice >= 3
+                && !p.private
+                && !crate::contrast::active(theme)
+            {
                 theme.background.alpha(0.78)
-            }else{skin::backdrop(theme, &p.layout)})
-            .rounded(20)
+            } else {
+                skin::backdrop_color(theme, backdrop_choice)
+            })
+            .rounded(skin::SHELL_RADIUS)
             .border(1, theme.border)
             .p(1)
             .overflow_hidden()
@@ -954,12 +970,12 @@ impl Launcher {
                         } else if self.home() && self.menu.is_none() {
                             64
                         } else {
-                            56
+                            skin::SEARCH_HEADER_HEIGHT
                         })
                         .gap(12)
                         .px(16)
                         .bg(theme.surface)
-                        .rounded_t(19)
+                        .rounded_t(skin::HEADER_INNER_RADIUS)
                         .items_center()
                         .drag_window()
                         .children(|ui| {
@@ -970,7 +986,7 @@ impl Launcher {
                             let (focused, edited, right_clicked) = self.search_input(
                                 ui,
                                 parameters.as_ref(),
-                                p.layout.style.input_size,
+                                style.input_size,
                             );
                             search_focused = focused;
                             input_secondary = right_clicked;
@@ -1404,7 +1420,7 @@ impl Launcher {
                                                             self.selected == i,
                                                             hover_preview,
                                                             icon,
-                                                            Skin::new(p, &self.icons, &self.results.window_icons),
+                                                            Skin::with_style(p, style, &self.icons, &self.results.window_icons),
                                                         );
                                                         let rect = r.rect();
                                                         if rect.w > 0.0 && rect.h > 0.0 {
@@ -1558,7 +1574,7 @@ impl Launcher {
                                                                 || ui.input().shift
                                                                 || self.menu.is_some(),
                                                             index,
-                                                            Skin::new(p, &self.icons, &self.results.window_icons),
+                                                            Skin::with_style(p, style, &self.icons, &self.results.window_icons),
                                                         );
                                                         let rect = r.rect();
                                                         if rect.w > 0.0 && rect.h > 0.0 {
@@ -1610,7 +1626,7 @@ impl Launcher {
                                                         ui,
                                                         item,
                                                         RowState {active:!pending && self.selected==index, search:!home,best:i==0 && !self.results.require_choice && parameters.is_none(), choosing, hover_preview, quick:self.quick.name()},
-                                                        Skin::new(p, &self.icons, &self.results.window_icons),
+                                                        Skin::with_style(p, style, &self.icons, &self.results.window_icons),
                                                     );
                                                     let rect = r.rect();
                                                     if rect.w > 0.0 && rect.h > 0.0 {

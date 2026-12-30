@@ -105,7 +105,7 @@ pub(super) const NOTICE_HEIGHT: i32 = 30;
 
 impl Launcher {
     pub fn prefetch_home_icons(&self, p: &Preferences, theme: cpui::Theme, scale: f32) {
-        let skin = Skin::new(p, &self.icons, &self.results.window_icons);
+        let skin = Skin::with_style(p, self.effective_style(p), &self.icons, &self.results.window_icons);
         let count = self.results.tiles.min(p.layout.columns.clamp(4, 7));
         for item in self.results.items.iter().take(count) {
             if !p.layout.icons.is_empty() && skin.icon(item.glyph, theme).is_none() {

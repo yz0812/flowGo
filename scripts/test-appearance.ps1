@@ -1,4 +1,4 @@
-# Dot-sourced by test-desktop.ps1 using its disposable profile and only its own windows.
+﻿# Dot-sourced by test-desktop.ps1 using its disposable profile and only its own windows.
 function Assert-AccentPixels([IntPtr]$window,[string]$name,[int]$rgb) {
     Save-FlowWindow $window $name
     $bitmap=[System.Drawing.Bitmap]::new("$root/$name.png")
@@ -32,14 +32,14 @@ Invoke-FlowLaunch @('--query','wx')
 $launcher=Find-FlowWindow 'flowGo'
 Assert-AccentPixels $launcher 'preview-wake' 0x3857c8
 Invoke-FlowButton $settings '取消'
-Assert-AccentPixels $filesWindow 'cancel-files' 0x00652c
+Assert-AccentPixels $filesWindow 'cancel-files' 0x07c160
 Invoke-FlowButton $settings '深色'
 Invoke-FlowButton $settings '靛蓝'
-Assert-AccentPixels $launcher 'preview-dark' 0x9fb5ff
+Assert-AccentPixels $launcher 'preview-dark' 0x8ea2ff
 Invoke-FlowButton $settings '仅重置颜色'
-Assert-AccentPixels $filesWindow 'reset-dark' 0x79db8d
+Assert-AccentPixels $filesWindow 'reset-dark' 0x029e74
 Invoke-FlowButton $settings '常规'
-Assert-AccentPixels $launcher 'leave' 0x00652c
+Assert-AccentPixels $launcher 'leave' 0x07c160
 Invoke-FlowButton $settings '外观'
 Invoke-FlowButton $settings 'Windows 强调色'
 Save-FlowWindow $settings 'system'
@@ -48,7 +48,7 @@ if([FlowSmoke]::Find($app.Id,'flowGo 设置') -ne $settings){throw 'unexpected s
 [void][FlowSmoke]::PostMessage($settings,0x0010,0,0)
 Start-Sleep -Milliseconds 600
 if([FlowSmoke]::Find($app.Id,'flowGo 设置') -ne 0){throw 'settings did not close'}
-Assert-AccentPixels $filesWindow 'closed' 0x00652c
+Assert-AccentPixels $filesWindow 'closed' 0x07c160
 Invoke-FlowLaunch @('--settings')
 $settings=Find-FlowWindow 'flowGo 设置'
 Invoke-FlowButton $settings '外观'
@@ -63,7 +63,7 @@ $lock=[System.IO.File]::Open($settingsFile,'Open','Read','Read')
 try {
     Invoke-FlowButton $settings '保存'
     Assert-FlowPreview $settings 'flowGo 设置' '重试保存' $true
-    Assert-AccentPixels $filesWindow 'failed' 0x00652c
+    Assert-AccentPixels $filesWindow 'failed' 0x07c160
 } finally { $lock.Dispose() }
 Invoke-FlowButton $settings '重试保存'
 Assert-FlowPreview $settings 'flowGo 设置' '已保存' $true

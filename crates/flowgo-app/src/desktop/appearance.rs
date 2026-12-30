@@ -9,6 +9,8 @@ pub(super) struct AppearanceState {
     source: Accent,
     changed: bool,
     material: Option<(NonZeroIsize, u8)>,
+    wallpaper_key: Option<windows::WallpaperKey>,
+    wallpaper_loading: bool,
 }
 impl Default for AppearanceState {
     fn default() -> Self {
@@ -19,6 +21,8 @@ impl Default for AppearanceState {
             source: Accent::Green,
             changed: false,
             material: None,
+            wallpaper_key: None,
+            wallpaper_loading: false,
         }
     }
 }
@@ -66,10 +70,63 @@ impl Desktop {
         changed
     }
 
-    fn effective_appearance(&self) -> (Appearance, Accent) {
+    pub(super) fn refresh_wallpaper(&mut self) {
+        if self.appearance.wallpaper_loading {
+            return;
+        }
+        let Some(port) = self.port.clone() else {
+            return;
+        };
+        let previous = self.appearance.wallpaper_key.clone();
+        self.appearance.wallpaper_loading = true;
+        std::thread::spawn(move || {
+            let key = windows::desktop_wallpaper_key();
+            if previous.as_ref() == Some(&key) {
+                port.send(Message::Wallpaper {
+                    key,
+                    changed: false,
+                    data: None,
+                });
+                return;
+            }
+            let (key, data) = windows::read_desktop_wallpaper();
+            port.send(Message::Wallpaper {
+                key,
+                changed: true,
+                data,
+            });
+        });
+    }
+
+    pub(super) fn apply_wallpaper(
+        &mut self,
+        key: windows::WallpaperKey,
+        changed: bool,
+        data: Option<windows::DesktopWallpaper>,
+    ) {
+        self.appearance.wallpaper_loading = false;
+        self.appearance.wallpaper_key = Some(key);
+        if !changed {
+            return;
+        }
+        self.settings.wallpaper = match data {
+            Some(windows::DesktopWallpaper::Image {
+                width,
+                height,
+                rgba,
+            }) => cpui::Bitmap::from_rgba(width, height, rgba)
+                .map(flowgo_ui::settings::StageWallpaper::Image),
+            Some(windows::DesktopWallpaper::Solid(rgb)) => {
+                Some(flowgo_ui::settings::StageWallpaper::Solid(rgb))
+            }
+            None => None,
+        };
+    }
+
+    fn effective_appearance(&self) -> flowgo_ui::settings::AppearancePatch {
         self.settings
             .appearance_preview()
-            .unwrap_or((self.prefs.appearance, self.prefs.accent))
+            .unwrap_or_else(|| flowgo_ui::settings::AppearancePatch::from_prefs(&self.prefs))
     }
 
     pub(super) fn apply_appearance(&mut self, ui: &mut Ui<'_>) {
@@ -85,38 +142,40 @@ impl Desktop {
         } else if window == guide_window() {
             ui.set_title(language::tr("flowGo · 首次引导"));
         }
-        let (mode, source) = self.effective_appearance();
+        let preview = self.settings.appearance_preview();
+        self.launcher.preview_look = preview.map(|p| (p.style, p.backdrop));
+        let eff = preview
+            .unwrap_or_else(|| flowgo_ui::settings::AppearancePatch::from_prefs(&self.prefs));
         let state = &mut self.appearance;
+        self.settings.windows_accent = state.system.accent;
+        self.settings.system_reduce_motion = state.system.reduce_motion;
         if window == Window::MAIN
             && let Some(id) = handle(ui)
         {
-            let choice = if self.read_only
+            let restricted = self.read_only
                 || self.prefs.private
                 || state.system.contrast.is_some()
-                || state.system.reduce_motion
-            {
-                0
-            } else {
-                self.prefs.layout.backdrop
-            };
+                || state.system.reduce_motion;
+            let choice = if restricted { 0 } else { eff.backdrop };
             if state.material != Some((id, choice)) {
-                self.launcher.system_backdrop = windows::set_system_backdrop(id, choice);
+                let ok = windows::set_system_backdrop(id, choice);
+                self.launcher.system_backdrop = ok;
+                self.settings.backdrop_failed_for = (choice >= 3 && !ok).then_some(choice);
                 state.material = Some((id, choice));
             }
         }
-        self.settings.windows_accent = state.system.accent;
         // CPUI propagates the themes to every window after the frame.
-        if std::mem::take(&mut state.changed) || state.source != source {
-            state.themes = state.colors(source);
-            state.source = source;
+        if std::mem::take(&mut state.changed) || state.source != eff.accent {
+            state.themes = state.colors(eff.accent);
+            state.source = eff.accent;
             ui.set_themes(state.themes[0], state.themes[1]);
         }
-        ui.set_appearance(state.mode(mode));
+        ui.set_appearance(state.mode(eff.appearance));
     }
 
     pub(super) fn window(&self, title: &'static str, w: i32, h: i32) -> Options {
-        let (mode, source) = self.effective_appearance();
-        let [light, dark] = self.appearance.colors(source);
+        let eff = self.effective_appearance();
+        let [light, dark] = self.appearance.colors(eff.accent);
         let mut fonts = cpui::FontSet::default();
         let style = &self.prefs.layout.style;
         let custom = style.valid() && !self.read_only;
@@ -135,6 +194,6 @@ impl Desktop {
             .locale(language::locale())
             .size(w, h)
             .themes(light, dark)
-            .appearance(self.appearance.mode(mode))
+            .appearance(self.appearance.mode(eff.appearance))
     }
 }

@@ -97,6 +97,11 @@ fn guide_window() -> Window {
 }
 
 enum Message {
+    Wallpaper {
+        key: windows::WallpaperKey,
+        changed: bool,
+        data: Option<windows::DesktopWallpaper>,
+    },
     Plugins(plugins::Answer),
     PluginAction(plugins::ActionAnswer),
     WorkspaceTick,
@@ -953,6 +958,7 @@ impl Desktop {
             self.settings.draft = self.prefs.clone();
             self.settings.saved = false;
         }
+        self.refresh_wallpaper();
         self.present(app, settings_window(), options);
     }
     fn show(&mut self, app: &mut AppControl<'_>, input: String, user_wake: bool) {
@@ -1022,6 +1028,12 @@ impl Desktop {
                     self.rebuild();
                 }
                 self.appearance.refresh();
+                if event == DesktopEvent::VisualSettings
+                    && (app.windows().contains(&settings_window())
+                        || self.settings.wallpaper.is_some())
+                {
+                    self.refresh_wallpaper();
+                }
                 if event == DesktopEvent::WorkArea && self.active {
                     self.position = true;
                 }
@@ -2566,6 +2578,11 @@ impl Desktop {
             self.apply_appearance(ui);
             self.activate_visible(ui);
             ui.request_repaint();
+            if self.active
+                && let Some(port) = &self.port
+            {
+                port.wake.wake();
+            }
         }
         if version_open && !self.settings.version_open() {
             self.leave_display();
@@ -2801,17 +2818,23 @@ impl Desktop {
                     .and_then(|p| self.commit(p));
                 self.settings.finish_folder(result);
             }
-            Some(SettingEvent::SaveAppearance(appearance, accent)) => {
-                let next = Preferences {
-                    appearance,
-                    accent,
-                    ..self.prefs.clone()
-                };
-                let error = self.commit(next).err();
+            Some(SettingEvent::SaveAppearance { baseline, values }) => {
+                let error = flowgo_ui::settings::AppearancePatch::merge_diff(
+                    &self.prefs,
+                    baseline,
+                    values,
+                )
+                .and_then(|next| self.commit(next))
+                .err();
                 self.settings.finish_appearance(error);
                 self.apply_appearance(ui);
                 self.activate_visible(ui);
                 ui.request_repaint();
+                if self.active
+                    && let Some(port) = &self.port
+                {
+                    port.wake.wake();
+                }
             }
             Some(SettingEvent::Save) => match self.commit(self.settings.draft.clone()) {
                 Ok(()) => {
@@ -3020,6 +3043,9 @@ impl App for Desktop {
         }
         while let Some(msg) = self.inbox.as_ref().and_then(|rx| rx.try_recv().ok()) {
             match msg {
+                Message::Wallpaper { key, changed, data } => {
+                    self.apply_wallpaper(key, changed, data)
+                }
                 Message::McpRequest(request) => {
                     let open = app.windows().contains(&settings_window());
                     let answer = self.manage(&request, open);
@@ -3245,6 +3271,12 @@ impl App for Desktop {
         if window == settings_window() {
             self.save_settings_position();
             self.settings.cancel_appearance();
+            self.launcher.preview_look = None;
+            if self.active
+                && let Some(port) = &self.port
+            {
+                port.wake.wake();
+            }
             self.settings.close_app_usage();
             self.reports_io.cancel();
             self.settings.close_logs();

@@ -1269,29 +1269,74 @@ fn changing_system_colors_and_scale_preserves_live_file_selection() {
 #[test]
 fn appearance_preview_paints_search_and_results() {
     for dark in [false, true] {
-        let mut view = fixture_for(&Preferences::default());
-        let mut ctx = Context::new(palette(dark));
+        for (w, h) in [(1000., 720.), (780., 500.)] {
+            let mut view = fixture_for(&Preferences::default());
+            let mut ctx = Context::new(palette(dark));
+            let mut surface = Offscreen::new(w, h, 1.).unwrap();
+            for _ in 0..4 {
+                ctx.frame(&mut surface, &mut view);
+            }
+            let tree = ctx.accessibility();
+            let stage_anchor = tree
+                .nodes
+                .iter()
+                .find_map(|(_, n)| {
+                    (n.label() == Some(flowgo_ui::language::tr("编辑样式")))
+                        .then(|| n.bounds())
+                        .flatten()
+                })
+                .expect("missing edit style toggle");
+            assert!(
+                stage_anchor.y0 >= 50. && stage_anchor.y1 <= 160.,
+                "preview stage not above the fold at {w}x{h}: {stage_anchor:?}"
+            );
+            let image = surface.snapshot();
+            // Sample the launcher search head and first active result row inside the top preview stage.
+            let x_start = if w >= 900. { 380 } else { 280 };
+            let x_end = (w as usize).saturating_sub(140);
+            let y_head = (stage_anchor.y1 as usize) + 28;
+            let y_row = (stage_anchor.y1 as usize) + 86;
+            for (name, y) in [("search head", y_head), ("first row", y_row)] {
+                let colors = image
+                    .pixels
+                    .chunks_exact(w as usize)
+                    .skip(y)
+                    .take(28)
+                    .flat_map(|row| &row[x_start..x_end])
+                    .collect::<std::collections::HashSet<_>>();
+                assert!(
+                    colors.len() > 8,
+                    "empty preview {name} at y={y}, w={w}, h={h}, dark={dark}, anchor={stage_anchor:?}, unique={}",
+                    colors.len()
+                );
+            }
+        }
+    }
+    // High contrast and Clear preset (larger fonts) also render without collapsing.
+    for theme in [contrast::theme(false), contrast::theme(true)] {
+        let mut p = Preferences::default();
+        flowgo_ui::settings::StylePatch::CLEAR.apply_to(&mut p.layout.style);
+        let mut view = fixture_for(&p);
+        let mut ctx = Context::new(theme);
         let mut surface = Offscreen::new(1000., 720., 1.).unwrap();
         for _ in 0..4 {
             ctx.frame(&mut surface, &mut view);
         }
         let image = surface.snapshot();
-        // Sample the search text and each result title, away from the card borders.
-        for y in [410, 468, 520, 572] {
-            let colors = image
-                .pixels
-                .chunks_exact(1000)
-                .skip(y)
-                .take(32)
-                .flat_map(|row| &row[270..510])
-                .collect::<std::collections::HashSet<_>>();
-            assert!(colors.len() > 10, "empty preview at y={y}, dark={dark}");
-        }
+        let colors = image
+            .pixels
+            .chunks_exact(1000)
+            .skip(140)
+            .take(120)
+            .flat_map(|row| &row[360..760])
+            .collect::<std::collections::HashSet<_>>();
+        assert!(colors.len() > 4, "empty high-contrast preview");
     }
 }
 
 #[test]
 fn mouse_and_keyboard_change_preview_without_touching_saved_appearance() {
+    use flowgo_ui::settings::AppearancePatch;
     let saved = Preferences::default();
     let mut view = fixture_for(&saved);
     let mut ctx = Context::new(palette(false));
@@ -1299,22 +1344,214 @@ fn mouse_and_keyboard_change_preview_without_touching_saved_appearance() {
     for _ in 0..4 {
         ctx.frame(&mut surface, &mut view);
     }
-    click(&mut ctx, &mut surface, &mut view, 480., 273.);
-    assert_eq!(
-        view.settings.appearance_preview(),
-        Some((Appearance::System, Accent::Indigo))
-    );
-    ctx.input.push_key(cpui::Key::Tab);
-    ctx.frame(&mut surface, &mut view);
-    ctx.input.push_key(cpui::Key::Enter);
-    ctx.frame(&mut surface, &mut view);
-    assert_eq!(
-        view.settings.appearance_preview(),
-        Some((Appearance::System, Accent::Violet))
-    );
-    click(&mut ctx, &mut surface, &mut view, 884., 690.);
+    let click_label =
+        |ctx: &mut Context, surface: &mut Offscreen, view: &mut PreferencesScreen, label: &str| {
+            let r = ctx
+                .accessibility()
+                .nodes
+                .iter()
+                .find_map(|(_, n)| {
+                    (interactive(n.role()) && n.label() == Some(label))
+                        .then(|| n.bounds())
+                        .flatten()
+                })
+                .unwrap_or_else(|| panic!("missing control {label}"));
+            click(
+                ctx,
+                surface,
+                view,
+                ((r.x0 + r.x1) / 2.) as f32,
+                ((r.y0 + r.y1) / 2.) as f32,
+            );
+            for _ in 0..3 {
+                ctx.frame(surface, view);
+            }
+        };
+    // Open the style editor via its toggle button, verify focus moves to input font size,
+    // and Escape collapses it back to the toggle button while preserving draft.
+    click_label(&mut ctx, &mut surface, &mut view, "编辑样式");
+    let focused_node = |ctx: &Context| {
+        let tree = ctx.accessibility();
+        tree.nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .and_then(|(_, n)| n.label())
+            .map(str::to_owned)
+    };
+    assert_eq!(focused_node(&ctx).as_deref(), Some("输入字号"));
+    ctx.input.push_key(cpui::Key::Escape);
+    for _ in 0..3 {
+        ctx.frame(&mut surface, &mut view);
+    }
+    assert_eq!(focused_node(&ctx).as_deref(), Some("编辑样式"));
+
+    // Selecting Indigo updates the live preview without touching saved preferences.
+    click_label(&mut ctx, &mut surface, &mut view, "靛蓝");
+    let mut expected = AppearancePatch::from_prefs(&saved);
+    expected.accent = Accent::Indigo;
+    assert_eq!(view.settings.appearance_preview(), Some(expected));
+    click_label(&mut ctx, &mut surface, &mut view, "取消");
     assert_eq!(view.settings.appearance_preview(), None);
     assert_eq!(view.settings.draft, saved);
+}
+
+#[test]
+fn appearance_stage_renders_real_wallpaper_pixels_and_keeps_controls_visible() {
+    let (ww, wh) = (960u32, 540u32);
+    let mut pixels = Vec::with_capacity(ww as usize * wh as usize * 4);
+    for y in 0..wh {
+        for x in 0..ww {
+            let r = 20u8.saturating_add((x * 160 / ww) as u8);
+            let g = 60u8.saturating_add((y * 140 / wh) as u8);
+            let b = 210u8;
+            pixels.extend_from_slice(&[r, g, b, 255]);
+        }
+    }
+    let bitmap = cpui::Bitmap::from_rgba(ww, wh, pixels).unwrap();
+    let mut view = fixture_for(&Preferences::default());
+    view.settings.wallpaper = Some(flowgo_ui::settings::StageWallpaper::Image(bitmap));
+    let mut ctx = Context::new(palette(false));
+    let mut surface = Offscreen::new(1000., 720., 1.).unwrap();
+    for _ in 0..4 {
+        ctx.frame(&mut surface, &mut view);
+    }
+    let image = surface.snapshot();
+    // Sample left gutter of the preview stage (outside the centered launcher shell).
+    let mut bluish = 0;
+    for row in image.pixels.chunks_exact(1000).skip(150).take(120) {
+        for &px in &row[250..310] {
+            let [b, g, r, _] = px.to_le_bytes();
+            if b > 170 && b > r.saturating_add(40) && g >= 50 {
+                bluish += 1;
+            }
+        }
+    }
+    assert!(
+        bluish > 500,
+        "expected wallpaper pixels inside preview stage, found {bluish}"
+    );
+    // Ensure all key controls stay strictly inside the 1000px window (no horizontal overflow).
+    let tree = ctx.accessibility();
+    for label in ["编辑样式", "取消", "保存"] {
+        let bounds = tree
+            .nodes
+            .iter()
+            .find_map(|(_, n)| {
+                (n.label() == Some(flowgo_ui::language::tr(label)))
+                    .then(|| n.bounds())
+                    .flatten()
+            })
+            .unwrap_or_else(|| panic!("missing {label} over wallpaper"));
+        assert!(
+            bounds.x1 <= 1000.,
+            "{label} overflowed window right edge: {bounds:?}"
+        );
+    }
+}
+
+#[test]
+fn appearance_pages_pass_layout_accessibility_and_scroll_checks() {
+    use cpui::accesskit::Role;
+    use flowgo_ui::language;
+    let prev_en = language::english();
+    for english in [false, true] {
+        language::set_english(english);
+        for (theme, scale) in [
+            (palette(false), 1.),
+            (palette(true), 1.5),
+            (contrast::theme(false), 2.),
+            (contrast::theme(true), 1.),
+        ] {
+            for (w, h) in [(780., 500.), (1000., 720.), (1160., 720.)] {
+                let mut fonts = cpui::FontSet::default();
+                fonts.ui = flowgo_ui::ui_fonts(&[]);
+                let mut surface = Offscreen::with_fonts(w, h, scale, &fonts).unwrap();
+                for page in ["appearance", "appearance-editor"] {
+                    let p = Preferences::default();
+                    let mut view = fixture_for(&p);
+                    if page == "appearance-editor" {
+                        view.settings.open_appearance_editor();
+                    }
+                    let mut ctx = Context::new(theme);
+                    ctx.set_locale(language::locale());
+                    for _ in 0..4 {
+                        ctx.frame(&mut surface, &mut view);
+                    }
+                    check_accessibility(&ctx, page);
+                    let tree = ctx.accessibility();
+                    let rail = if english { 239. } else { 212. };
+                    let mut targets = Vec::new();
+                    for (id, n) in &tree.nodes {
+                        if !interactive(n.role()) || n.role() == Role::RadioGroup {
+                            continue;
+                        }
+                        let r = n.bounds().unwrap();
+                        if r.x0 < rail {
+                            continue;
+                        }
+                        let label = n.label().unwrap();
+                        assert!(
+                            r.x1 <= w as f64 + 0.5 && r.x1 > r.x0 && r.y1 > r.y0,
+                            "{page} {label} en={english} size={w}x{h} scale={scale} {r:?}"
+                        );
+                        targets.push((*id, label.to_owned(), r));
+                    }
+                    assert!(!targets.is_empty(), "{page}");
+                    let bottom = h as f64 - 55.;
+                    let buttons = ["取消", "保存"];
+                    let pinned = |name: &str| buttons.iter().any(|key| language::tr(key) == name);
+                    let mut last = rail;
+                    for button in buttons {
+                        let (_, _, rect) = targets
+                            .iter()
+                            .find(|(_, name, _)| name == language::tr(button))
+                            .unwrap_or_else(|| panic!("{page} missing footer {button}"));
+                        assert!(
+                            rect.y0 >= bottom && rect.y1 <= h as f64 + 0.5 && rect.x0 >= last,
+                            "{page} footer {button} en={english} size={w}x{h} scale={scale} {rect:?}"
+                        );
+                        last = rect.x1;
+                    }
+                    targets.retain(|(_, name, _)| !pinned(name));
+                    for (i, (_, label, r)) in targets.iter().enumerate() {
+                        for (_, other, s) in &targets[..i] {
+                            assert!(
+                                r.x1 <= s.x0 + 0.5
+                                    || r.x0 >= s.x1 - 0.5
+                                    || r.y1 <= s.y0 + 0.5
+                                    || r.y0 >= s.y1 - 0.5,
+                                "{page} en={english} size={w}x{h} scale={scale} {label} {r:?} overlaps {other} {s:?}"
+                            );
+                        }
+                    }
+                    targets.retain(|(_, _, r)| r.y1 > bottom);
+                    for _ in 0..16 {
+                        if targets.is_empty() {
+                            break;
+                        }
+                        ctx.input.pointer = Some((w - 34., h - 112.));
+                        ctx.input.scroll = 120.;
+                        for _ in 0..4 {
+                            ctx.frame(&mut surface, &mut view);
+                        }
+                        let tree = ctx.accessibility();
+                        targets.retain(|(id, label, _)| {
+                            !tree.nodes.iter().any(|(key, n)| {
+                                key == id
+                                    && n.label() == Some(label.as_str())
+                                    && n.bounds().is_some_and(|r| r.y0 >= 70. && r.y1 <= bottom)
+                            })
+                        });
+                    }
+                    assert!(
+                        targets.is_empty(),
+                        "{page} en={english} size={w}x{h} scale={scale} unreachable {targets:?}"
+                    );
+                }
+            }
+        }
+    }
+    language::set_english(prev_en);
 }
 
 #[test]
@@ -1825,6 +2062,8 @@ pub(super) fn settings_check() -> Result<(), Box<dyn std::error::Error>> {
                 for page in [
                     "general",
                     "general-collapsed",
+                    "appearance",
+                    "appearance-editor",
                     "hotkeys",
                     "hotkeys-conflict",
                     "evidence",
@@ -1843,6 +2082,12 @@ pub(super) fn settings_check() -> Result<(), Box<dyn std::error::Error>> {
                     let mut view = if page.starts_with("general") {
                         let mut v = fixture_for(&p);
                         v.settings.page = 0;
+                        v
+                    } else if page == "appearance" {
+                        fixture_for(&p)
+                    } else if page == "appearance-editor" {
+                        let mut v = fixture_for(&p);
+                        v.settings.open_appearance_editor();
                         v
                     } else if page == "hotkeys" {
                         let mut v = fixture_for(&p);
@@ -1898,6 +2143,7 @@ pub(super) fn settings_check() -> Result<(), Box<dyn std::error::Error>> {
                     assert!(!targets.is_empty(), "{page}");
                     // AccessKit also exposes scrolled-out rows behind the fixed footer.
                     let (buttons, height): (&[&str], f64) = match page {
+                        "appearance" | "appearance-editor" => (&["取消", "保存"], 55.),
                         "launch" | "environment" | "policy" => (&["测试启动", "取消", "保存"], 52.),
                         "single-empty" => (&["取消", "确认添加"], 55.),
                         "versions" => (&["取消", "保存"], 55.),

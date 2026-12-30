@@ -6,6 +6,7 @@ use flowgo_core::{Appearance, Discovery, Home, Preferences, Shortcut};
 use std::{path::PathBuf, time::Duration};
 
 mod appearance;
+pub use appearance::{AppearancePatch, PreviewScene, StageWallpaper, StylePatch, StylePreset};
 mod bindings;
 mod bookmarks;
 mod clipboard;
@@ -59,8 +60,8 @@ const PAGES: [(&str, &str, &str); 12] = [
     ),
     (
         "外观",
-        "设置启动器和设置窗口的主题",
-        "theme accent hex 颜色 自定义 主题色 强调色 黑色 深色 浅色 窗口 主题 跟随系统",
+        "设置启动器外壳、主题色与排版样式",
+        "theme accent hex 颜色 自定义 主题色 强调色 黑色 深色 浅色 窗口 主题 跟随系统 外壳 外观 样式 材质 字号 圆角 appearance style backdrop",
     ),
     (
         "首页布局",
@@ -160,7 +161,10 @@ pub enum SettingEvent {
     DisableOverride(flowgo_core::hotkeys::HotkeySlot),
     RevertHotkey(flowgo_core::hotkeys::HotkeySlot),
     TogglePauseHotkeys,
-    SaveAppearance(Appearance, flowgo_core::Accent),
+    SaveAppearance {
+        baseline: AppearancePatch,
+        values: AppearancePatch,
+    },
     SaveFolder,
     SaveBindings,
     SaveLaunch,
@@ -256,6 +260,9 @@ pub struct Settings {
     version: version::Version,
     pub draft: Preferences,
     pub windows_accent: Option<u32>,
+    pub system_reduce_motion: bool,
+    pub backdrop_failed_for: Option<u8>,
+    pub wallpaper: Option<StageWallpaper>,
     look: Option<appearance::Editor>,
     pub error: Option<String>,
     pub filter: String,
@@ -516,35 +523,45 @@ impl Settings {
         let before = self.draft.clone();
         if ui.input().preedit.is_empty()
             && !(self.page == PAGE_HOTKEYS && self.hotkeys.recording.is_some())
-            && ui.take_key(Key::Escape)
             && self.confirm.take().is_none()
         {
-            if self.page == PAGE_HOTKEYS && self.hotkeys.internal_conflict.take().is_some() {
-                return None;
-            }
-            if self.reviewing_update() {
-                return Some(SettingEvent::Update(UpdateAction::Cancel));
-            }
-            if self.reviewing_display() {
-                return Some(SettingEvent::Display(DisplayAction::Cancel));
-            }
-            if self.index.close_suggestions()
-                || self.back_from_logs()
-                || self.back_from_recovery()
-                || self.back_from_overview()
-                || self.cancel_favorite_edit()
-                || self.cancel_clear_clipboard()
-                || self.cancel_revoke()
-                || self.leave_subpage()
-            {
-                return None;
-            }
-            if self.filter.is_empty() {
-                self.cancel_appearance();
-                ui.close_window();
-                return None;
+            // On the appearance page, let open select popups handle Escape before closing the editor or window.
+            let escape = if self.page == 1 {
+                ui.key_pressed(Key::Escape) && ui.take_key(Key::Escape)
             } else {
-                self.filter.clear();
+                ui.take_key(Key::Escape)
+            };
+            if escape {
+                if self.page == PAGE_HOTKEYS && self.hotkeys.internal_conflict.take().is_some() {
+                    return None;
+                }
+                if self.reviewing_update() {
+                    return Some(SettingEvent::Update(UpdateAction::Cancel));
+                }
+                if self.reviewing_display() {
+                    return Some(SettingEvent::Display(DisplayAction::Cancel));
+                }
+                if self.page == 1 && self.close_appearance_editor() {
+                    return None;
+                }
+                if self.index.close_suggestions()
+                    || self.back_from_logs()
+                    || self.back_from_recovery()
+                    || self.back_from_overview()
+                    || self.cancel_favorite_edit()
+                    || self.cancel_clear_clipboard()
+                    || self.cancel_revoke()
+                    || self.leave_subpage()
+                {
+                    return None;
+                }
+                if self.filter.is_empty() {
+                    self.cancel_appearance();
+                    ui.close_window();
+                    return None;
+                } else {
+                    self.filter.clear();
+                }
             }
         }
         ui.row().fill().bg(t.background).children(|ui| {

@@ -35,7 +35,10 @@ mod tray;
 mod update_signature;
 pub use update_signature::verify_manifest_signature;
 mod version;
-pub use appearance::{SystemColors, VisualSettings, english_ui, set_system_backdrop};
+pub use appearance::{
+    DesktopWallpaper, SystemColors, VisualSettings, WallpaperKey, desktop_wallpaper_key,
+    english_ui, read_desktop_wallpaper, set_system_backdrop,
+};
 pub use credential::set_profile_credential;
 pub use desktop::{
     Hotkey, MonitorInfo, WorkArea, cursor_position, idle_duration, is_foreground_fullscreen,
